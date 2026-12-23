@@ -82,6 +82,9 @@ pub enum Code {
     /// Something else has the package now: its data is being saved or put
     /// back ([`crate::store::Store::hold`]). Nothing was changed.
     Busy,
+    /// A restore of the app's data was cut off and cannot be ended now
+    /// ([`crate::hooks::InstallHooks::before_change`]). Nothing was changed.
+    DataNotSettled,
     /// The install was cancelled ([`crate::progress`]); nothing of it was
     /// kept.
     Cancelled,
@@ -116,6 +119,7 @@ impl Code {
             Self::CompileFailed => "compile_failed",
             Self::Desktop => "desktop",
             Self::Busy => "busy",
+            Self::DataNotSettled => "data_not_settled",
             Self::Cancelled => "cancelled",
         }
     }

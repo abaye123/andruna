@@ -936,6 +936,9 @@ pub enum ErrorCode {
     /// The app's data cannot be read or written, or has something in it
     /// that cannot be saved.
     AppDataUnusable,
+    /// A restore was cut off and cannot be ended now: the app's data is
+    /// aside, whole, and the app does not start until it is back.
+    AppDataNotSettled,
     /// A code this version does not know.
     Other(u16),
 }
@@ -988,6 +991,7 @@ impl ErrorCode {
             Self::BackupFile => 43,
             Self::AppDataInUse => 44,
             Self::AppDataUnusable => 45,
+            Self::AppDataNotSettled => 46,
             Self::Other(c) => c,
         }
     }
@@ -1039,6 +1043,7 @@ impl ErrorCode {
             43 => Self::BackupFile,
             44 => Self::AppDataInUse,
             45 => Self::AppDataUnusable,
+            46 => Self::AppDataNotSettled,
             c => Self::Other(c),
         }
     }

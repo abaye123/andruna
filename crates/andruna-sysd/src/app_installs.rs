@@ -1059,6 +1059,7 @@ impl Host for SupervisorHost {
 
     fn open_file(&self, package: &str, path: &str) -> Result<(File, u64), DocError> {
         let s = self.supervisor.upgrade().ok_or(DocError::NotFound)?;
+        let _use = s.use_app_data(package)?;
         let data = self.root.join("data").join(package);
         open_own(&data, package, path, &|rel| s.shared_place(package, rel))
     }

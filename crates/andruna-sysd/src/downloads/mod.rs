@@ -32,6 +32,9 @@
 //! - A download stops at its next read when it is removed (its partial
 //!   file is deleted), paused (the file is kept and the end is told) or
 //!   when the system server that asked is gone (the file is kept).
+//! - A download into the shared storage waits while the app's data is being
+//!   saved or restored, and one that runs keeps that from beginning
+//!   ([`HoldData`], ADR 0263).
 
 mod http;
 mod resume;
@@ -527,6 +530,7 @@ pub struct Downloads {
     notify: Notify,
     local_network: LocalNetwork,
     way: DownloadWay,
+    hold_data: HoldData,
     sink: Mutex<Option<Sink>>,
     state: Mutex<State>,
     slots: Condvar,
@@ -547,6 +551,10 @@ fn is_local_host(url: &Url) -> bool {
     let host = url.host.trim_start_matches('[').trim_end_matches(']');
     crate::app_proxy::addresses(host, url.port).is_ok_and(|l| l.iter().any(local::is_local))
 }
+
+/// Keeps a package's data directory from being saved or restored (ADR 0263)
+/// while the answer is held; `None` while that goes on.
+pub type HoldData = Box<dyn Fn(&str) -> Option<Box<dyn std::any::Any + Send>> + Send + Sync>;
 
 /// How a download leaves the PC (ADR 0250).
 pub enum Via {
@@ -647,13 +655,15 @@ impl End {
 impl Downloads {
     /// Downloads into the packages' shared storage (`shared`) and the
     /// provider's cache below `cache`; `notify` shows the notifications;
-    /// `local_network` says what may come from there.
+    /// `local_network` says what may come from there; `hold_data` is asked
+    /// before anything of a package's shared storage is touched.
     pub fn new(
         shared: SharedStorage,
         cache: PathBuf,
         notify: Notify,
         local_network: LocalNetwork,
         way: DownloadWay,
+        hold_data: HoldData,
     ) -> Arc<Self> {
         Arc::new(Self {
             shared,
@@ -661,6 +671,7 @@ impl Downloads {
             notify,
             local_network,
             way,
+            hold_data,
             sink: Mutex::new(None),
             state: Mutex::new(State::default()),
             slots: Condvar::new(),
@@ -967,6 +978,7 @@ impl Downloads {
 
     fn run(self: Arc<Self>, job: Arc<Job>) {
         let key = (job.caller.package.clone(), job.request.id);
+        let data = self.wait_for_data(&job);
         {
             let mut st = lock(&self.state);
             let wait = |st| {
@@ -1020,6 +1032,8 @@ impl Downloads {
                 id = job.request.id
             );
         }
+        // The file is closed.
+        drop(data);
         {
             let mut st = lock(&self.state);
             st.running -= 1;
@@ -1029,6 +1043,32 @@ impl Downloads {
             }
         }
         self.slots.notify_all();
+    }
+
+    /// Waits until the app's data is not being saved or restored, and keeps
+    /// that from beginning until the answer is dropped. `None` for a file
+    /// that is not in the app's data, and for a job that was stopped.
+    fn wait_for_data(&self, job: &Job) -> Option<Box<dyn std::any::Any + Send>> {
+        if job.request.area != DownloadArea::Shared {
+            return None;
+        }
+        let mut waited = false;
+        while !job.stopped() {
+            if let Some(held) = (self.hold_data)(&job.caller.package) {
+                return Some(held);
+            }
+            if !waited {
+                waited = true;
+                info!(
+                    "download_waits_for_data",
+                    package = job.caller.package,
+                    id = job.request.id
+                );
+            }
+            let st = lock(&self.state);
+            drop(self.slots.wait_timeout(st, Duration::from_secs(1)));
+        }
+        None
     }
 
     /// One attempt at the job's URL. Its file is kept when the download

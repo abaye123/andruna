@@ -4,8 +4,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write as _};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::time::Duration;
 
-use andruna_pkg::tree::rename_file;
+use andruna_pkg::tree::{is_held, rename_file};
 
 use crate::archive::{ArchiveWriter, Entry, Meta, Totals};
 use crate::stream::{Kdf, SealWriter};
@@ -62,13 +63,13 @@ pub fn is_file_path(path: &Path) -> bool {
 
 /// The output until it is complete. Windows deletes it when the process
 /// dies.
-struct Temporary {
+pub(crate) struct Temporary {
     file: Option<File>,
     path: PathBuf,
 }
 
 impl Temporary {
-    fn create(target: &Path) -> Result<Self> {
+    pub(crate) fn create(target: &Path) -> Result<Self> {
         let dir = target
             .parent()
             .ok_or_else(|| chosen(std::io::ErrorKind::InvalidInput.into()))?;
@@ -93,10 +94,34 @@ impl Temporary {
     }
 
     /// Puts the complete file in the place of `target`.
-    fn commit(mut self, target: &Path) -> Result<()> {
+    pub(crate) fn commit(mut self, target: &Path) -> Result<()> {
         if let Some(f) = self.file.take() {
             f.sync_all().map_err(chosen)?;
-            // Fails where setting it failed.
+            let mut delays = HELD_DELAYS_MS.iter();
+            loop {
+                // Windows renames no file that it is about to delete. The
+                // mark is off for the rename alone, not while a program
+                // that holds the target is waited for.
+                let _ = win::delete_on_close(&f, false);
+                match win::rename_open(&f, target) {
+                    Ok(()) => {
+                        self.path = PathBuf::new();
+                        return Ok(());
+                    }
+                    Err(e) if is_held(&e) => {
+                        let _ = win::delete_on_close(&f, true);
+                        match delays.next() {
+                            Some(ms) => std::thread::sleep(Duration::from_millis(*ms)),
+                            None => {
+                                self.file = Some(f);
+                                return Err(chosen(e));
+                            }
+                        }
+                    }
+                    // Not every file system renames an open file.
+                    Err(_) => break,
+                }
+            }
             let _ = win::delete_on_close(&f, false);
         }
         rename_file(&self.path, target).map_err(chosen)?;
@@ -113,6 +138,9 @@ impl Drop for Temporary {
         }
     }
 }
+
+/// The waits for a target that another program holds.
+const HELD_DELAYS_MS: [u64; 5] = [20, 50, 100, 200, 400];
 
 struct Nothing;
 

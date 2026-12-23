@@ -157,7 +157,8 @@ impl Staging {
     /// Makes the place, after settling a restore that was cut off.
     pub fn create(data_root: &Path, package: &str) -> Result<Self> {
         let dir = staging_dir(data_root, package);
-        settle(data_root, package).map_err(data_error("a restore that was cut off"))?;
+        settle(data_root, package)
+            .map_err(|e| Error::NotSettled(format!("a restore that was cut off: {e}")))?;
         if exists(&dir).map_err(data_error(dir.display()))? {
             return Err(Error::InUse(format!(
                 "{} is left of an earlier restore",
@@ -190,11 +191,9 @@ impl Staging {
             (_, Ok(Settled::Finished)) => Ok(()),
             (Err(e), Ok(_)) => Err(e),
             (Ok(()), Ok(_)) => Err(Error::Data("the restored data was not put in place".into())),
-            (Err(e), Err(u)) => Err(Error::Data(format!(
-                "{e}; putting the present data back failed ({u}) and is tried again before the \
-                 app starts"
-            ))),
-            (Ok(()), Err(u)) => Err(data_error("the end of the restore")(u)),
+            // The journal says `done`; only the deleting is left.
+            (Ok(()), Err(_)) => Ok(()),
+            (Err(e), Err(u)) => Err(Error::NotSettled(format!("{e}; putting it back: {u}"))),
         }
     }
 

@@ -7,6 +7,9 @@
 //! package's directories; at uninstall it deletes the profile. sysd passes
 //! its implementation in [`crate::store::StoreConfig::hooks`].
 //!
+//! Before an install, update or uninstall changes anything of a package,
+//! [`InstallHooks::before_change`] runs; an error refuses the change.
+//!
 //! Order at install: the package's files are complete in their final
 //! directory and the data directory exists; [`InstallHooks::installed`]
 //! runs; then Start menu entries and the database record are written. A
@@ -31,6 +34,14 @@ pub struct InstalledPackage<'a> {
 }
 
 pub trait InstallHooks: Send + Sync {
+    /// Called before the first change of `package`'s files, data directory
+    /// or record, also when it is not installed yet. The store notes what is
+    /// there only after it. An error refuses the install or uninstall with
+    /// [`crate::Code::DataNotSettled`], and nothing was changed.
+    fn before_change(&self, _package: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Called when a package's files are in place, before it is recorded.
     fn installed(&self, _p: &InstalledPackage<'_>) -> Result<(), String> {
         Ok(())

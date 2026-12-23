@@ -1754,6 +1754,9 @@ impl Store {
         if observer.cancelled() {
             return Err(progress::cancelled_error());
         }
+        for p in &ready {
+            self.before_change(&p.rec.package)?;
+        }
         let app_root = self.app_root();
         let entries = ready
             .iter()
@@ -1830,6 +1833,16 @@ impl Store {
             total: 0,
         });
         Ok(reports)
+    }
+
+    /// Asks the hooks whether the files and the data of `package` may be
+    /// changed. Before anything looks at what is there: a journal written
+    /// from a data directory that is aside would undo to none.
+    fn before_change(&self, package: &str) -> Result<()> {
+        self.cfg
+            .hooks
+            .before_change(package)
+            .map_err(|e| Error::new(Code::DataNotSettled, e))
     }
 
     fn journal_entry(&self, p: &Prepared<'_>) -> Result<transaction::Entry> {
@@ -2065,6 +2078,7 @@ impl Store {
         let rec = self
             .get(package)
             .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))?;
+        self.before_change(package)?;
         // Move the files aside first. A file another program holds stays
         // and is removed later; any other failure changes nothing.
         let app_dir = self.app_dir(package);

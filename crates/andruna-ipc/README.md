@@ -123,7 +123,7 @@ Error codes: 1 UnsupportedVersion, 2 Malformed, 3 UnknownRequest,
 34 BackupNotAllowed, 35 WrongPassword, 36 BackupDamaged, 37 NotABackup,
 38 BackupOfOtherApp, 39 BackupOfOtherSigner, 40 BackupOfNewerVersion,
 41 BackupNewerFormat, 42 NoSpace, 43 BackupFile, 44 AppDataInUse,
-45 AppDataUnusable,
+45 AppDataUnusable, 46 AppDataNotSettled,
 48 NoDialogHost, 49 UnknownDialog, 50 InvalidChoice, 51 DialogTimedOut.
 Clients treat unknown codes as failures.
 

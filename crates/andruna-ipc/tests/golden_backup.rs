@@ -124,6 +124,7 @@ fn responses() -> Vec<(String, Response)> {
         ErrorCode::BackupFile,
         ErrorCode::AppDataInUse,
         ErrorCode::AppDataUnusable,
+        ErrorCode::AppDataNotSettled,
     ] {
         assert!(!matches!(
             ErrorCode::from_u16(code.to_u16()),

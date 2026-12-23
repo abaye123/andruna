@@ -46,6 +46,10 @@ pub enum Error {
     Data(String),
     /// The app's data is in use, or changed while it was read.
     InUse(String),
+    /// A restore was cut off, or failed half way, and what it left cannot
+    /// be put right now: the app's data is not in its place. Nothing of it
+    /// was deleted, and [`swap::settle`] tries again.
+    NotSettled(String),
     /// The drive has not enough room.
     NoSpace,
     /// The user cancelled.
@@ -62,6 +66,7 @@ impl std::fmt::Display for Error {
             Self::ChosenFile(e) => write!(f, "the backup file: {e}"),
             Self::Data(m) => write!(f, "the app's data: {m}"),
             Self::InUse(m) => write!(f, "the app's data is in use: {m}"),
+            Self::NotSettled(m) => write!(f, "the app's data is not back in its place: {m}"),
             Self::NoSpace => f.write_str("the drive is full"),
             Self::Cancelled => f.write_str("cancelled"),
         }

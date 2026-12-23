@@ -211,6 +211,8 @@ struct Fixture {
     downloads: Arc<Downloads>,
     events: Receiver<DownloadEvent>,
     shown: Receiver<Change>,
+    /// The app's data is being saved or restored.
+    busy: Arc<AtomicBool>,
 }
 
 impl Drop for Fixture {
@@ -230,6 +232,8 @@ fn fixture_with(name: &str, way: DownloadWay) -> Fixture {
     let shared = dir.join("apps");
     let (ntx, shown) = channel();
     let ntx = Mutex::new(ntx);
+    let busy = Arc::new(AtomicBool::new(false));
+    let busy2 = busy.clone();
     let downloads = Downloads::new(
         Box::new(move |p, path| Ok(Place::new(shared.join(p).join("sdcard"), path))),
         dir.join("cache"),
@@ -238,6 +242,10 @@ fn fixture_with(name: &str, way: DownloadWay) -> Fixture {
         }),
         Box::new(|_| false),
         way,
+        Box::new(move |_| {
+            let h: Box<dyn std::any::Any + Send> = Box::new(());
+            (!busy2.load(Ordering::SeqCst)).then_some(h)
+        }),
     );
     let (tx, events) = channel();
     let tx = Mutex::new(tx);
@@ -249,6 +257,7 @@ fn fixture_with(name: &str, way: DownloadWay) -> Fixture {
         downloads,
         events,
         shown,
+        busy,
     }
 }
 
@@ -288,6 +297,35 @@ fn until_end(f: &Fixture, id: u64) -> Vec<DownloadEvent> {
             return out;
         }
     }
+}
+
+/// While the app's data is saved or restored (ADR 0263) nothing of a
+/// download is written there; it goes on after that, or is stopped.
+#[test]
+fn a_download_waits_while_the_apps_data_is_claimed() {
+    let f = fixture("claimed");
+    let port = serve(|_, _| Answer::Body("text/plain", b"abc".to_vec()));
+    let url = format!("http://127.0.0.1:{port}/a");
+    f.busy.store(true, Ordering::SeqCst);
+    let r = request(1, url.clone(), DownloadArea::Shared, "Download/a.txt");
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    let r = request(2, url.clone(), DownloadArea::Shared, "Download/b.txt");
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    assert!(f.events.recv_timeout(Duration::from_millis(700)).is_err());
+    assert!(!f.dir.join("apps").exists());
+    // The provider's cache is not in the app's data.
+    let r = request(3, url, DownloadArea::Cache, "");
+    assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
+    assert_eq!(until_end(&f, 3).pop().unwrap().status, status::SUCCESS);
+    assert_eq!(f.downloads.cancel(&caller(), 2, 0), Reply::Done);
+    f.busy.store(false, Ordering::SeqCst);
+    assert_eq!(until_end(&f, 1).pop().unwrap().status, status::SUCCESS);
+    let at = f.dir.join("apps").join("com.example.store").join("sdcard");
+    assert_eq!(
+        std::fs::read(at.join("Download").join("a.txt")).unwrap(),
+        b"abc"
+    );
+    assert!(!at.join("Download").join("b.txt").exists());
 }
 
 #[test]

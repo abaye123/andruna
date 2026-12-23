@@ -12,7 +12,8 @@ use windows::Win32::Foundation::{
     HANDLE, RtlNtStatusToDosError, STATUS_EAS_NOT_SUPPORTED, STATUS_NO_EAS_ON_FILE,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_DISPOSITION_INFO, FileDispositionInfo, GetDiskFreeSpaceExW, SetFileInformationByHandle,
+    FILE_DISPOSITION_INFO, FILE_RENAME_INFO, FileDispositionInfo, FileRenameInfo, FileRenameInfoEx,
+    GetDiskFreeSpaceExW, SetFileInformationByHandle,
 };
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 use windows::core::PCWSTR;
@@ -20,6 +21,10 @@ use windows::core::PCWSTR;
 /// The extended attribute that holds a file's Linux mode (andruna-lx
 /// `sys::ea`): four bytes, little-endian, the file type included.
 const MODE: &[u8] = b"ANDRUNA.MODE";
+
+/// `FILE_RENAME_FLAG_REPLACE_IF_EXISTS`, `FILE_RENAME_FLAG_POSIX_SEMANTICS`.
+const REPLACE: u32 = 1;
+const POSIX: u32 = 2;
 
 fn handle(f: &File) -> HANDLE {
     HANDLE(f.as_raw_handle())
@@ -111,6 +116,40 @@ pub fn delete_on_close(f: &File, delete: bool) -> io::Result<()> {
             std::ptr::from_ref(&info).cast(),
             size_of::<FILE_DISPOSITION_INFO>() as u32,
         )
+    }
+    .map_err(|_| io::Error::last_os_error())
+}
+
+/// Renames the open file `f`, which was opened with `DELETE` access, to the
+/// absolute path `to`; a file there is replaced, also one that is open and
+/// shares its deletion where the file system can.
+pub fn rename_open(f: &File, to: &Path) -> io::Result<()> {
+    let name: Vec<u16> = to.as_os_str().encode_wide().collect();
+    let at = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+    let size = (at + (name.len() + 1) * 2).max(size_of::<FILE_RENAME_INFO>());
+    // Of u64s, for the alignment; zeroed, so the name ends with a NUL.
+    let mut buf = vec![0u64; size.div_ceil(8)];
+    let info = buf.as_mut_ptr().cast::<FILE_RENAME_INFO>();
+    // SAFETY: `buf` is aligned for the structure and holds it with the whole
+    // name; the handle is borrowed from `f`.
+    unsafe {
+        (&raw mut (*info).Anonymous.Flags).write(REPLACE | POSIX);
+        (&raw mut (*info).FileNameLength).write((name.len() * 2) as u32);
+        let text = (&raw mut (*info).FileName).cast::<u16>();
+        std::ptr::copy_nonoverlapping(name.as_ptr(), text, name.len());
+        if SetFileInformationByHandle(handle(f), FileRenameInfoEx, info.cast(), size as u32).is_ok()
+        {
+            return Ok(());
+        }
+        let e = io::Error::last_os_error();
+        if !matches!(e.raw_os_error(), Some(1 | 50 | 87)) {
+            return Err(e);
+        }
+        // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
+        // ERROR_INVALID_PARAMETER: a file system without that.
+        (&raw mut (*info).Anonymous.Flags).write(0);
+        (&raw mut (*info).Anonymous.ReplaceIfExists).write(true);
+        SetFileInformationByHandle(handle(f), FileRenameInfo, info.cast(), size as u32)
     }
     .map_err(|_| io::Error::last_os_error())
 }

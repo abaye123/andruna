@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use andruna_pkg::backup_rules::Rules;
 
 use crate::archive::{ArchiveReader, ArchiveWriter, Entry, Meta, Record, Root};
-use crate::backup::{Request, Saved, backup, is_file_path};
+use crate::backup::{Request, Saved, Temporary, backup, is_file_path};
 use crate::restore::{self, Restored};
 use crate::stream::{CHUNK, HEADER, Kdf, OpenReader, SealWriter};
 use crate::swap::{Settled, Step, is_unsettled, settle, settle_all};
@@ -715,6 +715,78 @@ fn a_cancel_at_any_point_leaves_everything_as_it_was() {
         assert_eq!(pc.look(), before, "{n}");
     }
     assert!(backups > 20 && restores > 10, "{backups} {restores}");
+}
+
+/// While a program that holds the target is waited for, the complete file is
+/// still one that goes with the process: nothing else can open it.
+#[test]
+fn a_backup_that_waits_for_its_target_is_still_deleted_with_the_process() {
+    let pc = Pc::new("waits");
+    let target = pc.put(pc.0.join("target"), b"earlier");
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&target)
+        .unwrap();
+    let temporary = Temporary::create(&target).unwrap();
+    let path = fs::read_dir(&pc.0)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "tmp"))
+        .unwrap();
+    let to = target.clone();
+    let commit = std::thread::spawn(move || temporary.commit(&to));
+    // Windows refuses to open a file that is to be deleted as "denied", and
+    // one that is only open here as "shared".
+    let (mut deleted, mut kept) = (0, 0);
+    while !commit.is_finished() {
+        match fs::File::open(&path).map_err(|e| e.raw_os_error()) {
+            Err(Some(5)) => deleted += 1,
+            Err(Some(2)) => {}
+            _ => kept += 1,
+        }
+    }
+    assert!(matches!(commit.join().unwrap(), Err(Error::ChosenFile(_))));
+    // Kept for the renames alone.
+    assert!(deleted > 100 && kept * 5 < deleted, "{deleted} {kept}");
+    assert!(!path.exists());
+    assert_eq!(fs::read(&target).unwrap(), b"earlier");
+    // Once it is free the file takes its place.
+    let temporary = Temporary::create(&target).unwrap();
+    let to = target.clone();
+    let commit = std::thread::spawn(move || temporary.commit(&to));
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    drop(lock);
+    commit.join().unwrap().unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"");
+    assert_eq!(fs::read_dir(&pc.0).unwrap().count(), 2);
+}
+
+/// The swap fails and cannot be undone at once: the error is not one that
+/// leaves the present data in its place, and the data comes back later.
+#[test]
+fn a_restore_that_cannot_be_undone_says_so() {
+    let pc = Pc::new("not-settled");
+    fill(&pc, APP);
+    pc.save();
+    fs::write(pc.user(APP).join("files/token"), b"present").unwrap();
+    let before = pc.look();
+    let journal = pc.root().join(format!(".restore-{APP}")).join("journal");
+    let fail = |s| {
+        if s != Step::Aside {
+            return Ok(());
+        }
+        fs::write(&journal, "?").unwrap();
+        Err(Error::NoSpace)
+    };
+    let r = pc.restore_with(&pc.file(), PASSWORD, &Rules::default(), &NoObserver, &fail);
+    assert!(matches!(r, Err(Error::NotSettled(_))), "{:?}", r.err());
+    // Nor does another restore touch it.
+    let r = pc.restore(&pc.file(), PASSWORD);
+    assert!(matches!(r, Err(Error::NotSettled(_))), "{:?}", r.err());
+    fs::write(&journal, "swap 1\n").unwrap();
+    assert_eq!(settle(&pc.root(), APP).unwrap(), Settled::Undone);
+    assert_eq!(pc.look(), before);
 }
 
 #[test]

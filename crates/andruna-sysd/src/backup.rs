@@ -8,12 +8,14 @@
 //! package ([`Backups::claim`]): starts of the app are refused, and so are
 //! clearing its data and uninstalling it. It holds the package in the store
 //! ([`Store::hold`]), so no install or update of it goes on, and it ends the
-//! app and every process left in the app's container.
+//! app and every process left in the app's container. What sysd itself does
+//! in an app's data directory, such as a download, holds a [`DataUse`]: a job
+//! does not begin meanwhile, and none is given while a job goes on.
 //!
 //! A restore that was cut off, by the end of sysd or of the PC, is settled
 //! from its journal before any app starts ([`settle_at_start`]), and again
-//! before a start of its app, an install or an uninstall when that failed
-//! ([`settle`]).
+//! before a start of its app, and before an install or an uninstall looks at
+//! the data, when that failed ([`settle`]).
 //!
 //! The password is a [`Secret`]; it is in no log line, no error and no job
 //! that a client can ask for.
@@ -56,6 +58,10 @@ const REPORT_EVERY: Duration = Duration::from_millis(100);
 const KEYSTORE_WAIT: Duration = Duration::from_secs(20);
 /// How long a process left in the app's container may take to end.
 const END_WAIT_MS: u32 = 5000;
+/// How long new processes may appear in the container of an app that ends.
+const END_ALL_WAIT: Duration = Duration::from_secs(15);
+/// How long short uses of the app's data are waited for.
+const USE_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
 
 /// Why a request or a job was refused or failed.
 pub type Refusal = (ErrorCode, String);
@@ -82,7 +88,16 @@ pub enum Purpose {
 pub struct Backups {
     jobs: Mutex<HashMap<u64, Job>>,
     changed: Condvar,
-    claims: Mutex<HashMap<String, Purpose>>,
+    claims: Mutex<Claims>,
+    /// A use ended.
+    unused: Condvar,
+}
+
+#[derive(Default)]
+struct Claims {
+    claimed: HashMap<String, Purpose>,
+    /// How many [`DataUse`]s of a package there are.
+    used: HashMap<String, usize>,
 }
 
 /// A package that only the holder may change, until this is dropped.
@@ -93,12 +108,53 @@ pub struct Claim {
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        self.backups.claims().remove(&self.package);
+        self.backups.claims().claimed.remove(&self.package);
     }
 }
 
+/// Work of sysd's own in the data directory of an app, until this is
+/// dropped.
+pub struct DataUse {
+    backups: Arc<Backups>,
+    package: String,
+}
+
+impl Drop for DataUse {
+    fn drop(&mut self) {
+        let mut claims = self.backups.claims();
+        if let Some(n) = claims.used.get_mut(&self.package) {
+            *n -= 1;
+            if *n == 0 {
+                claims.used.remove(&self.package);
+            }
+        }
+        drop(claims);
+        self.backups.unused.notify_all();
+    }
+}
+
+/// Counts as activity: sysd does not exit under a job when the manager
+/// closes.
+struct Active(Arc<Activity>);
+
+impl Active {
+    fn new(activity: &Arc<Activity>) -> Self {
+        activity.connection_opened();
+        Self(activity.clone())
+    }
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        self.0.connection_closed();
+    }
+}
+
+/// What a job does, with its reports.
+type Run = Box<dyn FnOnce(&JobObserver<'_>) -> Result<BackupResponse, Refusal> + Send>;
+
 impl Backups {
-    fn claims(&self) -> MutexGuard<'_, HashMap<String, Purpose>> {
+    fn claims(&self) -> MutexGuard<'_, Claims> {
         self.claims.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -109,11 +165,30 @@ impl Backups {
     /// Claims the data of `package`; the answer to give when something else
     /// has it.
     pub fn claim(self: &Arc<Self>, package: &str, purpose: Purpose) -> Result<Claim, Refusal> {
+        let until = Instant::now() + USE_WAIT;
         let mut claims = self.claims();
-        if let Some(has) = claims.get(package) {
-            return Err((ErrorCode::Busy, claimed(package, *has)));
+        loop {
+            if let Some(has) = claims.claimed.get(package) {
+                return Err((ErrorCode::Busy, claimed(package, *has)));
+            }
+            // An uninstall does not wait for a download of the app.
+            if purpose == Purpose::Change || !claims.used.contains_key(package) {
+                break;
+            }
+            let now = Instant::now();
+            if now >= until {
+                return Err((
+                    ErrorCode::AppDataInUse,
+                    format!("a download or other work in the data of {package} goes on"),
+                ));
+            }
+            claims = self
+                .unused
+                .wait_timeout(claims, until - now)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
-        claims.insert(package.to_string(), purpose);
+        claims.claimed.insert(package.to_string(), purpose);
         Ok(Claim {
             backups: self.clone(),
             package: package.to_string(),
@@ -123,7 +198,21 @@ impl Backups {
     /// Whether the data of `package` is being saved or restored: the app
     /// must not start.
     pub fn is_working_on(&self, package: &str) -> bool {
-        self.claims().get(package) == Some(&Purpose::Backup)
+        self.claims().claimed.get(package) == Some(&Purpose::Backup)
+    }
+
+    /// For work of sysd's own in the data directory of `package`; refused
+    /// while a job saves or restores it.
+    pub fn use_data(self: &Arc<Self>, package: &str) -> Result<DataUse, Refusal> {
+        let mut claims = self.claims();
+        if claims.claimed.get(package) == Some(&Purpose::Backup) {
+            return Err((ErrorCode::Busy, claimed(package, Purpose::Backup)));
+        }
+        *claims.used.entry(package.to_string()).or_default() += 1;
+        Ok(DataUse {
+            backups: self.clone(),
+            package: package.to_string(),
+        })
     }
 
     fn update(&self, id: u64, f: impl FnOnce(&mut Job)) {
@@ -133,7 +222,17 @@ impl Backups {
         self.changed.notify_all();
     }
 
-    fn begin(self: &Arc<Self>, owner: u32, claim: Claim, work: Work) -> Response {
+    /// Begins a job of `owner` that does `run`, on the thread that `spawn`
+    /// makes.
+    fn begin(
+        self: &Arc<Self>,
+        owner: u32,
+        claim: Claim,
+        activity: &Arc<Activity>,
+        restore: bool,
+        run: Run,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) -> Response {
         let cancel = Arc::new(AtomicBool::new(false));
         let id = {
             let mut jobs = self.jobs();
@@ -167,61 +266,52 @@ impl Backups {
             );
             id
         };
-        // sysd does not exit under it when the manager closes.
-        work.activity.connection_opened();
+        let active = Active::new(activity);
         let backups = self.clone();
-        let spawned = std::thread::Builder::new()
-            .name("backup".into())
-            .spawn(move || {
-                let started = Instant::now();
-                let observer = JobObserver {
-                    backups: &backups,
-                    id,
-                    cancel,
-                    last: Mutex::new(None),
-                };
-                let what = if work.restore { "restore" } else { "backup" };
-                // A panic must not leave the job without an end.
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    if work.restore {
-                        restore_app(&work, &observer)
-                    } else {
-                        save_app(&work, &observer)
-                    }
-                }))
+        let spawned = spawn(Box::new(move || {
+            let started = Instant::now();
+            let observer = JobObserver {
+                backups: &backups,
+                id,
+                cancel,
+                last: Mutex::new(None),
+            };
+            let package = claim.package.clone();
+            let what = if restore { "restore" } else { "backup" };
+            // A panic must not leave the job without an end.
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(&observer)))
                 .unwrap_or_else(|_| Err((ErrorCode::Internal, format!("the {what} failed"))));
-                let ms = started.elapsed().as_millis();
-                match &r {
-                    Ok(BackupResponse::Saved { files, bytes, .. })
-                    | Ok(BackupResponse::Restored { files, bytes, .. }) => info!(
-                        "app_data_done",
-                        what = what,
-                        package = work.package,
-                        files = files,
-                        bytes = bytes,
-                        ms = ms
-                    ),
-                    Ok(_) => {}
-                    Err((code, message)) => info!(
-                        "app_data_failed",
-                        what = what,
-                        package = work.package,
-                        code = format!("{code:?}"),
-                        reason = message,
-                        ms = ms
-                    ),
-                }
-                // Free before the client hears of it: it may start the app.
-                drop(claim);
-                let activity = work.activity.clone();
-                drop(work);
-                backups.update(id, |job| job.result = Some((r, Instant::now())));
-                activity.connection_closed();
-            });
+            let ms = started.elapsed().as_millis();
+            match &r {
+                Ok(BackupResponse::Saved { files, bytes, .. })
+                | Ok(BackupResponse::Restored { files, bytes, .. }) => info!(
+                    "app_data_done",
+                    what = what,
+                    package = package,
+                    files = files,
+                    bytes = bytes,
+                    ms = ms
+                ),
+                Ok(_) => {}
+                Err((code, message)) => info!(
+                    "app_data_failed",
+                    what = what,
+                    package = package,
+                    code = format!("{code:?}"),
+                    reason = message,
+                    ms = ms
+                ),
+            }
+            // Free before the client hears of it: it may start the app.
+            drop(claim);
+            backups.update(id, |job| job.result = Some((r, Instant::now())));
+            drop(active);
+        }));
         match spawned {
-            Ok(_) => Response::Backup(BackupResponse::Begun { job: id }),
+            Ok(()) => Response::Backup(BackupResponse::Begun { job: id }),
             Err(e) => {
-                // The closure, and with it the claim, is dropped.
+                // The closure is dropped, and with it the claim and what
+                // keeps sysd running.
                 self.jobs().remove(&id);
                 Response::error(ErrorCode::Internal, format!("cannot start it: {e}"))
             }
@@ -318,7 +408,6 @@ struct Work {
     layout: Layout,
     store: Arc<Store>,
     supervisor: Arc<Supervisor>,
-    activity: Arc<Activity>,
     package: String,
     file: PathBuf,
     password: Secret,
@@ -371,20 +460,28 @@ pub fn handle(ctx: &Context, req: BackupRequest, owner: u32) -> Response {
         Ok(c) => c,
         Err((code, message)) => return Response::error(code, message),
     };
-    backups.begin(
-        owner,
-        claim,
-        Work {
-            layout: ctx.layout.clone(),
-            store: ctx.store.clone(),
-            supervisor: ctx.supervisor.clone(),
-            activity: ctx.activity.clone(),
-            package,
-            file: PathBuf::from(path),
-            password,
-            restore,
-        },
-    )
+    let work = Work {
+        layout: ctx.layout.clone(),
+        store: ctx.store.clone(),
+        supervisor: ctx.supervisor.clone(),
+        package,
+        file: PathBuf::from(path),
+        password,
+        restore,
+    };
+    let run: Run = Box::new(move |observer| {
+        if work.restore {
+            restore_app(&work, observer)
+        } else {
+            save_app(&work, observer)
+        }
+    });
+    backups.begin(owner, claim, &ctx.activity, restore, run, |job| {
+        std::thread::Builder::new()
+            .name("backup".into())
+            .spawn(job)
+            .map(|_| ())
+    })
 }
 
 /// The record of an app whose data can be saved.
@@ -437,6 +534,7 @@ fn refusal(e: andruna_backup::Error) -> Refusal {
         E::ChosenFile(_) => ErrorCode::BackupFile,
         E::Data(_) => ErrorCode::AppDataUnusable,
         E::InUse(_) => ErrorCode::AppDataInUse,
+        E::NotSettled(_) => ErrorCode::AppDataNotSettled,
         E::NoSpace => ErrorCode::NoSpace,
         E::Cancelled => ErrorCode::Cancelled,
     };
@@ -463,18 +561,46 @@ fn end_app(work: &Work, record: &PackageRecord) -> Result<(), Refusal> {
         .and_then(|salt| appcontainer::sandbox(&work.package, &salt))
         .map_err(|e| (ErrorCode::Internal, e.to_string()))?
         .sid;
-    let left = crate::sys::processes_in_container(&sid)
-        .map_err(|e| (ErrorCode::Internal, format!("the processes: {e}")))?;
-    for p in left {
-        info!("app_process_ended", package = work.package, pid = p.pid);
-        if !p.terminate(END_WAIT_MS) {
-            return Err((
+    end_all(
+        END_ALL_WAIT,
+        || {
+            crate::sys::processes_in_container(&sid)
+                .map_err(|e| (ErrorCode::Internal, format!("the processes: {e}")))
+        },
+        |p| {
+            info!("app_process_ended", package = work.package, pid = p.pid);
+            if p.terminate(END_WAIT_MS) {
+                return Ok(());
+            }
+            Err((
                 ErrorCode::Busy,
                 format!("process {} of {} did not end", p.pid, work.package),
+            ))
+        },
+    )
+}
+
+/// Ends what `list` finds until it finds nothing: a process can start
+/// another one after it was listed and before it is ended.
+fn end_all<P>(
+    limit: Duration,
+    mut list: impl FnMut() -> Result<Vec<P>, Refusal>,
+    mut end: impl FnMut(&P) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let until = Instant::now() + limit;
+    loop {
+        let left = list()?;
+        if left.is_empty() {
+            return Ok(());
+        }
+        if Instant::now() >= until {
+            return Err((
+                ErrorCode::Busy,
+                "processes of the app start again and again".into(),
             ));
         }
+        left.iter().try_for_each(&mut end)?;
     }
-    Ok(())
 }
 
 /// A digest of each of the app's Android Keystore keys; `None` when they
@@ -664,7 +790,7 @@ pub fn settle(layout: &Layout, package: &str) -> Result<(), Refusal> {
     log_settled(package, &r);
     r.map(|_| ()).map_err(|e| {
         (
-            ErrorCode::AppDataInUse,
+            ErrorCode::AppDataNotSettled,
             format!("a restore of {package} was cut off and cannot be ended now: {e}"),
         )
     })
@@ -752,5 +878,83 @@ mod tests {
         drop((one, two));
         assert!(!b.is_working_on("com.example.a"));
         assert!(b.claim("com.example.a", Purpose::Change).is_ok());
+    }
+
+    #[test]
+    fn work_in_an_apps_data_and_a_backup_of_it_keep_each_other_out() {
+        const APP: &str = "com.example.a";
+        let b = Arc::new(Backups::default());
+        let (one, two) = (b.use_data(APP).ok(), b.use_data(APP).ok());
+        assert!(one.is_some() && two.is_some());
+        let refused = |b: &Arc<Backups>| b.claim(APP, Purpose::Backup).err().unwrap().0;
+        assert_eq!(refused(&b), ErrorCode::AppDataInUse);
+        drop(one);
+        assert_eq!(refused(&b), ErrorCode::AppDataInUse);
+        // Another app's is free, and an uninstall does not wait.
+        assert!(b.claim("com.example.b", Purpose::Backup).is_ok());
+        let change = b.claim(APP, Purpose::Change).ok().unwrap();
+        assert!(b.use_data(APP).is_ok());
+        drop(change);
+        // A short use is waited for.
+        let ends = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(two);
+        });
+        let claim = b.claim(APP, Purpose::Backup).ok().unwrap();
+        ends.join().unwrap();
+        assert_eq!(b.use_data(APP).err().unwrap().0, ErrorCode::Busy);
+        drop(claim);
+        assert!(b.use_data(APP).is_ok());
+        assert!(b.claims().used.is_empty());
+    }
+
+    #[test]
+    fn a_job_keeps_sysd_running_until_it_ends_also_when_no_thread_starts() {
+        const APP: &str = "com.example.a";
+        let b = Arc::new(Backups::default());
+        let activity = Arc::new(Activity::new(Duration::from_secs(1)));
+        let run = || -> Run { Box::new(|_| Err((ErrorCode::Cancelled, String::new()))) };
+        let claim = || b.claim(APP, Purpose::Backup).ok().unwrap();
+        let r = b.begin(1, claim(), &activity, false, run(), |_| {
+            Err(std::io::ErrorKind::OutOfMemory.into())
+        });
+        assert!(matches!(r, Response::Error { .. }), "{r:?}");
+        assert_eq!(activity.counts().0, 0);
+        assert!(!b.is_working_on(APP) && b.jobs().is_empty());
+
+        let r = b.begin(1, claim(), &activity, false, run(), |job| {
+            assert_eq!(activity.counts().0, 1);
+            job();
+            Ok(())
+        });
+        assert!(
+            matches!(r, Response::Backup(BackupResponse::Begun { .. })),
+            "{r:?}"
+        );
+        assert_eq!(activity.counts().0, 0);
+        assert!(!b.is_working_on(APP));
+    }
+
+    #[test]
+    fn processes_that_come_while_others_end_are_ended_too() {
+        let lists = |l: Vec<Vec<u32>>| {
+            let mut l = l.into_iter();
+            move || Ok(l.next().unwrap_or_default())
+        };
+        let ended = Mutex::new(Vec::new());
+        let end = |p: &u32| {
+            ended.lock().unwrap().push(*p);
+            Ok(())
+        };
+        let long = Duration::from_secs(60);
+        assert!(end_all(long, lists(vec![]), end).is_ok());
+        assert!(ended.lock().unwrap().is_empty());
+        assert!(end_all(long, lists(vec![vec![1, 2], vec![3], vec![]]), end).is_ok());
+        assert_eq!(*ended.lock().unwrap(), [1, 2, 3]);
+        // Never none: refused, not taken for ended.
+        let r = end_all(Duration::from_millis(20), || Ok(vec![4]), end);
+        assert_eq!(r.unwrap_err().0, ErrorCode::Busy);
+        let r = end_all(long, || Ok(vec![5]), |_| Err((ErrorCode::Busy, "5".into())));
+        assert_eq!(r.unwrap_err().1, "5");
     }
 }

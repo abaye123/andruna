@@ -43,6 +43,7 @@ pub fn error_code(c: Code) -> ErrorCode {
         Code::NotInstalled => ErrorCode::NotInstalled,
         Code::Io | Code::Database | Code::CompileFailed | Code::Desktop => ErrorCode::InstallFailed,
         Code::Busy => ErrorCode::Busy,
+        Code::DataNotSettled => ErrorCode::AppDataNotSettled,
         Code::Cancelled => ErrorCode::Cancelled,
     }
 }
@@ -698,10 +699,14 @@ pub struct AppContainerHooks {
 }
 
 impl andruna_pkg::hooks::InstallHooks for AppContainerHooks {
+    /// What a restore that was cut off left is settled first (ADR 0263).
+    fn before_change(&self, package: &str) -> Result<(), String> {
+        crate::backup::settle(&self.layout, package).map_err(|(_, m)| m)
+    }
+
     fn installed(&self, p: &andruna_pkg::hooks::InstalledPackage<'_>) -> Result<(), String> {
         let salt =
             crate::appcontainer::Salt::parse(&p.record.install_salt).map_err(|e| e.to_string())?;
-        crate::backup::settle(&self.layout, &p.record.package).map_err(|(_, m)| m)?;
         crate::appcontainer::install(&self.layout, &p.record.package, &salt)
             .map(|_| ())
             .map_err(|e| e.to_string())

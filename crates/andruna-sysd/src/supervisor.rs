@@ -1850,7 +1850,20 @@ impl Supervisor {
         }))
     }
 
-    /// Where `path` of the shared storage of `package` is.
+    /// Keeps the data of `package` from being saved or restored until the
+    /// answer is dropped; an error while that goes on (ADR 0263). For all
+    /// that reads or writes in an app's data directory outside of the app.
+    pub(crate) fn use_app_data(
+        &self,
+        package: &str,
+    ) -> Result<crate::backup::DataUse, crate::documents::DocError> {
+        self.backups.use_data(package).map_err(|(_, m)| {
+            crate::documents::DocError::Io(std::io::Error::new(std::io::ErrorKind::ResourceBusy, m))
+        })
+    }
+
+    /// Where `path` of the shared storage of `package` is. The app's data is
+    /// neither saved nor restored while the place is held.
     pub(crate) fn shared_place(
         &self,
         package: &str,
@@ -1861,8 +1874,10 @@ impl Supervisor {
             .store
             .get_installed(package)?
             .ok_or(DocError::NotFound)?;
+        let data_use = self.use_app_data(package)?;
         self.with_folder_app(&pkg, |app| self.user_folders().place(app, path))
             .map_err(|e| DocError::Io(std::io::Error::other(e.to_string())))?
+            .map(|p| p.holding(data_use))
     }
 
     pub fn site_links(&self) -> Option<Arc<crate::site_links::SiteLinks>> {
@@ -2434,7 +2449,7 @@ impl Supervisor {
     pub fn downloads(self: &Arc<Self>) -> &Arc<crate::downloads::Downloads> {
         self.downloads.get_or_init(|| {
             let (me, lan) = (Arc::downgrade(self), Arc::downgrade(self));
-            let way = Arc::downgrade(self);
+            let (way, data) = (Arc::downgrade(self), Arc::downgrade(self));
             crate::downloads::Downloads::new(
                 self.shared_storage(),
                 self.layout.root.join("system").join("downloads"),
@@ -2447,6 +2462,14 @@ impl Supervisor {
                     lan.upgrade().is_some_and(|s| s.use_local_network(package))
                 }),
                 Box::new(move |package| way.upgrade().ok_or(111)?.download_way(package)),
+                Box::new(move |package| {
+                    // Without sysd's supervisor no backup runs.
+                    let Some(s) = data.upgrade() else {
+                        return Some(Box::new(()));
+                    };
+                    let held = s.use_app_data(package).ok()?;
+                    Some(Box::new(held))
+                }),
             )
         })
     }

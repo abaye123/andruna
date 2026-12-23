@@ -11,18 +11,22 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use andruna_ipc::account::Secret;
+use andruna_ipc::broker::{Caller, DownloadArea, DownloadPart, DownloadRequest, Reply};
 use andruna_ipc::{
     BackupKeys, BackupRequest, BackupResponse, Client, Endpoint, ErrorCode, PipeListener,
     PipeSecurity, Request, Response,
 };
 use andruna_keystore::params::{algorithm, block_mode, padding, purpose, tag};
 use andruna_keystore::{KeyParam, KeyRef, wire};
+use andruna_pkg::hooks::{InstallHooks, InstalledPackage};
+use andruna_pkg::store::{Store, StoreConfig};
 use andruna_pkg::testkit::apk::{ApkSpec, BackupSpec};
 use andruna_pkg::testkit::sign::{KeyKind, SignConfig, TestKey};
 use andruna_sysd::appcontainer::{self, Launch, Salt};
 use andruna_sysd::apps::HostConfig;
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::backup::Purpose;
+use andruna_sysd::pkg::AppContainerHooks;
 use andruna_sysd::{Activity, Context, Layout, Server, Supervisor};
 
 const NOTES: &str = "com.example.notes";
@@ -634,6 +638,124 @@ fn a_cancelled_backup_leaves_no_file_and_keeps_an_existing_one() {
     );
 }
 
+/// A server that sends the first byte of two, and the second when told.
+fn slow_server() -> (u16, std::sync::mpsc::Sender<()>) {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let mut c = c.unwrap();
+            let _ = c.read(&mut [0; 4096]);
+            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\na")
+                .unwrap();
+            let _ = rx.recv();
+            let _ = c.write_all(b"b");
+        }
+    });
+    (port, tx)
+}
+
+/// sysd writes an app's downloads itself, also when the app does not run.
+#[test]
+fn a_download_and_a_backup_do_not_meet_in_the_apps_data() {
+    let f = Fixture::new("download");
+    f.install(&ApkSpec::new(NOTES), &f.key.clone());
+    f.write(NOTES, "files/a", b"a");
+    saved(f.save(NOTES, "a.andbackup"), 1);
+    let (port, go_on) = slow_server();
+    let downloads = f.ctx.supervisor.downloads();
+    let begin = |id: u64| {
+        let r = downloads.start(
+            &Caller {
+                uid: 10_000,
+                package: NOTES.into(),
+            },
+            DownloadRequest {
+                id,
+                url: format!("http://127.0.0.1:{port}/x"),
+                headers: Vec::new(),
+                area: DownloadArea::Shared,
+                path: format!("Android/data/{NOTES}/files/{id}"),
+                title: String::new(),
+                visibility: 2,
+                mime_type: String::new(),
+                part: DownloadPart::default(),
+            },
+        );
+        assert_eq!(r, Reply::Done);
+    };
+    let file = |id: u64| {
+        let files = f.data(NOTES).join("sdcard/Android/data").join(NOTES);
+        files.join("files").join(id.to_string())
+    };
+    let wait = |what: &str, done: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !done() {
+            assert!(t.elapsed() < Duration::from_secs(30), "{what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    begin(1);
+    wait("the first byte", &|| file(1).exists());
+    refused(f.save(NOTES, "b.andbackup"), ErrorCode::AppDataInUse);
+    refused(f.restore(NOTES, "a.andbackup"), ErrorCode::AppDataInUse);
+    assert!(file(1).exists());
+    go_on.send(()).unwrap();
+    let whole = |id| fs::read(file(id)).is_ok_and(|b| b == b"ab");
+    wait("the download", &|| whole(1));
+    saved(f.save(NOTES, "b.andbackup"), 2);
+
+    // One that begins meanwhile comes after it, into what was restored.
+    let claim = f.ctx.supervisor.backups().claim(NOTES, Purpose::Backup);
+    begin(2);
+    go_on.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!file(2).exists());
+    drop(claim);
+    wait("the second download", &|| whole(2));
+}
+
+/// Fails each install after the package's files are in place.
+struct Fails(AppContainerHooks);
+
+impl InstallHooks for Fails {
+    fn before_change(&self, package: &str) -> Result<(), String> {
+        self.0.before_change(package)
+    }
+    fn installed(&self, _: &InstalledPackage<'_>) -> Result<(), String> {
+        Err("no profile".into())
+    }
+}
+
+/// An install notes whether the app has data and undoes to that: what a
+/// restore left aside has to be back before.
+#[test]
+fn an_install_that_fails_after_a_restore_was_cut_off_keeps_the_data() {
+    let f = Fixture::new("undo");
+    let mut cfg = StoreConfig::new(f.root.join("alone"));
+    let layout = Layout::new(cfg.root.clone());
+    let data = cfg.root.join("data");
+    cfg.hooks = Arc::new(Fails(AppContainerHooks { layout }));
+    let store = Store::open(cfg).unwrap();
+    let staging = data.join(format!(".restore-{NOTES}"));
+    fs::create_dir_all(staging.join("old")).unwrap();
+    fs::write(staging.join("old").join("mine"), b"mine").unwrap();
+    fs::create_dir_all(staging.join("new")).unwrap();
+    fs::write(staging.join("journal"), "swap 1\n").unwrap();
+    let apk = f.root.join("app.apk");
+    fs::write(
+        &apk,
+        ApkSpec::new(NOTES).build(&SignConfig::new(f.key.clone())),
+    )
+    .unwrap();
+    let e = store.install(&[apk]).unwrap_err();
+    assert!(e.message.contains("no profile"), "{e}");
+    assert_eq!(fs::read(data.join(NOTES).join("mine")).unwrap(), b"mine");
+    assert!(!staging.exists());
+}
+
 /// sysd ended while a restore had the present data aside.
 #[test]
 fn a_restore_that_was_cut_off_is_undone_before_anything_else() {
@@ -684,10 +806,19 @@ fn a_restore_that_was_cut_off_is_undone_before_anything_else() {
     f.write(NOTES, "files/a", b"present");
     cut();
     fs::write(staging.join("journal"), "?").unwrap();
-    refused(f.ask(start(NOTES)), ErrorCode::AppDataInUse);
-    refused(f.ask(clear(NOTES)), ErrorCode::AppDataInUse);
-    refused(f.save(NOTES, "a.andbackup"), ErrorCode::AppDataInUse);
-    assert!(staging.join("old").exists());
+    for r in [
+        f.ask(start(NOTES)),
+        f.ask(clear(NOTES)),
+        f.ask(uninstall(NOTES)),
+        f.ask(Request::InstallPackage {
+            paths: vec![f.root.join("app.apk").display().to_string()],
+        }),
+        f.save(NOTES, "a.andbackup"),
+        f.restore(NOTES, "a.andbackup"),
+    ] {
+        refused(r, ErrorCode::AppDataNotSettled);
+    }
+    assert!(staging.join("old").exists() && !f.data(NOTES).exists());
     fs::write(staging.join("journal"), "swap 1\n").unwrap();
     andruna_sysd::backup::settle_at_start(&f.ctx.layout);
     assert!(f.app_file(NOTES, "files/a").exists());
