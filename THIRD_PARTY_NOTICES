@@ -268,7 +268,10 @@ they ship.
 - libmediandk.so (ADR 0198): the media formats and codec descriptions of the
   NDK (media/ndk), libmedia's codec capabilities and
   libstagefright_foundation - platform/frameworks/av - Apache-2.0 - file
-  headers; libsync.so - platform/system/core libsync - Apache-2.0 - NOTICE
+  headers; libcamera2ndk.so: the NDK's camera headers (camera/ndk) -
+  platform/frameworks/av - Apache-2.0 - NOTICE, and libcamera_metadata as
+  listed above; libsync.so - platform/system/core libsync - Apache-2.0 -
+  NOTICE
 - RenderScript (ADR 0222): libRS.so, libRS_internal.so, libRSDriver.so,
   libRSCpuRef.so and libRSCacheDir.so - platform/frameworks/rs -
   Apache-2.0 - file headers (rsg-generator, a build tool, generates part of

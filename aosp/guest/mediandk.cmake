@@ -57,6 +57,27 @@ target_link_options(mediandk PRIVATE -Wl,--no-undefined
   "-Wl,--version-script,${_av}/media/ndk/libmediandk.map.txt" -Wl,--no-undefined-version)
 guest_shared(mediandk libmediandk.so)
 
+# --- libcamera2ndk.so: the NDK's camera functions ------------------------------
+# AOSP's headers and symbol list with Andruna's own source: the NDK lists no
+# camera of hardware level LEGACY (ADR 0156), so there is no device to open
+# (media/camera2ndk.cpp).
+set(_camera "${_av}/camera/ndk")
+if(NOT EXISTS "${_camera}/libcamera2ndk.map.txt")
+  message(FATAL_ERROR "${_camera} is missing; run aosp/framework/build.py first")
+endif()
+add_library(camera2ndk SHARED "${CMAKE_CURRENT_SOURCE_DIR}/media/camera2ndk.cpp")
+target_include_directories(camera2ndk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/jni"
+  "${_camera}/include" "${_av}/media/ndk/include" "${AOSP}/libnativehelper/include_jni"
+  "${AOSP}/frameworks/native/libs/nativewindow/include"
+  "${AOSP}/frameworks/native/libs/arect/include")
+target_compile_options(camera2ndk PRIVATE -fno-rtti
+  "SHELL:-include andruna/libcxx_compat.h -include new")
+set_target_properties(camera2ndk PROPERTIES CXX_STANDARD 23 OUTPUT_NAME "libcamera2ndk.so")
+target_link_libraries(camera2ndk PRIVATE aosp_android android_runtime_so libcamera_metadata)
+target_link_options(camera2ndk PRIVATE -Wl,--no-undefined
+  "-Wl,--version-script,${_camera}/libcamera2ndk.map.txt" -Wl,--no-undefined-version)
+guest_shared(camera2ndk libcamera2ndk.so)
+
 # --- libsync.so: the NDK's fence functions (AOSP's sync.c) -------------------
 # Fences come from drivers; Andruna's are none, so an app has no descriptor
 # to pass, and one that is not a fence fails as on Android.

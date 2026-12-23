@@ -35,6 +35,7 @@
 #include <system/camera_metadata.h>
 
 #include "andruna_jni.h"
+#include "camera2_metadata.h"
 
 #undef LOG_TAG
 #define LOG_TAG "AndrunaCameraMetadata"
@@ -94,6 +95,10 @@ public:
     int write(uint32_t tag, const void* data, size_t count) {
         std::lock_guard<std::mutex> g(mLock);
         return writeLocked(tag, data, count);
+    }
+    camera_metadata_t* copy() const {
+        std::lock_guard<std::mutex> g(mLock);
+        return mBuffer == nullptr ? allocate_camera_metadata(0, 0) : clone_camera_metadata(mBuffer);
     }
     void erase(uint32_t tag) {
         std::lock_guard<std::mutex> g(mLock);
@@ -433,6 +438,15 @@ const JNINativeMethod kDevice[] = {
 };
 
 }  // namespace
+
+camera_metadata_t* andruna_camera2_metadata_copy(jlong ptr) {
+    Shared* s = sharedOf(ptr);
+    return s == nullptr || *s == nullptr ? nullptr : (*s)->copy();
+}
+
+bool andruna_camera2_tag_from_name(const char* name, uint32_t* tag) {
+    return tagFromName(name, tag);
+}
 
 int register_andruna_camera2_metadata(JNIEnv* env) {
     andrunaRegisterNatives(env, "android/hardware/camera2/impl/CameraMetadataNative", kMetadata,

@@ -47,6 +47,7 @@ services = [
     "ca_store_app",
     "camera_app",
     "camera2_app",
+    "camera_ndk_app",
     "clipboard_files",
     "contacts_app",
     "download_app",

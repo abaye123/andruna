@@ -36,7 +36,9 @@
 #   libOpenSLES.so          and its OpenSL ES (media/aaudio.cpp,
 #                           media/opensles.cpp, ADR 0114)
 #   libmediandk.so          the NDK's media library (mediandk.cmake, ADR 0198)
-#   libsync.so, libamidi.so the NDK's fence and MIDI libraries (same file)
+#   libcamera2ndk.so, libsync.so, libamidi.so
+#                           the NDK's camera, fence and MIDI libraries (same
+#                           file)
 #   libpdfclient.so         PdfRenderer's natives on PDFium (ADR 0168)
 #   librs_jni.so, libRS.so, libRS_internal.so, libRSDriver.so,
 #   libRSCpuRef.so, libRSCacheDir.so
@@ -442,8 +444,8 @@ add_custom_target(framework_install ALL
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:mediaparser_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
     $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES>
     $<TARGET_FILE:netd_client> $<TARGET_FILE:pdfclient> $<TARGET_FILE:mediandk>
-    $<TARGET_FILE:sync_so> $<TARGET_FILE:amidi> ${_fw_ndk} ${_rs_files} "${FW_OUT}"
+    $<TARGET_FILE:camera2ndk> $<TARGET_FILE:sync_so> $<TARGET_FILE:amidi> ${_fw_ndk} ${_rs_files} "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni mediaparser_jni
     connectivity_jni soundpool_none media_jni_none aaudio OpenSLES netd_client pdfclient mediandk
-    sync_so amidi ${_fw_ndk_target} ${_rs_targets}
+    camera2ndk sync_so amidi ${_fw_ndk_target} ${_rs_targets}
   VERBATIM)
