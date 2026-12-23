@@ -4,18 +4,21 @@
 // /proc through libmeminfo, the system memory counters from /proc/meminfo,
 // the binder object counts from the Binder JNI. There is no memtrack HAL,
 // no dmabuf heap, no binder statistics file and no CMA, so those answer
-// as AOSP does when they are unreadable (0 or -1). The heap dumps,
-// backtrace dumps, unreachable memory and Debug.MemoryInfo (debuggerd,
-// libmemunreachable, the per-heap smaps parser) are not registered.
+// as AOSP does when they are unreadable (0 or -1). Debug.MemoryInfo comes
+// from /proc/<pid>/smaps through libmeminfo's per-heap parser. The heap
+// dumps, backtrace dumps and unreachable memory (debuggerd,
+// libmemunreachable) are not registered.
 
 #include <jni.h>
 #include <malloc.h>
+#include <meminfo/androidprocheaps.h>
 #include <meminfo/procmeminfo.h>
 #include <meminfo/sysmeminfo.h>
 #include <nativehelper/JNIHelp.h>
 #include <stdio.h>
 #include <unistd.h>
 
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -97,6 +100,106 @@ jlong getRssPid(JNIEnv* env, jclass, jint pid, jlongArray outMemtrack) {
 
 jlong getRss(JNIEnv* env, jclass clazz) {
     return getRssPid(env, clazz, getpid(), nullptr);
+}
+
+// Debug.MemoryInfo's fields for the heaps it names, in the order of
+// libmeminfo's core heaps, and the numbers of a heap in the order of the
+// fields' suffixes and of otherStats.
+constexpr const char* kHeapPrefixes[android::meminfo::_NUM_CORE_HEAP] = {"other", "dalvik",
+                                                                         "native"};
+constexpr const char* kStatSuffixes[] = {"Pss",         "SwappablePss", "Rss",
+                                         "PrivateDirty", "SharedDirty",  "PrivateClean",
+                                         "SharedClean", "SwappedOut",   "SwappedOutPss"};
+constexpr int kStats = sizeof(kStatSuffixes) / sizeof(kStatSuffixes[0]);
+
+void statsOf(const android::meminfo::AndroidHeapStats& s, jint (&out)[kStats]) {
+    const jint v[kStats] = {s.pss,          s.swappablePss, s.rss,
+                            s.privateDirty, s.sharedDirty,  s.privateClean,
+                            s.sharedClean,  s.swappedOut,   s.swappedOutPss};
+    for (int i = 0; i < kStats; i++) {
+        out[i] = v[i];
+    }
+}
+
+// No memtrack HAL: the graphics heaps are 0, as AOSP when memtrack fails.
+jboolean getMemoryInfoPid(JNIEnv* env, jclass, jint pid, jobject object) {
+    using namespace android::meminfo;
+    if (object == nullptr) {
+        jniThrowNullPointerException(env, "memoryInfo == null");
+        return JNI_FALSE;
+    }
+    AndroidHeapStats stats[_NUM_HEAP] = {};
+    AndroidBitmapStats bitmaps = {};
+    bool foundSwapPss = false;
+    if (!ExtractAndroidHeapStats(pid, stats, &foundSwapPss, &bitmaps)) {
+        return JNI_FALSE;
+    }
+    for (int i = _NUM_CORE_HEAP; i < _NUM_EXCLUSIVE_HEAP; i++) {
+        AndroidHeapStats& all = stats[HEAP_UNKNOWN];
+        all.pss += stats[i].pss;
+        all.swappablePss += stats[i].swappablePss;
+        all.rss += stats[i].rss;
+        all.privateDirty += stats[i].privateDirty;
+        all.sharedDirty += stats[i].sharedDirty;
+        all.privateClean += stats[i].privateClean;
+        all.sharedClean += stats[i].sharedClean;
+        all.swappedOut += stats[i].swappedOut;
+        all.swappedOutPss += stats[i].swappedOutPss;
+    }
+
+    // A missing field leaves NoSuchFieldError pending.
+    jclass clazz = env->GetObjectClass(object);
+    jint v[kStats];
+    for (int i = 0; i < _NUM_CORE_HEAP; i++) {
+        statsOf(stats[i], v);
+        for (int j = 0; j < kStats; j++) {
+            std::string name = std::string(kHeapPrefixes[i]) + kStatSuffixes[j];
+            jfieldID f = env->GetFieldID(clazz, name.c_str(), "I");
+            if (f == nullptr) {
+                return JNI_FALSE;
+            }
+            env->SetIntField(object, f, v[j]);
+        }
+    }
+    jfieldID swap = env->GetFieldID(clazz, "hasSwappedOutPss", "Z");
+    if (swap == nullptr) {
+        return JNI_FALSE;
+    }
+    env->SetBooleanField(object, swap, foundSwapPss);
+    const struct {
+        const char* name;
+        uint64_t value;
+    } bitmapFields[] = {{"totalBitmapCount", bitmaps.total_count},
+                        {"totalBitmapSize", bitmaps.total_size_kb},
+                        {"uniqueBitmapCount", bitmaps.unique_count},
+                        {"uniqueBitmapSize", bitmaps.unique_size_kb}};
+    for (const auto& b : bitmapFields) {
+        jfieldID f = env->GetFieldID(clazz, b.name, "J");
+        if (f == nullptr) {
+            return JNI_FALSE;
+        }
+        env->SetLongField(object, f, static_cast<jlong>(b.value));
+    }
+
+    jfieldID otherStats = env->GetFieldID(clazz, "otherStats", "[I");
+    if (otherStats == nullptr) {
+        return JNI_FALSE;
+    }
+    auto others = static_cast<jintArray>(env->GetObjectField(object, otherStats));
+    constexpr int kOthers = _NUM_HEAP - _NUM_CORE_HEAP;
+    if (others == nullptr || env->GetArrayLength(others) < kOthers * kStats) {
+        jniThrowRuntimeException(env, "Debug.MemoryInfo does not match libmeminfo's heaps");
+        return JNI_FALSE;
+    }
+    for (int i = 0; i < kOthers; i++) {
+        statsOf(stats[_NUM_CORE_HEAP + i], v);
+        env->SetIntArrayRegion(others, i * kStats, kStats, v);
+    }
+    return JNI_TRUE;
+}
+
+void getMemoryInfo(JNIEnv* env, jclass clazz, jobject object) {
+    getMemoryInfoPid(env, clazz, getpid(), object);
 }
 
 // Debug.MEMINFO_* order (android_os_Debug.cpp): SysMemInfo's default tags
@@ -190,6 +293,8 @@ const JNINativeMethod gMethods[] = {
         M("getNativeHeapSize", "()J", getNativeHeapSize),
         M("getNativeHeapAllocatedSize", "()J", getNativeHeapAllocatedSize),
         M("getNativeHeapFreeSize", "()J", getNativeHeapFreeSize),
+        M("getMemoryInfo", "(Landroid/os/Debug$MemoryInfo;)V", getMemoryInfo),
+        M("getMemoryInfo", "(ILandroid/os/Debug$MemoryInfo;)Z", getMemoryInfoPid),
         M("getPss", "()J", getPss),
         M("getPss", "(I[J[J)J", getPssPid),
         M("getRss", "()J", getRss),

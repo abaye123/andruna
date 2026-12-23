@@ -6,6 +6,7 @@ use core::ffi::c_void;
 use windows::Wdk::System::SystemServices::VM_COUNTERS;
 use windows::Wdk::System::Threading::{NtQueryInformationProcess, ProcessVmCounters};
 use windows::Win32::System::Kernel::PROCESSOR_NUMBER;
+use windows::Win32::System::Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, VirtualQuery};
 use windows::Win32::System::ProcessStatus::{PSAPI_WORKING_SET_EX_INFORMATION, QueryWorkingSetEx};
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::{
@@ -141,14 +142,91 @@ pub fn set_thread_priority(tid: u32, priority: i32) -> SysResult<()> {
     unsafe { SetThreadPriority(h.raw(), THREAD_PRIORITY(priority)) }.map_err(Errno::from)
 }
 
-/// Whether each page starting at `addr` is resident (in the working set),
-/// asked in chunks of 4096 pages.
+/// Whether each page starting at `addr` is resident (in the working set).
 pub fn resident(addr: usize, pages: usize) -> SysResult<Vec<bool>> {
-    const CHUNK: usize = 4096;
     let mut out = Vec::with_capacity(pages);
+    working_set(addr, pages, |flags| out.push(flags & 1 != 0))?;
+    Ok(out)
+}
+
+/// The memory of a range that is resident, in bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// Pages of this process alone, that nothing else can share.
+    pub private: u64,
+    /// Pages that can be shared and that no other process has now.
+    pub single: u64,
+    /// Pages other processes have too (or this one a second time).
+    pub shared: u64,
+    /// This process's part of `shared`: each page divided by how many have
+    /// it. Windows counts up to seven.
+    pub shared_part: u64,
+}
+
+impl Usage {
+    pub fn add(&mut self, o: &Usage) {
+        self.private += o.private;
+        self.single += o.single;
+        self.shared += o.shared;
+        self.shared_part += o.shared_part;
+    }
+
+    /// Counts a page by its `PSAPI_WORKING_SET_EX_BLOCK`: `Valid` is bit 0,
+    /// `ShareCount` bits 1 to 3, `Shared` bit 15.
+    fn count(&mut self, flags: usize) {
+        const PAGE: u64 = 4096;
+        if flags & 1 == 0 {
+            return;
+        }
+        let sharers = (flags >> 1 & 7) as u64;
+        if flags >> 15 & 1 == 0 {
+            self.private += PAGE;
+        } else if sharers <= 1 {
+            self.single += PAGE;
+        } else {
+            self.shared += PAGE;
+            self.shared_part += PAGE / sharers;
+        }
+    }
+}
+
+/// What of `[start, end)` is resident. Only committed memory is asked
+/// about: reservations can be large. A range that changes meanwhile counts
+/// as far as it could be asked.
+pub fn usage(start: usize, end: usize) -> Usage {
+    let mut u = Usage::default();
+    let mut at = start;
+    while at < end {
+        let mut m = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: `m` is a writable structure of the size passed; the call
+        // only queries the address space.
+        let n = unsafe {
+            VirtualQuery(
+                Some(at as *const c_void),
+                &mut m,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        let next = (m.BaseAddress as usize).saturating_add(m.RegionSize);
+        if n == 0 || next <= at {
+            break;
+        }
+        let stop = next.min(end);
+        if m.State == MEM_COMMIT {
+            let _ = working_set(at, (stop - at).div_ceil(4096), |f| u.count(f));
+        }
+        at = stop;
+    }
+    u
+}
+
+/// Calls `page` with the attributes Windows gives of each page starting at
+/// `addr`, asked in chunks of 4096 pages.
+fn working_set(addr: usize, pages: usize, mut page: impl FnMut(usize)) -> SysResult<()> {
+    const CHUNK: usize = 4096;
     let mut v: Vec<PSAPI_WORKING_SET_EX_INFORMATION> = Vec::with_capacity(CHUNK.min(pages));
-    while out.len() < pages {
-        let done = out.len();
+    let mut done = 0;
+    while done < pages {
         let n = (pages - done).min(CHUNK);
         v.clear();
         v.extend((0..n).map(|i| PSAPI_WORKING_SET_EX_INFORMATION {
@@ -165,11 +243,46 @@ pub fn resident(addr: usize, pages: usize) -> SysResult<Vec<bool>> {
             )
         }
         .map_err(|_| Errno::ENOMEM)?;
-        // SAFETY: the Flags view of the attribute union; bit 0 is `Valid`.
-        out.extend(
-            v.iter()
-                .map(|e| unsafe { e.VirtualAttributes.Flags } & 1 != 0),
-        );
+        for e in &v {
+            // SAFETY: the Flags view of the attribute union, which is always
+            // initialized.
+            page(unsafe { e.VirtualAttributes.Flags });
+        }
+        done += n;
     }
-    Ok(out)
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page's attributes: valid, `sharers` of it, shareable or not.
+    fn page(sharers: usize, shareable: bool) -> usize {
+        1 | sharers << 1 | usize::from(shareable) << 15
+    }
+
+    #[test]
+    fn pages_count_by_who_has_them() {
+        let mut u = Usage::default();
+        u.count(0);
+        u.count(page(3, true) & !1);
+        assert_eq!(u, Usage::default(), "not resident");
+        u.count(page(0, false));
+        u.count(page(1, true));
+        u.count(page(2, true));
+        u.count(page(4, true));
+        assert_eq!(
+            u,
+            Usage {
+                private: 4096,
+                single: 4096,
+                shared: 2 * 4096,
+                shared_part: 2048 + 1024,
+            }
+        );
+        let mut two = u;
+        two.add(&u);
+        assert_eq!((two.private, two.shared_part), (8192, 6144));
+    }
 }

@@ -7,7 +7,7 @@
 //! processes a small directory, [`child_node`]),
 //! `/proc/thread-self`, `/proc/<tid>` for each thread (not listed, as on
 //! Linux), and in them `exe`, `cmdline`, `comm`, `cwd`, `stat`, `statm`,
-//! `status`, `maps`, `mounts`, `mountinfo` ([`super::mounts`]), `fd/`
+//! `status`, `maps`, `smaps`, `smaps_rollup`, `mounts`, `mountinfo` ([`super::mounts`]), `fd/`
 //! (links to the open files), `task/` (one directory per thread with
 //! `comm`, `stat` and `status`); `/proc/version`, `/proc/loadavg`,
 //! `/proc/meminfo`, `/proc/cpuinfo` ([`crate::cpuinfo`]),
@@ -41,6 +41,9 @@
 //!   `prctl(PR_SET_VMA_ANON_NAME)` or the file a mapping was read from);
 //!   memory that Windows code owns (heaps, DLL images, Windows thread
 //!   stacks) is not listed.
+//! - `smaps` and `smaps_rollup` have the sizes Windows tells for those
+//!   mappings ([`crate::mem::smaps`]): a page of the process's own counts
+//!   as dirty, and nothing counts as swapped out.
 //! - `status` has the identity, group and thread fields, and the sizes
 //!   Windows counts for the process (`VmPeak`, `VmSize`, `VmHWM`, `VmRSS`);
 //!   the other memory fields and the signal fields are omitted rather than
@@ -369,7 +372,8 @@ fn child_node(v: &crate::child::View, ppid: u32, rest: &[&[u8]]) -> SysResult<No
             )
         }
         [
-            b"exe" | b"cwd" | b"fd" | b"maps" | b"environ" | b"mem" | b"task",
+            b"exe" | b"cwd" | b"fd" | b"maps" | b"smaps" | b"smaps_rollup" | b"environ" | b"mem"
+            | b"task",
             ..,
         ] => Err(Errno::EACCES),
         _ => Err(Errno::ENOENT),
@@ -393,6 +397,8 @@ fn process_node(pid: u32, tid: u32, rest: &[&[u8]]) -> SysResult<Node> {
                 "statm",
                 "status",
                 "maps",
+                "smaps",
+                "smaps_rollup",
                 "mounts",
                 "mountinfo",
                 "fd",
@@ -402,8 +408,8 @@ fn process_node(pid: u32, tid: u32, rest: &[&[u8]]) -> SysResult<Node> {
             .map(|n| {
                 let k = match *n {
                     "exe" | "cwd" => DT_LNK,
-                    "cmdline" | "comm" | "stat" | "statm" | "status" | "maps" | "mounts"
-                    | "mountinfo" => DT_REG,
+                    "cmdline" | "comm" | "stat" | "statm" | "status" | "maps" | "smaps"
+                    | "smaps_rollup" | "mounts" | "mountinfo" => DT_REG,
                     _ => DT_DIR,
                 };
                 entry(n, k)
@@ -437,6 +443,8 @@ fn process_node(pid: u32, tid: u32, rest: &[&[u8]]) -> SysResult<Node> {
         (b"status", []) => Ok(file(status(pid, (tid != pid).then_some(tid)))),
         (b"stat", []) => Ok(file(stat_line(pid, tid)?)),
         (b"maps", []) => Ok(file(crate::mem::maps())),
+        (b"smaps", []) => Ok(file(crate::mem::smaps(false))),
+        (b"smaps_rollup", []) => Ok(file(crate::mem::smaps(true))),
         (b"mounts", []) => Ok(file(super::mounts::proc_mounts())),
         (b"mountinfo", []) => Ok(file(super::mounts::proc_mountinfo())),
         (b"fd", []) => {

@@ -40,7 +40,7 @@ target_link_libraries(libserver_configurable_flags PRIVATE framework_defaults)
 # --- libmeminfo, libprocessgroup (android.os.Process) --------------------------
 set(_mi "${AOSP}/system/memory/libmeminfo")
 add_library(libmeminfo_framework STATIC
-  "${_mi}/procmeminfo.cpp" "${_mi}/pageacct.cpp"
+  "${_mi}/procmeminfo.cpp" "${_mi}/pageacct.cpp" "${_mi}/androidprocheaps.cpp"
   # Andruna: SysMemInfo::ReadMemInfo without the BPF and dmabuf readers of
   # sysmeminfo.cpp.
   "${CMAKE_CURRENT_LIST_DIR}/../guest/sysmeminfo_proc.cpp")
