@@ -45,6 +45,23 @@ mod arch {
 }
 use arch::{FP, RA, SAVED, SAVED_BELOW, SP};
 
+/// The DWARF number of a register by its name in
+/// [`andruna_lx::signal::FAULT_REGISTERS`].
+fn dwarf_number(name: &str) -> usize {
+    match name {
+        "rax" => 0,
+        "rdx" => 1,
+        "rcx" => 2,
+        "rbx" => 3,
+        "rsi" => 4,
+        "rdi" => 5,
+        "rbp" | "fp" => FP,
+        "rsp" | "sp" => SP,
+        // r8 to r15, x0 to x13
+        _ => name[1..].parse().expect("a numbered register"),
+    }
+}
+
 /// A CONTEXT as the system's functions want it aligned.
 #[repr(C, align(16))]
 struct Aligned(CONTEXT);
@@ -68,6 +85,15 @@ impl Regs {
             r[SP] = c.Sp;
             Self { r, pc: c.Pc }
         }
+    }
+
+    /// The registers of a fault an app's handler was given.
+    pub fn of_fault(f: &andruna_lx::signal::FaultNote) -> Self {
+        let mut r = [0u64; 33];
+        for (name, v) in andruna_lx::signal::FAULT_REGISTERS.iter().zip(f.regs) {
+            r[dwarf_number(name)] = v;
+        }
+        Self { r, pc: f.pc }
     }
 
     pub fn sp(&self) -> u64 {

@@ -86,6 +86,85 @@ fn stray_fault_child() {
 }
 
 #[cfg(target_arch = "x86_64")]
+const HANDLER_CHILD: &str = "ANDRUNA_TEST_FAULT_IN_A_HANDLER_CHILD";
+
+/// A SIGSEGV handler that calls address 0: `xor eax, eax; call rax`. The
+/// fault it is called for is `mov rax, [0x18]` in the function at 0x100,
+/// which the one at 0x80 calls. Both have a frame pointer.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn fault_in_a_handler_child() {
+    use andruna_lx::linux::signal::{KernelSigaction, SA_SIGINFO, SIGSEGV};
+    use windows::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE, VirtualAlloc,
+    };
+    if std::env::var_os(HANDLER_CHILD).is_none() {
+        return;
+    }
+    andruna_linker::debug::install_handler();
+    let mut code = [0xccu8; 0x200];
+    code[..4].copy_from_slice(&[0x31, 0xc0, 0xff, 0xd0]);
+    code[0x80..0x89].copy_from_slice(&[0x55, 0x48, 0x89, 0xe5, 0xe8, 0x77, 0, 0, 0]);
+    code[0x100..0x104].copy_from_slice(&[0x55, 0x48, 0x89, 0xe5]);
+    code[0x104..0x10c].copy_from_slice(&[0x48, 0x8b, 0x04, 0x25, 0x18, 0, 0, 0]);
+    // SAFETY: a fresh private page, written before it runs; it faults on
+    // purpose, which is what this child is for.
+    unsafe {
+        let p = VirtualAlloc(None, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        assert!(!p.is_null());
+        std::ptr::copy_nonoverlapping(code.as_ptr(), p.cast::<u8>(), code.len());
+        println!("code at {:#x}", p as usize);
+        let act = KernelSigaction {
+            handler: p as u64,
+            flags: SA_SIGINFO,
+            ..Default::default()
+        };
+        andruna_lx::signal::sigaction(SIGSEGV, Some(act), 8).unwrap();
+        let f: extern "C" fn() = std::mem::transmute(p.cast::<u8>().add(0x80));
+        std::hint::black_box(f)();
+    }
+    println!("not reached");
+}
+
+/// A handler that faults hid the fault it was called for: a signal
+/// multiplexer (ART's libsigchain) whose handler before it was null ended
+/// an app with a report of a call to address 0 and nothing else.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_fault_in_a_handler_is_reported_with_the_first_fault() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["fault_in_a_handler_child", "--exact", "--nocapture"])
+        .env(HANDLER_CHILD, "1")
+        .env_remove("ANDRUNA_NO_CRASH_REPORT")
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains("not reached"), "{stdout}");
+    let code = stdout
+        .split("code at 0x")
+        .nth(1)
+        .and_then(|t| u64::from_str_radix(t.split_whitespace().next()?, 16).ok())
+        .expect(&stdout);
+    // What ended the process first, as before.
+    let end = err.find("execute at address 0x0").expect(&err);
+    let first = err
+        .find("after a fault the app's handler took ")
+        .expect(&err);
+    assert!(end < first, "{err}");
+    let first = &err[first..];
+    assert!(
+        first.contains(&format!("signal 11 code 1 at {:#x} ", code + 0x104)),
+        "{err}"
+    );
+    assert!(first.contains("read from address 0x18"), "{err}");
+    // And its stack, not the handler's.
+    assert!(first.contains(&format!("#0 {:#x} ", code + 0x104)), "{err}");
+    assert!(first.contains(&format!("#1 {:#x} ", code + 0x89)), "{err}");
+    assert!(first.contains("fault code: 48 8b 04 25 18"), "{err}");
+}
+
+#[cfg(target_arch = "x86_64")]
 const THROUGH_CHILD: &str = "ANDRUNA_TEST_FAULT_THROUGH_GUEST_CHILD";
 
 /// Host code called from code without a Windows unwind table, as guest code

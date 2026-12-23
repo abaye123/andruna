@@ -457,21 +457,32 @@ unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) -> bool {
 /// The report of a fault whose signal ends the process (lx's fatal hook):
 /// [`crash_report`], and when the faulting instruction is in no object
 /// it knows, the report of such a fault ([`stray_fault_report`]), which
-/// said nothing before (issue 94: a SIGSEGV with no frame at all).
+/// said nothing before (issue 94: a SIGSEGV with no frame at all). A fault
+/// of a handler is followed by the one the handler was called for.
 ///
 /// # Safety
 ///
 /// As for [`crash_report`].
 unsafe fn fatal_fault_report(info: *mut EXCEPTION_POINTERS) {
-    // SAFETY: forwarded from this function's contract.
-    if unsafe { crash_report(info) }
-        || info.is_null()
-        || std::env::var_os("ANDRUNA_NO_CRASH_REPORT").is_some()
-    {
+    if info.is_null() || std::env::var_os("ANDRUNA_NO_CRASH_REPORT").is_some() {
         return;
     }
-    // SAFETY: valid records (contract).
-    let (rec, ctx) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
+    // SAFETY: forwarded from this function's contract.
+    if !unsafe { crash_report(info) } {
+        // SAFETY: valid records (contract).
+        let (rec, ctx) = unsafe { (&*(*info).ExceptionRecord, &*(*info).ContextRecord) };
+        unknown_fault_report(rec, ctx);
+    }
+    if let Some(f) = andruna_lx::signal::last_fault().filter(|f| !f.handled && recent(f)) {
+        write_first_fault(&mut std::io::stderr().lock(), &f);
+    }
+}
+
+/// The report of a fault at an instruction in no guest object.
+fn unknown_fault_report(
+    rec: &windows::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
+    ctx: &windows::Win32::System::Diagnostics::Debug::CONTEXT,
+) {
     if host_image::describe(stack::Regs::of(ctx).pc).is_some() {
         // Host code that ran on the guest's stack and exhausted it.
         write_overflow(&mut std::io::stderr().lock(), ctx);
@@ -878,9 +889,7 @@ fn abort_report(sig: i32) {
     // The fault a handler of the app's took before it raised the signal
     // again: where first (the summary of a crash keeps its first lines),
     // the code and registers after the frames.
-    let fault = andruna_lx::signal::last_fault().filter(|f| {
-        f.sig == sig && f.at.elapsed() < std::time::Duration::from_secs(FAULT_NOTE_SECS)
-    });
+    let fault = andruna_lx::signal::last_fault().filter(|f| f.sig == sig && recent(f));
     if let Some(f) = &fault {
         write_fault_where(&mut e, f);
     }
@@ -896,8 +905,22 @@ fn abort_report(sig: i32) {
 }
 
 /// How recent a fault the app's handler took must be to be shown with the
-/// abort of the same signal on the same thread.
+/// end of the process on the same thread.
 const FAULT_NOTE_SECS: u64 = 30;
+
+fn recent(f: &andruna_lx::signal::FaultNote) -> bool {
+    f.at.elapsed() < std::time::Duration::from_secs(FAULT_NOTE_SECS)
+}
+
+/// The fault whose handler faulted in its turn: the cause of the end. A
+/// signal multiplexer that calls the handler before it, which is null, left
+/// a report with nothing but the call to address 0. The stack below the
+/// handler is still what it was.
+fn write_first_fault(e: &mut impl std::io::Write, f: &andruna_lx::signal::FaultNote) {
+    write_fault_where(e, f);
+    write_frames(e, &stack::walk(stack::Regs::of_fault(f)));
+    write_fault_detail(e, f);
+}
 
 /// The fault an abort followed (issue 105: a handler took a SIGSEGV and
 /// raised it again, and the report showed only the raise): where and the
@@ -1502,6 +1525,7 @@ mod tests {
             pc,
             regs,
             at: std::time::Instant::now(),
+            handled: false,
         };
         let mut out = Vec::new();
         write_fault_where(&mut out, &f);
