@@ -133,10 +133,11 @@ int bytesPerSample(uint32_t e) {
     }
 }
 
-// The default output (its id, rate), or zeros.
+// The default output. A PC without one has no id, and the rate that the
+// host's streams play into nothing at.
 struct Output {
     uint32_t id = 0;
-    uint32_t rate = 0;
+    uint32_t rate = 48000;
     uint32_t channels = 0;
 };
 
@@ -768,15 +769,12 @@ jint atSetLoop(JNIEnv* env, jobject thiz, jint start, jint end, jint count) {
 }
 
 jint atOutputSampleRate(JNIEnv*, jclass, jint) {
-    Output o = defaultOutput();
-    return o.rate ? jint(o.rate) : 44100;
+    return jint(defaultOutput().rate);
 }
 
 jint atMinBufferSize(JNIEnv*, jclass, jint rate, jint channels, jint format) {
     uint32_t enc = hostEncoding(format);
     if (enc == 0 || channels < 1 || channels > 8 || rate <= 0) return ERROR;
-    // No output to query: AudioTrack.ERROR, as Android answers.
-    if (defaultOutput().rate == 0) return ERROR;
     // Two engine periods (10 ms each) at the track's rate.
     int frames = std::max(rate / 50, 256);
     return frames * channels * bytesPerSample(enc);
