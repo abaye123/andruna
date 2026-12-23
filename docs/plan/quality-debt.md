@@ -1611,13 +1611,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **No screen for an app's notification channels** (ADR 0200) - channels
   are kept, but the user can change none of them: there is only the
   app-wide switch. Proper: the channels in the manager's app page (D-14).
-- **Pipes between apps** - a pipe or socket pair lives inside one process,
-  and Binder refuses to pass one (ADR 0025), so a provider that answers
-  with a pipe (`ContentProvider.openPipeHelper`,
-  `ParcelFileDescriptor.createPipe`) gives another app's reader a
-  FileNotFoundException; one that answers with a file works. Proper: a pipe
-  on a host object both processes have, made when an end is first passed.
-  (crates/andruna-lx/src/pipe.rs, crates/andruna-binder-device)
+- **Socket pairs between apps** - Binder passes pipes and
+  sequenced-packet socket pairs (ADR 0260), but refuses an end of a stream
+  or datagram pair (`ParcelFileDescriptor.createSocketPair`), and
+  descriptors sent over a passed socket (`SCM_RIGHTS`) are dropped. Proper:
+  a framed channel with half-close and handles, shared with named sockets
+  between an app's processes. (crates/andruna-lx/src/hostsock.rs,
+  crates/andruna-binder-device)
 - **Window size before the manifest** - a task window opens before the
   system server reports the activity's orientation and resizability, so a
   window at its preset size can resize once when they arrive. Proper: read

@@ -19,6 +19,10 @@
 //! `recv` of 0 bytes, `POLLIN | POLLRDHUP | POLLHUP`) once the queued
 //! messages are read; the guest closing its descriptor closes the pipe.
 //!
+//! An end of a socket pair of this process becomes such a socket when
+//! Binder passes it to another process ([`export`], ADR 0260), as the
+//! status channel of `ParcelFileDescriptor.createReliablePipe`.
+//!
 //! # Deviations from a socket pair
 //!
 //! - Descriptors cannot be sent over such a socket (`SCM_RIGHTS` data is
@@ -53,20 +57,42 @@ pub fn adopt(pipe: SeqPacket, cloexec: bool, min_fd: usize) -> SysResult<i32> {
     lock(&BRIDGES)
         .get_or_insert_with(HashMap::new)
         .insert(ino, pipe.clone());
+    if let Err(e) = start(pipe, bridge, ino) {
+        let _ = FDS.close(fd);
+        return Err(e);
+    }
+    Ok(fd)
+}
 
+/// Starts the threads between `pipe` and the socket `bridge`.
+fn start(pipe: Arc<SeqPacket>, bridge: Arc<OpenFile>, ino: u64) -> SysResult<()> {
     let (p, b) = (pipe.clone(), bridge.clone());
     let reader = std::thread::Builder::new()
         .name("lx-hostsock-rd".into())
         .spawn(move || read_loop(&p, &b));
-    let (p, b) = (pipe, bridge);
+    let (p, b) = (pipe.clone(), bridge);
     let writer = std::thread::Builder::new()
         .name("lx-hostsock-wr".into())
         .spawn(move || write_loop(&p, &b, ino));
     if reader.is_err() || writer.is_err() {
-        let _ = FDS.close(fd);
+        pipe.shutdown();
         return Err(Errno::EAGAIN);
     }
-    Ok(fd)
+    Ok(())
+}
+
+/// The handle to pass to another process in place of `file`, a connected
+/// `SOCK_SEQPACKET` socket of this process; `None` for other files. The
+/// threads that serve it stand for the end that was passed.
+pub fn export(file: &OpenFile) -> Option<OwnedHandle> {
+    let s = file.downcast::<Socket>()?;
+    if s.ty() != SOCK_SEQPACKET || !s.has_peer() {
+        return None;
+    }
+    let (here, there) = SeqPacket::pair().ok()?;
+    let bridge = Arc::new(OpenFile::new(Box::new(s.another()), O_RDWR));
+    start(Arc::new(here), bridge, s.ino()).ok()?;
+    Some(there.into_handle())
 }
 
 /// [`adopt`] for a handle received from another process (inherited or
@@ -194,6 +220,42 @@ mod tests {
         }
         assert_eq!(recv(fd).unwrap(), b"");
         FDS.close(fd).unwrap();
+    }
+
+    #[test]
+    fn an_exported_end_of_a_pair_talks_to_its_peer() {
+        let (a, b) = pair_objects(SOCK_SEQPACKET);
+        let open = |s| {
+            // Non-blocking: that is the guest's, not the bridge's.
+            let flags = O_RDWR | crate::linux::fcntl::O_NONBLOCK;
+            let f = Arc::new(OpenFile::new(Box::new(s), flags));
+            FDS.insert(f, true, 0).unwrap()
+        };
+        let (a, b) = (open(a), open(b));
+        let h = export(&FDS.get(a).unwrap()).unwrap();
+        FDS.close(a).unwrap();
+        let there = adopt_handle(h, true, 0).unwrap();
+        // It is passed on as what it is, not bridged twice.
+        assert!(host_handle(&FDS.get(there).unwrap()).is_some());
+        send(b, b"status").unwrap();
+        assert_eq!(recv(there).unwrap(), b"status");
+        send(there, b"answer").unwrap();
+        let until = |fd: i32, ev: u32| {
+            let t = Instant::now();
+            while poll(fd) & ev == 0 {
+                assert!(t.elapsed() < Duration::from_secs(2));
+                std::thread::yield_now();
+            }
+        };
+        until(b, POLLIN);
+        assert_eq!(recv(b).unwrap(), b"answer");
+        // What was sent before the close arrives before the end.
+        send(b, b"last").unwrap();
+        FDS.close(b).unwrap();
+        until(there, crate::linux::poll::POLLHUP);
+        assert_eq!(recv(there).unwrap(), b"last");
+        assert_eq!(recv(there).unwrap(), b"");
+        FDS.close(there).unwrap();
     }
 
     #[test]

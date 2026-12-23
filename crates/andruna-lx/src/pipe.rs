@@ -1,4 +1,5 @@
-//! Pipes (`pipe2`): a byte channel inside this process.
+//! Pipes (`pipe2`): a byte channel inside this process, and between
+//! processes once an end is passed to another one (ADR 0260).
 //!
 //! Semantics follow Linux: 64 KiB capacity, writes of at most `PIPE_BUF`
 //! bytes are atomic, reads return what is there (0 at end of file once
@@ -6,9 +7,20 @@
 //! `SIGPIPE` and fails with `EPIPE`, `O_NONBLOCK` gives `EAGAIN`, and a
 //! blocked call returns `EINTR` when a signal arrives.
 //!
+//! An end that Binder passes on becomes an end of a Windows pipe
+//! ([`PipeEnd::export`]); a thread here moves the bytes between that and
+//! the lx pipe, in the place of the end that was passed. The receiver does
+//! the same with the handle it gets ([`adopt`]), from its first use of it:
+//! an end that is only passed on moves nothing.
+//!
 //! # Deviations from Linux
 //!
-//! - A pipe exists in this process only. A child process started by
+//! - Between processes the capacity is larger than 64 KiB (the pipe on each
+//!   side and Windows' own), so a write can complete although the reader
+//!   has not come that far, a writer learns one write late that the
+//!   reader is gone, and what a process wrote just before it ended abruptly
+//!   can be lost. `O_NONBLOCK` is not passed along with an end.
+//! - A child process started by
 //!   `execve` after `vfork` (ADR 0225) gets a Windows pipe in its place,
 //!   and a thread of this process copies between the two
 //!   ([`crate::child`]): the data and the end-of-file arrive as on Linux,
@@ -19,13 +31,14 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::errno::{Errno, SysResult};
 use crate::fd::{FDS, FileOps, OpenFile};
 use crate::linux::fcntl::{O_CLOEXEC, O_DIRECT, O_NONBLOCK, O_RDONLY, O_WRONLY};
 use crate::linux::poll::*;
 use crate::linux::stat::{S_IFIFO, StatData};
+use crate::sys::{OwnedHandle, hostpipe};
 use crate::util::{UserBuf, lock};
 use crate::waitq;
 
@@ -45,12 +58,14 @@ struct State {
     buf: VecDeque<u8>,
     readers: usize,
     writers: usize,
+    /// The pumps that write here what another process sends: they stop
+    /// waiting for it when no reader is left.
+    sources: Vec<Weak<hostpipe::Reader>>,
 }
 
 #[derive(Debug)]
 struct Shared {
     state: Mutex<State>,
-    ino: u64,
     /// Event generation for edge-triggered epoll.
     events: AtomicU64,
 }
@@ -63,11 +78,29 @@ impl Shared {
     }
 }
 
+/// One end of an lx pipe, counted among its readers or writers.
+#[derive(Debug)]
+struct Local {
+    shared: Arc<Shared>,
+    write: bool,
+}
+
+/// What an end is an end of.
+#[derive(Debug)]
+enum Side {
+    /// A pipe of this process.
+    Local(Arc<Local>),
+    /// A Windows pipe that another process has the other end of, or gets
+    /// it; nothing here has used it yet.
+    Host(Arc<OwnedHandle>),
+}
+
 /// One end of a pipe.
 #[derive(Debug)]
 pub struct PipeEnd {
-    shared: Arc<Shared>,
+    side: Mutex<Side>,
     write: bool,
+    ino: u64,
 }
 
 impl PipeEnd {
@@ -75,20 +108,122 @@ impl PipeEnd {
     pub fn is_write_end(&self) -> bool {
         self.write
     }
+
+    /// The lx pipe of this end; an end from another process gets one, and
+    /// the thread that connects the two, here.
+    fn local(&self) -> SysResult<Arc<Local>> {
+        let mut side = lock(&self.side);
+        let host = match &*side {
+            Side::Local(l) => return Ok(l.clone()),
+            Side::Host(h) => h.clone(),
+        };
+        let (r, w) = local_pair();
+        let (mine, other) = if self.write { (w, r) } else { (r, w) };
+        pump(other, host)?;
+        let mine = Arc::new(mine);
+        *side = Side::Local(mine.clone());
+        Ok(mine)
+    }
+
+    /// The Windows handle to pass to another process in place of this end.
+    /// It stays valid until this end is used here again or closed. An end
+    /// that is shared with another process by both using it (one of them
+    /// reads some of the data, the other the rest) works as on Linux: who
+    /// gets which bytes is open.
+    pub fn export(&self) -> SysResult<Arc<OwnedHandle>> {
+        let mut side = lock(&self.side);
+        let local = match &*side {
+            Side::Host(h) => return Ok(h.clone()),
+            Side::Local(l) => l.clone(),
+        };
+        let (r, w) = hostpipe::pair()?;
+        let (mine, other) = if self.write { (w, r) } else { (r, w) };
+        // The pump is a reader or writer in the place of this end.
+        pump(Local::another(&local), Arc::new(other))?;
+        let mine = Arc::new(mine);
+        *side = Side::Host(mine.clone());
+        Ok(mine)
+    }
 }
 
-impl Drop for PipeEnd {
+impl Local {
+    /// One more end like `l`.
+    fn another(l: &Local) -> Local {
+        let mut s = lock(&l.shared.state);
+        if l.write {
+            s.writers += 1;
+        } else {
+            s.readers += 1;
+        }
+        Local {
+            shared: l.shared.clone(),
+            write: l.write,
+        }
+    }
+}
+
+impl Drop for Local {
     fn drop(&mut self) {
-        {
+        let sources = {
             let mut s = lock(&self.shared.state);
             if self.write {
                 s.writers -= 1;
             } else {
                 s.readers -= 1;
             }
+            if s.readers == 0 {
+                std::mem::take(&mut s.sources)
+            } else {
+                Vec::new()
+            }
+        };
+        for r in sources.iter().filter_map(Weak::upgrade) {
+            r.stop();
         }
         self.shared.changed();
     }
+}
+
+/// Moves bytes between `end` of an lx pipe and the Windows pipe `host`, on
+/// a thread of its own, until either is at its end; both are then given up.
+fn pump(end: Local, host: Arc<OwnedHandle>) -> SysResult<()> {
+    const CHUNK: usize = PIPE_CAPACITY;
+    let run: Box<dyn FnOnce() + Send> = if end.write {
+        let source = Arc::new(hostpipe::Reader::new(host)?);
+        {
+            let mut s = lock(&end.shared.state);
+            if s.readers == 0 {
+                source.stop();
+            }
+            s.sources.push(Arc::downgrade(&source));
+        }
+        Box::new(move || {
+            let mut buf = vec![0u8; CHUNK];
+            while let Ok(n @ 1..) = source.read(&mut buf) {
+                match end.shared.write(UserBuf::from_ref(&buf[..n]), false) {
+                    Ok((_, false)) => {}
+                    _ => break,
+                }
+            }
+        })
+    } else {
+        Box::new(move || {
+            let mut buf = vec![0u8; CHUNK];
+            loop {
+                match end.shared.read(UserBuf::from_mut(&mut buf), false) {
+                    Ok(0) => break,
+                    Ok(n) if hostpipe::write_all(host.raw(), &buf[..n]).is_ok() => {}
+                    Err(Errno::EINTR) => {}
+                    _ => break,
+                }
+            }
+        })
+    };
+    std::thread::Builder::new()
+        .name("lx-pipe".into())
+        .spawn(run)
+        .map(|_| ())
+        .map_err(|_| Errno::EAGAIN)
 }
 
 /// Copies `src` to the caller's buffer.
@@ -133,13 +268,13 @@ pub(crate) fn raise_sigpipe() {
     );
 }
 
-impl FileOps for PipeEnd {
-    fn read(&self, file: &OpenFile, buf: UserBuf) -> SysResult<usize> {
+impl Shared {
+    fn read(&self, buf: UserBuf, nonblock: bool) -> SysResult<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
         let n = waitq::wait_until(None, || {
-            let mut s = lock(&self.shared.state);
+            let mut s = lock(&self.state);
             if !s.buf.is_empty() {
                 let n = buf.len().min(s.buf.len());
                 let (a, b) = s.buf.as_slices();
@@ -152,26 +287,28 @@ impl FileOps for PipeEnd {
             if s.writers == 0 {
                 return Ok(Some(0));
             }
-            if nonblock(file) {
+            if nonblock {
                 return Err(Errno::EAGAIN);
             }
             Ok(None)
         })?;
         if n > 0 {
-            self.shared.changed();
+            self.changed();
         }
         Ok(n)
     }
 
-    fn write(&self, file: &OpenFile, buf: UserBuf) -> SysResult<usize> {
+    /// The bytes taken, and whether the pipe has no reader any more (the
+    /// caller raises the signal); `EPIPE` when that is so from the start.
+    fn write(&self, buf: UserBuf, nonblock: bool) -> SysResult<(usize, bool)> {
         let len = buf.len();
         if len == 0 {
-            return Ok(0);
+            return Ok((0, false));
         }
         let mut done = 0usize;
         loop {
             let r = waitq::wait_until(None, || {
-                let mut s = lock(&self.shared.state);
+                let mut s = lock(&self.state);
                 if s.readers == 0 {
                     return Err(Errno::EPIPE);
                 }
@@ -185,7 +322,7 @@ impl FileOps for PipeEnd {
                     s.buf.extend(data);
                     return Ok(Some(n));
                 }
-                if nonblock(file) {
+                if nonblock {
                     return Err(Errno::EAGAIN);
                 }
                 Ok(None)
@@ -193,32 +330,39 @@ impl FileOps for PipeEnd {
             match r {
                 Ok(n) => {
                     done += n;
-                    self.shared.changed();
+                    self.changed();
                     if done == len {
-                        return Ok(done);
+                        return Ok((done, false));
                     }
                 }
-                Err(Errno::EPIPE) => {
-                    raise_sigpipe();
-                    return if done > 0 {
-                        Ok(done)
-                    } else {
-                        Err(Errno::EPIPE)
-                    };
-                }
+                Err(Errno::EPIPE) if done > 0 => return Ok((done, true)),
                 Err(e) if done > 0 && (e == Errno::EAGAIN || e == Errno::EINTR) => {
-                    return Ok(done);
+                    return Ok((done, false));
                 }
                 Err(e) => return Err(e),
             }
         }
+    }
+}
+
+impl FileOps for PipeEnd {
+    fn read(&self, file: &OpenFile, buf: UserBuf) -> SysResult<usize> {
+        self.local()?.shared.read(buf, nonblock(file))
+    }
+
+    fn write(&self, file: &OpenFile, buf: UserBuf) -> SysResult<usize> {
+        let r = self.local()?.shared.write(buf, nonblock(file));
+        if matches!(r, Err(Errno::EPIPE) | Ok((_, true))) {
+            raise_sigpipe();
+        }
+        r.map(|(n, _)| n)
     }
 
     fn stat(&self) -> SysResult<StatData> {
         Ok(StatData {
             // pipefs.
             dev: 0xc,
-            ino: self.shared.ino,
+            ino: self.ino,
             mode: S_IFIFO | 0o600,
             nlink: 1,
             uid: crate::process::uid(),
@@ -229,18 +373,20 @@ impl FileOps for PipeEnd {
     }
 
     fn path(&self) -> Option<Vec<u8>> {
-        Some(format!("pipe:[{}]", self.shared.ino).into_bytes())
+        Some(format!("pipe:[{}]", self.ino).into_bytes())
     }
 
     fn poll_generation(&self) -> u64 {
-        self.shared.events.load(Ordering::SeqCst)
+        // Without its thread nothing has happened to the end yet.
+        self.local()
+            .map_or(0, |l| l.shared.events.load(Ordering::SeqCst))
     }
 
     /// `FIONREAD`: the bytes in the pipe (Linux answers on either end).
     fn ioctl(&self, _file: &OpenFile, cmd: u32, arg: usize) -> SysResult<i64> {
         match cmd {
             crate::linux::ioctl::FIONREAD => {
-                let n = lock(&self.shared.state).buf.len();
+                let n = lock(&self.local()?.shared.state).buf.len();
                 crate::fd::put_int(arg, n as i32)
             }
             _ => Err(Errno::ENOTTY),
@@ -248,7 +394,10 @@ impl FileOps for PipeEnd {
     }
 
     fn poll(&self) -> u32 {
-        let s = lock(&self.shared.state);
+        let Ok(l) = self.local() else {
+            return POLLERR;
+        };
+        let s = lock(&l.shared.state);
         if self.write {
             let mut ev = 0;
             if PIPE_CAPACITY - s.buf.len() >= PIPE_BUF {
@@ -271,36 +420,44 @@ impl FileOps for PipeEnd {
     }
 }
 
+/// The read and the write end of a new lx pipe.
+fn local_pair() -> (Local, Local) {
+    let shared = Arc::new(Shared {
+        state: Mutex::new(State {
+            readers: 1,
+            writers: 1,
+            ..State::default()
+        }),
+        events: AtomicU64::new(0),
+    });
+    let end = |write| Local {
+        shared: shared.clone(),
+        write,
+    };
+    (end(false), end(true))
+}
+
+fn open_file(side: Side, write: bool, ino: u64, status: u32) -> Arc<OpenFile> {
+    let end = PipeEnd {
+        side: Mutex::new(side),
+        write,
+        ino,
+    };
+    let mode = if write { O_WRONLY } else { O_RDONLY };
+    Arc::new(OpenFile::new(Box::new(end), mode | status))
+}
+
 /// `pipe2`: returns the read and write descriptors.
 pub fn pipe2(flags: u32) -> SysResult<[i32; 2]> {
     if flags & O_DIRECT != 0 || flags & !(O_CLOEXEC | O_NONBLOCK | O_DIRECT) != 0 {
         return Err(Errno::EINVAL);
     }
-    let shared = Arc::new(Shared {
-        state: Mutex::new(State {
-            buf: VecDeque::new(),
-            readers: 1,
-            writers: 1,
-        }),
-        ino: next_ino(),
-        events: AtomicU64::new(0),
-    });
     let status = flags & O_NONBLOCK;
     let cloexec = flags & O_CLOEXEC != 0;
-    let r = Arc::new(OpenFile::new(
-        Box::new(PipeEnd {
-            shared: shared.clone(),
-            write: false,
-        }),
-        O_RDONLY | status,
-    ));
-    let w = Arc::new(OpenFile::new(
-        Box::new(PipeEnd {
-            shared,
-            write: true,
-        }),
-        O_WRONLY | status,
-    ));
+    let ino = next_ino();
+    let (r, w) = local_pair();
+    let r = open_file(Side::Local(Arc::new(r)), false, ino, status);
+    let w = open_file(Side::Local(Arc::new(w)), true, ino, status);
     let rfd = FDS.insert(r, cloexec, 0)?;
     match FDS.insert(w, cloexec, 0) {
         Ok(wfd) => Ok([rfd, wfd]),
@@ -309,6 +466,27 @@ pub fn pipe2(flags: u32) -> SysResult<[i32; 2]> {
             Err(e)
         }
     }
+}
+
+/// Whether a handle from another process is an end of a pipe that
+/// [`adopt`] takes: `Some(true)` for the write end. (A sequenced-packet
+/// pipe is a socket: [`crate::hostsock`].)
+pub fn host_end(h: windows::Win32::Foundation::HANDLE) -> Option<bool> {
+    if crate::hostsock::is_host_socket_handle(h.0) {
+        return None;
+    }
+    hostpipe::is_write_end(h)
+}
+
+/// The open file of a pipe end that another process passed here.
+///
+/// # Safety
+///
+/// `h` is a handle of this process that nothing else owns, and `write` is
+/// what [`host_end`] says of it.
+pub unsafe fn adopt(h: windows::Win32::Foundation::HANDLE, write: bool) -> Arc<OpenFile> {
+    let side = Side::Host(Arc::new(OwnedHandle::from_raw(h)));
+    open_file(side, write, next_ino(), 0)
 }
 
 #[cfg(test)]
@@ -399,5 +577,154 @@ mod tests {
         // used by the tests.
         let closed = crate::fd::NOFILE_MAX as i32 - 1;
         assert_eq!(ioctl(closed, FIONREAD, np), Err(Errno::EBADF));
+    }
+
+    /// What Binder does with a descriptor passed to another process: the
+    /// receiver gets a duplicate of the handle. Both are in this process
+    /// here, which the code cannot tell.
+    fn pass(fd: i32) -> i32 {
+        use windows::Win32::Foundation::*;
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let f = FDS.get(fd).unwrap();
+        let h = f.downcast::<PipeEnd>().unwrap().export().unwrap();
+        let mut dup = HANDLE::default();
+        // SAFETY: duplicates a live handle within this process.
+        unsafe {
+            DuplicateHandle(
+                GetCurrentProcess(),
+                h.raw(),
+                GetCurrentProcess(),
+                &mut dup,
+                0,
+                false,
+                DUPLICATE_SAME_ACCESS,
+            )
+            .unwrap();
+        }
+        let write = host_end(dup).expect("a pipe end");
+        // SAFETY: the duplicate made above.
+        let file = unsafe { adopt(dup, write) };
+        FDS.insert(file, true, 0).unwrap()
+    }
+
+    fn read_all(fd: i32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut b = vec![0u8; 10_000];
+        loop {
+            match fs::read(fd, UserBuf::from_mut(&mut b)).unwrap() {
+                0 => return out,
+                n => out.extend_from_slice(&b[..n]),
+            }
+        }
+    }
+
+    fn eventually(what: &str, f: impl Fn() -> bool) {
+        let t = std::time::Instant::now();
+        while !f() {
+            assert!(t.elapsed().as_secs() < 5, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_read_end_passed_on_gets_everything_and_the_end() {
+        let data: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+        for passes in 1..=2 {
+            let [r, w] = pipe2(O_CLOEXEC).unwrap();
+            assert_eq!(fs::write(w, UserBuf::from_ref(&data[..100])), Ok(100));
+            let mut remote = r;
+            for _ in 0..passes {
+                let next = pass(remote);
+                fs::close(remote).unwrap();
+                remote = next;
+            }
+            let rest = data[100..].to_vec();
+            let t = std::thread::spawn(move || {
+                assert_eq!(fs::write(w, UserBuf::from_ref(&rest)), Ok(rest.len()));
+                fs::close(w).unwrap();
+            });
+            assert!(read_all(remote) == data, "{passes}");
+            t.join().unwrap();
+            assert_ne!(FDS.get(remote).unwrap().ops().poll() & POLLHUP, 0);
+            fs::close(remote).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_write_end_passed_on_counts_as_a_writer() {
+        let [r, w] = pipe2(O_CLOEXEC).unwrap();
+        let remote = pass(w);
+        let f = FDS.get(remote).unwrap();
+        assert!(f.downcast::<PipeEnd>().unwrap().is_write_end());
+        drop(f);
+        fs::close(w).unwrap();
+        assert_eq!(fs::write(remote, UserBuf::from_ref(b"from there")), Ok(10));
+        let mut b = [0u8; 32];
+        assert_eq!(fs::read(r, UserBuf::from_mut(&mut b)), Ok(10));
+        assert_eq!(FDS.get(r).unwrap().ops().poll(), 0, "a writer is left");
+        fs::close(remote).unwrap();
+        assert_eq!(read_all(r), b"");
+        fs::close(r).unwrap();
+    }
+
+    #[test]
+    fn closing_the_reader_reaches_the_writer_of_the_other_process() {
+        let broken = |fd: i32| FDS.get(fd).unwrap().ops().poll() & POLLERR != 0;
+        let write = |fd: i32| {
+            let f = FDS.get(fd).unwrap();
+            let l = f.downcast::<PipeEnd>().unwrap().local().unwrap();
+            let _ = l.shared.write(UserBuf::from_ref(b"x"), true);
+        };
+        // The write end is remote and its reader here closes, while the
+        // pump waits for data.
+        let [r, w] = pipe2(O_CLOEXEC).unwrap();
+        let remote = pass(w);
+        fs::close(w).unwrap();
+        fs::close(r).unwrap();
+        eventually("EPIPE for a remote writer", || {
+            write(remote);
+            broken(remote)
+        });
+        fs::close(remote).unwrap();
+        // The read end is remote and closes, used and unused.
+        for used in [false, true] {
+            let [r, w] = pipe2(O_CLOEXEC).unwrap();
+            let remote = pass(r);
+            fs::close(r).unwrap();
+            if used {
+                assert_eq!(FDS.get(remote).unwrap().ops().poll(), 0);
+            }
+            fs::close(remote).unwrap();
+            eventually("EPIPE for a local writer", || {
+                write(w);
+                broken(w)
+            });
+            fs::close(w).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_end_that_stays_open_here_works_on() {
+        let [r, w] = pipe2(O_CLOEXEC).unwrap();
+        // Passed, but the receiver never came to use it.
+        fs::close(pass(r)).unwrap();
+        assert_eq!(fs::write(w, UserBuf::from_ref(b"kept")), Ok(4));
+        let mut b = [0u8; 8];
+        assert_eq!(fs::read(r, UserBuf::from_mut(&mut b)), Ok(4));
+        assert_eq!(&b[..4], b"kept");
+        fs::close(w).unwrap();
+        assert_eq!(read_all(r), b"");
+        fs::close(r).unwrap();
+    }
+
+    #[test]
+    fn other_handles_are_no_pipe_ends() {
+        use std::os::windows::io::AsRawHandle;
+        let f = std::fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        let h = windows::Win32::Foundation::HANDLE(f.as_raw_handle());
+        assert_eq!(host_end(h), None);
+        let (a, _b) = andruna_seqpacket::SeqPacket::pair().unwrap();
+        let h = windows::Win32::Foundation::HANDLE(a.as_raw_handle());
+        assert_eq!(host_end(h), None);
     }
 }

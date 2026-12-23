@@ -380,6 +380,19 @@ impl Socket {
         self.inner.ty
     }
 
+    /// The same socket for one more owner (its peer sees it closed when
+    /// all have given it up).
+    pub(crate) fn another(&self) -> Socket {
+        Socket {
+            inner: self.inner.clone(),
+        }
+    }
+
+    /// Whether the socket was connected to a peer.
+    pub(crate) fn has_peer(&self) -> bool {
+        lock(&self.inner.state).peer.is_some()
+    }
+
     /// `bind`.
     pub fn bind(&self, addr: Addr) -> SysResult<()> {
         let mut st = lock(&self.inner.state);

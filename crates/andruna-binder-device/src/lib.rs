@@ -12,7 +12,8 @@
 //! - A blocked `BINDER_WRITE_READ` is not interrupted by signals.
 //! - File descriptors can be passed when they are regular files (their
 //!   Windows handle is duplicated), shared memory objects (`memfd`,
-//!   ashmem: their section is duplicated, ADR 0066) or sockets connected
+//!   ashmem: their section is duplicated, ADR 0066), pipes and
+//!   sequenced-packet socket pairs (ADR 0260) or sockets connected
 //!   to another process (`andruna_lx::hostsock`, such as an
 //!   `InputChannel` end: the pipe is duplicated and the receiver gets such
 //!   a socket again); other descriptors arrive as `-1` in the receiver and
@@ -214,6 +215,8 @@ impl Conn {
         let mut bwr = unsafe { bwr_p.read_unaligned() };
         let tid = andruna_lx::process::gettid();
         let lane = self.lane(tid)?;
+        // Handles made for this call: the broker duplicates them in it.
+        let mut passed = Vec::new();
         let packed = if bwr.write_size > bwr.write_consumed {
             let len = (bwr.write_size - bwr.write_consumed) as usize;
             // SAFETY: the caller's write buffer.
@@ -225,7 +228,7 @@ impl Conn {
             };
             // SAFETY: the stream's transaction pointers are the caller's
             // own memory.
-            match unsafe { pack::pack(w, &mut fd_handle) } {
+            match unsafe { pack::pack(w, &mut |fd| fd_handle(fd, &mut passed)) } {
                 Ok(p) => p,
                 Err((e, _)) => return Err(Errno(e)),
             }
@@ -340,15 +343,28 @@ impl Conn {
 ///
 /// A regular file passes its file handle; a shared memory object
 /// (`memfd`, ashmem) passes its section, so the receiver maps the same
-/// pages (read-only when the object is write-sealed).
-fn fd_handle(fd: i32) -> Option<u32> {
+/// pages (read-only when the object is write-sealed); a pipe or a
+/// sequenced-packet socket becomes one between processes (ADR 0260). What
+/// has to stay open until the broker has the handle goes to `keep`.
+fn fd_handle(fd: i32, keep: &mut Vec<Box<dyn Any>>) -> Option<u32> {
     let f = FDS.get(fd).ok()?;
     if let Some(h) = andruna_lx::hostsock::host_handle(&f) {
         // A socket connected to another process (an InputChannel end): its
         // pipe is passed, and the receiver gets such a socket again.
         return u32::try_from(h as usize).ok();
     }
+    if let Some(h) = andruna_lx::hostsock::export(&f) {
+        let v = std::os::windows::io::AsRawHandle::as_raw_handle(&h) as usize;
+        keep.push(Box::new(h));
+        return u32::try_from(v).ok();
+    }
     let any: &dyn Any = f.ops();
+    if let Some(end) = any.downcast_ref::<andruna_lx::pipe::PipeEnd>() {
+        let h = end.export().ok()?;
+        let v = h.raw().0 as usize;
+        keep.push(Box::new(h));
+        return u32::try_from(v).ok();
+    }
     if let Some(held) = any.downcast_ref::<andruna_lx::handles::HeldHandle>() {
         // Opened only to be passed on (an InputChannel's pipe in the
         // system server): the receiver adopts it as what it is.
@@ -372,6 +388,11 @@ fn install_fd(h: u32) -> i32 {
         // SAFETY: as below; the handle is owned from here on.
         let owned = unsafe { std::os::windows::io::FromRawHandle::from_raw_handle(handle.0) };
         return andruna_lx::hostsock::adopt_handle(owned, true, 0).unwrap_or(-1);
+    }
+    if let Some(write) = andruna_lx::pipe::host_end(handle) {
+        // SAFETY: as below; the handle is owned from here on.
+        let file = unsafe { andruna_lx::pipe::adopt(handle, write) };
+        return FDS.insert(file, true, 0).unwrap_or(-1);
     }
     // SAFETY: the broker duplicated the handle into this process for this
     // transaction; nothing else owns it. A section becomes a shared memory

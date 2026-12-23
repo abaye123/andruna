@@ -3,9 +3,12 @@ package org.andruna.grantclient;
 import android.content.Context;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
@@ -35,6 +38,30 @@ final class Reach {
             return name + ":" + new String(out.toByteArray(), StandardCharsets.UTF_8);
         } catch (SecurityException e) {
             return name == null ? "denied" : "query allowed, file denied";
+        } catch (Exception e) {
+            return e.toString();
+        }
+    }
+
+    /** The first {@code count} bytes. */
+    static String part(Context c, Uri uri, int count) {
+        try (InputStream in = c.getContentResolver().openInputStream(uri)) {
+            return new String(in.readNBytes(count), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return e.toString();
+        }
+    }
+
+    /** How many bytes came, and what the source says about its end. */
+    static String reliable(Context c, Uri uri) {
+        try (ParcelFileDescriptor p = c.getContentResolver().openFileDescriptor(uri, "r")) {
+            int n = new FileInputStream(p.getFileDescriptor()).readAllBytes().length;
+            try {
+                p.checkError();
+                return n + " no error";
+            } catch (IOException e) {
+                return n + " " + e.getMessage();
+            }
         } catch (Exception e) {
             return e.toString();
         }
