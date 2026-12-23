@@ -413,6 +413,13 @@ impl IDropSource_Impl for Source_Impl {
     }
 }
 
+fn class(h: HWND) -> String {
+    let mut b = [0u16; 64];
+    // SAFETY: a query of a window handle.
+    let n = unsafe { GetClassNameW(h, &mut b) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+
 /// Drags `data` onto what is at 100, 100 of the probe's desktop.
 pub fn source(data: Data) {
     enter_desktop();
@@ -433,6 +440,7 @@ pub fn source(data: Data) {
         // this thread only.
         std::thread::spawn(move || {
             enter_desktop();
+            let mut last = String::new();
             for _ in 0..600 {
                 std::thread::sleep(Duration::from_millis(50));
                 let mut g = GUITHREADINFO {
@@ -440,6 +448,16 @@ pub fn source(data: Data) {
                     ..Default::default()
                 };
                 let _ = GetGUIThreadInfo(me, &mut g);
+                let at = WindowFromPoint(POINT { x: 100, y: 100 });
+                let now = format!(
+                    "capture {:?}, at the pointer {:?}",
+                    class(g.hwndCapture),
+                    class(at)
+                );
+                if now != last {
+                    println!("{now}");
+                    last = now;
+                }
                 if !g.hwndCapture.is_invalid() {
                     let _ = PostMessageW(
                         Some(g.hwndCapture),

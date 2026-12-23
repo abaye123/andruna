@@ -59,6 +59,8 @@ fn drag_slowly(file: &str, slow: [u32; 3]) {
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
+    // Seen when the test fails.
+    println!("{text}");
     assert!(text.contains("DoDragDrop"), "the drag did not run: {text}");
 }
 
@@ -74,6 +76,17 @@ fn a_drag_from_another_process_reaches_the_window_it_is_over() {
     let file = dir.join("dragged.txt");
     std::fs::write(&file, "dragged").unwrap();
     let file = file.to_str().unwrap();
+
+    // What sysd's part logged, printed when the test fails.
+    struct Log(std::path::PathBuf);
+    impl Drop for Log {
+        fn drop(&mut self) {
+            let log = std::fs::read_to_string(self.0.join("cover.log"));
+            println!("log: {}", log.unwrap_or_default());
+        }
+    }
+    andruna_sysd::log::init(&dir, "cover").unwrap();
+    let _log = Log(dir.clone());
 
     ole::make_desktop();
     let documents = Arc::new(Documents::new(
@@ -187,8 +200,8 @@ fn a_drag_from_another_process_reaches_the_window_it_is_over() {
     ole::clip(window.hwnd, false);
 
     // The program takes long to give the file at the drop, and meanwhile
-    // another one drags: the app's window has the mouse, and the drop is
-    // the first one's.
+    // another one drags (OLE refuses that with E_FAIL, seen on Windows 11):
+    // the app's window has the mouse, and the drop is the first one's.
     let other = dir.join("other.txt");
     std::fs::write(&other, "other").unwrap();
     std::thread::scope(|s| {

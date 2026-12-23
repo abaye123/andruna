@@ -48,9 +48,10 @@ measured.
 - **The covers do not keep the mouse.** A program sysd does not trust gets
   none, by the token of its process: it could drag without end. They go when
   the user lets go, before the program is asked for the files; when it takes
-  longer than 3 seconds to say what it drags; and when it hangs. Another
-  drag that begins while a drop is still being fetched waits for it, so a
-  drop cannot reach the app of the next drag.
+  longer than 3 seconds to say what it drags; and when it hangs. OLE
+  refused a second drag while a drop was still being fetched (measured);
+  should one begin all the same, it waits, so a drop cannot reach the app of
+  the next drag.
 - **What an app hears.** The system server follows `DragState`: `STARTED`
   for all shown windows of the app the drag came over, with the MIME types
   only; positions for the window that touch input would go to; `DROP`;
