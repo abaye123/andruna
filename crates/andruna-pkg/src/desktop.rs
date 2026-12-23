@@ -12,6 +12,8 @@
 //!   the app's windows (which set the same ID, D-5) group under its
 //!   taskbar button and pinning works.
 //! - A shortcut on the desktop, only where the user asks for it (ADR 0243).
+//! - The app's own shortcuts are the tasks of its jump list, what a right
+//!   click on its taskbar button or Start menu entry shows (ADR 0251).
 //! - The uninstall entry `HKCU\...\Uninstall\Andruna.App.<package>` makes
 //!   the app appear in "Installed apps"; uninstalling there runs
 //!   `andruna-launch.exe --uninstall <package>`, which asks for
@@ -33,6 +35,14 @@ const AUMID_PREFIX: &str = "Andruna.App.";
 /// AppUserModelIDs are limited to 128 characters.
 const AUMID_MAX: usize = 128;
 
+/// The first 8 bytes of the SHA-256 of `b`, in hex, for a name.
+pub fn short_hash(b: &[u8]) -> String {
+    Sha256::digest(b)[..8]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// The AppUserModelID of a package: `Andruna.App.<package>`, or for names
 /// that would exceed 128 characters, a prefix of the name and a hash.
 pub fn app_user_model_id(package: &str) -> String {
@@ -40,10 +50,7 @@ pub fn app_user_model_id(package: &str) -> String {
     if id.len() <= AUMID_MAX {
         return id;
     }
-    let hash: String = Sha256::digest(package.as_bytes())[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
+    let hash = short_hash(package.as_bytes());
     let keep = AUMID_MAX - AUMID_PREFIX.len() - 1 - hash.len();
     format!("{AUMID_PREFIX}{}.{hash}", &package[..keep])
 }
@@ -95,6 +102,34 @@ pub struct Desktop {
     pub uninstall_root: Option<String>,
     /// `andruna-launch.exe`.
     pub launch_exe: PathBuf,
+    pub jump_lists: JumpLists,
+}
+
+/// Where apps' own shortcuts go (ADR 0251).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JumpLists {
+    /// To Windows' jump lists, which it keeps per user: the product's.
+    Windows,
+    /// To shell links in a folder of `shortcuts_dir`, for an instance that
+    /// leaves the user's desktop alone ([`Desktop::jump_list_dir`]).
+    Links,
+}
+
+/// An app's own shortcut in its jump list (ADR 0251).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JumpItem {
+    /// The app's id for it (`ShortcutInfo.getId`).
+    pub id: String,
+    pub label: String,
+    /// An `.ico` file; `None` for the app's icon.
+    pub icon: Option<PathBuf>,
+}
+
+/// The arguments of `andruna-launch.exe` that open the shortcut `id` of
+/// `package`. The id is hex: an app may put anything in it.
+pub fn shortcut_arguments(package: &str, id: &str) -> String {
+    let hex: String = id.bytes().map(|b| format!("{b:02x}")).collect();
+    format!("--shortcut {hex} {package}")
 }
 
 /// A launcher to make a shortcut for.
@@ -116,7 +151,54 @@ impl Desktop {
             desktop_dir: sys::desktop_folder().ok(),
             uninstall_root: Some(UNINSTALL_ROOT.into()),
             launch_exe,
+            jump_lists: JumpLists::Windows,
         })
+    }
+
+    /// Shows `items` in the package's jump list, instead of what it had;
+    /// none removes it. False when Windows does not show it
+    /// ([`JumpLists::Links`]).
+    pub fn set_jump_list(
+        &self,
+        package: &str,
+        items: &[JumpItem],
+        app_icon: Option<&Path>,
+    ) -> Result<bool> {
+        let tasks: Vec<Shortcut> = items
+            .iter()
+            .map(|i| Shortcut {
+                target: self.launch_exe.clone(),
+                arguments: shortcut_arguments(package, &i.id),
+                icon: i.icon.clone().or_else(|| app_icon.map(Path::to_path_buf)),
+                description: i.label.clone(),
+                app_user_model_id: String::new(),
+            })
+            .collect();
+        let err = |e: std::io::Error| Error::new(Code::Desktop, format!("jump list: {e}"));
+        match self.jump_lists {
+            JumpLists::Windows => {
+                sys::set_jump_list(&app_user_model_id(package), &tasks).map_err(err)?;
+                Ok(true)
+            }
+            JumpLists::Links => {
+                let dir = self.jump_list_dir(package);
+                let _ = std::fs::remove_dir_all(&dir);
+                if !tasks.is_empty() {
+                    std::fs::create_dir_all(&dir).map_err(err)?;
+                }
+                for (i, t) in tasks.iter().enumerate() {
+                    sys::write_shortcut(&dir.join(format!("{i}.lnk")), t).map_err(err)?;
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// Where [`JumpLists::Links`] has a package's list: `0.lnk` and on.
+    pub fn jump_list_dir(&self, package: &str) -> PathBuf {
+        self.shortcuts_dir
+            .join(".jump-lists")
+            .join(app_user_model_id(package))
     }
 
     /// Creates the shortcuts; returns the path written for each launcher.
@@ -326,6 +408,55 @@ mod tests {
             ),
             "\u{05d0}\u{05e4}\u{05dc}\u{05d9}\u{05e7}\u{05e6}\u{05d9}\u{05d4}"
         );
+    }
+
+    #[test]
+    fn a_shortcuts_id_is_one_word() {
+        assert_eq!(
+            shortcut_arguments("a.b", "x \" --y"),
+            "--shortcut 782022202d2d79 a.b"
+        );
+    }
+
+    /// Windows takes a list, another one in its place, and its removal.
+    #[test]
+    fn windows_keeps_a_jump_list() {
+        let package = format!("org.andruna.test.jump{}", std::process::id());
+        let d = Desktop {
+            shortcuts_dir: PathBuf::new(),
+            desktop_dir: None,
+            uninstall_root: None,
+            launch_exe: std::env::current_exe().unwrap(),
+            jump_lists: JumpLists::Windows,
+        };
+        let item = |id: &str| JumpItem {
+            id: id.into(),
+            label: format!("Open {id}"),
+            icon: None,
+        };
+        assert!(
+            d.set_jump_list(&package, &[item("one"), item("two")], None)
+                .unwrap()
+        );
+        // Windows' file of the list, named by a hash of the id.
+        let lists = PathBuf::from(std::env::var_os("APPDATA").unwrap())
+            .join(r"Microsoft\Windows\Recent\CustomDestinations");
+        let holds = |id: &str| {
+            let want: Vec<u8> = shortcut_arguments(&package, id)
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            std::fs::read_dir(&lists).unwrap().flatten().any(|e| {
+                std::fs::read(e.path()).is_ok_and(|b| b.windows(want.len()).any(|w| w == want))
+            })
+        };
+        assert!(holds("one") && holds("two"));
+        d.set_jump_list(&package, &[item("two")], None).unwrap();
+        assert!(!holds("one") && holds("two"));
+        d.set_jump_list(&package, &[], None).unwrap();
+        assert!(!holds("two"));
+        // Removing one that is not there is no error.
+        d.set_jump_list(&package, &[], None).unwrap();
     }
 
     #[test]

@@ -546,16 +546,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   shuffle, repeat and the queue; controls for background playback without
   a window; and the user's music, pictures and videos indexed through
   sysd. (ADR 0128, ADR 0133)
-- **Shortcuts** - the `shortcut` service keeps an app's dynamic shortcuts
-  across system server starts (shortcuts.bin in its data), but without
-  their bitmap icons (a bitmap cannot be written as parcel bytes; Android
-  saves them as files); nothing shows them, manifest shortcuts
-  (`android.app.shortcuts`) are not read (the system server has no app
-  resources loader), pinning is unsupported. Proper: icons saved as
-  files; manifest shortcuts parsed from the app's resources; the
-  shortcuts (and pinned ones) mapped to the app's taskbar and Start menu
-  jump list (the jump list code is in andruna-compositor, the shell side
-  of the window). (ShortcutService, p3-app-sweep-headless)
+- **Shortcuts** - an app's manifest and dynamic shortcuts are in its jump
+  list (ADR 0251), but pinning is unsupported
+  (`isRequestPinItemSupported` is false), share targets of the shortcuts
+  file are not read, the limit counts dynamic shortcuts per package and not
+  with the manifest's per activity, and a list of an app that did not run
+  since Andruna, or Windows' language, changed is the earlier one. Proper:
+  a pin request asks the user and makes a Start menu shortcut to
+  `--shortcut <id>`; share targets in the share sheet (ADR 0229); Android's
+  limit per activity. (ShortcutService, ManifestShortcuts)
 - **Jobs** - `jobscheduler` starts an app's process for a ready job
   (`start-process <package> job`), persists jobs with `isPersisted`
   (jobs.bin in the system server's data), and decides charging and

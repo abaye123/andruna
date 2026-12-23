@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use andruna_pkg::Code;
 use andruna_pkg::db::PackageRecord;
-use andruna_pkg::desktop::{Desktop, app_user_model_id};
+use andruna_pkg::desktop::{Desktop, JumpItem, JumpLists, app_user_model_id};
 use andruna_pkg::hooks::{InstallHooks, InstalledPackage};
 use andruna_pkg::store::{Store, StoreConfig};
 use andruna_pkg::sys;
@@ -52,6 +52,7 @@ impl Env {
             desktop_dir: Some(dir.join("Desktop")),
             uninstall_root: Some(reg.clone()),
             launch_exe: PathBuf::from(r"C:\Program Files\Andruna\andruna-launch.exe"),
+            jump_lists: JumpLists::Links,
         });
         cfg.ui_locale = "en-US".into();
         cfg.hooks = hooks;
@@ -244,6 +245,51 @@ fn uninstall_without_keep_data_removes_data() {
     env.store.install(&[apk]).unwrap();
     env.store.uninstall("org.example.nodata", false).unwrap();
     assert!(!env.store.data_dir("org.example.nodata").exists());
+}
+
+/// The app's own shortcuts follow what it shows and go with it.
+#[test]
+fn a_jump_list_belongs_to_an_installed_app() {
+    let env = Env::new("jump");
+    let package = "org.example.jump";
+    let item = |id: &str| JumpItem {
+        id: id.into(),
+        label: format!("Open {id}"),
+        icon: None,
+    };
+    let dir = env
+        .dir
+        .join(r"Programs\.jump-lists")
+        .join(app_user_model_id(package));
+    let shown = || {
+        (0..)
+            .map_while(|i| sys::read_shortcut(&dir.join(format!("{i}.lnk"))).ok())
+            .map(|s| (s.arguments, s.icon.is_some()))
+            .collect::<Vec<_>>()
+    };
+    // Not of an app that is not there.
+    env.store.set_jump_list(package, &[item("a")]).unwrap();
+    assert_eq!(shown(), []);
+    let mut spec = ApkSpec::new(package);
+    spec.icon = IconSpec::Png(0xFF00_FF00);
+    env.store
+        .install(&[env.apk("a.apk", &spec, key())])
+        .unwrap();
+    env.store
+        .set_jump_list(package, &[item("a"), item("b")])
+        .unwrap();
+    // Without an icon of its own a shortcut has the app's.
+    assert_eq!(
+        shown(),
+        [
+            (format!("--shortcut 61 {package}"), true),
+            (format!("--shortcut 62 {package}"), true)
+        ]
+    );
+    env.store.set_jump_list(package, &[item("b")]).unwrap();
+    assert_eq!(shown(), [(format!("--shortcut 62 {package}"), true)]);
+    env.store.uninstall(package, true).unwrap();
+    assert_eq!(shown(), []);
 }
 
 #[test]

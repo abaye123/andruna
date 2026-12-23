@@ -31,6 +31,7 @@ apps = [
     "process_states",
     "server",
     "servicemanager",
+    "shortcuts",
     "special_access",
     "tasks",
 ]

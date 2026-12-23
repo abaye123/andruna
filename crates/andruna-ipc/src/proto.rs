@@ -144,6 +144,7 @@ mod kind {
     // in the shell (ADR 0187).
     pub const CLICK_NOTIFICATION: u16 = 0x00A0;
     pub const PRESS_NOTIFICATION_ACTION: u16 = 0x00A1;
+    pub const OPEN_SHORTCUT: u16 = 0x00A2;
 
     // 0x00B0..=0x00BF (responses 0x80B0..=0x80BF): what the user allowed
     // an app (ADR 0203). See proto/permissions.rs.
@@ -453,6 +454,11 @@ pub enum Request {
         key: u32,
         text: String,
     },
+    /// From the launcher: the user chose the package's own shortcut `id`
+    /// in its jump list. The shortcut's intents are started as the app's;
+    /// when it is not known any more, the package is opened. Answered as
+    /// [`Request::ClickNotification`] (ADR 0251).
+    OpenShortcut { package: String, id: String },
     /// From the launcher: wait up to `timeout_ms` (at most
     /// [`MAX_WAIT_MS`]) until the package's task window shows. Answered
     /// with [`Response::TaskWindow`].
@@ -1297,6 +1303,15 @@ impl Request {
                 w.str(text);
                 w
             }
+            Self::OpenShortcut {
+                package,
+                id: shortcut,
+            } => {
+                let mut w = Writer::new(kind::OPEN_SHORTCUT, id);
+                w.str(package);
+                w.str(shortcut);
+                w
+            }
             Self::WaitTaskWindow {
                 package,
                 timeout_ms,
@@ -1491,6 +1506,10 @@ impl Request {
                 index: r.u8()?,
                 key: r.u32()?,
                 text: r.str()?,
+            },
+            kind::OPEN_SHORTCUT => Self::OpenShortcut {
+                package: r.str()?,
+                id: r.str()?,
             },
             kind::WAIT_TASK_WINDOW => Self::WaitTaskWindow {
                 package: r.str()?,
@@ -2089,6 +2108,10 @@ mod tests {
                 index: 255,
                 key: 0xFFFF_0001,
                 text: "yes \u{5d0}\n".into(),
+            },
+            Request::OpenShortcut {
+                package: "a.b".into(),
+                id: "chat \u{5d0}".into(),
             },
             Request::WaitTaskWindow {
                 package: "a.b".into(),
