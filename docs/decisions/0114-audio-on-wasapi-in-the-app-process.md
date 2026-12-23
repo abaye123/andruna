@@ -249,3 +249,32 @@ nothing in real time as one whose endpoint went away does, and is heard once
 an endpoint appears (an AAudio stream is disconnected then and the app opens
 another). `AudioManager.getDevices` stays empty. The microphone has no such
 stand-in: without one, recording fails.
+
+## Speed and pitch (2026-12-23)
+
+An AudioTrack refused every playback rate and every `PlaybackParams` but
+its own, so an app's speed button (podcasts, audio books, lessons, video)
+failed or did nothing. An output stream now plays at a speed and a pitch
+(`andruna_audio_set_rate`, `crates/andruna-media/src/tempo.rs`):
+
+- **Android's meaning.** `setPlaybackRate` plays the sound faster and
+  higher, `PlaybackParams` moves the speed and the pitch apart from each
+  other, and both together multiply. The limits are Android's (a change of
+  length of 0.01 to 20 times; the pitch within what a track's own rate may
+  do); beyond them `setPlaybackParams` throws IllegalArgumentException and
+  nothing changes.
+- **Positions stay in the app's frames.** The head position and the
+  timestamp count what the app wrote, so an app's clock runs at the speed
+  by itself. The stream keeps which device frame each came from, and a
+  change of speed takes effect behind what the device already holds.
+- **In the process, in time.** Pieces of 20 ms are laid over each other
+  where they continue each other best (time stretching without a change of
+  pitch), then a windowed sinc plays the result at another rate. Windows'
+  own rate control (`IAudioClockAdjustment`) moves both together and only
+  near the normal rate, so it does not fit. At the normal speed the
+  sound passes as it was written, and nothing is computed.
+- **Without an output** the time passes at the speed too.
+
+The fallback mode of `PlaybackParams` is kept and has no effect: what
+cannot be played is refused. AAudio has no such call. OpenSL ES' rate
+interface is still absent (quality debt).
