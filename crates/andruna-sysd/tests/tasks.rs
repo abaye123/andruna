@@ -218,6 +218,12 @@ fn setup(test: &str, owner: &str) -> Option<Env> {
             .join(apk);
         let report = store.install(&[apk]).expect("install");
         assert_eq!(report.record.package, package);
+        store
+            .update_runtime(package, |s| {
+                s.grant(andruna_pkg::permissions::POST_NOTIFICATIONS, false);
+                true
+            })
+            .expect("allow notifications");
     }
     let base = read_log(&log).lines().count();
     Some(Env {

@@ -143,6 +143,19 @@ impl World {
         self.store.install(&[apk]).expect("install").record.package
     }
 
+    /// [`Self::install`], and the user allowed the app's notifications,
+    /// which an app targeting API 33 asks for (ADR 0134).
+    pub fn install_notifying(&self, apk: &str) -> String {
+        let package = self.install(apk);
+        self.store
+            .update_runtime(&package, |s| {
+                s.grant(andruna_pkg::permissions::POST_NOTIFICATIONS, false);
+                true
+            })
+            .expect("allow notifications");
+        package
+    }
+
     /// The lines `package` printed as `<tag>: <line>`.
     pub fn reports(&self, package: &str, tag: &str) -> Vec<String> {
         let text = std::fs::read_to_string(self.root.join("sysd.log")).unwrap_or_default();
