@@ -95,6 +95,13 @@ pub trait PackageStore: Send + Sync {
         self.get(package)
     }
 
+    /// The name of the package's main process, as its manifest gives it
+    /// (`ApplicationInfo.processName`, ADR 0262). The default: the package's
+    /// name, as Android's for a manifest without one.
+    fn main_process(&self, package: &str) -> io::Result<String> {
+        Ok(package.to_string())
+    }
+
     /// Waits until no install, update or uninstall of `package` goes on, so
     /// that its files and its record belong together. The default: there is
     /// none.
@@ -480,6 +487,9 @@ pub struct DatabaseStore {
     db: std::sync::Arc<andruna_pkg::store::Store>,
     records: RecordStore,
     microg: std::sync::Arc<crate::microg::Visibility>,
+    /// The names of the main processes read from the installed APKs, with
+    /// the time of the install they are of.
+    main_processes: std::sync::Mutex<std::collections::HashMap<String, (u64, String)>>,
 }
 
 impl DatabaseStore {
@@ -489,6 +499,7 @@ impl DatabaseStore {
             db,
             records,
             microg,
+            main_processes: Default::default(),
         }
     }
 
@@ -543,6 +554,27 @@ impl PackageStore for DatabaseStore {
 
     fn records(&self) -> std::sync::Arc<andruna_pkg::db::Packages> {
         self.db.packages()
+    }
+
+    fn main_process(&self, package: &str) -> io::Result<String> {
+        let Some(r) = self.db.get(package) else {
+            return self.records.main_process(package);
+        };
+        let known = || {
+            self.main_processes
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+        };
+        if let Some((of, name)) = known().get(package)
+            && *of == r.updated_ms
+        {
+            return Ok(name.clone());
+        }
+        let apk = self.db.app_dir(package).join("base.apk");
+        let name = andruna_pkg::process::main_process(&apk)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        known().insert(package.to_string(), (r.updated_ms, name.clone()));
+        Ok(name)
     }
 
     fn wait_settled(&self, package: &str) {

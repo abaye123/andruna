@@ -40,6 +40,7 @@ pub mod icon;
 pub mod links;
 pub mod manifest;
 pub mod permissions;
+pub mod process;
 pub mod progress;
 pub mod protection;
 pub mod proto;

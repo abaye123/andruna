@@ -107,6 +107,25 @@ impl InUse {
     }
 }
 
+/// Whether one of `processes` may use `what` now or within `timeout`.
+pub fn wait_any(processes: Vec<&InUse>, what: impl Fn(&Uses) -> bool, timeout: Duration) -> bool {
+    /// How long one is watched before the others are looked at again.
+    const TURN: Duration = Duration::from_millis(20);
+    let until = std::time::Instant::now() + timeout;
+    loop {
+        if processes.iter().any(|p| what(&p.get())) {
+            return true;
+        }
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        match processes.as_slice() {
+            [] => return false,
+            [one] => return one.wait(what, left),
+            _ if left.is_zero() => return false,
+            [first, ..] => first.wait(&what, left.min(TURN)),
+        };
+    }
+}
+
 /// What was said of processes that are starting: the system server knows a
 /// process as soon as it runs, sysd's list of them only once its start is
 /// finished. Kept for a package between [`Early::begin`] and [`Early::end`]
@@ -187,6 +206,23 @@ mod tests {
         e.said("a.b", 11, Uses::ALL);
         e.unsay();
         assert_eq!(e.end("a.b", 11), None);
+    }
+
+    #[test]
+    fn one_process_in_use_is_enough() {
+        let idle = || InUse::new(Uses::default());
+        let (a, b) = (idle(), Arc::new(idle()));
+        let short = Duration::from_millis(30);
+        assert!(!wait_any(vec![], |u| u.location, short));
+        assert!(!wait_any(vec![&a], |u| u.location, short));
+        assert!(!wait_any(vec![&a, &b], |u| u.location, short));
+        let later = b.clone();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(short);
+            later.set(Uses::ALL);
+        });
+        assert!(wait_any(vec![&a, &b], |u| u.location, SETTLE * 10));
+        t.join().unwrap();
     }
 
     #[test]

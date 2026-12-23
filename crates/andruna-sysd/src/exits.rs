@@ -169,7 +169,7 @@ pub fn process_exit_line(r: &ExitReport) -> String {
     };
     format!(
         "process-exit {} {} {} {code} {cause} {text}\n",
-        r.package, r.pid, r.start_seq
+        r.key.package, r.pid, r.start_seq
     )
 }
 
@@ -177,10 +177,11 @@ pub fn process_exit_line(r: &ExitReport) -> String {
 mod tests {
     use super::*;
     use crate::apps::StartTimes;
+    use crate::processes::ProcessKey;
 
     fn report(exit_code: u32, status: Option<i32>, crash: Option<(CrashKind, &str)>) -> ExitReport {
         ExitReport {
-            package: "a.b".into(),
+            key: ProcessKey::new("a.b", "a.b"),
             pid: 42,
             start_seq: 7,
             exit_code,

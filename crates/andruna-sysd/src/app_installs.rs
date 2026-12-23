@@ -628,7 +628,7 @@ impl Host for SupervisorHost {
     fn running(&self, package: &str) -> bool {
         self.supervisor
             .upgrade()
-            .is_some_and(|s| s.host_pid(package).is_some())
+            .is_some_and(|s| s.is_running(package))
     }
 
     fn installed(&self, package: &str) {

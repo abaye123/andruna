@@ -1,7 +1,8 @@
 //! Host process supervision: start a package's app process, track it,
 //! focus its window, stop it, notice how it ended.
 //!
-//! Each package has at most one process: `andruna-app --host`, created
+//! Each app process is known by its [`ProcessKey`] (ADR 0262); each package
+//! has at most one so far, its main one: `andruna-app --host`, created
 //! suspended inside the package's AppContainer and sysd's kill-on-close
 //! job, with the boot image view mapped before it runs ([`crate::apps`],
 //! ADR 0035, ADR 0036). Packages come from a [`PackageStore`]. A process
@@ -18,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, Once};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
 use andruna_ipc::{
@@ -37,6 +38,7 @@ use crate::clipboard::Clipboard;
 use crate::dialogs::Dialogs;
 use crate::documents::Documents;
 use crate::pending_resets::PendingResets;
+use crate::processes::{InUseBy, ProcessKey, Processes};
 
 use crate::events::Events;
 use crate::exits::{self, End, StopCause};
@@ -112,15 +114,14 @@ pub struct Supervisor {
     /// Resets the system server does not have on disk yet.
     resets: PendingResets,
     job: Job,
-    /// Running hosts by package name.
-    hosts: Mutex<HashMap<String, Arc<HostProcess>>>,
-    /// Serializes starts, so a package never gets two processes.
+    /// The running hosts and the ends of the last ones.
+    processes: Mutex<Processes>,
+    /// Serializes starts, so a process never runs twice.
     starting: Mutex<()>,
     boot: Mutex<Boot>,
     /// Runtime files granted to the `andrunaRuntime` capability once.
     granted: AtomicBool,
-    /// How each package's last process ended.
-    exits: Mutex<HashMap<String, ExitReport>>,
+    /// A process ended (of [`Self::processes`]).
     exited: Condvar,
     activity: Arc<Activity>,
     /// Crash reports go here.
@@ -166,18 +167,14 @@ pub struct Supervisor {
     close_wired: AtomicBool,
     /// The framework, once enabled ([`Supervisor::enable_framework`]).
     framework: Mutex<Option<Arc<FrameworkRuntime>>>,
-    /// Packages whose running process has the framework entry: their task
-    /// windows are told to the window service (ADR 0085).
-    framework_apps: Mutex<std::collections::HashSet<String>>,
-    /// Processes the system server had started without a task window, for
-    /// a broadcast, a service or a job, and those whose window closed with
-    /// their last activity: their process ids, by package.
-    background: Mutex<HashMap<String, u32>>,
-    /// The processes whose window the user closed and whose activities are
-    /// not destroyed yet, by package.
-    closing: Mutex<HashMap<String, u32>>,
-    /// An entry of [`Self::closing`] went.
+    /// The processes started with the framework entry: their task windows
+    /// are told to the window service (ADR 0085).
+    framework_apps: Mutex<HashSet<ProcessKey>>,
+    /// A process of [`Self::processes`] is no longer closing its window.
     closed: Condvar,
+    /// Which packages use the microphone now, and the number of the last
+    /// run that got a capture channel.
+    microphone: Mutex<(InUseBy, u64)>,
     /// The framework processes nobody needs, by process id (ADR 0187,
     /// stage 8).
     cached: Mutex<HashSet<u32>>,
@@ -192,8 +189,8 @@ pub struct Supervisor {
     /// Whether proxy changes are passed on (ADR 0148).
     proxy_wired: AtomicBool,
     /// Per package, one question about the local network at a time, and the
-    /// last process whose question was closed without an answer.
-    local_turns: Mutex<HashMap<String, Arc<Mutex<Option<u32>>>>>,
+    /// processes whose question was closed without an answer.
+    local_turns: Mutex<HashMap<String, Arc<Mutex<Vec<u32>>>>>,
     /// Keeps what processes are told about the local network in order.
     local_told: Mutex<()>,
     /// `while-in-use` lines of processes whose start is not finished here.
@@ -395,11 +392,10 @@ impl Supervisor {
             layout,
             store,
             job: Job::new()?,
-            hosts: Mutex::new(HashMap::new()),
+            processes: Mutex::default(),
             starting: Mutex::new(()),
             boot: Mutex::new(Boot::Unprepared),
             granted: AtomicBool::new(false),
-            exits: Mutex::new(HashMap::new()),
             exited: Condvar::new(),
             activity,
             events: Arc::new(Events::new()),
@@ -438,9 +434,8 @@ impl Supervisor {
             },
             close_wired: AtomicBool::new(false),
             framework: Mutex::new(None),
-            framework_apps: Mutex::new(std::collections::HashSet::new()),
-            background: Mutex::new(HashMap::new()),
-            closing: Mutex::new(HashMap::new()),
+            framework_apps: Mutex::default(),
+            microphone: Mutex::default(),
             closed: Condvar::new(),
             cached: Mutex::new(HashSet::new()),
             low_memory: AtomicBool::new(false),
@@ -615,7 +610,7 @@ impl Supervisor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()?;
-        self.host_pid(framework::SYSTEM_PACKAGE).map(|_| s)
+        self.main_host(framework::SYSTEM_PACKAGE).map(|_| s)
     }
 
     /// Gives a running system server the user's installer choice for
@@ -944,7 +939,7 @@ impl Supervisor {
         drop(stdin_r);
         if self.stopping.load(Ordering::SeqCst) {
             // `shutdown` may have looked for it before it was there.
-            if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
+            if let Some(h) = self.main_host(framework::SYSTEM_PACKAGE) {
                 h.kill(StopCause::Shutdown);
             }
             return Err(ending());
@@ -1022,7 +1017,7 @@ impl Supervisor {
         let _ = server.locales_changed(&crate::locales::current());
         let _ = server.clock_changed(crate::locales::clock());
         if !server.wait_ready(framework::READY_TIMEOUT) {
-            if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
+            if let Some(h) = self.main_host(framework::SYSTEM_PACKAGE) {
                 h.kill(StopCause::StartFailed);
             }
             return Err(Failure::new(
@@ -1047,7 +1042,7 @@ impl Supervisor {
     fn connect_broker(self: &Arc<Self>, server: &SystemServer) -> io::Result<()> {
         use std::os::windows::io::AsRawHandle;
         let host = self
-            .host(framework::SYSTEM_PACKAGE)
+            .main_host(framework::SYSTEM_PACKAGE)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no system server process"))?;
         let process = host.process().try_clone_to_owned()?;
         let (ours, theirs) = andruna_seqpacket::SeqPacket::pair()?;
@@ -1188,10 +1183,12 @@ impl Supervisor {
     /// app that never showed anything, or that the system server cannot
     /// reach, is stopped at once.
     fn window_close_requested(self: &Arc<Self>, package: &str, pid: Option<u32>) {
-        let Some(h) = self
-            .host(package)
-            .filter(|h| pid.is_none_or(|p| p == h.pid))
-        else {
+        // Without a process yet, the window is the main one's.
+        let host = match pid {
+            Some(pid) => self.processes().host_of(package, pid),
+            None => self.main_host(package),
+        };
+        let Some(h) = host else {
             self.windows.close_package(package, pid);
             return;
         };
@@ -1202,16 +1199,11 @@ impl Supervisor {
             .flatten();
         // Before the window hides: a start that follows waits until it is
         // closed, instead of bringing it forward and being lost with it.
-        self.closing
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(package.to_string(), h.pid);
+        self.processes().set_closing(h.pid, true);
         if let Some(server) = server
             && self.windows.hide_for_close(package, h.pid)
         {
-            if server.close_request(package).is_ok()
-                && self.wait_closed(package, h.pid, CLOSE_LIMIT)
-            {
+            if server.close_request(package).is_ok() && self.wait_closed(h.pid, CLOSE_LIMIT) {
                 info!(
                     "task_window_app_closed",
                     package = package,
@@ -1225,34 +1217,24 @@ impl Supervisor {
             return;
         }
         self.windows.close_package(package, pid);
-        let _ = self.stop_for(package, StopCause::WindowClosed);
+        self.stop_host(&h, StopCause::WindowClosed);
     }
 
-    /// Whether the user closed the window of `package`'s process `pid`.
-    fn is_closing(&self, package: &str, pid: u32) -> bool {
-        self.closing
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(package)
-            == Some(&pid)
-    }
-
-    /// Waits up to `limit` until `package`'s process `pid` does not close
-    /// its window any more: it did, or it ended.
-    fn wait_closed(&self, package: &str, pid: u32, limit: Duration) -> bool {
-        let c = self.closing.lock().unwrap_or_else(|e| e.into_inner());
-        let (c, _) = self
+    /// Waits up to `limit` until the process `pid` does not close its window
+    /// any more: it did, or it ended.
+    fn wait_closed(&self, pid: u32, limit: Duration) -> bool {
+        let (p, _) = self
             .closed
-            .wait_timeout_while(c, limit, |c| c.get(package) == Some(&pid))
+            .wait_timeout_while(self.processes(), limit, |p| p.is_closing(pid))
             .unwrap_or_else(|e| e.into_inner());
-        c.get(package) != Some(&pid)
+        !p.is_closing(pid)
     }
 
-    /// `package`'s process `pid` closed its window, or ended.
+    /// `package`'s process `pid` closed its window.
     fn close_done(&self, package: &str, pid: u32) {
-        let mut c = self.closing.lock().unwrap_or_else(|e| e.into_inner());
-        if c.get(package) == Some(&pid) {
-            c.remove(package);
+        let mut p = self.processes();
+        if p.host_of(package, pid).is_some() {
+            p.set_closing(pid, false);
             self.closed.notify_all();
         }
     }
@@ -1263,7 +1245,7 @@ impl Supervisor {
     fn set_cached(&self, package: &str, pid: u32, cached: bool) {
         // Held to the end: the process may end meanwhile (`ended`).
         let mut set = self.cached.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(h) = self.host(package).filter(|h| h.pid == pid) else {
+        let Some(h) = self.processes().host_of(package, pid) else {
             return;
         };
         let changed = if cached {
@@ -1291,20 +1273,17 @@ impl Supervisor {
         }
     }
 
-    /// What `package`'s running process may use of the camera, the microphone
+    /// What `package`'s main process may use of the camera, the microphone
     /// and the location now (ADR 0248).
     pub fn uses_now(&self, package: &str) -> Option<crate::apps::in_use::Uses> {
-        self.host(package).map(|h| h.in_use.get())
+        self.main_host(package).map(|h| h.in_use.get())
     }
 
-    /// Whether nobody needs `package`'s running process.
+    /// Whether `package` runs and nobody needs any of its processes.
     pub fn is_cached(&self, package: &str) -> bool {
-        self.host_pid(package).is_some_and(|pid| {
-            self.cached
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .contains(&pid)
-        })
+        let hosts = self.hosts_of(package);
+        let cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        !hosts.is_empty() && hosts.iter().all(|h| cached.contains(&h.pid))
     }
 
     /// The PC is short of memory, with `available` bytes left, or has
@@ -1323,11 +1302,14 @@ impl Supervisor {
         }
     }
 
+    /// Whether `package` runs with the framework: any process of it does
+    /// then.
     fn is_framework_app(&self, package: &str) -> bool {
         self.framework_apps
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .contains(package)
+            .iter()
+            .any(|k| k.package == package)
     }
 
     /// Passes a task window's change to the window service (ADR 0085).
@@ -1589,7 +1571,7 @@ impl Supervisor {
             None => self.closed_input_channel(package, io::Error::other("no task window"))?,
         };
         let server = self
-            .host(framework::SYSTEM_PACKAGE)
+            .main_host(framework::SYSTEM_PACKAGE)
             .ok_or_else(|| io::Error::other("the system server is not running"))?;
         let value = pipe.duplicate_into(server.process().as_raw_handle(), false)?;
         info!("input_channel_given", package = package, handle = value);
@@ -1628,7 +1610,7 @@ impl Supervisor {
             ),
         };
         let server = self
-            .host(framework::SYSTEM_PACKAGE)
+            .main_host(framework::SYSTEM_PACKAGE)
             .ok_or_else(|| io::Error::other("the system server is not running"))?;
         let value = pipe.duplicate_into(server.process().as_raw_handle(), false)?;
         info!(
@@ -1653,8 +1635,9 @@ impl Supervisor {
             .windows
             .window_of(package)
             .ok_or_else(|| io::Error::other(format!("{package} has no task window")))?;
+        // The window's process shows its other windows too: the main one.
         let host = self
-            .host(package)
+            .main_host(package)
             .ok_or_else(|| io::Error::other(format!("{package} is not running")))?;
         let sid = self
             .windows
@@ -2203,13 +2186,13 @@ impl Supervisor {
         self.store.names()
     }
 
-    /// Stops a package's process and waits (10 s at most) for it to end.
+    /// Stops a package's processes and waits (10 s at most) for them to end.
     fn stop_and_wait(&self, package: &str) {
         if self.stop(package).is_err() {
             return;
         }
         let until = Instant::now() + Duration::from_secs(10);
-        while self.host_pid(package).is_some() && Instant::now() < until {
+        while self.is_running(package) && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -2424,14 +2407,7 @@ impl Supervisor {
                 Arc::new(crate::pictures::Pictures::new(
                     self.layout.root.clone(),
                     self.dialogs.clone(),
-                    Box::new(move |package| {
-                        me.upgrade().is_some_and(|s| {
-                            s.hosts
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .contains_key(package)
-                        })
-                    }),
+                    Box::new(move |package| me.upgrade().is_some_and(|s| s.is_running(package))),
                 ))
             })
             .clone()
@@ -2705,8 +2681,9 @@ impl Supervisor {
 
     /// What the process `pid` of `package` may use from now on (ADR 0248).
     fn set_uses(&self, package: &str, pid: u32, uses: crate::apps::in_use::Uses) {
-        let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
-        match hosts.get(package).filter(|h| h.pid == pid) {
+        // Held to the end: the start is finished under it.
+        let processes = self.processes();
+        match processes.host_of(package, pid) {
             Some(h) => h.in_use.set(uses),
             // Its start is not finished here: kept until it is.
             None => self.early_uses.said(package, pid, uses),
@@ -2716,11 +2693,12 @@ impl Supervisor {
     /// Whether `package` may have the location now: it is in use, or the user
     /// allowed it all the time (ADR 0248).
     fn locates_now(&self, package: &str) -> bool {
-        use crate::apps::in_use::SETTLE;
         crate::permissions::locates_always(&*self.store, package)
-            || self
-                .host(package)
-                .is_some_and(|h| h.in_use.wait(|u| u.location, SETTLE))
+            || crate::apps::in_use::wait_any(
+                self.hosts_of(package).iter().map(|h| &*h.in_use).collect(),
+                |u| u.location,
+                crate::apps::in_use::SETTLE,
+            )
     }
 
     /// What `package` may have of the location at this moment: nothing is
@@ -2729,7 +2707,10 @@ impl Supervisor {
         use crate::location::Access;
         use andruna_pkg::permissions::{COARSE_LOCATION, FINE_LOCATION};
         let in_use = crate::permissions::locates_always(&*self.store, package)
-            || self.host(package).is_some_and(|h| h.in_use.get().location);
+            || self
+                .hosts_of(package)
+                .iter()
+                .any(|h| h.in_use.get().location);
         if !in_use {
             return Access::None;
         }
@@ -2948,7 +2929,7 @@ impl Supervisor {
         u.allowed
     }
 
-    fn local_turn(&self, package: &str) -> Arc<Mutex<Option<u32>>> {
+    fn local_turn(&self, package: &str) -> Arc<Mutex<Vec<u32>>> {
         self.local_turns
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -2967,14 +2948,14 @@ impl Supervisor {
     /// The first use of the local network by the process `h`: tells it the
     /// answer.
     fn ask_local_network(&self, h: &Arc<HostProcess>) {
-        self.local_network_for(&h.package, h.pid);
+        self.local_network_for(&h.key.package, h.pid);
         self.tell_local_network(h, true);
     }
 
     /// A use of the local network that sysd makes for `package` (a
     /// download): whether it may, after the question when that is due.
     pub fn use_local_network(&self, package: &str) -> bool {
-        self.local_network_for(package, self.host(package).map_or(0, |h| h.pid))
+        self.local_network_for(package, self.host_pid(package).unwrap_or(0))
     }
 
     /// Asks the user when that is due, once per process when the question
@@ -2986,11 +2967,13 @@ impl Supervisor {
             &*self.store,
             &self.dialogs,
             package,
-            *closed_for != Some(pid),
+            !closed_for.contains(&pid),
             crate::permissions::DIALOG_TIMEOUT,
         );
         if u.unanswered {
-            *closed_for = Some(pid);
+            let processes = self.processes();
+            closed_for.retain(|p| processes.host_of(package, *p).is_some());
+            closed_for.push(pid);
         }
         info!(
             "local_network_used",
@@ -3009,7 +2992,10 @@ impl Supervisor {
     fn tell_local_network(&self, h: &Arc<HostProcess>, answer: bool) {
         use andruna_ipc::host::LocalAccess;
         let _order = self.local_told.lock().unwrap_or_else(|e| e.into_inner());
-        let a = match (self.holds_local_network(&h.package), h.private_network()) {
+        let a = match (
+            self.holds_local_network(&h.key.package),
+            h.private_network(),
+        ) {
             (true, true) => LocalAccess::Allowed,
             (true, false) => LocalAccess::ThroughSysd,
             (false, _) if answer => LocalAccess::Refused,
@@ -3019,9 +3005,9 @@ impl Supervisor {
     }
 
     /// Tells the running system server `package`'s current permissions, and
-    /// the app's process about the local network.
+    /// the app's processes about the local network.
     fn announce_package(&self, package: &str) {
-        if let Some(h) = self.host(package) {
+        for h in self.hosts_of(package) {
             self.tell_local_network(&h, false);
         }
         let Some(server) = self.system_server() else {
@@ -3043,25 +3029,16 @@ impl Supervisor {
 
     /// The package whose host process has this process id.
     pub fn package_for_pid(&self, pid: u32) -> Option<String> {
-        self.hosts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .find(|(_, h)| h.pid == pid)
-            .map(|(name, _)| name.clone())
+        self.processes()
+            .host_by_pid(pid)
+            .map(|h| h.key.package.clone())
     }
 
     /// A process opened a sound input of the PC (ADR 0254). Apps record
     /// through sysd, so one that does it itself passes the permission by:
     /// it is ended at once, and the user is told.
     pub fn sound_input_opened(&self, pid: u32) {
-        let host = self
-            .hosts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .find(|h| h.pid == pid)
-            .cloned();
+        let host = self.processes().host_by_pid(pid);
         // sysd itself, and every other program of the user.
         let Some(h) = host else { return };
         // A second stream of a process that is being ended says nothing new.
@@ -3070,9 +3047,9 @@ impl Supervisor {
         if told {
             return;
         }
-        warn!("microphone_blocked", package = h.package, pid = pid);
+        warn!("microphone_blocked", package = h.key.package, pid = pid);
         self.events.publish(EventKind::MicrophoneBlocked {
-            package: h.package.clone(),
+            package: h.key.package.clone(),
         });
     }
 
@@ -3284,10 +3261,10 @@ impl Supervisor {
     }
 
     /// The process `pid` of `package`, which the system server wants ended,
-    /// marked as ending; `None` when it is not the package's process any
-    /// more (it ended, or a newer one took its place).
+    /// marked as ending; `None` when it is not one of the package's any more
+    /// (it ended, or a newer one took its place).
     fn host_to_end(&self, package: &str, pid: u32) -> Option<Arc<HostProcess>> {
-        let h = self.host(package).filter(|h| h.pid == pid);
+        let h = self.processes().host_of(package, pid);
         match &h {
             Some(h) => h.stopping(StopCause::Requested),
             None => info!("kill_process_ignored", package = package, pid = pid),
@@ -3300,42 +3277,27 @@ impl Supervisor {
     /// the system server says it is idle (`kill-process`), and given a new
     /// window when the user opens the app.
     fn window_given_up(&self, package: &str, pid: u32) {
-        if self.host_pid(package) == Some(pid) {
-            self.background
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(package.to_string(), pid);
+        let mut p = self.processes();
+        if p.host_of(package, pid).is_some() {
+            p.set_background(pid, true);
         }
     }
 
-    /// Whether `package`'s running process is one for background work (it
-    /// has no task window, or its last activity finished).
+    /// Whether `package` runs for background work only: none of its
+    /// processes has a task window (or its last activity finished).
     pub fn runs_in_background(&self, package: &str) -> bool {
-        let pid = self.host_pid(package);
-        pid.is_some()
-            && self
-                .background
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(package)
-                .copied()
-                == pid
+        let p = self.processes();
+        let hosts = p.hosts_of(package);
+        !hosts.is_empty() && hosts.iter().all(|h| p.is_background(h.pid))
     }
 
     /// The apps that run, by package: those with a window, those that work
     /// without one and those kept without a use.
     pub fn running_apps(&self) -> Vec<RunningApp> {
-        let mut packages: Vec<String> = self
-            .hosts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .keys()
-            .filter(|p| counts_as_activity(p))
-            .cloned()
-            .collect();
-        packages.sort();
+        let packages = self.processes().packages();
         packages
             .into_iter()
+            .filter(|p| counts_as_activity(p))
             .map(|package| RunningApp {
                 state: if self.is_cached(&package) {
                     RunState::Cached
@@ -3434,12 +3396,13 @@ impl Supervisor {
                 break g;
             }
         };
-        if let Some(h) = self.host(package) {
+        // Every start is one of the main process so far (ADR 0262).
+        if let Some(h) = self.main_host(package) {
             // The user just closed its window: it gets a new one after that.
-            self.wait_closed(package, h.pid, CLOSE_LIMIT);
+            self.wait_closed(h.pid, CLOSE_LIMIT);
         }
-        if let Some(h) = self.host(package)
-            && (h.was_stopped() || self.is_closing(package, h.pid) || h.is_ending())
+        if let Some(h) = self.main_host(package)
+            && (h.was_stopped() || self.processes().is_closing(h.pid) || h.is_ending())
             && self.wait_exit(package, h.pid, STOP_GRACE * 2).is_none()
         {
             // It did not close its window in time, the system server ends it,
@@ -3455,7 +3418,10 @@ impl Supervisor {
             // server reaches it there.
             return Ok((pid, true));
         }
-        if !background && self.runs_in_background(package) {
+        if !background
+            && let Some(h) = self.main_host(package)
+            && self.processes().is_background(h.pid)
+        {
             if let Some(pid) = self.window_for_running(package, activity) {
                 // As a start to the caller: the activity was launched, not
                 // a window brought forward.
@@ -3465,15 +3431,13 @@ impl Supervisor {
             // windows, or the window did not open): it is stopped and
             // started again with one. What ran in it (a receiver, a
             // service) is ended as when Android kills a cached process.
-            if let Some(pid) = self.host_pid(package) {
-                info!("background_replaced", package = package, pid = pid);
-                let _ = self.stop_for(package, StopCause::Replaced);
-                if self.wait_exit(package, pid, STOP_GRACE * 2).is_none() {
-                    return Err(Failure::new(
-                        ErrorCode::HostStartFailed,
-                        format!("{package}'s background process did not end"),
-                    ));
-                }
+            info!("background_replaced", package = package, pid = h.pid);
+            self.stop_host(&h, StopCause::Replaced);
+            if self.wait_exit(package, h.pid, STOP_GRACE * 2).is_none() {
+                return Err(Failure::new(
+                    ErrorCode::HostStartFailed,
+                    format!("{package}'s background process did not end"),
+                ));
             }
         }
         if let Some(pid) = self.host_pid(package) {
@@ -3500,7 +3464,7 @@ impl Supervisor {
                 return Err(Failure::new(ErrorCode::HostStartFailed, e.to_string()));
             }
         };
-        if self.hosts.lock().unwrap_or_else(|e| e.into_inner()).len() >= MAX_HOSTS {
+        if self.processes().len() >= MAX_HOSTS {
             return Err(Failure::new(
                 ErrorCode::Busy,
                 format!("{MAX_HOSTS} app processes are already running"),
@@ -3536,7 +3500,7 @@ impl Supervisor {
     /// `starting` held.
     fn window_for_running(self: &Arc<Self>, package: &str, activity: Option<&str>) -> Option<u32> {
         let at = Instant::now();
-        let h = self.host(package)?;
+        let h = self.main_host(package)?;
         let server = self.system_server()?;
         let pkg = self.store.get(package).ok().flatten()?;
         if self.windows.window_owner() != crate::wm::WindowOwner::App {
@@ -3572,10 +3536,7 @@ impl Supervisor {
                 return None;
             }
         };
-        self.background
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(package);
+        self.processes().set_background(h.pid, false);
         self.window_attached(package, h.pid, window);
         if let Err(e) = server.window_opened(package, h.pid, activity) {
             warn!("window_service_unreachable", package = package, error = e);
@@ -3722,15 +3683,19 @@ impl Supervisor {
         }
     }
 
-    /// Tells the process of `package`, if one runs.
+    /// Tells the processes of `package`, if any runs.
     fn tell_host(&self, package: &str, all: &[crate::network::Network]) {
-        if let Some(h) = self.host(package) {
-            let t = self.app_networks().told(
-                package,
-                &crate::network::adapters_of(all),
-                crate::proxy::local_endpoints(),
-            );
-            h.send_network(t);
+        let hosts = self.hosts_of(package);
+        if hosts.is_empty() {
+            return;
+        }
+        let t = self.app_networks().told(
+            package,
+            &crate::network::adapters_of(all),
+            crate::proxy::local_endpoints(),
+        );
+        for h in hosts {
+            h.send_network(t.clone());
         }
     }
 
@@ -3823,19 +3788,13 @@ impl Supervisor {
         let me = Arc::downgrade(self);
         crate::proxy::on_change(move |settings, endpoints| {
             let Some(sup) = me.upgrade() else { return };
-            let hosts: Vec<Arc<HostProcess>> = sup
-                .hosts
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .values()
-                .cloned()
-                .collect();
+            let hosts = sup.processes().all();
             sup.network().with_all(|all| {
                 let adapters = crate::network::adapters_of(all);
                 for h in hosts {
                     let t = sup
                         .app_networks()
-                        .told(&h.package, &adapters, endpoints.to_vec());
+                        .told(&h.key.package, &adapters, endpoints.to_vec());
                     h.send_network(t);
                 }
             });
@@ -3921,6 +3880,7 @@ impl Supervisor {
         let uid = pkg
             .uid
             .ok_or_else(|| fail(format!("{} has no uid", pkg.name)))?;
+        let key = self.main_key(pkg)?;
         let server = self.ensure_system_server(fw)?;
         let code = self.layout.app_dir().join(&pkg.name);
         if let Err(e) = crate::appcontainer::grant_system(&code) {
@@ -3994,36 +3954,51 @@ impl Supervisor {
         self.framework_apps
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(pkg.name.clone());
+            .insert(key.clone());
         let closed: Box<dyn FnOnce() + Send> = Box::new(move || drop(in_use));
         let r = self.start_host_locked(pkg, activity, Some(fs), Some(closed), background);
-        match &r {
-            Err(_) => {
-                self.framework_apps
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&pkg.name);
-            }
-            Ok((pid, _)) => {
-                let mut b = self.background.lock().unwrap_or_else(|e| e.into_inner());
-                if background {
-                    b.insert(pkg.name.clone(), *pid);
-                } else {
-                    b.remove(&pkg.name);
-                    drop(b);
-                    self.watch_attach(&server, &pkg.name, seq);
-                }
-            }
+        if r.is_err() {
+            self.framework_apps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&key);
+        } else if !background {
+            self.watch_attach(&server, &pkg.name, seq);
         }
         r
     }
 
-    fn host(&self, package: &str) -> Option<Arc<HostProcess>> {
-        self.hosts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(package)
-            .cloned()
+    fn processes(&self) -> MutexGuard<'_, Processes> {
+        self.processes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The main process of `package`, if it runs.
+    fn main_host(&self, package: &str) -> Option<Arc<HostProcess>> {
+        self.processes().main_host(package)
+    }
+
+    /// Every process of `package` that runs, the main one first.
+    fn hosts_of(&self, package: &str) -> Vec<Arc<HostProcess>> {
+        self.processes().hosts_of(package)
+    }
+
+    /// Whether any process of `package` runs.
+    pub fn is_running(&self, package: &str) -> bool {
+        self.processes().is_running(package)
+    }
+
+    /// The key of the main process of `pkg`.
+    fn main_key(&self, pkg: &InstalledPackage) -> Result<ProcessKey, Failure> {
+        if matches!(pkg.launch, Launchable::System) {
+            return Ok(ProcessKey::new(&pkg.name, framework::SYSTEM_PROCESS));
+        }
+        self.store
+            .main_process(&pkg.name)
+            .map(|name| ProcessKey::new(&pkg.name, &name))
+            .map_err(|e| {
+                error!("process_name_failed", package = pkg.name, error = e);
+                Failure::new(ErrorCode::HostStartFailed, e.to_string())
+            })
     }
 
     /// Starts one host process; a `background` one gets no task window.
@@ -4037,6 +4012,7 @@ impl Supervisor {
         background: bool,
     ) -> Result<(u32, bool), Failure> {
         let package = pkg.name.as_str();
+        let key = self.main_key(pkg)?;
         self.grant_runtime();
         self.wire_proxy();
         let boot = self.boot_image();
@@ -4081,12 +4057,14 @@ impl Supervisor {
         let microphone_use: Option<crate::apps::UseSink> = capture.as_ref().map(|_| {
             let me = Arc::downgrade(self);
             let name = pkg.name.clone();
+            let run = {
+                let mut m = self.microphone.lock().unwrap_or_else(|e| e.into_inner());
+                m.1 += 1;
+                m.1
+            };
             Arc::new(move |active: bool| {
                 if let Some(s) = me.upgrade() {
-                    s.events.publish(EventKind::MicrophoneInUse {
-                        package: name.clone(),
-                        active,
-                    });
+                    s.microphone_used(&name, run, active);
                 }
             }) as crate::apps::UseSink
         });
@@ -4139,6 +4117,8 @@ impl Supervisor {
         };
         let ctx = StartContext {
             layout: &layout,
+            key,
+            main: true,
             local_network: Some(local_network),
             network: Some(self.network_hooks(&pkg.name)),
             config: &self.config,
@@ -4220,24 +4200,17 @@ impl Supervisor {
             running_ms = format!("{:.1}", t.running_ms)
         );
         let pid = h.pid;
-        let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
-        // It may have ended already (a short program); `ended` then ran.
-        let gone = self
-            .exits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(package)
-            .is_some_and(|r| r.pid == pid);
+        let mut processes = self.processes();
         // Under the lock: a later line finds the process.
         if let Some(u) = self.early_uses.end(package, pid) {
             h.in_use.set(u);
         }
-        if !gone {
-            hosts.insert(package.to_string(), h);
-        } else {
+        // It may have ended already (a short program); `ended` then ran.
+        let gone = !processes.add(h, background);
+        drop(processes);
+        if gone {
             self.windows.close_package(package, Some(pid));
         }
-        drop(hosts);
         // What changed since its assignment found no process to tell.
         if !gone && package != framework::SYSTEM_PACKAGE {
             self.network().with_all(|all| self.tell_host(package, all));
@@ -4254,44 +4227,33 @@ impl Supervisor {
             && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
             && let Err(e) = server.process_exit(&r)
         {
-            warn!("process_exit_not_told", package = r.package, error = e);
+            warn!("process_exit_not_told", package = r.key.package, error = e);
         }
-        // Whether a newer process of the package runs (started after this
-        // one was stopped).
-        let replaced = {
-            let mut hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
-            if hosts.get(&r.package).is_some_and(|x| Arc::ptr_eq(x, h)) {
-                hosts.remove(&r.package);
-            }
-            hosts.get(&r.package).map(|n| n.started())
-        };
+        let package = r.key.package.as_str();
+        // A newer run of the same process (started after this one was
+        // stopped), and the package's other processes, go on as they are.
+        let left = self.processes().remove(h);
+        self.closed.notify_all();
         // The dialogs this process asked for (a permission question, a
         // file picker, the image in place of a camera) end with it; a
         // newer process of the package keeps its own.
-        let ended = replaced.unwrap_or_else(Instant::now);
-        let withdrawn = self.dialogs.withdraw(&r.package, ended);
+        let ended = left.successor.unwrap_or_else(Instant::now);
+        let withdrawn = self.dialogs.withdraw(package, ended);
         if withdrawn > 0 {
-            info!("dialogs_withdrawn", package = r.package, count = withdrawn);
+            info!("dialogs_withdrawn", package = package, count = withdrawn);
         }
         if let Some(p) = self.passwords.get() {
-            p.process_ended(&r.package, ended);
+            p.process_ended(package, ended);
         }
-        let replaced = replaced.is_some();
-        {
-            let mut b = self.background.lock().unwrap_or_else(|e| e.into_inner());
-            if b.get(&r.package) == Some(&r.pid) {
-                b.remove(&r.package);
-            }
-        }
-        self.close_done(&r.package, r.pid);
+        let replaced = left.successor.is_some();
         let shutting_down = self.stopping.load(Ordering::SeqCst);
         // Asked before its window goes.
-        let shown_since = self.windows.shown_since(&r.package, r.pid);
+        let shown_since = self.windows.shown_since(package, r.pid);
         // Told before anything that waits for the disk: the window's place
         // and the permissions are files.
         info!(
             "host_exited",
-            package = r.package,
+            package = package,
             pid = r.pid,
             code = r.exit_code,
             status = r.status.map_or("-".to_string(), |s| s.to_string()),
@@ -4303,10 +4265,10 @@ impl Supervisor {
             told_ms = r.ended.elapsed().as_millis()
         );
         // The app's window goes with it.
-        self.windows.close_package(&r.package, Some(r.pid));
-        if !replaced {
+        self.windows.close_package(package, Some(r.pid));
+        if left.none() {
             // Its windows are no longer watched (app-owned windows).
-            self.windows.app_exited(&r.package);
+            self.windows.app_exited(package);
         }
         let end = End::of(&r);
         if r.killed {
@@ -4314,7 +4276,7 @@ impl Supervisor {
             // not a crash, so no event and no dialog.
             info!(
                 "app_killed",
-                package = r.package,
+                package = package,
                 pid = r.pid,
                 code = r.exit_code
             );
@@ -4324,19 +4286,19 @@ impl Supervisor {
         {
             warn!(
                 "app_crashed",
-                package = r.package,
+                package = package,
                 pid = r.pid,
                 kind = format!("{:?}", c.kind),
                 summary = c.summary.replace('\n', " | ")
             );
             self.events.publish(EventKind::AppCrashed {
-                package: r.package.clone(),
+                package: package.to_string(),
                 pid: r.pid,
                 exit_code: r.exit_code,
                 reason: c.summary.clone(),
             });
             self.dialogs.post(
-                &r.package,
+                package,
                 andruna_ipc::DialogBody::Crash(andruna_ipc::CrashDialog {
                     pid: r.pid,
                     exit_code: r.exit_code,
@@ -4357,7 +4319,7 @@ impl Supervisor {
                 !replaced && shown_since.is_some() && shown.is_none_or(|d| d < exits::AT_ONCE);
             info!(
                 "app_exited",
-                package = r.package,
+                package = package,
                 pid = r.pid,
                 how = end.describe(),
                 shown_ms = shown.map_or("-".to_string(), |d| d.as_millis().to_string()),
@@ -4365,7 +4327,7 @@ impl Supervisor {
             );
             if at_once {
                 self.dialogs.post(
-                    &r.package,
+                    package,
                     andruna_ipc::DialogBody::Crash(andruna_ipc::CrashDialog {
                         pid: r.pid,
                         exit_code: r.exit_code,
@@ -4378,35 +4340,37 @@ impl Supervisor {
                 );
             }
         }
-        if r.package != framework::SYSTEM_PACKAGE
+        if package != framework::SYSTEM_PACKAGE
             && !replaced
             && let Some(fw) = self.framework()
             && let Some(server) = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone()
         {
-            server.app_ended(&r.package, r.start_seq, &end.describe());
+            server.app_ended(package, r.start_seq, &end.describe());
         }
         // Also when the app runs again already: what was allowed was for the
-        // process that ended.
-        if let Some(shared) = self.shared_media.get() {
-            shared.forget(&r.package);
+        // run that ended. It holds while another process of the app runs.
+        if !left.siblings
+            && let Some(shared) = self.shared_media.get()
+        {
+            shared.forget(package);
         }
         // Nobody says any more what the apps may use.
-        if r.package == framework::SYSTEM_PACKAGE && !replaced {
-            let hosts = self.hosts.lock().unwrap_or_else(|e| e.into_inner());
-            for h in hosts.values() {
+        if package == framework::SYSTEM_PACKAGE && !replaced {
+            let processes = self.processes();
+            for h in processes.all() {
                 h.in_use.set(Default::default());
             }
             self.early_uses.unsay();
         }
-        // "Only this time" ends with the process (ADR 0134): a write, so
-        // what waits for the end of a launch is told before it.
-        if !replaced && crate::permissions::end_once(&*self.store, &r.package) {
-            info!("permissions_once_ended", package = r.package);
-            self.announce_package(&r.package);
+        // "Only this time" ends with the app's last process (ADR 0134): a
+        // write, so what waits for the end of a launch is told before it.
+        if left.none() && crate::permissions::end_once(&*self.store, package) {
+            info!("permissions_once_ended", package = package);
+            self.announce_package(package);
         }
         // Before the end is recorded: who waits for it then sees the count
         // without this process.
-        if counts_as_activity(&h.package) {
+        if counts_as_activity(package) {
             // It is not among the hosts any more, so it cannot become
             // cached after this.
             if self
@@ -4419,17 +4383,14 @@ impl Supervisor {
             }
             self.activity.host_exited();
         }
-        self.exits
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(r.package.clone(), r);
+        self.processes().record(r);
         self.exited.notify_all();
     }
 
     /// What a report about the end `r` has beside its reason: the app's
     /// install facts and the process's own report.
     fn details(&self, r: &ExitReport) -> String {
-        let facts = self.store.install_facts(&r.package);
+        let facts = self.store.install_facts(&r.key.package);
         [facts.as_str(), r.details.as_str()]
             .into_iter()
             .filter(|s| !s.is_empty())
@@ -4441,9 +4402,9 @@ impl Supervisor {
     /// it to end.
     pub fn wait_exit(&self, package: &str, pid: u32, timeout: Duration) -> Option<ExitReport> {
         let deadline = Instant::now() + timeout;
-        let mut g = self.exits.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = self.processes();
         loop {
-            if let Some(r) = g.get(package).filter(|r| r.pid == pid) {
+            if let Some(r) = g.exit_of(package, pid) {
                 return Some(r.clone());
             }
             let now = Instant::now();
@@ -4482,34 +4443,56 @@ impl Supervisor {
         }
     }
 
-    /// Stops the package's process (asks, then kills after
-    /// [`STOP_GRACE`]). Not a crash.
+    /// Stops the package: every process of it is asked to end, and killed
+    /// after [`STOP_GRACE`]. Not a crash.
     pub fn stop(&self, package: &str) -> Result<(), Failure> {
         self.stop_for(package, StopCause::Stopped)
     }
 
     /// As [`Self::stop`]; `cause` is what the app's exit record will say.
     pub fn stop_for(&self, package: &str, cause: StopCause) -> Result<(), Failure> {
-        let h = self
-            .hosts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(package)
-            .cloned();
-        let Some(h) = h else {
+        let hosts = self.hosts_of(package);
+        if hosts.is_empty() {
             return Err(Failure::new(
                 ErrorCode::NotRunning,
                 format!("{package} is not running"),
             ));
-        };
+        }
+        std::thread::scope(|t| {
+            // Beside each other: each may take its time to end.
+            for h in &hosts[1..] {
+                let one = move || self.stop_host(h, cause);
+                if std::thread::Builder::new().spawn_scoped(t, one).is_err() {
+                    h.kill(cause);
+                }
+            }
+            self.stop_host(&hosts[0], cause);
+        });
+        Ok(())
+    }
+
+    /// Stops one process; the package's others run on.
+    fn stop_host(&self, h: &HostProcess, cause: StopCause) {
         info!(
             "stop_package",
-            package = package,
+            package = h.key.package,
             pid = h.pid,
             cause = cause.word()
         );
         h.stop(STOP_GRACE, cause);
-        Ok(())
+    }
+
+    /// The run `run` of a process of `package` begins or ends its use of the
+    /// microphone; the package's use is what the manager shows.
+    fn microphone_used(&self, package: &str, run: u64, active: bool) {
+        // Held to the end, so that the events come in order.
+        let mut m = self.microphone.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(active) = m.0.change(package, run, active) {
+            self.events.publish(EventKind::MicrophoneInUse {
+                package: package.to_string(),
+                active,
+            });
+        }
     }
 
     /// Lets the system server `h` end by itself after the last of `apps`,
@@ -4520,7 +4503,7 @@ impl Supervisor {
         let until = Instant::now() + SHUTDOWN_WAIT;
         while apps
             .iter()
-            .any(|a| self.host(&a.package).is_some_and(|x| x.pid == a.pid))
+            .any(|a| self.processes().host_by_pid(a.pid).is_some())
             && Instant::now() < until
         {
             std::thread::sleep(Duration::from_millis(5));
@@ -4536,24 +4519,14 @@ impl Supervisor {
         }
     }
 
-    /// Memory counters of the package's process, if it runs.
+    /// Memory counters of the package's main process, if it runs.
     pub fn host_memory(&self, package: &str) -> Option<io::Result<apps::Memory>> {
-        let h = self
-            .hosts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(package)
-            .cloned()?;
-        Some(h.memory())
+        Some(self.main_host(package)?.memory())
     }
 
-    /// Process id of the package's host, if it runs.
+    /// Process id of the package's main process, if it runs.
     pub fn host_pid(&self, package: &str) -> Option<u32> {
-        self.hosts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(package)
-            .map(|h| h.pid)
+        self.main_host(package).map(|h| h.pid)
     }
 
     /// Ends every host process: the apps first, then the system server once
@@ -4561,12 +4534,10 @@ impl Supervisor {
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         let (system, apps): (Vec<_>, Vec<_>) = self
-            .hosts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .cloned()
-            .partition(|h| h.package == framework::SYSTEM_PACKAGE);
+            .processes()
+            .all()
+            .into_iter()
+            .partition(|h| h.key.package == framework::SYSTEM_PACKAGE);
         for h in &apps {
             h.kill(StopCause::Shutdown);
         }
@@ -4610,7 +4581,8 @@ impl crate::shared_media::Host for MediaHost {
     }
 
     fn running(&self, package: &str) -> Option<u32> {
-        self.0.upgrade()?.host_pid(package)
+        let hosts = self.0.upgrade()?.hosts_of(package);
+        hosts.first().map(|h| h.pid)
     }
 
     fn owner(&self, folder: &crate::user_folders::SharedFolder) -> Option<(String, u32)> {

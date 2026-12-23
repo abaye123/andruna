@@ -47,6 +47,7 @@ use andruna_ipc::host::{self, Attach, Crash, Entry, FromHost, ToHost};
 use crate::Layout;
 use crate::appcontainer::{self, ContainedProcess, Launch, SandboxError};
 use crate::exits::StopCause;
+use crate::processes::ProcessKey;
 use crate::{error, info, warn};
 
 use bootimage::BootImage;
@@ -138,7 +139,8 @@ pub struct StartTimes {
 /// How a host ended.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExitReport {
-    pub package: String,
+    /// Which process it was a run of.
+    pub key: ProcessKey,
     pub pid: u32,
     /// The start sequence of a framework app (its `launch` line), else 0.
     pub start_seq: u64,
@@ -203,7 +205,10 @@ struct Progress {
 /// A running host process.
 #[derive(Debug)]
 pub struct HostProcess {
-    pub package: String,
+    /// Which process of which package it is.
+    pub key: ProcessKey,
+    /// Whether it is its package's main process.
+    pub main: bool,
     pub pid: u32,
     process: ContainedProcess,
     /// The package's job, when it was started in one
@@ -315,7 +320,7 @@ impl HostProcess {
         if let Err(e) = started {
             // Kept for the next time.
             o.sending = false;
-            warn!("host_not_told", package = self.package, error = e);
+            warn!("host_not_told", package = self.key.package, error = e);
         }
     }
 
@@ -447,6 +452,10 @@ impl HostProcess {
 /// What the supervisor provides to a start.
 pub struct StartContext<'a> {
     pub layout: &'a Layout,
+    /// Which process of the package is started, and whether it is the main
+    /// one.
+    pub key: ProcessKey,
+    pub main: bool,
     pub config: &'a HostConfig,
     pub job: BorrowedHandle<'a>,
     pub boot_image: Option<&'a BootImage>,
@@ -1021,7 +1030,8 @@ pub fn start_host(
     }
     let resumed = t0.elapsed();
     let h = Arc::new(HostProcess {
-        package: pkg.name.clone(),
+        key: ctx.key.clone(),
+        main: ctx.main,
         pid: p.pid,
         process: p,
         package_job,
@@ -1146,7 +1156,7 @@ fn exit_report(h: &HostProcess, code: u32, ended: Instant) -> ExitReport {
     let details = crash.as_ref().map_or(String::new(), |_| output.report());
     drop(output);
     ExitReport {
-        package: h.package.clone(),
+        key: h.key.clone(),
         pid: h.pid,
         start_seq: h.start_seq,
         exit_code: code,
@@ -1215,7 +1225,7 @@ fn spawn_channel(
                     Err(e) => {
                         warn!(
                             "host_channel_error",
-                            package = h.package,
+                            package = h.key.package,
                             pid = h.pid,
                             error = e
                         );
@@ -1233,7 +1243,7 @@ fn spawn_channel(
                         h.times.lock().unwrap_or_else(|e| e.into_inner()).hello_ms = ms(at);
                         info!(
                             "host_hello",
-                            package = h.package,
+                            package = h.key.package,
                             pid = h.pid,
                             version = version
                         );
@@ -1248,7 +1258,7 @@ fn spawn_channel(
                                 a.web_proxy = t.web_proxy;
                             }
                             if let Err(e) = h.send(&ToHost::Attach(Box::new(a))) {
-                                warn!("host_attach_failed", package = h.package, error = e);
+                                warn!("host_attach_failed", package = h.key.package, error = e);
                             }
                             // A change that came between is not lost.
                             let now = network.as_ref().map(|n| (n.told)());
@@ -1265,7 +1275,7 @@ fn spawn_channel(
                         h.times.lock().unwrap_or_else(|e| e.into_inner()).running_ms = ms(at);
                         info!(
                             "host_running",
-                            package = h.package,
+                            package = h.key.package,
                             pid = h.pid,
                             ms = format!("{:.1}", ms(at))
                         );
@@ -1273,7 +1283,7 @@ fn spawn_channel(
                     FromHost::Refused { message } => {
                         error!(
                             "host_refused",
-                            package = h.package,
+                            package = h.key.package,
                             pid = h.pid,
                             message = message
                         );
@@ -1281,7 +1291,7 @@ fn spawn_channel(
                     }
                     FromHost::MissingFunctions { entries } => {
                         drop(p);
-                        on_missing(&h.package, &entries);
+                        on_missing(&h.key.package, &entries);
                         continue;
                     }
                     FromHost::SignIn(step) => {
@@ -1356,7 +1366,7 @@ fn spawn_channel(
                                 );
                                 info!(
                                     "local_proxy_connect",
-                                    package = me.package,
+                                    package = me.key.package,
                                     target = target,
                                     ok = result.is_ok()
                                 );
@@ -1476,7 +1486,7 @@ fn spawn_output(
                     logged += 1;
                     info!(
                         "app_output",
-                        package = h.package,
+                        package = h.key.package,
                         pid = h.pid,
                         stream = stream,
                         line = text
@@ -1491,7 +1501,7 @@ fn spawn_output(
             if dropped > 0 {
                 info!(
                     "app_output_dropped",
-                    package = h.package,
+                    package = h.key.package,
                     stream = stream,
                     lines = dropped
                 );

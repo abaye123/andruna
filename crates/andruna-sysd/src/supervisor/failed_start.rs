@@ -73,7 +73,10 @@ impl Supervisor {
         windowed: bool,
         reason: &str,
     ) {
-        let find = || self.host(package).filter(|h| h.start_seq() == seq);
+        let find = || {
+            let mut hosts = self.hosts_of(package).into_iter();
+            hosts.find(|h| h.start_seq() == seq)
+        };
         // The refusal can come while the start is not done: the process is
         // among the hosts after it.
         let host = find().or_else(|| {

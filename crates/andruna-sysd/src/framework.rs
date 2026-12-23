@@ -205,6 +205,8 @@ use crate::wm::{TaskChange, TaskDisplay};
 
 /// The system server's package name (the framework's own, as on Android).
 pub const SYSTEM_PACKAGE: &str = "android";
+/// The name of its process, as `ApplicationInfo.processName` of that package.
+pub const SYSTEM_PROCESS: &str = "system";
 /// Its uid (`AID_SYSTEM`).
 pub const SYSTEM_UID: u32 = crate::binder::AID_SYSTEM;
 /// The `<task>` of the task lines: a package has one task window.
