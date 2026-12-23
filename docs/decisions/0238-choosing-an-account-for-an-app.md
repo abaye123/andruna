@@ -19,14 +19,17 @@ and nothing could choose.
 
 - **One place.** The system server recognizes the framework's page and
   Google Play services' `CHOOSE_ACCOUNT` action (only while microG is
-  there), and does not start microG for it. The page is reported to
+  there), by its activity's name too, and does not start microG for it. The page is reported to
   `resolveActivity` as the framework's.
 - **sysd asks.** The account request `Choose` carries the accounts and
   types the app allows. sysd offers the Google accounts that fit in a
   dialog of the manager (type 11), which names the app. The question comes
-  also with a single account: the answer is what lets the app see it.
+  also with a single account: the answer is what lets the app see it. The
+  app named is the one that gets the answer, also when another app's
+  activity or pending intent asked for it.
 - **Without an account** there is nothing to choose: Google's sign-in opens
-  (ADR 0202), and the account added is the answer. When the app wants
+  (ADR 0202), and the account added is the answer. An app that asks while a
+  sign-in for something else runs is asked about when that ended. When the app wants
   another account than the one signed in, a text says that one account is
   kept at a time.
 - **Visibility.** The app chosen for sees the account (`getAccounts` and
@@ -36,7 +39,7 @@ and nothing could choose.
 - **What the app gets** is the account's name and type, as on Android. A
   token still goes through microG and its own consent.
 - **No Google services** (the user's choice, ADR 0182): no account is
-  offered.
+  offered, and apps see none.
 
 ## Consequences
 

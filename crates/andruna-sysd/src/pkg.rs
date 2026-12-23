@@ -244,7 +244,7 @@ pub fn uninstall(ctx: &Context, package: &str, keep_data: bool) -> Response {
 /// directory: also for an uninstall an app asked for (ADR 0211).
 pub fn uninstall_with(
     store: &Store,
-    supervisor: &crate::supervisor::Supervisor,
+    supervisor: &std::sync::Arc<crate::supervisor::Supervisor>,
     root: &Path,
     package: &str,
     keep_data: bool,

@@ -690,6 +690,78 @@ fn without_an_account_the_choice_is_the_sign_in() {
 }
 
 #[test]
+fn a_sign_in_for_something_else_gives_an_app_no_account_unasked() {
+    let f = fixture("choose-joined");
+    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+    let q = asked.clone();
+    // The user picks the account for APP_A alone.
+    f.google.set_chooser(Box::new(move |p, names| {
+        assert_eq!(names.len(), 1);
+        q.lock().unwrap().push(p.into());
+        (p == APP_A).then_some(0)
+    }));
+    f.google.set_driver(Arc::new(Page::default()));
+    // The user signs in on the manager's page.
+    f.google.begin_sign_in();
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| choose(&f.google, APP_A, None, None));
+        let b = s.spawn(|| choose(&f.google, APP_B, None, None));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!a.is_finished() && !b.is_finished());
+        add(&f.google).unwrap();
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    assert_eq!((a, b), (vec![account()], vec![]));
+    asked.lock().unwrap().sort();
+    assert_eq!(asked.lock().unwrap()[..], [APP_A, APP_B]);
+    assert_eq!(list(&f.google, APP_B), vec![]);
+    // Without Google services an app sees none; it does again with them.
+    f.google.set_tier(tiers::NONE).unwrap();
+    assert_eq!(list(&f.google, APP_A), vec![]);
+    f.google.set_tier(tiers::MICROG).unwrap();
+    assert_eq!(list(&f.google, APP_A), vec![account()]);
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+#[test]
+fn an_app_uninstalled_during_the_question_gets_no_account() {
+    let dir = std::env::temp_dir().join(format!("andruna-gms-gone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Another app of the same name and uid is there afterwards, or none.
+    for signer in [None, Some(MICROG_CERT)] {
+        let gone = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (g1, g2) = (gone.clone(), gone.clone());
+        let google = GoogleServices::new(
+            &dir.join("system"),
+            Authenticator {
+                package: MICROG_PACKAGE.into(),
+                signers: vec![MICROG_CERT.to_uppercase()],
+            },
+            Hooks {
+                identity: Box::new(move |p: &str| {
+                    let mut i = identity(p)?;
+                    if p == APP_A && g1.load(Ordering::SeqCst) {
+                        i.signers = vec![signer?.to_string()];
+                    }
+                    Some(i)
+                }),
+                data_dir: Box::new(|_: &str| PathBuf::new()),
+                stop: Box::new(|_: &str| {}),
+            },
+        );
+        google.set_chooser(Box::new(move |_, _| {
+            g2.store(true, Ordering::SeqCst);
+            Some(0)
+        }));
+        let _ = add(&google);
+        assert_eq!(choose(&google, APP_A, None, None), vec![]);
+        let kept = store::AccountStore::new(&dir.join("system"));
+        assert!(!kept.read(|a| a[&account()].visible_to(APP_A)));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_apps_sign_in_waits_for_its_end() {
     let f = fixture_off("app-waits");
     assert!(!f.google.can_sign_in());

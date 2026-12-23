@@ -1150,7 +1150,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /**
      * Lets the user choose an account for the app of {@code s} (ADR 0238),
-     * in front of its activity, which pauses meanwhile.
+     * in front of its activity, which pauses meanwhile. The app that gets
+     * the answer is the one the user is asked about: another one than the
+     * starter's when an activity passes its caller's request on, or a
+     * pending intent of another app was sent.
      */
     private int chooseAccount(Start s) {
         if (!allowed(s)) {
@@ -1171,12 +1174,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 s.source.resultTo = null;
             }
         }
-        ActivityRecord page = s.source != null ? s.source : topOf(s.uid);
-        if (page != null && !hold(page)) {
-            cancelResult(s);
-            return ActivityManager.START_CANCELED;
-        }
-        AccountPicker.ask(new BrokerCodec.Caller(s.uid, s.packageName), s.intent, data -> {
+        ActivityRecord top = s.source != null ? s.source : topOf(s.uid);
+        // One that finishes meanwhile is not waited for.
+        ActivityRecord page = top != null && hold(top) ? top : null;
+        BrokerCodec.Caller asker = s.result != null
+                ? new BrokerCodec.Caller(s.result.uid, s.result.component.getPackageName())
+                : new BrokerCodec.Caller(s.uid, s.packageName);
+        AccountPicker.ask(asker, s.intent, data -> {
             try {
                 if (s.result != null) {
                     deliverResult(s.result, s.resultWho, s.requestCode,
