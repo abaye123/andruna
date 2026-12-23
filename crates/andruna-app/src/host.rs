@@ -866,6 +866,15 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
     connect_window(a.window.as_deref())?;
     if matches!(a.entry, Entry::Framework { .. }) {
         shared::set(Box::new(SysdTree));
+        // The app's processes may signal each other and see each other in
+        // /proc (ADR 0262). Without it the app runs, alone as far as it
+        // can tell.
+        if let Err(e) = andruna_lx::sibling::join(&a.package) {
+            eprintln!(
+                "andruna-app: the app's other processes are not reachable: errno {}",
+                e.0
+            );
+        }
         let profile = if a.google_sign_in {
             host::SIGN_IN_WEBVIEW_PROFILE
         } else {

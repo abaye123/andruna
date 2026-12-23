@@ -55,6 +55,7 @@ pub mod properties;
 pub mod rlimit;
 pub mod sched;
 pub mod shm;
+pub mod sibling;
 pub mod signal;
 pub mod socket;
 pub mod stack;

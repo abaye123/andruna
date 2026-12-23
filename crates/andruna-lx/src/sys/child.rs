@@ -52,6 +52,17 @@ impl Thread {
 }
 
 impl Process {
+    /// The process `pid`, not a child, by a handle to it.
+    pub(super) fn from_handle(handle: OwnedHandle, pid: u32) -> Self {
+        Self { handle, pid }
+    }
+
+    /// As [`Self::terminate`]; `EPERM` when Windows refuses.
+    pub(super) fn try_terminate(&self, code: u32) -> SysResult<()> {
+        // SAFETY: a process handle this value owns.
+        unsafe { TerminateProcess(self.handle.raw(), code) }.map_err(|_| Errno::EPERM)
+    }
+
     /// Waits until the process ends; returns its exit code.
     pub fn wait(&self) -> u32 {
         // SAFETY: a process handle this value owns.

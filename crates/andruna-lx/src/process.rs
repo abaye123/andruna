@@ -207,6 +207,9 @@ pub unsafe fn prctl(
             let b = unsafe { core::slice::from_raw_parts(a2 as *const u8, 16) };
             let n = &b[..b.iter().position(|&c| c == 0).unwrap_or(15).min(15)];
             thread::set_description(gettid() as u32, &String::from_utf8_lossy(n))?;
+            if gettid() == getpid() {
+                crate::sibling::renamed();
+            }
             Ok(0)
         }
         PR_GET_NAME => {
@@ -302,6 +305,7 @@ static ARG_AREA: RwLock<Option<ArgArea>> = RwLock::new(None);
 /// under its new name.
 pub fn set_arg_area(area: ArgArea) {
     *crate::util::write(&ARG_AREA) = Some(area);
+    crate::sibling::renamed();
 }
 
 /// `/proc/self/cmdline`: the argument strings as they are now in memory

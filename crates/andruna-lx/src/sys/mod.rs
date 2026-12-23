@@ -19,6 +19,7 @@ pub mod procinfo;
 pub mod random;
 pub mod section;
 pub mod shm;
+pub mod sibling;
 pub mod stack;
 pub mod sync;
 pub mod sysinfo;
