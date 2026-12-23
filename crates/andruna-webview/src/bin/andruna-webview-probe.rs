@@ -7,6 +7,9 @@
 //! andruna-webview-probe <user data folder> <adopt|top|child> <url> [linger ms]
 //! ```
 //!
+//! `html:<document>` in place of the URL loads that document at an https
+//! URL (a secure context), without the network.
+//!
 //! With `adopt`, the view's window is offered for adoption: the probe
 //! prints `hwnd <value>` and waits (up to 20 s) until another process made
 //! it a child window, as sysd's compositor does. With `child`, the probe
@@ -16,7 +19,8 @@
 //! ([`Parent::Window`]). After the page finished it prints the document's
 //! title (`title <json>`), keeps the window for `linger` milliseconds
 //! (default 0; the host's events are still printed meanwhile) and exits
-//! with 0, or with 1 when the view could not be created.
+//! with 0, or with 1 when the view could not be created. A page's camera
+//! and microphone requests are granted (the tests use fake devices).
 
 use std::io::Write;
 use std::time::{Duration, Instant};
@@ -175,17 +179,37 @@ fn main() {
         },
         Vec::new(),
     );
-    host.send(
-        Command::Load {
-            id: 1,
-            url: args[3].clone(),
-            headers: Vec::new(),
-        },
-        Vec::new(),
-    );
+    match args[3].strip_prefix("html:") {
+        Some(page) => host.send(
+            Command::LoadData {
+                id: 1,
+                base_url: Some("https://probe.invalid/".into()),
+                mime: "text/html".into(),
+                history_url: None,
+            },
+            page.as_bytes().to_vec(),
+        ),
+        None => host.send(
+            Command::Load {
+                id: 1,
+                url: args[3].clone(),
+                headers: Vec::new(),
+            },
+            Vec::new(),
+        ),
+    }
     let print = |e: &serde_json::Value| {
         println!("{e}");
         let _ = std::io::stdout().flush();
+    };
+    let grant = |e: &serde_json::Value| {
+        host.send(
+            Command::Permission {
+                token: e["token"].as_u64().unwrap_or(0),
+                grant: true,
+            },
+            Vec::new(),
+        );
     };
     let end = Instant::now() + Duration::from_secs(60);
     while Instant::now() < end {
@@ -195,6 +219,7 @@ fn main() {
         print(&e);
         match e["ev"].as_str() {
             Some("created") if e["ok"] != true => std::process::exit(1),
+            Some("permission") => grant(&e),
             Some("pageFinished") => {
                 host.send(
                     Command::Eval {
@@ -214,6 +239,9 @@ fn main() {
                 while let Some(left) = until.checked_duration_since(Instant::now()) {
                     if let Some(e) = host.next_event(left.min(Duration::from_millis(100))) {
                         print(&e);
+                        if e["ev"] == "permission" {
+                            grant(&e);
+                        }
                     }
                 }
                 std::process::exit(0);

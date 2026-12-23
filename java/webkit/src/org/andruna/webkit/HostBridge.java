@@ -202,6 +202,13 @@ final class HostBridge {
                 // make while the main thread is still busy.
                 sJavaBridge.post(view::documentChanged);
                 break;
+            case "portMessage":
+                // Its port's callback has a handler of its own.
+                MessagePorts.received(e.optInt("id"), e);
+                break;
+            case "portsClosed":
+                MessagePorts.pagesClosed(e.optInt("id"), e);
+                break;
             default:
                 sMain.post(() -> view.onEvent(e));
                 break;
@@ -216,6 +223,7 @@ final class HostBridge {
             case "httpAuth":
             case "sslError":
             case "clientCert":
+            case "permission":
                 return true;
             default:
                 return false;

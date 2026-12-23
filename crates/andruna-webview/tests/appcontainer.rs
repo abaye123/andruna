@@ -8,6 +8,8 @@
 //!   made a child of a window of this (higher integrity) process by
 //!   `andruna_compositor::sys::win::adopt_child`, as sysd's compositor
 //!   does with a task window, and the page shows inside it (screenshot);
+//! - a page's camera and microphone request that is granted gives it
+//!   tracks (the browser's fake devices; ADR 0117);
 //! - without the `internetClient` capability (no `INTERNET` permission)
 //!   a page cannot reach a host on the internet.
 
@@ -84,9 +86,22 @@ fn start(
     url: &str,
     linger_ms: u32,
 ) -> (ContainedProcess, mpsc::Receiver<String>) {
+    start_with(pkg, caps, mode, url, linger_ms, &[])
+}
+
+/// [`start`] with more environment variables.
+fn start_with(
+    pkg: &Pkg,
+    caps: &[Capability],
+    mode: &str,
+    url: &str,
+    linger_ms: u32,
+    more: &[(&str, &str)],
+) -> (ContainedProcess, mpsc::Receiver<String>) {
     let temp = pkg.data().join("tmp");
     std::fs::create_dir_all(&temp).unwrap();
-    let env = appcontainer::container_environment(&temp);
+    let mut env = appcontainer::container_environment(&temp);
+    env.extend(more.iter().map(|(k, v)| format!("{k}={v}")));
     let args = vec![
         pkg.data().join("webview2").display().to_string(),
         mode.to_string(),
@@ -261,6 +276,36 @@ fn a_contained_view_is_adopted_into_another_process_window() {
     unsafe {
         let _ = DestroyWindow(parent);
     }
+}
+
+/// The capture path works in the container without further capabilities.
+/// Fake devices of the browser: no camera or microphone is opened.
+#[test]
+fn a_contained_page_captures_when_it_is_granted() {
+    let pkg = Pkg::install("capture");
+    let page = "html:<title>capture</title><script>\
+         navigator.mediaDevices.getUserMedia({audio: true, video: true}).then(\
+         s => console.log('CAPTURE ' + s.getTracks().map(t => t.kind).sort()),\
+         e => console.log('CAPTURE ' + e.name))</script>";
+    let (p, rx) = start_with(
+        &pkg,
+        &[Capability::Runtime],
+        "top",
+        page,
+        20_000,
+        &[(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--use-fake-device-for-media-stream",
+        )],
+    );
+    let result = pump_until(|| {
+        let l = rx.try_recv().ok()?;
+        fail_on_process_failure(&l);
+        l.contains("CAPTURE ").then_some(l)
+    })
+    .expect("the page reports its capture");
+    assert!(result.contains("CAPTURE audio,video"), "{result}");
+    p.kill();
 }
 
 #[test]

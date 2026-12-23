@@ -207,6 +207,38 @@ pub enum Command {
         #[serde(default)]
         headers: Vec<(String, String)>,
     },
+    /// `postUrl`: loads the URL with POST; the payload is the body.
+    Post {
+        id: u32,
+        url: String,
+    },
+    /// `postWebMessage`: the payload is the text for the main frame's
+    /// document, if its origin is `origin` (`*` or empty: any). `ports`
+    /// name the ports it gets; the names are unguessable.
+    PostMessage {
+        id: u32,
+        origin: String,
+        #[serde(default)]
+        ports: Vec<String>,
+    },
+    /// A message (the payload) for the port `port` that a page of the view
+    /// holds.
+    PortMessage {
+        id: u32,
+        port: String,
+        #[serde(default)]
+        ports: Vec<String>,
+    },
+    /// The app closed the other end of a page's port.
+    PortClose {
+        id: u32,
+        port: String,
+    },
+    /// The answer to a `permission` event (`PermissionRequest`).
+    Permission {
+        token: u64,
+        grant: bool,
+    },
     /// `loadDataWithBaseURL`: the payload is the document, served as the
     /// response for `base_url` (or shown as a string without one).
     #[serde(rename_all = "camelCase")]

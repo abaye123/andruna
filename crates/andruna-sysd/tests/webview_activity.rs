@@ -297,6 +297,12 @@ fn setup_with(name: &str, window_owner: Option<&str>) -> Option<Setup> {
     if let Ok(d) = std::env::var("ANDRUNA_GLES_DEVICE") {
         config.environment.push(format!("ANDRUNA_GLES_DEVICE={d}"));
     }
+    if name == "webview-messages" {
+        // Fake devices of the browser: no camera or microphone is opened.
+        config.environment.push(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--use-fake-device-for-media-stream".into(),
+        );
+    }
     win::init_thread();
 
     let binder = Binder::start(&format!(
@@ -1024,6 +1030,96 @@ fn a_webview_asks_the_app_about_downloads_credentials_and_certificates() {
         .filter(|l| l.starts_with("auth-error "))
         .collect();
     assert!(errors.is_empty(), "errors reported: {errors:?}");
+    supervisor.shutdown();
+}
+
+/// postUrl, web message ports and a page's camera and microphone requests
+/// (`MessageActivity`, ADR 0117): the server gets the POST body; a message
+/// for another origin does not reach the page; ports work both ways, also
+/// one the page sent, with Android's refusals; a page captures only when
+/// the app grants everything it asked for and holds `CAMERA` and
+/// `RECORD_AUDIO` itself, and never without `onPermissionRequest`.
+#[test]
+fn a_webview_posts_exchanges_messages_and_captures_with_the_apps_consent() {
+    let _run = LONG_RUN.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(env) = setup("webview-messages") else {
+        return;
+    };
+    let (log, store, supervisor) = (env.log.clone(), env.store.clone(), env.supervisor.clone());
+    let apk =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\webview-activity\webview.apk");
+    store.install(&[apk]).expect("install");
+    supervisor
+        .start_activity(PACKAGE, "org.andruna.webview.MessageActivity")
+        .expect("start");
+    supervisor
+        .wait_resumed(PACKAGE, Duration::from_secs(180))
+        .expect("the activity resumed");
+    let mut r = Reports {
+        log,
+        seen: 0,
+        base: env.base,
+        package: PACKAGE,
+    };
+    let t = Duration::from_secs(60);
+    assert_eq!(
+        r.wait("msg-post ", t),
+        "\"POST application/x-www-form-urlencoded a=1&b=%D7%A9\""
+    );
+    assert_eq!(
+        r.wait_any("msg-own ", t),
+        "early on msg-port ports=false",
+        "a channel inside the app"
+    );
+    for (what, message) in [
+        ("source", "Source port cannot be transferred"),
+        ("started", "Port is already started"),
+        ("transferred", "Port is already closed or transferred"),
+    ] {
+        assert_eq!(r.wait_any(&format!("msg-refused {what}: "), t), message);
+    }
+    assert_eq!(r.wait("msg-port ", t), "echo before");
+    assert_eq!(r.wait("msg-port ", t), "take ports=1");
+    assert_eq!(r.wait("msg-sent-port ", t), "heard hello");
+    assert_eq!(
+        r.wait("msg-refused closed: ", t),
+        "Port is already closed or transferred"
+    );
+    assert_eq!(
+        r.wait("msg-got ", t),
+        r#"["port","before","channel"]"#,
+        "the page got the messages for it, in order, and no other"
+    );
+
+    // The app grants, but does not hold the permissions.
+    let both = "android.webkit.resource.AUDIO_CAPTURE,android.webkit.resource.VIDEO_CAPTURE";
+    let asked = r.wait("msg-permission unheld ", t);
+    let (origin, resources) = asked.split_once(' ').expect("origin and resources");
+    assert!(
+        origin.starts_with("http://127.0.0.1:") && origin.ends_with('/'),
+        "{asked}"
+    );
+    assert_eq!(resources, both);
+    assert_eq!(
+        r.wait("msg-refused again: ", t),
+        "Either grant() or deny() has been already called."
+    );
+    assert_eq!(r.wait("msg-capture unheld ", t), "NotAllowedError");
+    for group in ["CAMERA", "MICROPHONE"] {
+        supervisor
+            .set_permission(PACKAGE, &format!("android.permission-group.{group}"), true)
+            .expect("allowed");
+    }
+    assert_eq!(r.wait("msg-capture held ", t), "audio,video");
+    // One of the two devices granted, a denial, and no handler.
+    for what in ["part", "denied", "default"] {
+        assert_eq!(
+            r.wait(&format!("msg-capture {what} "), t),
+            "NotAllowedError",
+            "{what}"
+        );
+    }
+    r.wait("msg-done", t);
     supervisor.shutdown();
 }
 

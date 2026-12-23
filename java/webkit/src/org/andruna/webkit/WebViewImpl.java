@@ -106,6 +106,8 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     /** When the page was loaded again after its process was gone, or 0. */
     private long mReloadedAt;
     private boolean mAskOverride;
+    /** The page's camera and microphone requests the app has not answered. */
+    private final List<MediaPermission> mPermissions = new ArrayList<>();
     /** Every request is offered to this side (see updateIntercept). */
     private volatile boolean mIntercept;
     private volatile boolean mClientIntercepts;
@@ -495,6 +497,9 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         send(command("destroy"));
         mDestroyed = true;
         mGeolocation.destroyed();
+        MessagePorts.viewDestroyed(mId);
+        for (MediaPermission p : mPermissions) p.cancel();
+        mPermissions.clear();
         HostBridge.unregister(mId);
     }
 
@@ -555,9 +560,11 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
 
     @Override
     public void postUrl(String url, byte[] postData) {
-        // A POST navigation is not supported yet: the URL is loaded with GET.
-        Log.w(TAG, "postUrl: loaded without its POST body");
-        loadUrl(url, null);
+        mUrl = url;
+        mOriginalUrl = url;
+        JSONObject c = command("post");
+        put(c, "url", url);
+        send(c, postData);
     }
 
     @Override
@@ -909,16 +916,13 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
 
     @Override
     public WebMessagePort[] createWebMessageChannel() {
-        throw new UnsupportedOperationException("WebMessagePort is not supported by Andruna yet");
+        return MessagePorts.createChannel();
     }
 
     @Override
     public void postMessageToMainFrame(WebMessage message, Uri targetOrigin) {
-        if (message == null) return;
-        String data = JSONObject.quote(message.getData() == null ? "" : message.getData());
-        String origin = targetOrigin == null || "*".equals(targetOrigin.toString()) ? "'*'"
-                : JSONObject.quote(targetOrigin.toString());
-        evaluateJavaScript("window.postMessage(" + data + "," + origin + ")", null);
+        if (mDestroyed) return;
+        MessagePorts.postToMainFrame(mId, message, targetOrigin.toString());
     }
 
     @Override
@@ -1594,6 +1598,19 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
             case "clientCert":
                 Authentication.clientCert(mWebView, mClient, e);
                 break;
+            case "permission": {
+                MediaPermission p = new MediaPermission(mContext, e, mPermissions::remove);
+                mPermissions.add(p);
+                if (mChrome == null) {
+                    p.deny();
+                } else {
+                    mChrome.onPermissionRequest(p);
+                }
+                break;
+            }
+            case "permissionCanceled":
+                permissionCanceled(e.optLong("request"));
+                break;
             case "newWindow":
                 createWindow(e.optLong("token"), e.optBoolean("gesture"));
                 break;
@@ -1656,6 +1673,17 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         throw new IllegalStateException("The WebView's page process is gone ("
                 + e.optString("what") + ", " + e.optString("reason")
                 + ") and onRenderProcessGone did not handle it");
+    }
+
+    /** The page that asked is gone before the app's answer. */
+    private void permissionCanceled(long token) {
+        for (MediaPermission p : mPermissions) {
+            if (p.token() != token) continue;
+            mPermissions.remove(p);
+            p.cancel();
+            if (mChrome != null) mChrome.onPermissionRequestCanceled(p);
+            return;
+        }
     }
 
     private void shouldOverride(String url, boolean redirect, boolean gesture) {
