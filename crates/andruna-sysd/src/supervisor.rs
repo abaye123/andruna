@@ -381,7 +381,10 @@ impl Supervisor {
                 layout_root.join("cache").join("clipboard"),
             )),
             clipboard_wired: Once::new(),
-            uri_handoff: Arc::new(crate::uri::UriHandoff::default()),
+            uri_handoff: Arc::new(
+                crate::uri::UriHandoff::default()
+                    .with_events(layout_root.join("cache").join("events")),
+            ),
             app_links: std::sync::OnceLock::new(),
             user_folders: std::sync::OnceLock::new(),
             alarms: std::sync::OnceLock::new(),

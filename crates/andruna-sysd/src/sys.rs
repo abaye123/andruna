@@ -1120,19 +1120,24 @@ pub fn network_totals() -> Option<[u64; 4]> {
 }
 
 /// One string Windows associates with the URI scheme `scheme`
-/// (`AssocQueryStringW` with `ASSOCF_IS_PROTOCOL`), or None when Windows
-/// has none.
+/// (`AssocQueryStringW` with `ASSOCF_IS_PROTOCOL`) or the kind of file
+/// (`.ics`), or None when Windows has none.
 fn protocol_string(scheme: &str, what: windows::Win32::UI::Shell::ASSOCSTR) -> Option<String> {
     use windows::Win32::UI::Shell::{ASSOCF_IS_PROTOCOL, ASSOCF_NOTRUNCATE, AssocQueryStringW};
     let name = wide(scheme);
     let mut buf = vec![0u16; 2048];
     let mut len = buf.len() as u32;
+    let kind = if scheme.starts_with('.') {
+        ASSOCF_NOTRUNCATE
+    } else {
+        ASSOCF_IS_PROTOCOL | ASSOCF_NOTRUNCATE
+    };
     // SAFETY: `name` is NUL-terminated and outlives the call; `buf` holds
     // `len` UTF-16 units, which the call does not write past
     // (ASSOCF_NOTRUNCATE fails instead of truncating).
     let hr = unsafe {
         AssocQueryStringW(
-            ASSOCF_IS_PROTOCOL | ASSOCF_NOTRUNCATE,
+            kind,
             what,
             PCWSTR(name.as_ptr()),
             PCWSTR::null(),
@@ -1163,7 +1168,8 @@ pub struct ProtocolHandler {
     pub name: String,
 }
 
-/// The handler Windows registered for `scheme`, or None.
+/// The handler Windows registered for `scheme`, or for a kind of file by
+/// its extension (`.ics`), or None.
 pub fn protocol_handler(scheme: &str) -> Option<ProtocolHandler> {
     use windows::Win32::UI::Shell::{
         ASSOCSTR_APPID, ASSOCSTR_EXECUTABLE, ASSOCSTR_FRIENDLYAPPNAME, ASSOCSTR_PROGID,
@@ -1179,7 +1185,7 @@ pub fn protocol_handler(scheme: &str) -> Option<ProtocolHandler> {
 
 /// Opens `uri` with Windows' handler of its scheme (`ShellExecuteExW`,
 /// verb `open`). The caller checked the URI (ADR 0160): it is never a
-/// file path.
+/// file path, except of a file sysd wrote itself ([`crate::calendar`]).
 pub fn shell_open_uri(uri: &str) -> io::Result<()> {
     use windows::Win32::System::Com::{
         COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,

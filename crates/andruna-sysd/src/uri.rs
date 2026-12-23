@@ -25,9 +25,13 @@
 //! the intent's action, and opens the page of Windows Settings that
 //! [`settings_page`] lists for it. An app's own `ms-settings:` URI stays
 //! denied.
+//!
+//! An event for the calendar arrives as `android.event:<fields>` in the
+//! same way and is a file for Windows' calendar ([`crate::calendar`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::io;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -333,6 +337,8 @@ pub struct UriHandoff {
     opener: Mutex<Opener>,
     opened: Mutex<HashMap<String, VecDeque<Instant>>>,
     screens: Mutex<Option<Arc<Screens>>>,
+    /// Where the files of events are written.
+    events: Option<PathBuf>,
 }
 
 impl Default for UriHandoff {
@@ -351,7 +357,46 @@ impl UriHandoff {
             opener: Mutex::new(opener),
             opened: Mutex::new(HashMap::new()),
             screens: Mutex::new(None),
+            events: None,
         }
+    }
+
+    /// Events for the calendar are files in `dir`; without it there is no
+    /// calendar.
+    pub fn with_events(mut self, dir: PathBuf) -> Self {
+        self.events = Some(dir);
+        self
+    }
+
+    /// Opens an event for the calendar with Windows' program for calendar
+    /// files; `uri` alone asks whether there is one.
+    fn event(&self, caller: &Caller, uri: &str, open: bool) -> Result<String, Refused> {
+        let dir = self.events.as_ref().ok_or(Refused::NoHandler)?;
+        let handler = (self.lookup)(crate::calendar::EXTENSION)
+            .filter(usable)
+            .ok_or(Refused::NoHandler)?;
+        if !open {
+            return Ok(handler.name);
+        }
+        if uri.len() > MAX_URI {
+            return Err(Refused::Invalid("too long"));
+        }
+        let event = crate::calendar::Event::parse(uri).ok_or(Refused::Invalid("not an event"))?;
+        if !self.admit(&caller.package, Instant::now()) {
+            warn!("calendar_event_rate_limited", package = caller.package);
+            return Err(Refused::RateLimited);
+        }
+        let file = event.write(dir).map_err(|e| {
+            warn!("calendar_event_failed", package = caller.package, error = e);
+            Refused::Invalid("the event cannot be written")
+        })?;
+        info!(
+            "calendar_event",
+            package = caller.package,
+            handler = handler.name
+        );
+        self.start(caller, file.display().to_string(), crate::calendar::SCHEME);
+        Ok(handler.name)
     }
 
     /// Sets what answers the settings intents that are Andruna's own.
@@ -467,6 +512,9 @@ impl UriHandoff {
         if let Some(r) = self.own_screen(caller, uri, open) {
             return r;
         }
+        if scheme(uri).as_deref() == Some(crate::calendar::SCHEME) {
+            return self.event(caller, uri, open);
+        }
         let (uri, handler) = self.check(uri)?;
         if !open {
             return Ok(handler.name);
@@ -487,16 +535,23 @@ impl UriHandoff {
             host = host(&uri),
             handler = handler.name
         );
+        self.start(caller, uri, &scheme);
+        Ok(handler.name)
+    }
+
+    /// Opens `target` on a thread of its own.
+    fn start(&self, caller: &Caller, target: String, scheme: &str) {
         let opener = self
             .opener
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let package = caller.package.clone();
+        let scheme = scheme.to_string();
         let spawned = std::thread::Builder::new()
             .name("uri-handoff".into())
             .spawn(move || {
-                if let Err(e) = opener(&uri) {
+                if let Err(e) = opener(&target) {
                     warn!(
                         "uri_handoff_failed",
                         package = package,
@@ -508,7 +563,6 @@ impl UriHandoff {
         if let Err(e) = spawned {
             warn!("uri_handoff_failed", error = e);
         }
-        Ok(handler.name)
     }
 
     /// The broker's answer to `Call::UriHandoff`.
@@ -570,6 +624,47 @@ mod tests {
             uid: 10_042,
             package: "com.example.mail".into(),
         }
+    }
+
+    #[test]
+    fn an_event_opens_as_a_file() {
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let event = "android.event:start=20261224&end=20261225&title=x";
+        // No calendar: no folder for the files, or no program for them.
+        let h = handoff(opened.clone());
+        assert_eq!(h.handoff(&app(), event, true), Err(Refused::NoHandler));
+        let dir = std::env::temp_dir().join(format!("andruna-event-uri-{}", std::process::id()));
+        let h = handoff(opened.clone()).with_events(dir.clone());
+        assert_eq!(h.handoff(&app(), event, false), Err(Refused::NoHandler));
+        let sink = opened.clone();
+        let h = UriHandoff::new(
+            Box::new(|s| (s == ".ics").then(|| handler("Cal", "", "Calendar!App"))),
+            Arc::new(move |u| {
+                sink.lock().unwrap().push(u.to_string());
+                Ok(())
+            }),
+        )
+        .with_events(dir.clone());
+        assert!(h.handoff(&app(), "android.event:", false).is_ok());
+        assert_eq!(
+            h.handoff(&app(), "android.event:", true),
+            Err(Refused::Invalid("not an event"))
+        );
+        assert!(!dir.exists(), "nothing written yet");
+        assert!(h.handoff(&app(), event, true).is_ok());
+        let end = Instant::now() + Duration::from_secs(10);
+        while opened.lock().unwrap().is_empty() && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let file = opened.lock().unwrap().remove(0);
+        assert!(file.ends_with(".ics") && file.starts_with(&dir.display().to_string()));
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("SUMMARY:x\r\n"), "{text}");
+        for _ in 1..RATE_COUNT {
+            assert!(h.handoff(&app(), event, true).is_ok());
+        }
+        assert_eq!(h.handoff(&app(), event, true), Err(Refused::RateLimited));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

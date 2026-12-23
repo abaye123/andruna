@@ -304,7 +304,9 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
     const ANF: &str = "android.content.ActivityNotFoundException";
     let https = andruna_sysd::uri::windows_handler("https").is_some();
     let mailto = andruna_sysd::uri::windows_handler("mailto").is_some();
+    let calendar = andruna_sysd::uri::windows_handler(".ics").is_some();
     let seen = |has: bool| if has { (HANDLER, "ok") } else { ("null", ANF) };
+    let (event_resolve, event_start) = seen(calendar);
     let (web_resolve, web_start) = seen(https);
     let (mail_resolve, mail_start) = seen(mailto);
     for want in [
@@ -315,6 +317,8 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
         format!("uri_custom_tabs services=0 bound=false start={web_start}"),
         format!("uri_market resolve={web_resolve} start={web_start}"),
         format!("uri_mailto resolve={mail_resolve} start={mail_start}"),
+        // An event for Windows' calendar.
+        format!("uri_event resolve={event_resolve} start={event_start}"),
         // Windows Settings' page (ADR 0186), and what has none.
         format!("uri_settings resolve={HANDLER} start=ok"),
         format!("uri_settings_none resolve=null start={ANF}"),
@@ -354,10 +358,26 @@ fn uri_handoff(r: &[String], opened: &std::sync::Mutex<Vec<String>>) {
     // sysd opens on a thread of its own: wait for it.
     let end = Instant::now() + Duration::from_secs(10);
     loop {
-        let mut got = opened.lock().unwrap().clone();
+        let (events, mut got): (Vec<String>, Vec<String>) = opened
+            .lock()
+            .unwrap()
+            .iter()
+            .cloned()
+            .partition(|u| u.ends_with(".ics"));
         got.sort();
-        if got == expected || Instant::now() > end {
+        if (got == expected && events.len() == usize::from(calendar)) || Instant::now() > end {
             assert_eq!(got, expected, "the URIs sysd would have opened");
+            assert_eq!(events.len(), usize::from(calendar), "{events:?}");
+            for file in events {
+                let text = std::fs::read_to_string(file).expect("the event's file");
+                for line in [
+                    "DTSTART:20261224T090000Z\r\n",
+                    "DTEND:20261224T100000Z\r\n",
+                    "SUMMARY:\u{5e4}\u{5d2}\u{5d9}\u{5e9}\u{5d4}\r\n",
+                ] {
+                    assert!(text.contains(line), "{line:?} missing in {text}");
+                }
+            }
             break;
         }
         std::thread::sleep(Duration::from_millis(50));

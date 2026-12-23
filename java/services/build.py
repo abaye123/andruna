@@ -206,6 +206,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.StartedOpsTest", ["org/andruna/server/StartedOps.java"], None),
               ("org.andruna.server.ServedAppsTest", ["org/andruna/server/ServedApps.java"], None),
               ("org.andruna.server.ToastQueueTest", ["org/andruna/server/ToastQueue.java"], None),
+              ("org.andruna.server.CalendarEventsTest",
+               ["org/andruna/server/CalendarEvents.java"], None),
               ("org.andruna.server.AlarmQueueTest",
                ["org/andruna/server/AlarmQueue.java", "org/andruna/server/ExactAlarms.java"],
                None),

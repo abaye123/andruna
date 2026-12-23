@@ -496,6 +496,14 @@ public class MainActivity extends Activity {
             Intent none = new Intent(Intent.ACTION_VIEW, Uri.parse("andruna-no-handler:x"));
             report("uri_none resolve=" + resolved(none) + " query="
                     + pm.queryIntentActivities(none, 0).size() + " start=" + start(none));
+            // sysd opens at most five in ten seconds for an app.
+            android.os.SystemClock.sleep(10_500);
+            Intent event = new Intent(Intent.ACTION_INSERT,
+                    android.provider.CalendarContract.Events.CONTENT_URI)
+                    .putExtra("title", "פגישה")
+                    .putExtra("beginTime", 1798102800000L)
+                    .putExtra("endTime", 1798106400000L);
+            report("uri_event resolve=" + resolved(event) + " start=" + start(event));
         } catch (Throwable t) {
             report("uri_view threw " + t.getClass().getName() + ": " + t.getMessage());
         }

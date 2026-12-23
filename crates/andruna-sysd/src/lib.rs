@@ -40,6 +40,7 @@ pub mod downloads;
 pub mod drive;
 
 pub mod cacerts;
+pub mod calendar;
 pub mod camera_source;
 pub mod checkin;
 pub mod events;
