@@ -94,16 +94,67 @@ chose.
   reason by the public `STATUS_FAILURE_*` status, closed with "OK".
   "Cancel" is not told.
 
+## Amendment (2026-12-23)
+What the first stage left out, as Android 17 does it. The decisions and
+the maintainer's answers above stay: each install, also one of several
+apps, is one question to the user.
+
+- **Partial sessions** (`MODE_INHERIT_EXISTING`, `removeSplit`): the new
+  version is the staged APKs and, for every split they do not replace or
+  remove, the file of the installed version, checked again by its
+  signature. All have one package name, version code and signer. The app
+  must be installed. `setDontKillApp` is accepted and reported by
+  `getInstallFlags`, but the app is stopped: its files cannot be replaced
+  while it runs.
+- **Multi-package sessions**: the children are checked first, the user is
+  asked once, in a window that names every app (dialog type 16), and all
+  are installed or none. andruna-pkg writes a journal before it moves the
+  first file; the one write of the package database is the commit point.
+  When sysd ends before it, the next start puts every earlier version
+  back; when it ends after it, the next start finishes. This also covers an
+  install of one app, whose files could be lost between the move and the
+  database write before.
+- **Sessions are kept** by the system server
+  (`/data/system/install-sessions.bin`: ids, owner, parameters, parent and
+  children, names) and their files by sysd, across a restart of either. At
+  its first use after a start the system server tells sysd which sessions
+  it has; sysd deletes the files of all others, and the system server
+  drops a session whose files are gone. A session is abandoned three days
+  after its creation, checked at a start, as on Android. Each record has a
+  checksum: a damaged one is logged and dropped with the sessions it was
+  one install with, the others stay.
+- **`transfer`** follows Android's checks. The target must hold
+  `INSTALL_PACKAGES`, which no package has here, so it always ends with
+  Android's exception for that.
+- **`file://`** of an app below API 24 is opened and copied by sysd with
+  the file access of that app (its own directories and the shared storage
+  it may read), never sysd's or the system server's.
+- **Limits while writing**: a length the app gives is checked before the
+  file is opened, and what the system server or sysd copies stops at the
+  limit. An app writes through its own descriptor without a check until
+  the next `openWrite` or the commit.
+- `openWrite` from an offset gives a descriptor that only appends there.
+  Writing in the middle of a file is refused with an IOException.
+
+Invariants, each with a test:
+1. An app acts only on its own sessions.
+2. A commit gives its receiver one result; a second commit, or a second
+   confirmation, of the same session does nothing.
+3. A failed or interrupted commit leaves the installed packages as they
+   were, all of them.
+4. Nothing that is not signed by the installed signer replaces it.
+5. Staged files go at abandon, after the commit and at expiry.
+
 ## Consequences
 - Store apps install and update apps; each install needs the user's
   "Install". `canRequestPackageInstalls` stops being always false.
 - New broker calls (install write, commit, abandon, uninstall, failed
   install) and three dialog types; staged files are deleted at abandon, after the commit and
-  when sysd starts.
-- Not yet: `MODE_INHERIT_EXISTING`, session transfer, staged (APEX) and
-  multi-package sessions, `file://` for apps below API 24 (each answers as
-  Android does when it is unavailable; quality-debt.md).
+  when no kept session has them.
+- Staged (APEX) sessions are refused, as on a device without them.
 - Tests on the production path: tests/install-requests-app installs a
   second app by intent and by session, updates it and is refused a
   downgrade, installs from the media store's Downloads and is told of a
-  download it cannot install (`crates/andruna-sysd/tests/app_installs.rs`).
+  download it cannot install; then a partial and a multi-package session,
+  `file://` addresses, and a session that goes on after a restart
+  (`crates/andruna-sysd/tests/app_installs.rs`).

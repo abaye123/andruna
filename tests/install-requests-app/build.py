@@ -1,8 +1,10 @@
 """Builds the apps of crates/andruna-sysd/tests/app_installs.rs (ADR 0211)
 with tests/headless-activity/build.py's tools: target-1.apk, target-2.apk
 and target-3.apk (org.andruna.installtarget, version codes 1 to 3, one
-signing key), and requester.apk (org.andruna.installs), which carries the
-three as assets and asks Andruna to install them; old-requester.apk
+signing key), target-2-extra.apk (a split of version 2), extra-1.apk
+(org.andruna.installextra, installed together with the target), and
+requester.apk (org.andruna.installs), which carries them as assets and
+asks Andruna to install them; old-requester.apk
 (org.andruna.oldinstalls) is the same code for API 25 without
 REQUEST_INSTALL_PACKAGES, as apps written before Android 8. The APKs are committed so
 the test needs no SDK; rerun this script only to change the apps.
@@ -32,10 +34,11 @@ def headless():
     return b
 
 
-def build(b, src, out, version_code, ks, work, assets=(), manifest=None, target_sdk=36):
+def build(b, src, out, version_code, ks, work, assets=(), manifest=None, target_sdk=36,
+          code=True):
     """Builds `out` from `src` with `version_code`, signed with `ks`;
     `assets` lists (name, file) pairs stored uncompressed below assets/;
-    `manifest` replaces src/AndroidManifest.xml."""
+    `manifest` replaces src/AndroidManifest.xml; without `code`, no dex."""
     tools, android_jar = b.sdk()
     tool = lambda name: os.path.join(tools, name)
     w = tempfile.mkdtemp(prefix="apk-", dir=work)
@@ -45,16 +48,18 @@ def build(b, src, out, version_code, ks, work, assets=(), manifest=None, target_
           "--min-sdk-version", str(min(26, target_sdk)),
           "--target-sdk-version", str(target_sdk),
           "--version-code", str(version_code), "--version-name", f"{version_code}.0")
-    classes = os.path.join(w, "classes")
-    java = glob.glob(os.path.join(src, "java", "**", "*.java"), recursive=True)
-    b.run("javac", "--release", "11", "-classpath", android_jar, "-d", classes, *java)
     dex_out = os.path.join(w, "dex")
     os.makedirs(dex_out)
-    class_files = glob.glob(os.path.join(classes, "**", "*.class"), recursive=True)
-    b.run(tool("d8.bat"), "--release", "--min-api", "26", "--lib", android_jar,
-          "--output", dex_out, *class_files)
+    if code:
+        classes = os.path.join(w, "classes")
+        java = glob.glob(os.path.join(src, "java", "**", "*.java"), recursive=True)
+        b.run("javac", "--release", "11", "-classpath", android_jar, "-d", classes, *java)
+        class_files = glob.glob(os.path.join(classes, "**", "*.class"), recursive=True)
+        b.run(tool("d8.bat"), "--release", "--min-api", "26", "--lib", android_jar,
+              "--output", dex_out, *class_files)
     with zipfile.ZipFile(linked, "a", zipfile.ZIP_DEFLATED) as z:
-        z.write(os.path.join(dex_out, "classes.dex"), "classes.dex")
+        if code:
+            z.write(os.path.join(dex_out, "classes.dex"), "classes.dex")
         source = apk_sources.describe(os.path.dirname(manifest) if manifest else src)
         if source:
             z.writestr(apk_sources.ENTRY, source)
@@ -87,6 +92,12 @@ def main():
             out = os.path.join(HERE, f"target-{code}.apk")
             build(b, os.path.join(HERE, "target"), out, code, ks, work)
             targets.append((f"target-{code}.apk", out))
+        for name, src, version, code in (("target-2-extra.apk", "target-split", 2, False),
+                                         ("extra-1.apk", "extra", 1, True)):
+            out = os.path.join(HERE, name)
+            build(b, os.path.join(HERE, "target"), out, version, ks, work, code=code,
+                  manifest=os.path.join(HERE, src, "AndroidManifest.xml"))
+            targets.append((name, out))
         build(b, os.path.join(HERE, "requester"), os.path.join(HERE, "requester.apk"), 1, ks,
               work, targets)
         build(b, os.path.join(HERE, "requester"), os.path.join(HERE, "old-requester.apk"), 1,

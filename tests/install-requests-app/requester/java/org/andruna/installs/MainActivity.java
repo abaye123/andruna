@@ -18,9 +18,12 @@ import android.os.Bundle;
 import android.provider.MediaStore;
 import android.util.Log;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.Arrays;
 
 /**
  * Asks Andruna to install, update and uninstall org.andruna.installtarget
@@ -40,10 +43,20 @@ import java.io.OutputStream;
  * <li>ACTION_INSTALL_PACKAGE of a DownloadManager download that has no
  * file (Andruna does not download yet), without asking for the result:
  * the user is told, and the app gets INSTALL_FAILED_INVALID_APK.</li>
+ * <li>A partial session (MODE_INHERIT_EXISTING) that adds the split
+ * "extra" to version 2, then one that removes it.</li>
+ * <li>A multi-package session: target-3.apk and org.andruna.installextra
+ * together, one status.</li>
+ * <li>A file:// address of its own file and one of the system's, for the
+ * app below API 24; a newer one gets FileUriExposedException.</li>
+ * <li>A session with half a file written, which stays open; "ready". The
+ * test starts the system server and this app again: the session is there,
+ * the rest is written and it is committed; "ready" again.</li>
  * </ol>
  */
 public class MainActivity extends Activity {
     static final String TARGET = "org.andruna.installtarget";
+    static final String EXTRA = "org.andruna.installextra";
     static final String STATUS = "org.andruna.installs.STATUS";
     static final String LEGACY = "android.content.pm.extra.LEGACY_STATUS";
     /** Intent.EXTRA_INSTALL_RESULT, which the SDK hides. */
@@ -82,6 +95,12 @@ public class MainActivity extends Activity {
             return;
         }
         registerReceiver(mStatus, new IntentFilter(STATUS), Context.RECEIVER_EXPORTED);
+        int kept = getPreferences(MODE_PRIVATE).getInt("kept", 0);
+        if (kept != 0) {
+            mStep = 100;
+            goOn(kept);
+            return;
+        }
         PackageManager pm = getPackageManager();
         say("start can=" + pm.canRequestPackageInstalls() + " " + version());
         // BLUETOOTH_SCAN was split from BLUETOOTH, which the old app requests.
@@ -103,11 +122,23 @@ public class MainActivity extends Activity {
 
     /** The installed version code of the target, or -1. */
     private long version() {
+        return version(TARGET);
+    }
+
+    private long version(String packageName) {
         try {
-            PackageInfo pi = getPackageManager().getPackageInfo(TARGET, 0);
+            PackageInfo pi = getPackageManager().getPackageInfo(packageName, 0);
             return pi.getLongVersionCode();
         } catch (PackageManager.NameNotFoundException e) {
             return -1;
+        }
+    }
+
+    private String splits() {
+        try {
+            return Arrays.toString(getPackageManager().getPackageInfo(TARGET, 0).splitNames);
+        } catch (PackageManager.NameNotFoundException e) {
+            return "none";
         }
     }
 
@@ -159,6 +190,27 @@ public class MainActivity extends Activity {
                 startActivityForResult(new Intent(Intent.ACTION_INSTALL_PACKAGE, download), 5);
                 break;
             }
+            case 7:
+                partial("target-2-extra.apk", null);
+                break;
+            case 8:
+                say("splits " + splits());
+                partial(null, "extra");
+                break;
+            case 9:
+                say("splits " + splits());
+                together();
+                break;
+            case 10:
+                say("extra " + version(EXTRA));
+                file(new File(getFilesDir(), "own.apk"), 6);
+                break;
+            case 11:
+                file(new File("/data/system/packages.xml"), 7);
+                break;
+            case 12:
+                keep();
+                break;
             default:
                 say("ready");
                 break;
@@ -220,13 +272,133 @@ public class MainActivity extends Activity {
             }
             say("names " + String.join(",", s.getNames()) + " mine="
                     + installer.getMySessions().size());
-            PendingIntent status = PendingIntent.getBroadcast(this, mStep,
-                    new Intent(STATUS).setPackage(getPackageName()),
-                    PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-            s.commit(status.getIntentSender());
-            s.close();
+            commit(s);
         } catch (IOException | RuntimeException e) {
             say("failed session " + name + ": " + e);
+        }
+    }
+
+    private void commit(PackageInstaller.Session s) {
+        PendingIntent status = PendingIntent.getBroadcast(this, mStep,
+                new Intent(STATUS).setPackage(getPackageName()),
+                PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        s.commit(status.getIntentSender());
+        s.close();
+    }
+
+    private byte[] asset(String name) throws IOException {
+        try (InputStream in = getAssets().open(name)) {
+            return in.readAllBytes();
+        }
+    }
+
+    /** Writes {@code data} from {@code from} to {@code to} at that place of the file. */
+    private static void write(PackageInstaller.Session s, String name, byte[] data, int from,
+            int to) throws IOException {
+        try (OutputStream out = s.openWrite(name, from, to - from)) {
+            out.write(data, from, to - from);
+            s.fsync(out);
+        }
+    }
+
+    /** Adds the split in asset {@code add}, or removes the split {@code remove}. */
+    private void partial(String add, String remove) {
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_INHERIT_EXISTING);
+        params.setAppPackageName(TARGET);
+        try {
+            PackageInstaller.Session s = installer.openSession(installer.createSession(params));
+            if (add != null) {
+                byte[] apk = asset(add);
+                write(s, "split_extra.apk", apk, 0, apk.length);
+            }
+            if (remove != null) {
+                s.removeSplit(remove);
+            }
+            commit(s);
+        } catch (IOException | RuntimeException e) {
+            say("failed partial session: " + e);
+        }
+    }
+
+    /** Two apps in one multi-package session. */
+    private void together() {
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams multi = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        multi.setMultiPackage();
+        try {
+            int id = installer.createSession(multi);
+            PackageInstaller.Session parent = installer.openSession(id);
+            for (String name : new String[] {"target-3.apk", "extra-1.apk"}) {
+                int child = installer.createSession(new PackageInstaller.SessionParams(
+                        PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+                try (PackageInstaller.Session s = installer.openSession(child)) {
+                    byte[] apk = asset(name);
+                    write(s, "base.apk", apk, 0, apk.length);
+                }
+                parent.addChildSessionId(child);
+                say("parent " + (installer.getSessionInfo(child).getParentSessionId() == id));
+            }
+            say("children " + parent.getChildSessionIds().length + " mine="
+                    + installer.getMySessions().size());
+            commit(parent);
+        } catch (IOException | RuntimeException e) {
+            say("failed multi-package session: " + e);
+        }
+    }
+
+    /** Asks to install the file:// address of {@code f}. */
+    private void file(File f, int request) {
+        try {
+            if (request == 6) {
+                try (OutputStream out = new FileOutputStream(f)) {
+                    out.write(asset("target-3.apk"));
+                }
+            }
+            startActivityForResult(new Intent(Intent.ACTION_INSTALL_PACKAGE, Uri.fromFile(f))
+                    .putExtra(Intent.EXTRA_RETURN_RESULT, true), request);
+        } catch (IOException | RuntimeException e) {
+            say("file " + request + " " + e.getClass().getSimpleName());
+            next();
+        }
+    }
+
+    /** Leaves a session open with half of target-3.apk. */
+    private void keep() {
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(TARGET);
+        params.setAppLabel("Kept");
+        try {
+            int id = installer.createSession(params);
+            byte[] apk = asset("target-3.apk");
+            try (PackageInstaller.Session s = installer.openSession(id)) {
+                write(s, "base.apk", apk, 0, apk.length / 2);
+            }
+            getPreferences(MODE_PRIVATE).edit().putInt("kept", id).commit();
+            say("ready");
+        } catch (IOException | RuntimeException e) {
+            say("failed keep: " + e);
+        }
+    }
+
+    /** After the restart: writes the rest of session {@code id} and commits it. */
+    private void goOn(int id) {
+        PackageInstaller installer = getPackageManager().getPackageInstaller();
+        try {
+            PackageInstaller.SessionInfo info = installer.getSessionInfo(id);
+            say("kept mine=" + installer.getMySessions().size() + " "
+                    + (info != null ? info.getAppPackageName() + " " + info.getAppLabel() : "none"));
+            PackageInstaller.Session s = installer.openSession(id);
+            say("kept names " + String.join(",", s.getNames()));
+            byte[] apk = asset("target-3.apk");
+            write(s, "base.apk", apk, apk.length / 2, apk.length);
+            commit(s);
+        } catch (IOException | RuntimeException e) {
+            say("failed to go on: " + e);
         }
     }
 }

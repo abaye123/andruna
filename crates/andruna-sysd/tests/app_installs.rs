@@ -11,8 +11,11 @@
 //! DownloadManager download that has no file (nothing listens at its
 //! address, so it fails; download_app.rs installs one that succeeded)
 //! without asking for the result (the user is told it was not installed,
-//! dialog type 10). Each
-//! confirmation is answered here
+//! dialog type 10). Then a partial session adds a split and another removes
+//! it, a multi-package session installs two apps together, an app below API
+//! 24 installs its own file:// address and not one of the system's, and a
+//! session with half a file goes on after the system server started again.
+//! Each confirmation is answered here
 //! as the manager answers it; the store and the app's results say what
 //! happened. app_installs_old.rs runs org.andruna.oldinstalls, the same
 //! app for API 25 without REQUEST_INSTALL_PACKAGES.
