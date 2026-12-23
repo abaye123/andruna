@@ -31,7 +31,8 @@ import java.util.Map;
  * Settings.System has the values apps wrote (ADR 0203), one table for all
  * apps: an app writes the public settings once the user let it change
  * system settings, and gets Android's exceptions otherwise. Andruna itself
- * follows none of them yet. Config has the few flags Andruna sets
+ * follows none of them yet. Secure and Global have the values every device
+ * has ({@link DeviceSettings}). Config has the few flags Andruna sets
  * ({@link #CONFIG}). Every other read answers "not set" and callers
  * use their defaults, as for a setting a device never wrote; an app that
  * writes Secure or Global settings gets the SecurityException of Android,
@@ -57,13 +58,15 @@ public final class SettingsProvider extends ContentProvider {
     private final Packages mPackages;
     private final ContentService mContent;
     private final SystemSettings mSystem;
+    private final DeviceSettings mDevice;
 
-    public SettingsProvider(Control control, AndroidIds androidIds, Packages packages,
-            ContentService content, SystemSettings system) {
+    SettingsProvider(Control control, AndroidIds androidIds, Packages packages,
+            ContentService content, SystemSettings system, DeviceSettings device) {
         mControl = control;
         mPackages = packages;
         mContent = content;
         mSystem = system;
+        mDevice = device;
         mAndroidIds = androidIds;
         ApplicationInfo ai = new ApplicationInfo();
         ai.packageName = PACKAGE;
@@ -114,7 +117,10 @@ public final class SettingsProvider extends ContentProvider {
             case "system":
                 return mSystem.get(name);
             case "secure":
-                return Settings.Secure.ANDROID_ID.equals(name) ? androidId() : null;
+                return Settings.Secure.ANDROID_ID.equals(name) ? androidId()
+                        : mDevice.get(table, name);
+            case "global":
+                return mDevice.get(table, name);
             case "config":
                 return CONFIG.get(name);
             default:
@@ -181,6 +187,15 @@ public final class SettingsProvider extends ContentProvider {
         return true;
     }
 
+    /** Tells the observers of {@code names} in Global: Windows changed one of them. */
+    void globalChanged(String... names) {
+        Uri[] uris = new Uri[names.length];
+        for (int i = 0; i < names.length; i++) {
+            uris[i] = Settings.Global.getUriFor(names[i]);
+        }
+        mContent.notifyChange(uris, null, true, 0, UserHandle.USER_ALL, 0, PACKAGE);
+    }
+
     /** Windows' clock has {@code hours}; whether apps see another clock now. */
     boolean setClock(String hours) {
         if (!mSystem.setClock(hours)) {
@@ -222,15 +237,10 @@ public final class SettingsProvider extends ContentProvider {
             b.putInt("result_rows_deleted", write(table, arg, null, true) ? 1 : 0);
             return b;
         }
-        if (Settings.CALL_METHOD_GET_SYSTEM.equals(method) && arg != null) {
+        table = table(method, "GET_");
+        if (table != null && arg != null) {
             Bundle b = new Bundle();
-            b.putString(Settings.NameValueTable.VALUE, read("system", arg));
-            return b;
-        }
-        if (Settings.CALL_METHOD_GET_SECURE.equals(method)
-                && Settings.Secure.ANDROID_ID.equals(arg)) {
-            Bundle b = new Bundle();
-            b.putString(Settings.NameValueTable.VALUE, androidId());
+            b.putString(Settings.NameValueTable.VALUE, read(table, arg));
             return b;
         }
         if (Settings.CALL_METHOD_GET_CONFIG.equals(method) && arg != null) {

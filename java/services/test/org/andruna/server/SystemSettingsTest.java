@@ -45,6 +45,15 @@ public final class SystemSettingsTest {
         written();
         check(new SystemSettings(file).get("ringtone") == null, "stays removed");
 
+        // What a device has before anyone writes: an app reads and keeps it
+        // before it changes it.
+        check("60000".equals(s.get("screen_off_timeout")), "the platform's default");
+        check(!s.put("a.b", "screen_off_timeout", "60000"), "the default again");
+        check(s.put("a.b", "screen_off_timeout", "120000"), "another value");
+        check("120000".equals(s.get("screen_off_timeout")), "the written one");
+        check(s.put("a.b", "screen_off_timeout", null)
+                && "60000".equals(s.get("screen_off_timeout")), "the default is back");
+
         // Windows' clock, until an app writes the setting.
         check(s.get("time_12_24") == null, "no clock yet");
         check(s.setClock("24") && "24".equals(s.get("time_12_24")), "Windows' clock");

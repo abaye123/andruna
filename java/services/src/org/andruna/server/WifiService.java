@@ -109,14 +109,18 @@ public final class WifiService extends UnsupportedIWifiManager {
     @Override
     public int getWifiEnabledState() {
         enforceAccess();
-        switch (wifi().link) {
-            case "connected":
-                return WifiManager.WIFI_STATE_ENABLED;
-            case "disconnected":
-                return WifiManager.WIFI_STATE_UNKNOWN;
-            default:
-                return WifiManager.WIFI_STATE_DISABLED;
-        }
+        Boolean on = on(mControl.wifi());
+        return on == null ? WifiManager.WIFI_STATE_UNKNOWN
+                : on ? WifiManager.WIFI_STATE_ENABLED : WifiManager.WIFI_STATE_DISABLED;
+    }
+
+    /**
+     * Whether the adapter sysd reported is on; null when it is not
+     * connected, since Windows does not say then whether its radio is on.
+     */
+    static Boolean on(Control.WifiSpec w) {
+        return w != null && "disconnected".equals(w.link) ? null
+                : Boolean.valueOf(w != null && "connected".equals(w.link));
     }
 
     @Override

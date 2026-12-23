@@ -165,11 +165,20 @@ public final class SystemServer {
                 android.os.Environment.getDataSystemDirectory(), "android-ids.txt"));
         control.addRemovalListener(pkg -> java.util.Map.of("android-id",
                 androidIds.forgetPackage(pkg) ? 1 : 0));
-        ActivityManagerService am = new ActivityManagerService(control, packages, atm,
-                new SettingsProvider(control, androidIds, packages, content,
-                        new SystemSettings(new java.io.File(
-                                android.os.Environment.getDataSystemDirectory(),
-                                "system-settings.txt"))), uriGrants);
+        // The settings every device has say what the services say.
+        DeviceSettings.Sources device = new DeviceSettings.Sources();
+        device.location = () -> location.isLocationEnabledForUser(0);
+        device.wifi = () -> WifiService.on(control.wifi());
+        device.model = android.os.Build.MODEL;
+        device.autoTime = control::autoTime;
+        device.autoTimeZone = control::autoTimeZone;
+        SettingsProvider settings = new SettingsProvider(control, androidIds, packages, content,
+                new SystemSettings(new java.io.File(
+                        android.os.Environment.getDataSystemDirectory(),
+                        "system-settings.txt")),
+                new DeviceSettings(device));
+        ActivityManagerService am = new ActivityManagerService(control, packages, atm, settings,
+                uriGrants);
         AppServices appServices = new AppServices(packages, uriGrants);
         am.setAppServices(appServices);
         // The camera, the microphone and the location are for apps in use (ADR 0248).
@@ -350,11 +359,16 @@ public final class SystemServer {
         }));
         // Windows' 12 or 24 hour clock.
         control.setClockListener(hours -> main.post(() -> am.clockChanged(hours)));
+        // Whether Windows sets its clock and time zone by itself.
+        control.setAutoTimeListener(() -> main.post(() -> settings.globalChanged(
+                android.provider.Settings.Global.AUTO_TIME,
+                android.provider.Settings.Global.AUTO_TIME_ZONE)));
         // ACTION_LOCALE_CHANGED to an app whose own locales changed (ADR 0139).
         locales.setBroadcaster(am::sendSystemBroadcast);
         // The PC's Bluetooth radio through sysd (ADR 0135); without a radio
         // no bluetooth_manager runs, as on a device without Bluetooth.
         BluetoothRadio radio = new BluetoothRadio(control, packages);
+        device.bluetooth = radio::on;
         if (radio.present()) {
             BluetoothScanService scan = new BluetoothScanService(radio);
             BluetoothGattClientService gatt = new BluetoothGattClientService(radio);

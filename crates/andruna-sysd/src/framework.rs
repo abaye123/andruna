@@ -2455,6 +2455,12 @@ impl SystemServer {
         self.send(&crate::locales::clock_line(clock))
     }
 
+    /// Tells the system server whether Windows sets its clock and time zone
+    /// by itself (ADR 0203).
+    pub fn auto_time_changed(&self, a: crate::auto_time::AutoTime) -> io::Result<()> {
+        self.send(&crate::auto_time::line(a))
+    }
+
     /// Tells the system server Windows' proxy settings changed (ADR 0148).
     pub fn proxy_changed(&self, s: &crate::proxy::Settings) -> io::Result<()> {
         self.send(&crate::proxy::line(s))
