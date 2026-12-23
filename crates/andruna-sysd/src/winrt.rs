@@ -1,11 +1,12 @@
 //! Waiting for Windows Runtime operations with a limit (location, ADR
-//! 0136; contacts, ADR 0231).
+//! 0136; contacts, ADR 0231; speech, ADR 0239).
 
 use std::time::{Duration, Instant};
 
+use windows::Storage::Streams::DataReaderLoadOperation;
 use windows::Win32::Foundation::ERROR_TIMEOUT;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::core::{Error, Result, RuntimeType};
+use windows::core::{Error, Interface, Result, RuntimeType};
 use windows_future::{AsyncStatus, IAsyncOperation};
 
 /// Joins the Windows Runtime's multithreaded apartment on this thread
@@ -14,6 +15,11 @@ pub fn apartment() {
     // SAFETY: initializes COM for this thread; a thread that already
     // joined an apartment gets an error, which is fine.
     let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+}
+
+/// [`join_within`] for a `DataReader`'s load: how many bytes it has.
+pub fn join_load(op: DataReaderLoadOperation, limit: Duration) -> Result<u32> {
+    join_within(op.cast::<IAsyncOperation<u32>>()?, limit)
 }
 
 /// Waits for `op` up to `limit`; on timeout cancels it and fails with

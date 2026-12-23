@@ -114,6 +114,7 @@ mod kind {
     pub const ACCOUNT: u16 = 0x037A;
     pub const PASSWORDS: u16 = 0x037B;
     pub const CONTACTS: u16 = 0x037F;
+    pub const SPEECH: u16 = 0x0343;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -136,6 +137,7 @@ mod kind {
     pub const CHOSEN: u16 = 0x0395;
     pub const PASSWORDS_REPLY: u16 = 0x0396;
     pub const CONTACTS_REPLY: u16 = 0x039F;
+    pub const SPEECH_REPLY: u16 = 0x03A0;
     pub const INSTALL_RESULT: u16 = 0x0397;
     pub const SHARE_RESULT: u16 = 0x0398;
     pub const ERROR: u16 = 0x03FF;
@@ -696,6 +698,11 @@ pub enum Call {
     /// and numbers are the user's: it is a [`Secret`], never shown by
     /// `Debug`.
     Contacts { caller: Caller, request: Secret },
+    /// A text to speech request of the caller, or of the system server
+    /// (ADR 0239): `request` is a [`crate::speech::Request`]; answered with
+    /// [`Reply::Speech`]. The text spoken is the app's: it is a
+    /// [`Secret`], never shown by `Debug`.
+    Speech { caller: Caller, request: Secret },
     /// A file of the caller's install `session` (ADR 0211): sysd creates
     /// (or truncates) `name` in the session's staging directory and answers
     /// [`Reply::Handle`] opened for writing. The system server hands it to
@@ -906,6 +913,8 @@ pub enum Reply {
     Passwords(Secret),
     /// A [`crate::contacts::Response`].
     Contacts(Secret),
+    /// A [`crate::speech::Response`].
+    Speech(Secret),
     /// How an [`Call::InstallCommit`] or [`Call::Uninstall`] ended: Android's
     /// legacy code (`PackageManager.INSTALL_SUCCEEDED` (1) or an
     /// `INSTALL_FAILED_*` / `INSTALL_PARSE_FAILED_*` code; for an uninstall
@@ -1473,6 +1482,11 @@ impl Message {
                     w.bytes(request.expose());
                     kind::CONTACTS
                 }
+                Call::Speech { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request.expose());
+                    kind::SPEECH
+                }
                 Call::InstallWrite {
                     caller,
                     session,
@@ -1697,6 +1711,10 @@ impl Message {
                 Reply::Contacts(b) => {
                     w.bytes(b.expose());
                     kind::CONTACTS_REPLY
+                }
+                Reply::Speech(b) => {
+                    w.bytes(b.expose());
+                    kind::SPEECH_REPLY
                 }
                 Reply::InstallResult {
                     status,
@@ -1958,6 +1976,11 @@ impl Message {
             }),
             kind::PASSWORDS_REPLY => Message::Reply(Reply::Passwords(Secret::new(r.bytes()?))),
             kind::PASSWORDS_CHANGED => Message::Notice(Notice::PasswordsChanged),
+            kind::SPEECH => Message::Call(Call::Speech {
+                caller: r.caller()?,
+                request: Secret::new(r.bytes()?),
+            }),
+            kind::SPEECH_REPLY => Message::Reply(Reply::Speech(Secret::new(r.bytes()?))),
             kind::CONTACTS => Message::Call(Call::Contacts {
                 caller: r.caller()?,
                 request: Secret::new(r.bytes()?),

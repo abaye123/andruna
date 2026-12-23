@@ -1972,6 +1972,37 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `SetHtmlFormat` and `SetWebLink`. (java/services/src/org/andruna/server/WindowsShare.java,
   crates/andruna-sysd/src/share/win.rs)
 
+## Text to speech (ADR 0239)
+
+- **Only TextToSpeech reaches the engine** - an app that finds the engine's
+  service and binds it itself with `bindService` gets false. Proper: hand such
+  a connection the same in-process engine. (SpeechPackage.java,
+  patches/frameworks/base/0013)
+- **The whole utterance before its first sound** - Windows gives the stream
+  when the synthesis is complete, so a long text starts later (about 0.7 s
+  for 4000 characters). Proper: synthesize sentence by sentence.
+  (crates/andruna-sysd/src/speech.rs)
+- **Windows' voices run in sysd** - a voice that crashes ends sysd, and with
+  it every app. Proper: a helper process for the synthesis.
+  (crates/andruna-sysd/src/speech.rs)
+- **Rates below 0.5 and above 6, pitches above 2** - they are held to Windows'
+  limits instead of refused. Proper: stretch the sound beyond them.
+  (crates/andruna-sysd/src/speech.rs `RATE`, `PITCH`)
+- **`TtsSpan` is ignored** - the text is spoken as written. Proper: SSML's
+  `say-as` for the spans that have one.
+  (patches/frameworks/base/0013 `synthesize`)
+- **The default engine cannot be changed** - Windows' voices are the default
+  also when the user installed another engine; an app must ask for that one
+  by name. Proper: a choice in the manager, given as
+  `Settings.Secure.TTS_DEFAULT_SYNTH`. (SpeechPackage.java)
+- **No news of an installed voice** - `ACTION_TTS_DATA_INSTALLED` is not
+  sent; an app sees a new voice when it asks again, three seconds later at
+  most. Proper: watch Windows' list. (TextToSpeechManagerService.java)
+- **The languages Windows offers are a fixed list** - read from Microsoft's
+  page on 2026-12-23; a language added since is `LANG_NOT_SUPPORTED` until
+  its voice is installed. Proper: ask Windows for its optional features.
+  (SpeechVoices.java `OFFERED`)
+
 ## NFC on a PC/SC reader (ADR 0230)
 
 - **No NDEF** - a tag never has the `Ndef` technology, with or without

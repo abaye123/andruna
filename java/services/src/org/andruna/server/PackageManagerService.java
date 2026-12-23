@@ -115,6 +115,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         if (InstallRequests.component().equals(className)) {
             return InstallRequests.activityInfo();
         }
+        if (SpeechPackage.checkActivity().equals(className)) {
+            return SpeechPackage.activityInfo();
+        }
         return mPackages.activityInfo(className, (int) flags);
     }
 
@@ -201,6 +204,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     @Override
     public android.content.pm.ServiceInfo getServiceInfo(ComponentName className, long flags,
             int userId) {
+        if (SpeechPackage.service().equals(className)) {
+            return SpeechPackage.serviceInfo();
+        }
         return mPackages.serviceInfo(className, (int) flags);
     }
 
@@ -303,8 +309,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
             // And the system handler activity of ADR 0160.
             return WebViewPackage.installed()
                     ? new String[] {Packages.FRAMEWORK, WebViewPackage.NAME, UriHandoff.PACKAGE,
-                        InstallRules.PACKAGE}
-                    : new String[] {Packages.FRAMEWORK, UriHandoff.PACKAGE, InstallRules.PACKAGE};
+                        InstallRules.PACKAGE, SpeechPackage.NAME}
+                    : new String[] {Packages.FRAMEWORK, UriHandoff.PACKAGE, InstallRules.PACKAGE,
+                        SpeechPackage.NAME};
         }
         List<Control.Pkg> p = mControl.packagesForUid(uid);
         if (p.isEmpty()) {
@@ -336,6 +343,9 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         }
         if (Pickers.action(intent) != 0) {
             return Pickers.info();
+        }
+        if (SpeechPackage.checksData(intent)) {
+            return SpeechPackage.resolveCheck((int) flags);
         }
         intent = Chooser.implicit(intent);
         ComponentName c = intent.getComponent();
@@ -426,8 +436,12 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     @Override
     public android.content.pm.ParceledListSlice queryIntentServices(Intent intent,
             String resolvedType, long flags, int userId) {
-        return new android.content.pm.ParceledListSlice<>(
-                mPackages.query(intent, resolvedType, (int) flags, true, false));
+        List<ResolveInfo> out = mPackages.query(intent, resolvedType, (int) flags, true, false);
+        if (SpeechPackage.servedBy(intent)) {
+            // The voices installed in Windows (ADR 0239).
+            out.add(SpeechPackage.resolveService((int) flags));
+        }
+        return new android.content.pm.ParceledListSlice<>(out);
     }
 
     @Override
@@ -500,7 +514,8 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     public ResolveInfo resolveService(Intent intent, String resolvedType, long flags,
             int userId) {
         List<ResolveInfo> r = mPackages.query(intent, resolvedType, (int) flags, true, false);
-        return r.isEmpty() ? null : r.get(0);
+        return !r.isEmpty() ? r.get(0)
+                : SpeechPackage.servedBy(intent) ? SpeechPackage.resolveService((int) flags) : null;
     }
 
     @Override
@@ -533,6 +548,10 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
         if (Pickers.action(intent) != 0) {
             // First, as what startActivity does with it.
             out.add(0, Pickers.info());
+        }
+        if (SpeechPackage.checksData(intent)) {
+            // First: it is the default engine (ADR 0239).
+            out.add(0, SpeechPackage.resolveCheck((int) flags));
         }
         if (WindowsShare.takes(intent) && callerPackage(Binder.getCallingUid()) != null) {
             // For an app with a share sheet of its own (ADR 0229).

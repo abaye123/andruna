@@ -1,0 +1,611 @@
+Text to speech with the voices installed in Windows: the system's engine
+runs in the process of the app that uses it.
+
+Under ANDRUNA (docs/decisions/0239) the texttospeech service answers a
+session with the engine org.andruna.speech with a binder that knows
+Windows' voices. TextToSpeech's connection puts the new hidden class
+android.speech.tts.AndrunaSpeechService before it: a TextToSpeechService
+whose synthesis reads the sound sysd makes with Windows from a pipe, so
+the queues, playback with the app's audio attributes, events and
+synthesizeToFile are Android's code, played by the app itself. Sessions
+with any other engine are unchanged.
+
+--- /dev/null
++++ b/core/java/android/speech/tts/AndrunaSpeechService.java
+@@ -0,0 +1,560 @@
++package android.speech.tts;
++
++import android.content.Context;
++import android.media.AudioFormat;
++import android.net.Uri;
++import android.os.Bundle;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.os.IBinder;
++import android.os.Parcel;
++import android.os.ParcelFileDescriptor;
++import android.os.RemoteException;
++import android.os.SystemClock;
++import android.system.ErrnoException;
++import android.system.Os;
++import android.system.OsConstants;
++import android.system.StructPollfd;
++import android.text.SpannedString;
++import android.text.Spanned;
++import android.util.Log;
++
++import java.io.IOException;
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++import java.util.ArrayList;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Set;
++
++/**
++ * The text to speech engine that speaks with the voices installed in Windows
++ * (docs/decisions/0239), in the process of the app that uses it.
++ *
++ * <p>TextToSpeech connects to it as to any engine, through the system's
++ * texttospeech service; what that service answers for this engine is not the
++ * engine but a binder that knows the voices ({@link #DESCRIPTOR}), and
++ * {@link #connect} puts this class before it. Queues, playback, events and
++ * files are {@link TextToSpeechService}'s. An utterance's sound comes from
++ * sysd, which lets Windows synthesize it, over a pipe.
++ *
++ * <p>All TextToSpeech objects of the process share one engine, as they would
++ * share an engine's process on a phone. A binder in the same process passes
++ * objects as they are and calls back on the caller's thread; {@link Client}
++ * gives the app what a binder of another process does.
++ *
++ * @hide
++ */
++public final class AndrunaSpeechService extends TextToSpeechService {
++    private static final String TAG = "AndrunaSpeech";
++
++    // The system's binder (java/services/src/org/andruna/server/
++    // TextToSpeechManagerService.java has the same numbers).
++    private static final String DESCRIPTOR = "org.andruna.ISpeech";
++    private static final int AVAILABLE = IBinder.FIRST_CALL_TRANSACTION;
++    private static final int DEFAULT_VOICE = IBinder.FIRST_CALL_TRANSACTION + 1;
++    private static final int VOICES = IBinder.FIRST_CALL_TRANSACTION + 2;
++    private static final int SYNTHESIZE = IBinder.FIRST_CALL_TRANSACTION + 3;
++
++    // The messages of the pipe (crates/andruna-ipc/src/speech.rs, Frame).
++    private static final int FORMAT = 1;
++    private static final int RANGE = 2;
++    private static final int AUDIO = 3;
++    private static final int END = 4;
++    /** The most sound in one message; also the callback's limit. */
++    private static final int MAX_AUDIO = 8192;
++
++    /** How often a wait for sound looks whether the utterance was stopped. */
++    private static final int POLL_MS = 25;
++    /** How long sound may not arrive, more than sysd gives Windows. */
++    private static final long LIMIT_MS = 35_000;
++
++    private static final Object sLock = new Object();
++    private static AndrunaSpeechService sEngine;
++    private static int sClients;
++
++    private final IBinder mVoices;
++    private volatile String[] mLanguage = {"", "", ""};
++
++    private AndrunaSpeechService(Context context, IBinder voices) {
++        mVoices = voices;
++        attachBaseContext(context);
++    }
++
++    /**
++     * The engine for one connection when {@code service} is the system's
++     * binder for Windows' voices; null for any other engine.
++     */
++    static Client connect(Context context, IBinder service) {
++        try {
++            if (service == null || !DESCRIPTOR.equals(service.getInterfaceDescriptor())) {
++                return null;
++            }
++        } catch (RemoteException e) {
++            return null;
++        }
++        synchronized (sLock) {
++            if (sEngine == null) {
++                Context app = context.getApplicationContext();
++                AndrunaSpeechService engine =
++                        new AndrunaSpeechService(app != null ? app : context, service);
++                engine.onCreate();
++                sEngine = engine;
++            }
++            sClients++;
++            return new Client(ITextToSpeechService.Stub.asInterface(sEngine.onBind(
++                    new android.content.Intent(
++                            TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE))));
++        }
++    }
++
++    private static void disconnected() {
++        synchronized (sLock) {
++            if (--sClients == 0) {
++                sEngine.onDestroy();
++                sEngine = null;
++            }
++        }
++    }
++
++    // --- voices --------------------------------------------------------------
++
++    private interface Reader<T> {
++        T read(Parcel reply);
++    }
++
++    private <T> T ask(int code, String lang, String country, Reader<T> reader) {
++        Parcel data = Parcel.obtain();
++        Parcel reply = Parcel.obtain();
++        try {
++            data.writeInterfaceToken(DESCRIPTOR);
++            data.writeString(lang);
++            data.writeString(country);
++            mVoices.transact(code, data, reply, 0);
++            reply.readException();
++            return reader.read(reply);
++        } catch (RemoteException e) {
++            throw e.rethrowFromSystemServer();
++        } finally {
++            reply.recycle();
++            data.recycle();
++        }
++    }
++
++    @Override
++    protected int onIsLanguageAvailable(String lang, String country, String variant) {
++        return ask(AVAILABLE, lang, country, Parcel::readInt);
++    }
++
++    @Override
++    protected String[] onGetLanguage() {
++        return mLanguage.clone();
++    }
++
++    /** Nothing is loaded: Windows' voices are ready. */
++    @Override
++    protected int onLoadLanguage(String lang, String country, String variant) {
++        int available = onIsLanguageAvailable(lang, country, variant);
++        if (available >= TextToSpeech.LANG_AVAILABLE) {
++            mLanguage = new String[] {lang,
++                    available >= TextToSpeech.LANG_COUNTRY_AVAILABLE ? country : "", ""};
++        }
++        return available;
++    }
++
++    @Override
++    protected Set<String> onGetFeaturesForLanguage(String lang, String country, String variant) {
++        return onIsLanguageAvailable(lang, country, variant) >= TextToSpeech.LANG_AVAILABLE
++                ? features() : new HashSet<>();
++    }
++
++    private static Set<String> features() {
++        Set<String> f = new HashSet<>();
++        f.add(TextToSpeech.Engine.KEY_FEATURE_EMBEDDED_SYNTHESIS);
++        return f;
++    }
++
++    @Override
++    public List<Voice> onGetVoices() {
++        return ask(VOICES, null, null, reply -> {
++            List<Voice> voices = new ArrayList<>();
++            for (int n = reply.readInt(); n > 0; n--) {
++                voices.add(new Voice(reply.readString(),
++                        Locale.forLanguageTag(reply.readString()), Voice.QUALITY_NORMAL,
++                        Voice.LATENCY_NORMAL, false /* requiresNetworkConnection */, features()));
++            }
++            return voices;
++        });
++    }
++
++    @Override
++    public String onGetDefaultVoiceNameFor(String lang, String country, String variant) {
++        return ask(DEFAULT_VOICE, lang, country, Parcel::readString);
++    }
++
++    private Voice voice(String name) {
++        for (Voice v : onGetVoices()) {
++            if (v.getName().equals(name)) {
++                return v;
++            }
++        }
++        return null;
++    }
++
++    @Override
++    public int onIsValidVoiceName(String name) {
++        return voice(name) != null ? TextToSpeech.SUCCESS : TextToSpeech.ERROR;
++    }
++
++    @Override
++    public int onLoadVoice(String name) {
++        Voice v = voice(name);
++        if (v == null) {
++            return TextToSpeech.ERROR;
++        }
++        Locale l = v.getLocale();
++        mLanguage = new String[] {l.getISO3Language(), l.getISO3Country(), ""};
++        return TextToSpeech.SUCCESS;
++    }
++
++    // --- synthesis -----------------------------------------------------------
++
++    /**
++     * Nothing: this may come when the next utterance is already spoken, so
++     * the synthesis looks at its own callback ({@link #stopped}).
++     */
++    @Override
++    protected void onStop() {}
++
++    private static boolean stopped(SynthesisCallback callback) {
++        int status = callback instanceof PlaybackSynthesisCallback
++                ? ((PlaybackSynthesisCallback) callback).mStatusCode
++                : callback instanceof FileSynthesisCallback
++                        ? ((FileSynthesisCallback) callback).mStatusCode : TextToSpeech.SUCCESS;
++        return status == TextToSpeech.STOPPED;
++    }
++
++    @Override
++    protected void onSynthesizeText(SynthesisRequest request, SynthesisCallback callback) {
++        int result;
++        try {
++            result = synthesize(request, callback);
++        } catch (RemoteException e) {
++            throw e.rethrowFromSystemServer();
++        } catch (IOException | ErrnoException | RuntimeException e) {
++            // The text is the app's and is not logged.
++            Log.w(TAG, "cannot synthesize: " + e);
++            result = TextToSpeech.ERROR_SERVICE;
++        }
++        if (result != TextToSpeech.SUCCESS && !stopped(callback)) {
++            callback.error(result);
++            // Once started, TextToSpeechService finishes it.
++            if (!callback.hasStarted()) {
++                callback.done();
++            }
++        }
++    }
++
++    /**
++     * Speaks one utterance into {@code callback}: SUCCESS when it is
++     * complete, was stopped, or the callback failed and knows it; else the
++     * error to report.
++     */
++    private int synthesize(SynthesisRequest request, SynthesisCallback callback)
++            throws RemoteException, IOException, ErrnoException {
++        String text = request.getCharSequenceText().toString();
++        ParcelFileDescriptor pipe;
++        Parcel data = Parcel.obtain();
++        Parcel reply = Parcel.obtain();
++        try {
++            data.writeInterfaceToken(DESCRIPTOR);
++            data.writeString(request.getVoiceName());
++            data.writeString(request.getLanguage());
++            data.writeString(request.getCountry());
++            data.writeString(text);
++            data.writeInt(request.getSpeechRate());
++            data.writeInt(request.getPitch());
++            mVoices.transact(SYNTHESIZE, data, reply, 0);
++            reply.readException();
++            int status = reply.readInt();
++            if (status != TextToSpeech.SUCCESS) {
++                return status;
++            }
++            pipe = reply.readFileDescriptor();
++        } finally {
++            reply.recycle();
++            data.recycle();
++        }
++        // Closing the pipe is what stops Windows.
++        try (ParcelFileDescriptor p = pipe) {
++            return read(p, text.length(), callback);
++        }
++    }
++
++    private static int read(ParcelFileDescriptor pipe, int length, SynthesisCallback callback)
++            throws IOException, ErrnoException {
++        byte[] b = new byte[1 + MAX_AUDIO];
++        ByteBuffer message = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN);
++        StructPollfd poll = new StructPollfd();
++        poll.fd = pipe.getFileDescriptor();
++        poll.events = (short) OsConstants.POLLIN;
++        long limit = SystemClock.uptimeMillis() + LIMIT_MS;
++        while (true) {
++            if (stopped(callback)) {
++                return TextToSpeech.SUCCESS;
++            }
++            try {
++                if (Os.poll(new StructPollfd[] {poll}, POLL_MS) == 0) {
++                    if (SystemClock.uptimeMillis() > limit) {
++                        Log.w(TAG, "no speech arrives");
++                        return TextToSpeech.ERROR_SERVICE;
++                    }
++                    continue;
++                }
++            } catch (ErrnoException e) {
++                if (e.errno == OsConstants.EINTR) {
++                    continue;
++                }
++                throw e;
++            }
++            int n = Os.read(pipe.getFileDescriptor(), b, 0, b.length);
++            if (n <= 0) {
++                Log.w(TAG, "the speech ended early");
++                return TextToSpeech.ERROR_SYNTHESIS;
++            }
++            switch (b[0]) {
++                case FORMAT:
++                    if (callback.start(message.getInt(1), AudioFormat.ENCODING_PCM_16BIT, b[5])
++                            != TextToSpeech.SUCCESS) {
++                        // Stopped, or no output: the callback has the error.
++                        if (!callback.hasStarted() && !stopped(callback)) {
++                            callback.done();
++                        }
++                        return TextToSpeech.SUCCESS;
++                    }
++                    break;
++                case RANGE:
++                    int start = message.getInt(5);
++                    int end = message.getInt(9);
++                    if (start >= 0 && start < end && end <= length) {
++                        callback.rangeStart(message.getInt(1), start, end);
++                    }
++                    break;
++                case AUDIO:
++                    // Waits while enough of it is not played yet.
++                    if (n > 1 && callback.audioAvailable(b, 1, n - 1) != TextToSpeech.SUCCESS) {
++                        return TextToSpeech.SUCCESS;
++                    }
++                    break;
++                case END:
++                    callback.done();
++                    return TextToSpeech.SUCCESS;
++                default:
++                    return TextToSpeech.ERROR_SYNTHESIS;
++            }
++            limit = SystemClock.uptimeMillis() + LIMIT_MS;
++        }
++    }
++
++    // --- the binder ----------------------------------------------------------
++
++    /**
++     * One TextToSpeech object's connection: the engine's binder as if it
++     * were in another process. What the caller may change or close after the
++     * call is copied, and events arrive later, in order, on a thread of
++     * their own.
++     */
++    static final class Client extends ITextToSpeechService.Stub {
++        private final ITextToSpeechService mEngine;
++        private final HandlerThread mThread = new HandlerThread("TtsEvents");
++        private final Handler mEvents;
++        private boolean mClosed;
++
++        private Client(ITextToSpeechService engine) {
++            mEngine = engine;
++            mThread.start();
++            mEvents = new Handler(mThread.getLooper());
++        }
++
++        /** The connection ended; the engine ends with the last one. */
++        void close() {
++            synchronized (this) {
++                if (mClosed) {
++                    return;
++                }
++                mClosed = true;
++            }
++            mThread.quitSafely();
++            disconnected();
++        }
++
++        private static CharSequence copy(CharSequence text) {
++            return text == null ? null
++                    : text instanceof Spanned ? new SpannedString(text) : text.toString();
++        }
++
++        private static Bundle copy(Bundle params) {
++            return params == null ? null : new Bundle(params);
++        }
++
++        @Override
++        public int speak(IBinder caller, CharSequence text, int queueMode, Bundle params,
++                String utteranceId) throws RemoteException {
++            return mEngine.speak(caller, copy(text), queueMode, copy(params), utteranceId);
++        }
++
++        @Override
++        public int synthesizeToFileDescriptor(IBinder caller, CharSequence text,
++                ParcelFileDescriptor fd, Bundle params, String utteranceId)
++                throws RemoteException {
++            ParcelFileDescriptor own = null;
++            try {
++                own = fd != null ? fd.dup() : null;
++            } catch (IOException e) {
++                Log.w(TAG, "cannot use the file: " + e);
++                return TextToSpeech.ERROR;
++            }
++            return mEngine.synthesizeToFileDescriptor(caller, copy(text), own, copy(params),
++                    utteranceId);
++        }
++
++        @Override
++        public int playAudio(IBinder caller, Uri audioUri, int queueMode, Bundle params,
++                String utteranceId) throws RemoteException {
++            return mEngine.playAudio(caller, audioUri, queueMode, copy(params), utteranceId);
++        }
++
++        @Override
++        public int playSilence(IBinder caller, long duration, int queueMode, String utteranceId)
++                throws RemoteException {
++            return mEngine.playSilence(caller, duration, queueMode, utteranceId);
++        }
++
++        @Override
++        public boolean isSpeaking() throws RemoteException {
++            return mEngine.isSpeaking();
++        }
++
++        @Override
++        public int stop(IBinder caller) throws RemoteException {
++            return mEngine.stop(caller);
++        }
++
++        @Override
++        public String[] getLanguage() throws RemoteException {
++            return mEngine.getLanguage();
++        }
++
++        @Override
++        public String[] getClientDefaultLanguage() throws RemoteException {
++            return mEngine.getClientDefaultLanguage();
++        }
++
++        @Override
++        public int isLanguageAvailable(String lang, String country, String variant)
++                throws RemoteException {
++            return mEngine.isLanguageAvailable(lang, country, variant);
++        }
++
++        @Override
++        public String[] getFeaturesForLanguage(String lang, String country, String variant)
++                throws RemoteException {
++            return mEngine.getFeaturesForLanguage(lang, country, variant);
++        }
++
++        @Override
++        public int loadLanguage(IBinder caller, String lang, String country, String variant)
++                throws RemoteException {
++            return mEngine.loadLanguage(caller, lang, country, variant);
++        }
++
++        @Override
++        public List<Voice> getVoices() throws RemoteException {
++            return mEngine.getVoices();
++        }
++
++        @Override
++        public int loadVoice(IBinder caller, String voiceName) throws RemoteException {
++            return mEngine.loadVoice(caller, voiceName);
++        }
++
++        @Override
++        public String getDefaultVoiceNameFor(String lang, String country, String variant)
++                throws RemoteException {
++            return mEngine.getDefaultVoiceNameFor(lang, country, variant);
++        }
++
++        @Override
++        public void setCallback(IBinder caller, ITextToSpeechCallback cb)
++                throws RemoteException {
++            mEngine.setCallback(caller, cb != null ? new Events(cb, mEvents) : null);
++        }
++    }
++
++    private interface Event {
++        void run() throws RemoteException;
++    }
++
++    /** The app's callback, called as over a oneway binder. */
++    private static final class Events extends ITextToSpeechCallback.Stub {
++        private final ITextToSpeechCallback mCallback;
++        private final Handler mHandler;
++
++        Events(ITextToSpeechCallback callback, Handler handler) {
++            mCallback = callback;
++            mHandler = handler;
++        }
++
++        private void post(Event e) {
++            mHandler.post(() -> {
++                try {
++                    e.run();
++                } catch (RemoteException | RuntimeException x) {
++                    // As Binder does with what a listener throws.
++                    Log.w(TAG, "Caught a RuntimeException from the binder stub implementation.",
++                            x);
++                }
++            });
++        }
++
++        @Override
++        public void onStart(String utteranceId) {
++            post(() -> mCallback.onStart(utteranceId));
++        }
++
++        @Override
++        public void onSuccess(String utteranceId) {
++            post(() -> mCallback.onSuccess(utteranceId));
++        }
++
++        @Override
++        public void onStop(String utteranceId, boolean isStarted) {
++            post(() -> mCallback.onStop(utteranceId, isStarted));
++        }
++
++        @Override
++        public void onError(String utteranceId, int errorCode) {
++            post(() -> mCallback.onError(utteranceId, errorCode));
++        }
++
++        @Override
++        public void onBeginSynthesis(String utteranceId, int sampleRateInHz, int audioFormat,
++                int channelCount) {
++            post(() -> mCallback.onBeginSynthesis(utteranceId, sampleRateInHz, audioFormat,
++                    channelCount));
++        }
++
++        @Override
++        public void onAudioAvailable(String utteranceId, byte[] audio) {
++            // The app's own copy: this one is still to be played.
++            byte[] copy = audio.clone();
++            post(() -> mCallback.onAudioAvailable(utteranceId, copy));
++        }
++
++        @Override
++        public void onRangeStart(String utteranceId, int start, int end, int frame) {
++            post(() -> mCallback.onRangeStart(utteranceId, start, end, frame));
++        }
++    }
++}
+--- a/core/java/android/speech/tts/TextToSpeech.java
++++ b/core/java/android/speech/tts/TextToSpeech.java
+@@ -2438,6 +2438,9 @@
+         @Nullable
+         private volatile ITextToSpeechSession mSession;
+ 
++        /** ANDRUNA (docs/decisions/0239): Windows' voices, spoken in this process. */
++        private volatile AndrunaSpeechService.Client mAndrunaSpeech;
++
+         @Override
+         boolean connect(String engine) {
+             IBinder binder = ServiceManager.getService(Context.TEXT_TO_SPEECH_MANAGER_SERVICE);
+@@ -2458,9 +2461,11 @@
+                     @Override
+                     public void onConnected(ITextToSpeechSession session, IBinder serviceBinder) {
+                         mSession = session;
++                        // ANDRUNA (docs/decisions/0239)
++                        mAndrunaSpeech = AndrunaSpeechService.connect(mContext, serviceBinder);
+                         onServiceConnected(
+                                 /* componentName= */ null,
+-                                serviceBinder);
++                                mAndrunaSpeech != null ? mAndrunaSpeech.asBinder() : serviceBinder);
+                     }
+ 
+                     @Override
+@@ -2496,6 +2501,10 @@
+                 }
+ 
+                 clearServiceConnection();
++                // ANDRUNA (docs/decisions/0239)
++                if (mAndrunaSpeech != null) {
++                    mAndrunaSpeech.close();
++                }
+             }
+         }
+     }

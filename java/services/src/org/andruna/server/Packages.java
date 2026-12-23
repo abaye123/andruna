@@ -309,6 +309,9 @@ public final class Packages {
         if (WebViewPackage.NAME.equals(name)) {
             return WebViewPackage.installed() ? Process.SYSTEM_UID : -1;
         }
+        if (SpeechPackage.NAME.equals(name)) {
+            return Process.SYSTEM_UID;
+        }
         Control.Pkg k = mControl.pkg(name);
         return k != null ? k.uid : -1;
     }
@@ -394,6 +397,10 @@ public final class Packages {
             // The built-in WebView provider, while WebView2 is installed (ADR 0144).
             return WebViewPackage.installed() ? WebViewPackage.applicationInfo() : null;
         }
+        if (SpeechPackage.NAME.equals(name)) {
+            // The text to speech engine (ADR 0239).
+            return SpeechPackage.applicationInfo();
+        }
         PackageParser.Package p = get(name);
         if (p == null) {
             return null;
@@ -411,6 +418,9 @@ public final class Packages {
         if (WebViewPackage.NAME.equals(name)) {
             String version = WebViewPackage.version();
             return version != null ? WebViewPackage.packageInfo(version, flags) : null;
+        }
+        if (SpeechPackage.NAME.equals(name)) {
+            return SpeechPackage.packageInfo(flags);
         }
         PackageParser.Package p = get(name);
         if (p == null) {

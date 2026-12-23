@@ -15,6 +15,8 @@
 //! - [`pipe`]: endpoint names, the pipe's security descriptor, the server
 //!   listener used by sysd and the client used by the launcher.
 //! - [`drive`]: the background driver's control channel (ADR 0164).
+//! - [`speech`]: the text to speech requests on the broker channel (ADR
+//!   0239).
 //! - [`window`]: the window channel of an app-owned window (ADR 0172).
 //! - `sys`: the Windows API wrappers; all `unsafe` code of the crate.
 //!
@@ -28,6 +30,7 @@ pub mod host;
 pub mod passwords;
 pub mod pipe;
 pub mod proto;
+pub mod speech;
 mod sys;
 pub mod window;
 

@@ -14,6 +14,7 @@ use andruna_ipc::broker::{
 };
 use andruna_ipc::contacts;
 use andruna_ipc::passwords;
+use andruna_ipc::speech;
 
 const PATH: &str = "tests/golden/v1-broker.txt";
 
@@ -750,6 +751,27 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             "notice.contacts_changed",
             0,
             Message::Notice(Notice::ContactsChanged),
+        ),
+        (
+            "call.speech",
+            160,
+            Message::Call(Call::Speech {
+                caller: c.clone(),
+                request: speech::Request::Speak {
+                    voice: "voice-1".into(),
+                    text: "Hello".into(),
+                    rate: 100,
+                    pitch: 100,
+                }
+                .encode(),
+            }),
+        ),
+        (
+            "reply.speech",
+            160,
+            Message::Reply(Reply::Speech(
+                speech::Response::Speaking { handle: 0x1A4 }.encode(),
+            )),
         ),
         (
             "notice.clip_changed",
