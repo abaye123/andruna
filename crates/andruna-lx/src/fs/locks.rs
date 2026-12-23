@@ -27,8 +27,12 @@
 //! looks again every 10 ms and ends with `EINTR` when a signal arrives. A
 //! file whose shadow handle cannot be opened has in-process locks only.
 //!
-//! Deviations: changing the type of a range held across processes releases
-//! the Windows lock before taking the new one (Linux converts atomically);
+//! Windows can neither convert a lock nor grow one, so a change releases a
+//! range and takes the new one. Whoever takes a lock holds the *guard* byte
+//! at `2^63 - 2` for that long: no other process of Andruna's sees the gap,
+//! and what was released can always be taken back.
+//!
+//! Deviations:
 //! `F_GETLK` reports another process's lock with the requested range and
 //! `l_pid` 0 (Windows does not say who holds it), and looks at other
 //! processes only for a range this process holds nothing in; no deadlock
@@ -68,6 +72,11 @@ pub const LOCK_UN: i32 = 8;
 const SHADOW: u64 = 1 << 63;
 /// The byte `flock` locks are mirrored on.
 const FLOCK_BYTE: u64 = i64::MAX as u64;
+/// Held while the Windows locks of a file change.
+const GUARD_BYTE: u64 = FLOCK_BYTE - 1;
+/// How long another process may hold the guard before a lock is refused (it
+/// holds it for microseconds, unless it is suspended just then).
+const GUARD_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 /// How long a blocked lock waits for in-process changes before it looks
 /// at other processes' locks again.
 const RETRY_NS: i128 = 10_000_000;
@@ -325,6 +334,34 @@ fn windows_ranges(space: Space, locks: &[Lock]) -> Vec<(u64, u64, bool)> {
     }
 }
 
+/// The guard of a file's Windows locks, on the handle it was taken with.
+struct Guard(HANDLE);
+
+impl Guard {
+    fn take(shadow: HANDLE) -> Option<Guard> {
+        let start = std::time::Instant::now();
+        let mut tries = 0u32;
+        while !os::try_lock_range(shadow, GUARD_BYTE, 1, true) {
+            if start.elapsed() > GUARD_WAIT {
+                return None;
+            }
+            tries += 1;
+            if tries < 100 {
+                std::thread::yield_now();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+        Some(Guard(shadow))
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        os::unlock_range(self.0, GUARD_BYTE, 1);
+    }
+}
+
 /// Makes the Windows locks of `space` match the entry's locks; false (and
 /// the previous Windows locks back, as far as possible) when another
 /// process holds a conflicting lock.
@@ -345,6 +382,18 @@ fn sync_windows(e: &mut Entry, space: Space) -> bool {
     };
     let gone: Vec<_> = held.iter().filter(|h| !want.contains(h)).copied().collect();
     let new: Vec<_> = want.iter().filter(|w| !held.contains(w)).copied().collect();
+    // Only locks that are taken need the guard. Without it nothing is taken
+    // or given up; giving up a part of a range (`shrinks`) goes on, as
+    // unlocking cannot fail.
+    let guard = (!new.is_empty()).then(|| Guard::take(shadow));
+    let covered = |&(o, l, x): &(u64, u64, bool)| {
+        held.iter()
+            .any(|h| h.2 == x && h.0 <= o && o + l <= h.0 + h.1)
+    };
+    let shrinks = new.iter().all(covered);
+    if matches!(guard, Some(None)) && !shrinks {
+        return false;
+    }
     for &(o, l, _) in &gone {
         os::unlock_range(shadow, o, l);
     }
@@ -358,7 +407,9 @@ fn sync_windows(e: &mut Entry, space: Space) -> bool {
             os::unlock_range(shadow, o, l);
         }
         for &(o, l, x) in &gone {
-            let _ = os::try_lock_range(shadow, o, l, x);
+            if !os::try_lock_range(shadow, o, l, x) {
+                eprintln!("lx: a file lock could not be taken back");
+            }
         }
         return false;
     }
@@ -462,6 +513,8 @@ fn other_process_lock(handle: Option<HANDLE>, write: bool, start: u64, end: u64)
     if l == 0 {
         return None;
     }
+    // So that the probe refuses nobody else's lock, and sees no gap.
+    let _guard = Guard::take(shadow.raw());
     let probe = |x: bool| {
         let ok = os::try_lock_range(shadow.raw(), o, l, x);
         if ok {
