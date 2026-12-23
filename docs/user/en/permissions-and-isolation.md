@@ -52,6 +52,10 @@ install dialog and on the app's page.
   applies too: when it is off, apps find no contacts, and Andruna says so.
   Apps installed before Andruna asked about contacts are asked the next
   time they want them.
+- **Opening a window for a notification.** Alarm clocks and apps with calls
+  may open their window at once when an alarm rings or a call comes in.
+  Other apps may only after you allow it. The app's page has a switch for
+  each app that asks for this.
 - **Other permissions** are granted when the app is installed.
 
 ## An image from your PC in place of the camera

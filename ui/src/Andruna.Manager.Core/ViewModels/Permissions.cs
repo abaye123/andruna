@@ -50,6 +50,7 @@ public static class Permissions
         ["WRITE_SETTINGS"] = false,
         ["SYSTEM_ALERT_WINDOW"] = false,
         ["REQUEST_INSTALL_PACKAGES"] = false,
+        ["USE_FULL_SCREEN_INTENT"] = false,
         ["QUERY_ALL_PACKAGES"] = false,
         ["INSTALL_SHORTCUT"] = false,
     };

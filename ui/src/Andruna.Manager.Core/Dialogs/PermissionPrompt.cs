@@ -57,6 +57,9 @@ public sealed record PermissionPrompt(
     /// <summary>Installing other apps ("Install unknown apps", ADR 0211).</summary>
     public const string InstallApps = "android.permission.REQUEST_INSTALL_PACKAGES";
 
+    /// <summary>Opening a window at once for a notification (ADR 0237).</summary>
+    public const string FullScreen = "android.permission.USE_FULL_SCREEN_INTENT";
+
     /// <summary>The prompt for a permission dialog; the label is isolated as its own direction inside the sentence.</summary>
     public static PermissionPrompt For(SysdDialog dialog, IStrings strings)
     {
@@ -90,6 +93,7 @@ public sealed record PermissionPrompt(
             Overlay => strings.Format("PermissionAskOverlay", label),
             WriteSettings => strings.Format("PermissionAskWriteSettings", label),
             InstallApps => strings.Format("PermissionAskInstallApps", label),
+            FullScreen => strings.Format("PermissionAskFullScreen", label),
             _ when IsDeclaredByApp(p) => strings.Format("PermissionAskDeclared", label),
             _ => null,
         };
@@ -101,6 +105,7 @@ public sealed record PermissionPrompt(
             Overlay => [strings.Format("PermissionOverlayDetail", label)],
             WriteSettings => [strings.Get("PermissionWriteSettingsDetail")],
             InstallApps => [strings.Get("PermissionInstallAppsDetail")],
+            FullScreen => [strings.Get("PermissionFullScreenDetail")],
             _ when IsDeclaredByApp(p) => [Isolate(p.Group)],
             _ when question is null => Permissions.Describe(p.Permissions, strings).Select(i => i.Description).Distinct(StringComparer.Ordinal).ToList(),
             _ => [],

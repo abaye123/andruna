@@ -58,6 +58,7 @@ services = [
     "native_app",
     "native_graphics",
     "nfc_app",
+    "full_screen",
     "notification",
     "notification_actions",
     "nsd_app",

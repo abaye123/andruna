@@ -149,6 +149,11 @@ fn holds(info: &RuntimeInfo, name: &str) -> bool {
     if !info.requested.iter().any(|p| p == name) || info.refused.iter().any(|p| p == name) {
         return false;
     }
+    // Android gives this permission to every app that requests it; what it
+    // guards follows the app op alone (ADR 0237).
+    if name == rt::USE_FULL_SCREEN_INTENT {
+        return false;
+    }
     if group_of(info, name).is_none() || !info.asks_at_runtime {
         return true;
     }

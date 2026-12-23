@@ -133,6 +133,38 @@ pub const WRITE_SETTINGS: &str = "android.permission.WRITE_SETTINGS";
 /// "Install unknown apps": asking to install other apps (ADR 0211).
 pub const REQUEST_INSTALL_PACKAGES: &str = "android.permission.REQUEST_INSTALL_PACKAGES";
 
+/// Opening an activity at once for a notification (ADR 0237).
+pub const USE_FULL_SCREEN_INTENT: &str = "android.permission.USE_FULL_SCREEN_INTENT";
+
+/// The app op of [`USE_FULL_SCREEN_INTENT`].
+pub const FULL_SCREEN_OP: &str = "android:use_full_screen_intent";
+
+/// The API level from which an app must request [`USE_FULL_SCREEN_INTENT`]
+/// (Android 10).
+pub const FULL_SCREEN_REQUESTED_FROM: u32 = 29;
+
+/// An app that manages its own calls (`ConnectionService`) requests this.
+const MANAGE_OWN_CALLS: &str = "android.permission.MANAGE_OWN_CALLS";
+
+/// The intents a clock app answers (`AlarmClock.ACTION_SET_ALARM`,
+/// `ACTION_SHOW_ALARMS`).
+const CLOCK_ACTIONS: [&str; 2] = [
+    "android.intent.action.SET_ALARM",
+    "android.intent.action.SHOW_ALARMS",
+];
+
+/// Whether an app is one for alarms or calls, whose full-screen
+/// notifications are allowed until the user says otherwise (ADR 0237): it
+/// has an activity for the clock's intents, or manages its own calls.
+pub fn rings(m: &crate::manifest::Manifest) -> bool {
+    m.permissions.iter().any(|p| p.name == MANAGE_OWN_CALLS)
+        || m.activities
+            .iter()
+            .flat_map(|a| &a.filters)
+            .flat_map(|f| &f.actions)
+            .any(|a| CLOCK_ACTIONS.contains(&a.as_str()))
+}
+
 /// The API level from which an app must request [`REQUEST_INSTALL_PACKAGES`]
 /// to install apps (Android 8). Older apps are asked for the access as if
 /// they requested it, as Android asked them through its global "unknown
@@ -144,6 +176,7 @@ pub const INSTALL_PACKAGES_REQUESTED_FROM: u32 = 26;
 pub fn requests_access(requested: &[String], target_sdk: u32, name: &str) -> bool {
     requested.iter().any(|p| p == name)
         || (name == REQUEST_INSTALL_PACKAGES && target_sdk < INSTALL_PACKAGES_REQUESTED_FROM)
+        || (name == USE_FULL_SCREEN_INTENT && target_sdk < FULL_SCREEN_REQUESTED_FROM)
 }
 
 /// A special app access: a permission whose protection level is
@@ -181,6 +214,12 @@ pub const SPECIAL: &[SpecialAccess] = &[
         permission: REQUEST_INSTALL_PACKAGES,
         op: "android:request_install_packages",
     },
+    // Activities notifications open at once (ADR 0237). Every app that
+    // requests the permission holds it; the op decides.
+    SpecialAccess {
+        permission: USE_FULL_SCREEN_INTENT,
+        op: FULL_SCREEN_OP,
+    },
 ];
 
 /// The special app access of permission `name`, if it is one.
@@ -209,6 +248,10 @@ pub struct RuntimeState {
     /// ([`SpecialAccess::op`]).
     #[serde(default)]
     pub allowed_ops: Vec<String>,
+    /// The user turned [`FULL_SCREEN_OP`] off, which an app for alarms or
+    /// calls has without being asked ([`rings`]).
+    #[serde(default)]
+    pub no_full_screen: bool,
 }
 
 impl RuntimeState {
@@ -262,8 +305,9 @@ impl RuntimeState {
 
     /// The user allowed the app op `op`; whether that changed anything.
     pub fn allow_op(&mut self, op: &str) -> bool {
+        let refused = op == FULL_SCREEN_OP && std::mem::take(&mut self.no_full_screen);
         if self.op_allowed(op) {
-            return false;
+            return refused;
         }
         self.allowed_ops.push(op.to_string());
         true
@@ -273,7 +317,16 @@ impl RuntimeState {
     pub fn disallow_op(&mut self, op: &str) -> bool {
         let before = self.allowed_ops.len();
         self.allowed_ops.retain(|o| o != op);
-        before != self.allowed_ops.len()
+        let refused = op == FULL_SCREEN_OP && !std::mem::replace(&mut self.no_full_screen, true);
+        refused || before != self.allowed_ops.len()
+    }
+
+    /// The state with what an app for alarms or calls has by default.
+    pub fn with_defaults(mut self, rings: bool) -> Self {
+        if rings && !self.no_full_screen && !self.op_allowed(FULL_SCREEN_OP) {
+            self.allowed_ops.push(FULL_SCREEN_OP.to_string());
+        }
+        self
     }
 
     /// Drops the "only this time" grants; whether any was dropped.
@@ -332,10 +385,11 @@ pub fn granted(rec: &PackageRecord, declared: &Registry) -> Vec<String> {
 /// The app ops the user allowed for the package's special app accesses,
 /// for those it still requests.
 pub fn allowed_ops(rec: &PackageRecord) -> Vec<String> {
+    let state = rec.runtime.clone().with_defaults(rec.rings == Some(true));
     SPECIAL
         .iter()
-        .filter(|s| rec.permissions.iter().any(|p| p == s.permission))
-        .filter(|s| rec.runtime.op_allowed(s.op))
+        .filter(|s| requests_access(&rec.permissions, rec.target_sdk, s.permission))
+        .filter(|s| state.op_allowed(s.op))
         .map(|s| s.op.to_string())
         .collect()
 }
@@ -389,6 +443,81 @@ mod tests {
         assert!(runtime(FINE_LOCATION).unwrap().one_time);
         let r = rec(22, &[FINE_LOCATION]);
         assert!(holds(&r, FINE_LOCATION));
+    }
+
+    /// An app for alarms or calls opens its full-screen notifications until
+    /// the user turns that off; every other one once the user turned it on
+    /// (ADR 0237).
+    #[test]
+    fn full_screen_is_on_only_for_alarms_and_calls() {
+        let ops = |r: &PackageRecord| allowed_ops(r);
+        for (rings, requested, target, want) in [
+            (Some(true), true, 36, true),
+            (Some(false), true, 36, false),
+            // Recorded before `rings` was: off until the APK is read.
+            (None, true, 36, false),
+            // Not requested: needed from Android 10 on.
+            (Some(true), false, 36, false),
+            (Some(true), false, 28, true),
+        ] {
+            let mut r = rec(
+                target,
+                if requested {
+                    &[USE_FULL_SCREEN_INTENT]
+                } else {
+                    &[]
+                },
+            );
+            r.rings = rings;
+            assert_eq!(ops(&r) == [FULL_SCREEN_OP], want, "{rings:?} {target}");
+        }
+        for rings in [true, false] {
+            let mut r = rec(36, &[USE_FULL_SCREEN_INTENT]);
+            r.rings = Some(rings);
+            assert!(r.runtime.allow_op(FULL_SCREEN_OP));
+            assert_eq!(ops(&r), [FULL_SCREEN_OP]);
+            assert!(r.runtime.disallow_op(FULL_SCREEN_OP));
+            assert!(!r.runtime.disallow_op(FULL_SCREEN_OP));
+            assert!(ops(&r).is_empty(), "rings {rings}");
+            // An update keeps the user's answer.
+            r.runtime.retain_requested(&r.permissions.clone());
+            assert!(ops(&r).is_empty(), "rings {rings}");
+            assert!(r.runtime.allow_op(FULL_SCREEN_OP));
+            assert_eq!(ops(&r), [FULL_SCREEN_OP]);
+        }
+    }
+
+    #[test]
+    fn clocks_and_apps_with_calls_ring() {
+        use crate::manifest::{Activity, IntentFilter, Manifest, Permission};
+        let app = |action: &str, permission: &str| Manifest {
+            activities: vec![Activity {
+                name: "a".into(),
+                target: None,
+                enabled: true,
+                exported: None,
+                label: None,
+                icon: None,
+                theme: None,
+                filters: vec![IntentFilter {
+                    actions: vec![action.into()],
+                    ..Default::default()
+                }],
+            }],
+            permissions: vec![Permission {
+                name: permission.into(),
+                max_sdk: None,
+            }],
+            ..Default::default()
+        };
+        assert!(rings(&app("android.intent.action.SET_ALARM", NET)));
+        assert!(rings(&app("android.intent.action.SHOW_ALARMS", NET)));
+        assert!(rings(&app("android.intent.action.VIEW", MANAGE_OWN_CALLS)));
+        assert!(!rings(&app(
+            "android.intent.action.VIEW",
+            USE_FULL_SCREEN_INTENT
+        )));
+        assert!(!rings(&Manifest::default()));
     }
 
     /// An app installed before contacts were a runtime permission (ADR
@@ -462,15 +591,21 @@ mod tests {
     fn every_special_access_waits_for_the_user_except_before_api_23() {
         let all: Vec<&str> = SPECIAL.iter().map(|s| s.permission).collect();
         let mut r = rec(34, &all);
-        assert!(granted(&r).is_empty());
+        // Android gives this one to every app that requests it (`normal`);
+        // the op alone decides (ADR 0237).
+        assert_eq!(granted(&r), [USE_FULL_SCREEN_INTENT]);
+        assert!(allowed_ops(&r).is_empty());
         for s in SPECIAL {
             assert!(r.runtime.allow_op(s.op));
         }
-        assert!(granted(&r).is_empty());
+        assert_eq!(granted(&r), [USE_FULL_SCREEN_INTENT]);
         assert_eq!(allowed_ops(&r).len(), SPECIAL.len());
         // pre23: held from install; all files access is not one of those.
         let r = rec(22, &all);
-        assert_eq!(granted(&r), [SYSTEM_ALERT_WINDOW, WRITE_SETTINGS]);
+        assert_eq!(
+            granted(&r),
+            [SYSTEM_ALERT_WINDOW, WRITE_SETTINGS, USE_FULL_SCREEN_INTENT]
+        );
     }
 
     #[test]

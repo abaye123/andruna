@@ -547,7 +547,7 @@ impl PackageStore for DatabaseStore {
             requested: r.permissions,
             refused: self.db.refused(package),
             declared: self.db.declared_dangerous(package),
-            state: r.runtime,
+            state: r.runtime.with_defaults(r.rings == Some(true)),
         })
     }
 

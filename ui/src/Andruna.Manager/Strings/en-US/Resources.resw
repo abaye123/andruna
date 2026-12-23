@@ -1859,6 +1859,15 @@
   <data name="AppUninstallPasswordsStay" xml:space="preserve">
     <value>The app was removed, but its saved passwords could not be deleted. You can delete them on the Passwords page.</value>
   </data>
+  <data name="Perm_USE_FULL_SCREEN_INTENT" xml:space="preserve">
+    <value>Open a window for alarms and calls</value>
+  </data>
+  <data name="PermissionAskFullScreen" xml:space="preserve">
+    <value>Allow &#x2068;{0}&#x2069; to open a window for a notification?</value>
+  </data>
+  <data name="PermissionFullScreenDetail" xml:space="preserve">
+    <value>It may open its window at once, over what you are doing, when it has an alarm, a call or another urgent notification.</value>
+  </data>
   <data name="Perm_REQUEST_INSTALL_PACKAGES" xml:space="preserve">
     <value>Install other apps</value>
   </data>

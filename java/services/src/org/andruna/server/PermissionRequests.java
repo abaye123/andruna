@@ -90,6 +90,10 @@ public final class PermissionRequests {
     private static final Access INSTALL_APPS = new Access(
             android.Manifest.permission.REQUEST_INSTALL_PACKAGES,
             AppOpsManager.OPSTR_REQUEST_INSTALL_PACKAGES);
+    /** Opening an activity at once for a notification (ADR 0237). */
+    static final Access FULL_SCREEN = new Access(
+            android.Manifest.permission.USE_FULL_SCREEN_INTENT,
+            AppOpsManager.OPSTR_USE_FULL_SCREEN_INTENT);
 
     /** The special app access the settings page {@code action} is about, or null. */
     static Access access(String action) {
@@ -106,6 +110,8 @@ public final class PermissionRequests {
                 return WRITE_SETTINGS;
             case Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES:
                 return INSTALL_APPS;
+            case Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT:
+                return FULL_SCREEN;
             default:
                 return null;
         }

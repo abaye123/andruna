@@ -921,21 +921,26 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// Records the link activities (ADR 0199) of every package installed
-    /// before they were recorded; returns how many. A package whose APK
+    /// Records the link activities (ADR 0199) and
+    /// [`crate::permissions::rings`] of every package installed before they
+    /// were recorded; returns how many. A package whose APK
     /// cannot be read is tried again at the next start.
     pub fn write_missing_links(&self) -> usize {
         let mut written = 0;
-        for r in self.list().into_iter().filter(|r| r.links.is_none()) {
-            let Ok(links) = crate::links::of_apk(&self.app_dir(&r.package).join("base.apk")) else {
+        let missing = |r: &PackageRecord| r.links.is_none() || r.rings.is_none();
+        for r in self.list().into_iter().filter(missing) {
+            let Ok((links, rings)) =
+                crate::links::of_apk(&self.app_dir(&r.package).join("base.apk"))
+            else {
                 continue;
             };
             let mut same = false;
             let put = self.db.update(&r.package, |n| {
                 // Installed again meanwhile: its own record counts.
-                same = n.links.is_none() && n.updated_ms == r.updated_ms;
+                same = missing(n) && n.updated_ms == r.updated_ms;
                 if same {
                     n.links = Some(links);
+                    n.rings = Some(rings);
                 }
                 same
             });
@@ -1359,6 +1364,7 @@ impl Store {
             links: Some(pres.links.clone()),
             // The caller of an install by an app sets it afterwards.
             installer: None,
+            rings: Some(crate::permissions::rings(m)),
         };
         rec.runtime.retain_requested(&rec.permissions);
         t.mark("record");
