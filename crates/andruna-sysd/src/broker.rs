@@ -64,6 +64,8 @@ pub struct Broker {
     documents: Arc<Documents>,
     keystore: Option<Arc<KeystoreService>>,
     permissions: Option<PermissionHandler>,
+    /// Whether a package may use the local network now (ADR 0247).
+    local_network: Option<LocalNetworkCheck>,
     chooser: Option<ChooserHandler>,
     location: Option<LocationHandler>,
     location_changes: Option<LocationWatch>,
@@ -142,6 +144,9 @@ pub type ContactsWatch = Box<dyn Fn(crate::contacts::Changed) + Send + Sync>;
 /// granted (ADR 0134).
 pub type PermissionHandler = Box<dyn Fn(&str, &[String]) -> Vec<bool> + Send + Sync>;
 
+/// Whether a package may use the local network; no question.
+pub type LocalNetworkCheck = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
 /// Answers `Choose` for a package, with the title, what "Always" is about
 /// and the activities (ADR 0187): the one the user chose.
 pub type ChooserHandler = Box<
@@ -212,6 +217,7 @@ impl Broker {
             documents,
             keystore: None,
             permissions: None,
+            local_network: None,
             chooser: None,
             location: None,
             location_changes: None,
@@ -374,6 +380,13 @@ impl Broker {
     /// Serves `requestPermissions` too (ADR 0134).
     pub fn with_permissions(mut self, h: PermissionHandler) -> Self {
         self.permissions = Some(h);
+        self
+    }
+
+    /// Finds and announces services of the local network only for packages
+    /// `h` allows. Without it, none.
+    pub fn with_local_network(mut self, h: LocalNetworkCheck) -> Self {
+        self.local_network = Some(h);
         self
     }
 
@@ -660,6 +673,16 @@ impl Broker {
                     })),
                     None => Reply::error(ErrorCode::Unsupported, "no sensor service"),
                 }
+            }
+            Call::Nsd { caller, request }
+                if andruna_nsd::service::uses_network(&request)
+                    && !self
+                        .local_network
+                        .as_ref()
+                        .is_some_and(|f| f(&caller.package)) =>
+            {
+                info!("nsd_refused", package = caller.package);
+                Reply::Nsd(andruna_nsd::service::refused())
             }
             Call::Nsd { caller: _, request } => {
                 let s = self.nsd.lock().unwrap_or_else(|e| e.into_inner()).clone();

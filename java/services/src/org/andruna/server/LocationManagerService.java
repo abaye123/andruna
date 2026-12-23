@@ -281,6 +281,26 @@ public final class LocationManagerService extends UnsupportedILocationManager {
                 + ": " + n + " registration(s) ask again");
     }
 
+    /**
+     * {@code packageName} may use the location again (ADR 0248): its
+     * registrations, which got nothing meanwhile, ask now and not at their
+     * next interval.
+     */
+    void usableAgain(String packageName) {
+        synchronized (mLock) {
+            boolean any = false;
+            for (Reg r : mRegs) {
+                if (r.caller.packageName.equals(packageName)) {
+                    r.nextAt = 0;
+                    any = true;
+                }
+            }
+            if (any) {
+                mLock.notifyAll();
+            }
+        }
+    }
+
     /** The providers' state for {@code caller}; disabled when sysd cannot say. */
     private Status status(BrokerCodec.Caller caller) {
         long now = SystemClock.elapsedRealtime();
@@ -519,12 +539,16 @@ public final class LocationManagerService extends UnsupportedILocationManager {
 
     // --- positions -------------------------------------------------------------
 
-    /** Throws as Android does when the caller holds neither location permission. */
-    private static void enforceLocationPermission(int uid) {
-        if (Permissions.check(Manifest.permission.ACCESS_FINE_LOCATION, uid)
+    private static boolean holdsLocation(int uid) {
+        return Permissions.check(Manifest.permission.ACCESS_FINE_LOCATION, uid)
                 == PackageManager.PERMISSION_GRANTED
                 || Permissions.check(Manifest.permission.ACCESS_COARSE_LOCATION, uid)
-                == PackageManager.PERMISSION_GRANTED) {
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Throws as Android does when the caller holds neither location permission. */
+    private static void enforceLocationPermission(int uid) {
+        if (holdsLocation(uid)) {
             return;
         }
         throw new SecurityException("uid " + uid + " does not have "
@@ -559,8 +583,25 @@ public final class LocationManagerService extends UnsupportedILocationManager {
         return l;
     }
 
-    /** A position for {@code caller} from sysd, or null. */
+    /** Whether the app of a uid may have the location now ({@link WhileInUse}). */
+    void setUsable(java.util.function.IntPredicate usable) {
+        mUsable = usable;
+    }
+
+    private volatile java.util.function.IntPredicate mUsable = uid -> false;
+
+    /**
+     * A position for {@code caller} from sysd, or null; also null for an app
+     * that is not in use, as on Android (ADR 0248; sysd checks it too). It can
+     * take a minute, so both are looked at again once it is there.
+     */
     private Location fetch(BrokerCodec.Caller caller, String provider, int mode,
+            long maxAgeMs, long timeoutMs) {
+        return WhileInUse.during(() -> mUsable.test(caller.uid) && holdsLocation(caller.uid),
+                () -> ask(caller, provider, mode, maxAgeMs, timeoutMs));
+    }
+
+    private Location ask(BrokerCodec.Caller caller, String provider, int mode,
             long maxAgeMs, long timeoutMs) {
         try {
             BrokerCodec.Message r = call(caller, mode,

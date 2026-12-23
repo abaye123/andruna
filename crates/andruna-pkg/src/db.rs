@@ -98,6 +98,11 @@ pub struct PackageRecord {
     /// ([`crate::store::Store::write_missing_links`]).
     #[serde(default)]
     pub links: Option<Vec<crate::links::LinkActivity>>,
+    /// The hosts whose sites decide whether their links open the app (ADR
+    /// 0249, [`crate::links::verify_hosts`]); `None` for a package installed
+    /// before they were recorded.
+    #[serde(default)]
+    pub verify_hosts: Option<Vec<String>>,
     /// The app that asked for this version to be installed, its installer
     /// of record (ADR 0211); `None` when the user installed it with the
     /// manager. Each install writes it again.
@@ -117,6 +122,10 @@ pub struct PackageRecord {
     /// ([`crate::permissions::adopt`]).
     #[serde(default)]
     pub rules: u32,
+    /// Android adds the local network to what the package requests, which
+    /// does not mention it ([`crate::permissions::imply_local_network`]).
+    #[serde(default)]
+    pub local_network_implied: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -400,10 +409,12 @@ pub(crate) mod tests {
             runtime: Default::default(),
             system: false,
             links: None,
+            verify_hosts: None,
             installer: None,
             rings: None,
             accounts: None,
             rules: crate::permissions::RULES,
+            local_network_implied: false,
         }
     }
 

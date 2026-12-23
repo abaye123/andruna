@@ -50,7 +50,8 @@ pub use proto::{
     PROTOCOL_VERSION, PackageDetails, PackageInfo, PasswordApp, PasswordOwner, PasswordsRequest,
     PasswordsResponse, PermissionDialog, PermissionSetting, PermissionState, PickedDocument,
     PickerMode, Progress, Request, Response, RunState, RunningApp, SavePasswordDialog, SavedSignIn,
-    SignInOfferDialog, Status, TakePictureDialog, TaskWindowState, UninstallDialog,
-    WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
+    SignInOfferDialog, SiteLink, SiteState, Status, TakePictureDialog, TaskWindowState,
+    UninstallDialog, WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
 };
+pub use proto::{AdapterInfo, AppNetworkState, ProxyMode};
 pub use sys::{Sid, process_is_app_container};

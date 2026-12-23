@@ -79,6 +79,12 @@ pub const SO_SNDBUFFORCE: i32 = 32;
 pub const SO_RCVBUFFORCE: i32 = 33;
 pub const SO_PROTOCOL: i32 = 38;
 pub const SO_DOMAIN: i32 = 39;
+pub const SO_BINDTOIFINDEX: i32 = 62;
+/// Andruna's own ("ANDR"): the adapter's index for every inet socket of the
+/// process that is not bound itself, 0 for none. Linux has no such option;
+/// Android does this with a mark netd puts on each socket. Set by
+/// `aosp/guest/connectivity_jni_no_netd.cpp`.
+pub const SO_PROCESS_BINDTOIFINDEX: i32 = 0x414e_4452;
 
 pub const SHUT_RD: i32 = 0;
 pub const SHUT_WR: i32 = 1;
@@ -985,6 +991,16 @@ impl Socket {
             SO_SNDTIMEO => o.sndtimeo = tv()?,
             SO_RCVLOWAT => {
                 int()?;
+            }
+            // As on Linux for a socket of any family; a local one uses no
+            // adapter.
+            SO_BINDTOIFINDEX => {
+                let v = u32::try_from(int()?).map_err(|_| Errno::EINVAL)?;
+                let known =
+                    || crate::sys::netif::adapters().is_ok_and(|l| l.iter().any(|a| a.index == v));
+                if v != 0 && !known() {
+                    return Err(Errno(crate::linux::errno::ENODEV));
+                }
             }
             _ => return Err(Errno::ENOPROTOOPT),
         }

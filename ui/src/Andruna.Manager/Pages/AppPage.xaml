@@ -267,6 +267,115 @@
                 </Grid>
             </Border>
 
+            <TextBlock Text="{l:Str Key=AppSectionSites}" Style="{StaticResource SectionHeaderStyle}"
+                       Visibility="{x:Bind Vm.ShowsSites, Mode=OneWay}" />
+            <Border Style="{StaticResource CardStyle}" Visibility="{x:Bind Vm.ShowsSites, Mode=OneWay}">
+                <Grid ColumnSpacing="16">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xE774;" FontSize="20" VerticalAlignment="Center" />
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="{l:Str Key=AppSitesOpen}" TextWrapping="Wrap" />
+                        <TextBlock Text="{l:Str Key=AppSitesDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        <TextBlock Text="{x:Bind Vm.SitesVerifiedText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   TextWrapping="Wrap" Visibility="{x:Bind local:Ui.NotEmpty(Vm.SitesVerifiedText), Mode=OneWay}" />
+                        <TextBlock Text="{x:Bind Vm.SitesRefusedText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   TextWrapping="Wrap" Visibility="{x:Bind local:Ui.NotEmpty(Vm.SitesRefusedText), Mode=OneWay}" />
+                        <TextBlock Text="{x:Bind Vm.SitesUnreadText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                   TextWrapping="Wrap" Visibility="{x:Bind local:Ui.NotEmpty(Vm.SitesUnreadText), Mode=OneWay}" />
+                        <Button Margin="0,8,0,0" Content="{l:Str Key=AppSitesCheck}"
+                                IsEnabled="{x:Bind Vm.CanCheckSites, Mode=OneWay}" Click="OnCheckSites" />
+                    </StackPanel>
+                    <ToggleSwitch x:Name="SitesToggle" Grid.Column="2" VerticalAlignment="Center" MinWidth="0"
+                                  IsOn="{x:Bind Vm.OpensSites, Mode=OneWay}"
+                                  IsEnabled="{x:Bind Vm.CanChangeSites, Mode=OneWay}"
+                                  AutomationProperties.Name="{l:Str Key=AppSitesOpen}"
+                                  Toggled="OnSitesToggled" />
+                </Grid>
+            </Border>
+
+            <TextBlock Text="{l:Str Key=AppSectionNetwork}" Style="{StaticResource SectionHeaderStyle}"
+                       Visibility="{x:Bind Vm.ShowsNetwork, Mode=OneWay}" />
+            <StackPanel Spacing="4" Visibility="{x:Bind Vm.ShowsNetwork, Mode=OneWay}">
+                <Border Style="{StaticResource CardStyle}">
+                    <Grid ColumnSpacing="16" RowSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <FontIcon Glyph="&#xE774;" FontSize="20" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Str Key=AppProxy}" TextWrapping="Wrap" />
+                            <TextBlock Text="{l:Str Key=AppProxyDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            <TextBlock Text="{x:Bind Vm.ProxyProblemText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       TextWrapping="Wrap" Visibility="{x:Bind local:Ui.NotEmpty(Vm.ProxyProblemText), Mode=OneWay}" />
+                        </StackPanel>
+                        <ComboBox Grid.Column="2" MinWidth="200" VerticalAlignment="Center"
+                                  SelectedIndex="{x:Bind Vm.ProxyIndex, Mode=OneWay}"
+                                  IsEnabled="{x:Bind Vm.CanChangeNetwork, Mode=OneWay}"
+                                  AutomationProperties.Name="{l:Str Key=AppProxy}" SelectionChanged="OnProxyChosen">
+                            <ComboBoxItem Content="{l:Str Key=AppProxyWindows}" />
+                            <ComboBoxItem Content="{l:Str Key=AppProxyNone}" />
+                            <ComboBoxItem Content="{l:Str Key=AppProxyOwn}" />
+                        </ComboBox>
+                        <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Spacing="8" MaxWidth="420" HorizontalAlignment="Left"
+                                    Visibility="{x:Bind Vm.ShowsProxyFields, Mode=OneWay}">
+                            <TextBox Header="{l:Str Key=AppProxyHost}" MinWidth="320" MaxLength="253" FlowDirection="LeftToRight"
+                                     Text="{x:Bind Vm.ProxyHost, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBox Header="{l:Str Key=AppProxyPort}" MaxLength="5" InputScope="Number" FlowDirection="LeftToRight"
+                                     Text="{x:Bind Vm.ProxyPort, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            <TextBox Header="{l:Str Key=AppProxyUser}" MaxLength="200" FlowDirection="LeftToRight"
+                                     Text="{x:Bind Vm.ProxyUser, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            <PasswordBox Header="{l:Str Key=AppProxyPassword}" MaxLength="200"
+                                         PlaceholderText="{x:Bind Vm.ProxyPasswordHint, Mode=OneWay}"
+                                         Password="{x:Bind Vm.ProxyPassword, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            <Button Content="{l:Str Key=AppProxySave}" IsEnabled="{x:Bind Vm.CanChangeNetwork, Mode=OneWay}"
+                                    Click="OnSaveProxyClick" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <Border Style="{StaticResource CardStyle}">
+                    <Grid ColumnSpacing="16" RowSpacing="8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <FontIcon Glyph="&#xE968;" FontSize="20" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Str Key=AppAdapter}" TextWrapping="Wrap" />
+                            <TextBlock Text="{l:Str Key=AppAdapterDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                            <TextBlock Text="{x:Bind Vm.AdapterProblemText, Mode=OneWay}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       TextWrapping="Wrap" Visibility="{x:Bind local:Ui.NotEmpty(Vm.AdapterProblemText), Mode=OneWay}" />
+                        </StackPanel>
+                        <ComboBox Grid.Column="2" MinWidth="200" MaxWidth="320" VerticalAlignment="Center"
+                                  ItemsSource="{x:Bind Vm.AdapterNames, Mode=OneWay}"
+                                  SelectedIndex="{x:Bind Vm.AdapterIndex, Mode=OneWay}"
+                                  IsEnabled="{x:Bind Vm.CanChangeNetwork, Mode=OneWay}"
+                                  AutomationProperties.Name="{l:Str Key=AppAdapter}" SelectionChanged="OnAdapterChosen" />
+                        <CheckBox Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Content="{l:Str Key=AppAdapterFallBack}"
+                                  IsChecked="{x:Bind Vm.FallsBack, Mode=OneWay}"
+                                  IsEnabled="{x:Bind Vm.CanChangeNetwork, Mode=OneWay}"
+                                  Visibility="{x:Bind Vm.ShowsFallBack, Mode=OneWay}" Click="OnFallBackClick" />
+                    </Grid>
+                </Border>
+            </StackPanel>
+
             <TextBlock Text="{l:Str Key=AppSectionWindow}" Style="{StaticResource SectionHeaderStyle}" />
             <StackPanel Spacing="4">
                 <Border Style="{StaticResource CardStyle}">

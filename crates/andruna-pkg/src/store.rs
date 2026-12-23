@@ -346,6 +346,7 @@ struct Presentation {
     starting: crate::theme::StartingWindow,
     splash_icon: Option<icon::Icon>,
     links: Vec<crate::links::LinkActivity>,
+    verify_hosts: Vec<String>,
 }
 
 fn presentation(base: &ParsedApk, framework: Option<&ResTable>) -> Result<Presentation> {
@@ -380,6 +381,7 @@ fn presentation(base: &ParsedApk, framework: Option<&ResTable>) -> Result<Presen
         icon,
         splash_icon,
         links: crate::links::link_activities(m, table.as_ref()),
+        verify_hosts: crate::links::verify_hosts(m, table.as_ref()),
     })
 }
 
@@ -942,14 +944,13 @@ impl Store {
         let mut written = 0;
         let missing = |r: &PackageRecord| {
             r.links.is_none()
+                || r.verify_hosts.is_none()
                 || r.rings.is_none()
                 || r.accounts.is_none()
                 || r.rules < crate::permissions::RULES
         };
         for r in self.list().into_iter().filter(missing) {
-            let Ok((links, rings, permissions)) =
-                crate::links::of_apk(&self.app_dir(&r.package).join("base.apk"))
-            else {
+            let Ok(read) = crate::links::of_apk(&self.app_dir(&r.package).join("base.apk")) else {
                 continue;
             };
             let base = self.app_dir(&r.package).join("base.apk");
@@ -962,11 +963,12 @@ impl Store {
                 // Installed again meanwhile: its own record counts.
                 same = missing(n) && n.updated_ms == r.updated_ms;
                 if same {
-                    n.links = Some(links);
-                    n.rings = Some(rings);
+                    n.links = Some(read.links);
+                    n.verify_hosts = Some(read.verify_hosts);
+                    n.rings = Some(read.rings);
                     n.accounts = Some(accounts);
                     // Answers for one it no longer has wait for an update.
-                    crate::permissions::set_requested(n, permissions);
+                    crate::permissions::set_requested(n, read.permissions);
                     n.rules = crate::permissions::RULES;
                 }
                 same
@@ -1486,12 +1488,15 @@ impl Store {
             // Once Andruna's, an update by the user keeps it so.
             system: system || old.as_ref().is_some_and(|o| o.system),
             links: Some(pres.links.clone()),
+            verify_hosts: Some(pres.verify_hosts.clone()),
             // The caller of an install by an app sets it afterwards.
             installer: None,
             rings: Some(crate::permissions::rings(m)),
             accounts: Some(accounts),
             rules: crate::permissions::RULES,
+            local_network_implied: false,
         };
+        crate::permissions::imply(&mut rec);
         if let Some(o) = &old {
             rec.runtime = crate::permissions::after_update(o, &rec);
         }

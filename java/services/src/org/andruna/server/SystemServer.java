@@ -53,6 +53,7 @@ public final class SystemServer {
         Map<String, Binder> s = new LinkedHashMap<>();
         PackageManagerService pm = new PackageManagerService(packages, control);
         s.put(PackageManagerService.NAME, pm);
+        s.put(DomainVerificationService.NAME, new DomainVerificationService(control, packages));
         s.put(PermissionManagerService.NAME, new PermissionManagerService(packages));
         AppOpsService ops = new AppOpsService(packages,
                 pkg -> LocationManagerService.servedByOther(packages.uid(pkg), pkg));
@@ -170,6 +171,11 @@ public final class SystemServer {
                                 "system-settings.txt"))), uriGrants);
         AppServices appServices = new AppServices(packages, uriGrants);
         am.setAppServices(appServices);
+        // The camera, the microphone and the location are for apps in use (ADR 0248).
+        ops.setInUse(am::mayUse);
+        am.setLocationUsableListener(location::usableAgain);
+        location.setUsable(uid -> ops.checkOperation(android.app.AppOpsManager.OP_COARSE_LOCATION,
+                uid, null) == android.app.AppOpsManager.MODE_ALLOWED);
         // Text to speech with Windows' voices, and engines that are apps
         // (ADR 0239).
         TextToSpeechManagerService speech = new TextToSpeechManagerService(control);
@@ -311,8 +317,19 @@ public final class SystemServer {
         // Windows' proxy changes reach running apps (ADR 0148).
         Control.setProxyListener(() -> {
             connectivity.proxyChanged();
-            am.proxyChanged(ConnectivityService.proxyInfo(control.proxy()));
+            am.proxyChanged(null, ConnectivityService.proxyInfo(control.proxy()));
+            // The broadcast said Windows' to every app.
+            for (String p : control.packagesWithOwnProxy()) {
+                am.proxyChanged(p, ConnectivityService.proxyInfo(control.proxyOf(p)));
+            }
         });
+        // The user chose another adapter or proxy for one app (ADR 0250).
+        control.setAppNetworkListener((p, proxy) -> new Thread(() -> {
+            connectivity.appChanged(p, proxy);
+            if (proxy) {
+                am.proxyChanged(p, ConnectivityService.proxyInfo(control.proxyOf(p)));
+            }
+        }, "andruna-app-network").start());
         // CONNECTIVITY_ACTION on network changes (ADR 0188). The networks
         // are known by now, and a broadcast parses the packages to find its
         // receivers, which asks the registered permission manager.

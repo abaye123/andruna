@@ -5,9 +5,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_NO_DATA};
 use windows::Win32::NetworkManagement::IpHelper::{
-    GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
-    GAA_FLAG_SKIP_FRIENDLY_NAME, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
-    IP_ADAPTER_ADDRESSES_LH,
+    GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_FRIENDLY_NAME,
+    GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH,
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{
@@ -28,6 +27,8 @@ pub struct Adapter {
     pub mtu: u32,
     /// Unicast addresses with their prefix lengths.
     pub addresses: Vec<(IpAddr, u8)>,
+    /// Its DNS servers.
+    pub dns: Vec<IpAddr>,
 }
 
 /// # Safety
@@ -62,7 +63,6 @@ unsafe fn ip(a: &SOCKET_ADDRESS) -> Option<IpAddr> {
 pub fn adapters() -> Result<Vec<Adapter>, u32> {
     let flags = GAA_FLAG_SKIP_ANYCAST
         | GAA_FLAG_SKIP_MULTICAST
-        | GAA_FLAG_SKIP_DNS_SERVER
         | GAA_FLAG_SKIP_FRIENDLY_NAME
         | GAA_FLAG_INCLUDE_GATEWAYS;
     let mut size = 16u32 << 10;
@@ -115,6 +115,15 @@ pub fn adapters() -> Result<Vec<Adapter>, u32> {
                 addresses.push((ip, e.OnLinkPrefixLength));
             }
         }
+        let mut dns = Vec::new();
+        let mut d = a.FirstDnsServerAddress;
+        while !d.is_null() {
+            // SAFETY: as for `a`: a record of the same buffer.
+            let e = unsafe { &*d };
+            d = e.Next;
+            // SAFETY: Windows filled in the address and its length.
+            dns.extend(unsafe { ip(&e.Address) });
+        }
         out.push(Adapter {
             index: if v4 != 0 { v4 } else { a.Ipv6IfIndex },
             if_type: a.IfType,
@@ -124,6 +133,7 @@ pub fn adapters() -> Result<Vec<Adapter>, u32> {
             multicast: bits & 0x10 == 0,
             mtu: a.Mtu,
             addresses,
+            dns,
         });
     }
     Ok(out)

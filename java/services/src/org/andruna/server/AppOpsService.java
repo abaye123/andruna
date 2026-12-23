@@ -33,7 +33,9 @@ import java.util.function.Consumer;
  * announces their app ops with the package, and they are
  * {@code MODE_ALLOWED}; and the ops of runtime permissions (and all that
  * give the location), which are ignored for an app that does not hold the
- * permission. Other per-app modes are not stored yet.
+ * permission; those of the camera, the microphone and the location are
+ * {@code MODE_FOREGROUND}, allowed while the app is in use (ADR 0248).
+ * Other per-app modes are not stored yet.
  *
  * <p>Started ops are kept as on Android ({@link StartedOps}): the client's
  * token, op, uid, package, attribution tag and number of starts, until they
@@ -83,6 +85,12 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
     private final Map<IBinder, IBinder.DeathRecipient> mClients = new IdentityHashMap<>();
     /** Set while this thread answers a call of another process. */
     private final ThreadLocal<Boolean> mRemote = new ThreadLocal<>();
+    /** Whether the app of a uid may use what {@link WhileInUse} says now; until set, none may. */
+    interface InUse {
+        boolean mayUse(int uid, int uses);
+    }
+
+    private volatile InUse mInUse = (uid, uses) -> false;
     /** The apps another app gets the location for. */
     private final ServedApps mLocated;
 
@@ -185,7 +193,53 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
                 && PermissionManagerService.heldBySplit(permission, uid, ai.targetSdkVersion);
     }
 
+    void setInUse(InUse inUse) {
+        mInUse = inUse;
+    }
+
+    /**
+     * What an app has to be in use for to use the op {@code code}
+     * ({@link WhileInUse}), or 0: the camera, the microphone and the
+     * location, unless the user allowed the location all the time.
+     */
+    private static int whileInUse(int code, int uid) {
+        if (!UserHandle.isApp(uid)) {
+            return 0;
+        }
+        if (location(code)) {
+            return holds(Manifest.permission.ACCESS_BACKGROUND_LOCATION, uid) ? 0
+                    : WhileInUse.LOCATION;
+        }
+        return switch (code) {
+            case AppOpsManager.OP_CAMERA -> WhileInUse.CAMERA;
+            case AppOpsManager.OP_RECORD_AUDIO -> WhileInUse.MICROPHONE;
+            default -> 0;
+        };
+    }
+
+    /**
+     * The mode of the op now: {@code MODE_FOREGROUND} is allowed while the
+     * app is in use and ignored else, as Android's AppOpsUidStateTracker
+     * decides it.
+     */
     private int mode(int code, int uid, String packageName) {
+        int mode = rawMode(code, uid, packageName);
+        if (mode != AppOpsManager.MODE_FOREGROUND) {
+            return mode;
+        }
+        int uses = whileInUse(code, uid);
+        return uses == 0 || mInUse.mayUse(uid, uses) ? AppOpsManager.MODE_ALLOWED
+                : AppOpsManager.MODE_IGNORED;
+    }
+
+    /** The mode that is set, which may be {@code MODE_FOREGROUND}. */
+    private int rawMode(int code, int uid, String packageName) {
+        int mode = setMode(code, uid, packageName);
+        return mode == AppOpsManager.MODE_ALLOWED && whileInUse(code, uid) != 0
+                ? AppOpsManager.MODE_FOREGROUND : mode;
+    }
+
+    private int setMode(int code, int uid, String packageName) {
         if (packageName != null && mPackages.uid(packageName) != uid) {
             return AppOpsManager.MODE_ERRORED;
         }
@@ -233,13 +287,13 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
 
     @Override
     public int checkOperationRaw(int code, int uid, String packageName, String attributionTag) {
-        return mode(code, uid, packageName);
+        return rawMode(code, uid, packageName);
     }
 
     @Override
     public int checkOperationRawForDevice(int code, int uid, String packageName,
             String attributionTag, int virtualDeviceId) {
-        return mode(code, uid, packageName);
+        return rawMode(code, uid, packageName);
     }
 
     /** No audio restrictions are set: the operation's own mode. */

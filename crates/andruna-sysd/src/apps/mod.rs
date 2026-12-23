@@ -27,6 +27,7 @@
 mod artfix;
 pub mod bootimage;
 pub mod crash;
+pub mod in_use;
 pub mod store;
 mod win;
 
@@ -36,6 +37,7 @@ use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::os::windows::io::{AsHandle, AsRawHandle, BorrowedHandle};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -207,6 +209,15 @@ pub struct HostProcess {
     /// The package's job, when it was started in one
     /// ([`StartContext::package_job`]).
     package_job: Option<Arc<crate::hardening::job::PackageJob>>,
+    private_network: bool,
+    /// Whether its token gives it the internet.
+    internet: bool,
+    /// [`StartContext::in_use`].
+    pub in_use: Arc<in_use::InUse>,
+    /// A question about the local network is on its way.
+    asking_local: AtomicBool,
+    /// The connections sysd is making for it ([`connect_apart`]).
+    connecting: Arc<AtomicUsize>,
     to_host: Mutex<Option<File>>,
     start: Instant,
     /// [`ExitReport::start_seq`].
@@ -217,6 +228,19 @@ pub struct HostProcess {
     progress: Mutex<Progress>,
     changed: Condvar,
     stderr: Mutex<crash::Output>,
+    outbox: Mutex<Outbox>,
+}
+
+/// What a process has to hear of the network, the newest only. A process
+/// that does not read its channel keeps one thread waiting, never the one
+/// that tells it (which holds locks all apps need).
+#[derive(Debug, Default)]
+struct Outbox {
+    /// It has its assignment; nothing goes ahead of that.
+    attached: bool,
+    sending: bool,
+    local: Option<host::LocalAccess>,
+    network: Option<crate::app_network::Told>,
 }
 
 fn ms(d: Duration) -> f64 {
@@ -261,19 +285,60 @@ impl HostProcess {
         }
     }
 
-    /// Sends the loopback endpoints the app may now reach (ADR 0148); only
-    /// once the host has its assignment (the list is part of it).
-    pub fn send_local_proxies(&self, endpoints: &[String]) -> io::Result<()> {
-        if self
-            .progress
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .hello
-            .is_none()
-        {
-            return Ok(());
+    /// Whether its token gives it the local network (ADR 0247).
+    pub fn private_network(&self) -> bool {
+        self.private_network
+    }
+
+    /// Tells the process what it may do on the local network. Never waits.
+    pub fn send_local_network(self: &Arc<Self>, a: host::LocalAccess) {
+        self.post(|o| o.local = Some(a));
+    }
+
+    /// Tells the process its proxy endpoints and its adapter (ADR 0250).
+    /// Never waits.
+    pub fn send_network(self: &Arc<Self>, t: crate::app_network::Told) {
+        self.post(|o| o.network = Some(t));
+    }
+
+    fn post(self: &Arc<Self>, put: impl FnOnce(&mut Outbox)) {
+        let mut o = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+        put(&mut o);
+        if !o.attached || o.sending || (o.local.is_none() && o.network.is_none()) {
+            return;
         }
-        self.send(&ToHost::LocalProxies(endpoints.to_vec()))
+        o.sending = true;
+        let me = Arc::clone(self);
+        let started = thread::Builder::new()
+            .name(format!("host-tell-{}", self.pid))
+            .spawn(move || me.deliver());
+        if let Err(e) = started {
+            // Kept for the next time.
+            o.sending = false;
+            warn!("host_not_told", package = self.package, error = e);
+        }
+    }
+
+    fn deliver(&self) {
+        loop {
+            let (local, network) = {
+                let mut o = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
+                let next = (o.local.take(), o.network.take());
+                if next.0.is_none() && next.1.is_none() {
+                    o.sending = false;
+                    return;
+                }
+                next
+            };
+            // An error is the process's end.
+            if let Some(a) = local {
+                let _ = self.send(&ToHost::LocalNetwork(a));
+            }
+            if let Some(t) = network {
+                let _ = self.send(&ToHost::LocalProxies(t.local_proxies));
+                let _ = self.send(&ToHost::Route(t.route));
+            }
+        }
     }
 
     /// Gives the running process the app-owned window `task` (ADR 0187,
@@ -387,6 +452,10 @@ pub struct StartContext<'a> {
     pub boot_image: Option<&'a BootImage>,
     /// Called with the missing-function reports of the host.
     pub on_missing: MissingSink,
+    /// Without it, the process is refused what its token does not give.
+    pub local_network: Option<LocalNetworkHooks>,
+    /// Without it, the process has Windows' proxy and adapter.
+    pub network: Option<NetworkHooks>,
     /// The app's task window ([`crate::wm`]), whose channel the host
     /// inherits.
     pub window: Option<&'a crate::wm::OpenedTask>,
@@ -406,6 +475,8 @@ pub struct StartContext<'a> {
     /// Decides each camera the app opens (the package's `CAMERA` check,
     /// ADR 0151); `None`: the process gets no camera channel.
     pub camera: Option<CaptureCheck>,
+    /// What the app may use now, as the system server says (ADR 0248).
+    pub in_use: Arc<in_use::InUse>,
     /// An image the user chooses in place of a camera (ADR 0175); `None`:
     /// never.
     pub camera_images: Option<Arc<dyn andruna_media::camera_remote::ImageSource>>,
@@ -443,6 +514,7 @@ pub type UseSink = Arc<dyn Fn(bool) + Send + Sync>;
 struct CaptureHooks {
     package: String,
     on_use: Option<UseSink>,
+    uses: Arc<in_use::InUse>,
 }
 
 impl andruna_media::remote::Hooks for CaptureHooks {
@@ -465,15 +537,28 @@ impl andruna_media::remote::Hooks for CaptureHooks {
             f(active);
         }
     }
+
+    fn silenced(&self) -> Arc<AtomicBool> {
+        self.uses.microphone_blocked()
+    }
 }
 
 /// Logs what an app process does with the cameras, so a log shows whether
 /// an app only opens them (to read their parameters) or uses them.
 struct CameraHooks {
     package: String,
+    uses: Arc<in_use::InUse>,
 }
 
 impl andruna_media::camera_remote::Hooks for CameraHooks {
+    fn blocked(&self) -> Arc<AtomicBool> {
+        self.uses.camera_blocked()
+    }
+
+    fn ready(&self) -> bool {
+        self.uses.wait(|u| u.camera, in_use::SETTLE)
+    }
+
     fn used(&self, camera: &str, what: andruna_media::camera_remote::Use) {
         use andruna_media::camera_remote::Use;
         let p = &self.package;
@@ -531,6 +616,61 @@ pub type LineSink = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Called with every step of a sign-in's WebView.
 pub type SignInSink = Arc<dyn Fn(host::SignInStep) + Send + Sync>;
+
+/// Called with a process that wants something decided.
+pub type HostSink = Arc<dyn Fn(&Arc<HostProcess>) + Send + Sync>;
+
+/// The local network for a process (ADR 0247).
+#[derive(Clone)]
+pub struct LocalNetworkHooks {
+    /// The process uses it for the first time: asks the user when that is
+    /// due, and tells the process ([`HostProcess::send_local_network`]).
+    pub ask: HostSink,
+    /// Whether the package may use it now.
+    pub held: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+/// The proxy and the adapter of a process (ADR 0250).
+#[derive(Clone)]
+pub struct NetworkHooks {
+    pub told: Arc<dyn Fn() -> crate::app_network::Told + Send + Sync>,
+    /// How a connection to [`crate::app_proxy::OWN`] goes on now, or the
+    /// Linux errno of the refusal.
+    pub way: Arc<dyn Fn() -> Result<crate::app_proxy::Way, i32> + Send + Sync>,
+    /// Whether the package uses Windows' proxy.
+    pub windows: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl NetworkHooks {
+    fn index(&self) -> Result<Option<u32>, i32> {
+        match (self.told)().route {
+            host::Route::Auto => Ok(None),
+            host::Route::Adapter(i) => Ok(Some(i)),
+            host::Route::Gone => Err(101), // ENETUNREACH
+        }
+    }
+
+    /// Makes the connection `target` that process `h` asked for.
+    fn connect(
+        hooks: Option<&Self>,
+        h: &HostProcess,
+        family: i32,
+        target: &str,
+        near: bool,
+    ) -> Result<Vec<u8>, i32> {
+        // sysd's network is not a way around the app's own token.
+        if !h.internet {
+            return Err(1); // EPERM
+        }
+        let Some(n) = hooks else {
+            return crate::proxy::connect_for(h.pid, family, target, near, true, None);
+        };
+        if crate::app_proxy::is_way(target) {
+            return crate::app_proxy::open(h.pid, family, (n.way)()?);
+        }
+        crate::proxy::connect_for(h.pid, family, target, near, (n.windows)(), n.index()?)
+    }
+}
 
 /// The framework part of a start: Binder, the system root, the mounts.
 pub struct FrameworkStart<'a> {
@@ -625,6 +765,9 @@ fn attach_for(
         }),
         local_proxies: crate::proxy::local_endpoints(),
         google_sign_in: fw.is_some_and(|f| f.google_sign_in.is_some()),
+        local_network: false,
+        route: host::Route::Auto,
+        web_proxy: host::WebProxy::Windows,
     }
 }
 
@@ -691,6 +834,10 @@ pub fn start_host(
     let mut caps = caps;
     if matches!(pkg.launch, Launchable::System) {
         caps.push(appcontainer::Capability::System);
+        // The services' own network use is not an app's.
+        if !caps.contains(&appcontainer::Capability::PrivateNetworkClientServer) {
+            caps.push(appcontainer::Capability::PrivateNetworkClientServer);
+        }
     }
     // A framework process gets a private channel to the broker as its last
     // inherited handle; `Attach::binder` names its value (ADR 0036).
@@ -785,6 +932,7 @@ pub fn start_host(
         let hooks = CaptureHooks {
             package: pkg.name.clone(),
             on_use: ctx.microphone_use.clone(),
+            uses: ctx.in_use.clone(),
         };
         let served = thread::Builder::new()
             .name(format!("capture-{}", p.pid))
@@ -816,6 +964,7 @@ pub fn start_host(
         let cameras = ctx.cameras.clone();
         let hooks = CameraHooks {
             package: pkg.name.clone(),
+            uses: ctx.in_use.clone(),
         };
         let served = thread::Builder::new()
             .name(format!("camera-{}", p.pid))
@@ -876,6 +1025,11 @@ pub fn start_host(
         pid: p.pid,
         process: p,
         package_job,
+        private_network: caps.contains(&appcontainer::Capability::PrivateNetworkClientServer),
+        internet: caps.contains(&appcontainer::Capability::InternetClient),
+        in_use: ctx.in_use.clone(),
+        asking_local: AtomicBool::new(false),
+        connecting: Arc::default(),
         to_host: Mutex::new(Some(File::from(std::os::windows::io::OwnedHandle::from(
             host_in_w,
         )))),
@@ -891,6 +1045,7 @@ pub fn start_host(
         progress: Mutex::new(Progress::default()),
         changed: Condvar::new(),
         stderr: Mutex::new(crash::Output::default()),
+        outbox: Mutex::default(),
     });
     info!(
         "host_created",
@@ -901,7 +1056,7 @@ pub fn start_host(
         boot_image = ctx.boot_image.is_some()
     );
 
-    let attach = attach_for(
+    let mut attach = attach_for(
         pkg,
         layout,
         ctx.config,
@@ -911,11 +1066,14 @@ pub fn start_host(
         fw,
         binder,
     );
+    attach.local_network = h.private_network;
     let channel = spawn_channel(
         h.clone(),
         File::from(std::os::windows::io::OwnedHandle::from(host_out_r)),
         attach,
         ctx.on_missing.clone(),
+        ctx.local_network.clone(),
+        ctx.network.clone(),
         fw.and_then(|f| f.google_sign_in.clone()),
         ctx.storage.clone(),
     );
@@ -1034,11 +1192,14 @@ fn storage_thread(h: Arc<HostProcess>, storage: StorageSink) -> Option<StorageQu
     Some(tx)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_channel(
     h: Arc<HostProcess>,
     mut from_host: File,
     attach: Attach,
     on_missing: MissingSink,
+    local_network: Option<LocalNetworkHooks>,
+    network: Option<NetworkHooks>,
     on_sign_in: Option<SignInSink>,
     storage: Option<StorageSink>,
 ) -> Option<thread::JoinHandle<()>> {
@@ -1076,15 +1237,28 @@ fn spawn_channel(
                             pid = h.pid,
                             version = version
                         );
-                        if let Some(mut a) = attach.take()
-                            && let Err(e) = {
-                                // The endpoints as they are now (ADR 0148).
-                                a.local_proxies = crate::proxy::local_endpoints();
-                                h.send(&ToHost::Attach(Box::new(a)))
+                        drop(p);
+                        if let Some(mut a) = attach.take() {
+                            // The endpoints as they are now (ADR 0148).
+                            a.local_proxies = crate::proxy::local_endpoints();
+                            let told = network.as_ref().map(|n| (n.told)());
+                            if let Some(t) = told.clone() {
+                                a.local_proxies = t.local_proxies;
+                                a.route = t.route;
+                                a.web_proxy = t.web_proxy;
                             }
-                        {
-                            warn!("host_attach_failed", package = h.package, error = e);
+                            if let Err(e) = h.send(&ToHost::Attach(Box::new(a))) {
+                                warn!("host_attach_failed", package = h.package, error = e);
+                            }
+                            // A change that came between is not lost.
+                            let now = network.as_ref().map(|n| (n.told)());
+                            h.post(|o| {
+                                o.attached = true;
+                                o.network = now.filter(|n| Some(n) != told.as_ref());
+                            });
                         }
+                        h.changed.notify_all();
+                        continue;
                     }
                     FromHost::Running => {
                         p.running = Some(at);
@@ -1135,21 +1309,63 @@ fn spawn_channel(
                         }
                         continue;
                     }
+                    FromHost::LocalNetwork => {
+                        drop(p);
+                        let Some(l) = local_network.clone() else {
+                            h.send_local_network(host::LocalAccess::Refused);
+                            continue;
+                        };
+                        // One question at a time, whatever the app sends.
+                        if h.asking_local.swap(true, Ordering::SeqCst) {
+                            continue;
+                        }
+                        let me = h.clone();
+                        let asked = thread::Builder::new()
+                            .name("local-network-ask".into())
+                            .spawn(move || {
+                                (l.ask)(&me);
+                                me.asking_local.store(false, Ordering::SeqCst);
+                            });
+                        if asked.is_err() {
+                            h.asking_local.store(false, Ordering::SeqCst);
+                            h.send_local_network(host::LocalAccess::Refused);
+                        }
+                        continue;
+                    }
                     FromHost::Connect { id, family, target } => {
                         drop(p);
-                        let h = h.clone();
-                        let _ = thread::Builder::new()
-                            .name("local-proxy-connect".into())
-                            .spawn(move || {
-                                let result = crate::proxy::connect_for(h.pid, family, &target);
+                        let held = local_network.as_ref().map(|l| l.held.clone());
+                        let network = network.clone();
+                        let (me, answered) = (h.clone(), h.clone());
+                        connect_apart(
+                            &h.connecting,
+                            |work| {
+                                thread::Builder::new()
+                                    .name("local-proxy-connect".into())
+                                    .spawn(work)
+                                    .map(drop)
+                            },
+                            move || {
+                                let held = held.is_some_and(|f| f());
+                                let result = NetworkHooks::connect(
+                                    network.as_ref(),
+                                    &me,
+                                    family,
+                                    &target,
+                                    held,
+                                );
                                 info!(
                                     "local_proxy_connect",
-                                    package = h.package,
+                                    package = me.package,
                                     target = target,
                                     ok = result.is_ok()
                                 );
-                                let _ = h.send(&ToHost::Connected { id, result });
-                            });
+                                result
+                            },
+                            move |result| {
+                                let _ = answered.send(&ToHost::Connected { id, result });
+                            },
+                        );
                         continue;
                     }
                 }
@@ -1160,6 +1376,45 @@ fn spawn_channel(
             h.changed.notify_all();
         })
         .ok()
+}
+
+/// The most connections sysd makes for one process at a time. An app that
+/// looks for devices tries the 254 addresses of a network at once.
+const MAX_CONNECTING: usize = 256;
+
+/// Makes a connection (`work`) on a thread that `spawn` starts and gives
+/// `answer` its result: always one, at once when there are too many or no
+/// thread is to be had, since the app's thread waits for it.
+fn connect_apart<R: Send + 'static>(
+    connecting: &Arc<AtomicUsize>,
+    spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> io::Result<()>,
+    work: impl FnOnce() -> Result<R, i32> + Send + 'static,
+    answer: impl Fn(Result<R, i32>) + Clone + Send + 'static,
+) {
+    const EAGAIN: i32 = 11;
+    const EMFILE: i32 = 24;
+    /// Counted until dropped, also by a thread that did not start.
+    struct Count(Arc<AtomicUsize>);
+    impl Drop for Count {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let count = Count(connecting.clone());
+    if connecting.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTING {
+        drop(count);
+        return answer(Err(EMFILE));
+    }
+    let told = answer.clone();
+    let started = spawn(Box::new(move || {
+        let r = work();
+        drop(count);
+        told(r);
+    }));
+    if let Err(e) = started {
+        warn!("connect_not_started", error = e);
+        answer(Err(EAGAIN));
+    }
 }
 
 /// Longest output line of an app.
@@ -1243,4 +1498,51 @@ fn spawn_output(
             }
         })
         .ok()
+}
+
+#[cfg(test)]
+mod connect_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn on_a_thread(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
+        thread::Builder::new().spawn(work).map(drop)
+    }
+
+    /// The app's thread waits for the answer, so there is always one.
+    #[test]
+    fn every_connection_is_answered_and_their_number_is_bounded() {
+        let connecting = Arc::new(AtomicUsize::new(0));
+        let (tx, answers) = mpsc::channel();
+        let answer = move |r: Result<u32, i32>| tx.send(r).unwrap();
+        let (go, wait) = mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        for i in 0..MAX_CONNECTING as u32 {
+            let wait = wait.clone();
+            let work = move || {
+                let _ = wait.lock().unwrap().recv();
+                Ok(i)
+            };
+            connect_apart(&connecting, on_a_thread, work, answer.clone());
+        }
+        assert!(answers.try_recv().is_err());
+        // One more: at once, without a thread.
+        let none = |_: Box<dyn FnOnce() + Send>| -> io::Result<()> { panic!("a thread") };
+        connect_apart(&connecting, none, || Ok(0), answer.clone());
+        assert_eq!(answers.try_recv(), Ok(Err(24)));
+        drop(go);
+        let mut got: Vec<u32> = (0..MAX_CONNECTING)
+            .map(|_| answers.recv().unwrap().unwrap())
+            .collect();
+        got.sort_unstable();
+        assert!(got.into_iter().eq(0..MAX_CONNECTING as u32));
+        assert_eq!(connecting.load(Ordering::SeqCst), 0);
+        // No thread to be had: an answer too, and nothing stays counted.
+        let fails = |_: Box<dyn FnOnce() + Send>| Err(io::ErrorKind::OutOfMemory.into());
+        connect_apart(&connecting, fails, || Ok(0), answer.clone());
+        assert_eq!(answers.try_recv(), Ok(Err(11)));
+        assert_eq!(connecting.load(Ordering::SeqCst), 0);
+        connect_apart(&connecting, on_a_thread, || Ok(5), answer);
+        assert_eq!(answers.recv(), Ok(Ok(5)));
+    }
 }

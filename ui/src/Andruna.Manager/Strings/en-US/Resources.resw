@@ -1140,6 +1140,12 @@
   <data name="Perm_BLUETOOTH_CONNECT" xml:space="preserve">
     <value>Connect to Bluetooth devices</value>
   </data>
+  <data name="Perm_ACCESS_BACKGROUND_LOCATION" xml:space="preserve">
+    <value>Use your location also when you are not using the app</value>
+  </data>
+  <data name="Perm_ACCESS_LOCAL_NETWORK" xml:space="preserve">
+    <value>Connect to devices on the home network</value>
+  </data>
   <data name="Perm_READ_PHONE_STATE" xml:space="preserve">
     <value>Read phone status and identity</value>
   </data>
@@ -1479,6 +1485,21 @@
   <data name="PermissionAskNearbyDevices" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to find, connect to and locate nearby devices?</value>
   </data>
+  <data name="PermissionAskBackgroundLocation" xml:space="preserve">
+    <value>Allow &#x2068;{0}&#x2069; to access this computer's location also when you are not using it?</value>
+  </data>
+  <data name="PermissionBackgroundLocationDetail" xml:space="preserve">
+    <value>The app then gets your location after you close its window, for as long as it runs in the background. You can change this on the app's page.</value>
+  </data>
+  <data name="PermissionAllTheTime" xml:space="preserve">
+    <value>Allow all the time</value>
+  </data>
+  <data name="PermissionAskLocalNetwork" xml:space="preserve">
+    <value>Allow &#x2068;{0}&#x2069; to connect to devices on your home network?</value>
+  </data>
+  <data name="PermissionLocalNetworkDetail" xml:space="preserve">
+    <value>Printers, TVs, speakers, routers and other computers near you. If the app does not find a device right after you allow it, close the app and open it again.</value>
+  </data>
   <data name="PermissionAskNotifications" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to send you notifications?</value>
   </data>
@@ -1801,6 +1822,105 @@
   </data>
   <data name="AppStopFailedTitle" xml:space="preserve">
     <value>The app was not stopped</value>
+  </data>
+  <data name="AppSectionNetwork" xml:space="preserve">
+    <value>Network</value>
+  </data>
+  <data name="AppProxy" xml:space="preserve">
+    <value>Proxy</value>
+  </data>
+  <data name="AppProxyDescription" xml:space="preserve">
+    <value>The app and its web pages are told to use it. Parts of an app that connect by themselves, such as some games and calls, can pass it by. Web pages change when the app starts again.</value>
+  </data>
+  <data name="AppProxyWindows" xml:space="preserve">
+    <value>As in Windows</value>
+  </data>
+  <data name="AppProxyNone" xml:space="preserve">
+    <value>No proxy</value>
+  </data>
+  <data name="AppProxyOwn" xml:space="preserve">
+    <value>Own proxy</value>
+  </data>
+  <data name="AppProxyHost" xml:space="preserve">
+    <value>Address of an HTTP proxy</value>
+  </data>
+  <data name="AppProxyPort" xml:space="preserve">
+    <value>Port</value>
+  </data>
+  <data name="AppProxyUser" xml:space="preserve">
+    <value>User name (optional)</value>
+  </data>
+  <data name="AppProxyPassword" xml:space="preserve">
+    <value>Password (optional)</value>
+  </data>
+  <data name="AppProxyPasswordKept" xml:space="preserve">
+    <value>Saved. Type to replace it.</value>
+  </data>
+  <data name="AppProxySave" xml:space="preserve">
+    <value>Save proxy</value>
+  </data>
+  <data name="AppProxyNotSaved" xml:space="preserve">
+    <value>Not in use until it is saved.</value>
+  </data>
+  <data name="AppProxyUnreadable" xml:space="preserve">
+    <value>The saved choice cannot be read, so the app cannot connect through a proxy. Choose again.</value>
+  </data>
+  <data name="AppProxyInvalid" xml:space="preserve">
+    <value>Enter an address and a port between 1 and 65535.</value>
+  </data>
+  <data name="AppProxySavedTitle" xml:space="preserve">
+    <value>The proxy was saved</value>
+  </data>
+  <data name="AppProxyPasswordAgain" xml:space="preserve">
+    <value>The password was removed, as the address, the port or the user name changed. Enter it again if the proxy needs one.</value>
+  </data>
+  <data name="AppNetworkFailedTitle" xml:space="preserve">
+    <value>The network was not changed</value>
+  </data>
+  <data name="AppAdapter" xml:space="preserve">
+    <value>Network adapter</value>
+  </data>
+  <data name="AppAdapterDescription" xml:space="preserve">
+    <value>New connections of the app go out through it. Programs an app starts and calls in web pages can use another. This is no lock against an app that wants to pass it by.</value>
+  </data>
+  <data name="AppAdapterAutomatic" xml:space="preserve">
+    <value>Automatic</value>
+  </data>
+  <data name="AppAdapterNotConnected" xml:space="preserve">
+    <value>&#x2066;{0}&#x2069; (not connected)</value>
+  </data>
+  <data name="AppAdapterFallBack" xml:space="preserve">
+    <value>Use another network while this one is not connected</value>
+  </data>
+  <data name="AppAdapterGone" xml:space="preserve">
+    <value>It is not connected: the app has no network.</value>
+  </data>
+  <data name="AppAdapterGoneFallsBack" xml:space="preserve">
+    <value>It is not connected: the app uses the network Windows chooses.</value>
+  </data>
+  <data name="AppSectionSites" xml:space="preserve">
+    <value>Websites</value>
+  </data>
+  <data name="AppSitesOpen" xml:space="preserve">
+    <value>Links to its websites open this app</value>
+  </data>
+  <data name="AppSitesDescription" xml:space="preserve">
+    <value>Only in links that apps open, and only for websites that say this app is theirs. They are asked when the app is installed or updated. Links in the browser stay in the browser.</value>
+  </data>
+  <data name="AppSitesVerified" xml:space="preserve">
+    <value>Confirmed: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesRefused" xml:space="preserve">
+    <value>Do not name this app, open in the browser: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesUnread" xml:space="preserve">
+    <value>Could not be checked, open in the browser: &#x2066;{0}&#x2069;</value>
+  </data>
+  <data name="AppSitesChecking" xml:space="preserve">
+    <value>Checking the websites...</value>
+  </data>
+  <data name="AppSitesCheck" xml:space="preserve">
+    <value>Check again</value>
   </data>
   <data name="AppSectionLinks" xml:space="preserve">
     <value>Links</value>

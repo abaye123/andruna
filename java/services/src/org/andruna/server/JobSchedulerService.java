@@ -240,7 +240,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
 
     /** The network {@code j} would use now; null when its constraint is not met. */
     private NetworkState networkFor(Job j) {
-        List<NetworkState> n = mControl.networks();
+        List<NetworkState> n = mControl.networksFor(j.packageName);
         if (n.isEmpty() || !n.get(0).validated()) {
             return null;
         }

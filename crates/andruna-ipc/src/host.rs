@@ -46,7 +46,7 @@ use crate::media::{FileReply, FileRequest};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 7;
+pub const HOST_PROTOCOL_VERSION: u16 = 9;
 
 /// The folder in a package's data directory with its WebViews' profile
 /// (WebView2's user data folder).
@@ -65,7 +65,9 @@ mod kind {
     pub const LOCAL_PROXIES: u16 = 0x0103;
     pub const CONNECTED: u16 = 0x0104;
     pub const WINDOW: u16 = 0x0105;
-    pub const STORED: u16 = 0x0106;
+    pub const STORED: u16 = 0x0108;
+    pub const LOCAL_ACCESS: u16 = 0x0106;
+    pub const ROUTE: u16 = 0x0107;
 
     pub const HELLO: u16 = 0x0181;
     pub const RUNNING: u16 = 0x0182;
@@ -74,7 +76,8 @@ mod kind {
     pub const EXIT: u16 = 0x0185;
     pub const CONNECT: u16 = 0x0186;
     pub const SIGN_IN: u16 = 0x0187;
-    pub const STORAGE: u16 = 0x0188;
+    pub const STORAGE: u16 = 0x0189;
+    pub const LOCAL_NETWORK: u16 = 0x0188;
 }
 
 /// What the host runs for the package.
@@ -179,6 +182,68 @@ pub struct Attach {
     /// The process shows the Google sign-in (ADR 0180): its WebViews use
     /// [`SIGN_IN_WEBVIEW_PROFILE`].
     pub google_sign_in: bool,
+    /// The process may use the local network (ADR 0247), and its token says
+    /// so. Without it, the first use asks sysd ([`FromHost::LocalNetwork`]).
+    pub local_network: bool,
+    /// Which adapter the process's connections use (ADR 0250).
+    pub route: Route,
+    /// The proxy of its WebViews.
+    pub web_proxy: WebProxy,
+}
+
+/// Which adapter of the PC a process's connections use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Route {
+    /// The one Windows chooses.
+    #[default]
+    Auto,
+    /// The one with this interface index.
+    Adapter(u32),
+    /// The user chose one that is not connected, and no other.
+    Gone,
+}
+
+impl Route {
+    fn write(self, w: &mut W) {
+        let (kind, index) = match self {
+            Self::Auto => (0, 0),
+            Self::Adapter(i) => (1, i),
+            Self::Gone => (2, 0),
+        };
+        w.u8(kind);
+        w.u32(index);
+    }
+
+    fn read(r: &mut R<'_>) -> Result<Self, DecodeError> {
+        let (kind, index) = (r.u8()?, r.u32()?);
+        Ok(match kind {
+            0 => Self::Auto,
+            1 => Self::Adapter(index),
+            2 => Self::Gone,
+            v => return Err(DecodeError::UnknownKind(u16::from(v))),
+        })
+    }
+}
+
+/// The proxy of a process's WebViews, for as long as it runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum WebProxy {
+    /// The one in Windows' settings.
+    #[default]
+    Windows,
+    None,
+    /// The app's way out through sysd, one of [`Attach::local_proxies`].
+    Through(String),
+}
+
+/// What a process may do on the local network ([`ToHost::LocalNetwork`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalAccess {
+    Refused,
+    Allowed,
+    /// Allowed after the process started, which its token does not know:
+    /// sysd makes its TCP connections ([`FromHost::Connect`]).
+    ThroughSysd,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +273,11 @@ pub enum ToHost {
         id: u32,
         reply: FileReply,
     },
+    /// Which adapter the process's connections use from now on.
+    Route(Route),
+    /// Whether the process may use the local network from now on: the
+    /// answer to [`FromHost::LocalNetwork`], or the user changed it.
+    LocalNetwork(LocalAccess),
 }
 
 /// What kind of crash ended the app.
@@ -330,7 +400,8 @@ pub enum FromHost {
         crash: Option<Crash>,
     },
     /// Connect a TCP socket of Linux `family` (`AF_INET`, `AF_INET6`) to
-    /// `target` (`ip:port`, one of the local proxies) and duplicate it
+    /// `target` (`ip:port`, one of the local proxies, or a device of the
+    /// local network after [`LocalAccess::ThroughSysd`]) and duplicate it
     /// into this process; sysd answers [`ToHost::Connected`].
     Connect {
         id: u32,
@@ -347,6 +418,9 @@ pub enum FromHost {
         id: u32,
         request: FileRequest,
     },
+    /// The app uses the local network for the first time: sysd asks the
+    /// user when that is due and answers [`ToHost::LocalNetwork`].
+    LocalNetwork,
 }
 
 struct W(Vec<u8>);
@@ -510,6 +584,20 @@ impl ToHost {
                 w.u64(*write);
                 w.0
             }
+            Self::Route(r) => {
+                let mut w = W::new(kind::ROUTE);
+                r.write(&mut w);
+                w.0
+            }
+            Self::LocalNetwork(a) => {
+                let mut w = W::new(kind::LOCAL_ACCESS);
+                w.u8(match a {
+                    LocalAccess::Refused => 0,
+                    LocalAccess::Allowed => 1,
+                    LocalAccess::ThroughSysd => 2,
+                });
+                w.0
+            }
             Self::Attach(a) => {
                 let mut w = W::new(kind::ATTACH);
                 w.str(&a.package);
@@ -575,6 +663,15 @@ impl ToHost {
                 w.strs(&a.properties);
                 w.strs(&a.local_proxies);
                 w.u8(u8::from(a.google_sign_in));
+                w.u8(u8::from(a.local_network));
+                a.route.write(&mut w);
+                let (kind, through) = match &a.web_proxy {
+                    WebProxy::Windows => (0, ""),
+                    WebProxy::None => (1, ""),
+                    WebProxy::Through(e) => (2, e.as_str()),
+                };
+                w.u8(kind);
+                w.str(through);
                 w.0
             }
         }
@@ -603,6 +700,13 @@ impl ToHost {
                 read: r.u64()?,
                 write: r.u64()?,
             },
+            kind::ROUTE => Self::Route(Route::read(&mut r)?),
+            kind::LOCAL_ACCESS => Self::LocalNetwork(match r.u8()? {
+                0 => LocalAccess::Refused,
+                1 => LocalAccess::Allowed,
+                2 => LocalAccess::ThroughSysd,
+                v => return Err(DecodeError::UnknownKind(u16::from(v))),
+            }),
             kind::ATTACH => {
                 let package = r.str()?;
                 let data_dir = r.str()?;
@@ -674,6 +778,14 @@ impl ToHost {
                 let properties = r.strs()?;
                 let local_proxies = r.strs()?;
                 let google_sign_in = r.bool()?;
+                let local_network = r.bool()?;
+                let route = Route::read(&mut r)?;
+                let web_proxy = match (r.u8()?, r.str()?) {
+                    (0, _) => WebProxy::Windows,
+                    (1, _) => WebProxy::None,
+                    (2, e) => WebProxy::Through(e),
+                    (v, _) => return Err(DecodeError::UnknownKind(u16::from(v))),
+                };
                 Self::Attach(Box::new(Attach {
                     package,
                     data_dir,
@@ -690,6 +802,9 @@ impl ToHost {
                     properties,
                     local_proxies,
                     google_sign_in,
+                    local_network,
+                    route,
+                    web_proxy,
                 }))
             }
             k => return Err(DecodeError::UnknownKind(k)),
@@ -717,6 +832,7 @@ impl FromHost {
                 w.0
             }
             Self::Running => W::new(kind::RUNNING).0,
+            Self::LocalNetwork => W::new(kind::LOCAL_NETWORK).0,
             Self::Refused { message } => {
                 let mut w = W::new(kind::REFUSED);
                 w.str(message);
@@ -776,6 +892,7 @@ impl FromHost {
                 version: r.str()?,
             },
             kind::RUNNING => Self::Running,
+            kind::LOCAL_NETWORK => Self::LocalNetwork,
             kind::CONNECT => Self::Connect {
                 id: r.u32()?,
                 family: r.u32()? as i32,
@@ -881,6 +998,17 @@ mod tests {
             properties: vec!["servicemanager.ready=true".into()],
             local_proxies: vec!["127.0.0.1:8888".into(), "[::1]:8888".into()],
             google_sign_in: boot,
+            local_network: !boot,
+            route: if boot {
+                Route::Adapter(17)
+            } else {
+                Route::Gone
+            },
+            web_proxy: if boot {
+                WebProxy::Through("127.83.0.1:3128".into())
+            } else {
+                WebProxy::None
+            },
         }))
     }
 
@@ -896,6 +1024,12 @@ mod tests {
                 id: 5,
                 reply: FileReply::Error(2),
             },
+            ToHost::LocalNetwork(LocalAccess::Refused),
+            ToHost::LocalNetwork(LocalAccess::Allowed),
+            ToHost::LocalNetwork(LocalAccess::ThroughSysd),
+            ToHost::Route(Route::Auto),
+            ToHost::Route(Route::Adapter(5)),
+            ToHost::Route(Route::Gone),
             ToHost::LocalProxies(vec![]),
             ToHost::LocalProxies(vec!["127.0.0.1:3128".into()]),
             ToHost::Connected {
@@ -953,6 +1087,7 @@ mod tests {
                 version: "0.1.0".into(),
             },
             FromHost::Running,
+            FromHost::LocalNetwork,
             FromHost::Connect {
                 id: 9,
                 family: 10,
@@ -1000,10 +1135,10 @@ mod tests {
     fn rejects_malformed() {
         let ok = FromHost::Running.encode();
         let mut bad = ok.clone();
-        bad[0] = 9;
+        bad[0] = 0xff;
         assert!(matches!(
             FromHost::decode(&bad),
-            Err(DecodeError::UnsupportedVersion(9))
+            Err(DecodeError::UnsupportedVersion(0xff))
         ));
         let mut trailing = ok.clone();
         trailing.push(0);

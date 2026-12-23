@@ -1236,13 +1236,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   [activity-process-model.md](activity-process-model.md). (AppServices)
 - **Background start rules, the rest** - `startService` by an app that was
   in the background for a minute throws (API 26, ADR 0187 stage 8); a
-  location foreground service needs FOREGROUND_SERVICE_LOCATION and a
-  location permission (API 34, ServiceRules.foregroundTypeDenial). Not
+  location, camera or microphone foreground service needs the type's
+  permissions and a start while the app is in use (API 34, ADR 0248, ServiceRules.foregroundTypeDenial). Not
   applied: the limits on `startForegroundService` from the background (API
-  31), the permissions the other foreground service types need (API 34),
-  the while-in-use rule of a location, camera or microphone service
-  started from the background (API 30 and 34) and the time limits (API
-  35). Two cases are more open than a device's: an app in
+  31), the permissions the foreground service types other than location,
+  camera and microphone need (API 34) and the time limits (API 35). Two cases are more open than a device's: an app in
   its first background minute may start the services of another app that is
   idle, and a service started through a pending intent is not checked.
   The system packages on the power-save allowlist (microG, ADR 0218) may
@@ -1352,12 +1350,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   consent; a watch on the registry keys of taken schemes; for `https`
   nothing is known that does not see all of the user's browsing.
   (crates/andruna-sysd/src/links.rs)
-- **Handoff details** (ADR 0160, part A) - other apps' `https` filters
-  never win, as there is no domain verification (assetlinks.json); the
-  denylist is a fixed list. Proper: domain verification through sysd, and
-  a denylist kept with Windows' own list of
-  dangerous protocols. (java/services UriHandoff.java,
-  crates/andruna-sysd/src/uri.rs, p6-view-intent-browser)
+- **Handoff details** (ADR 0160, part A) - the denylist is a fixed list.
+  Proper: one kept with Windows' own list of dangerous protocols.
+  (crates/andruna-sysd/src/uri.rs)
+- **Verified site links: what is not read** (ADR 0249) - `include`
+  statements of an assetlinks.json (a site that uses only them does not
+  confirm its app), and `relation_extensions` (rules by path and query,
+  API 35): the filters of the manifest alone decide. The user cannot choose
+  an unverified host for an app. The file is fetched also from a host that
+  resolves to a private address; the app learns only whether it was
+  confirmed. Proper: follow `include` with a limit on the files, apply
+  UriRelativeFilterGroups in the system server, a list of the hosts with
+  their own switches on the app's page, and the check of the connected
+  address that downloads have. (crates/andruna-sysd/src/site_links.rs,
+  java/services DomainRules)
+- **One app's slow sites delay the others'** (ADR 0249) - one thread reads
+  the sites, all of an app before the next app's. An app that names many
+  hosts that answer slowly, but do answer, holds up the links of the apps
+  after it; until then those links open the browser. Proper: one site of each
+  app in turn, with a time budget for each app and a limit on the hosts.
+  (crates/andruna-sysd/src/site_links.rs `run`, `read_sites`)
 
 - **Vsync of a process without a window** - an app process started for
   background work serves its Choreographer from a timer at the primary
@@ -2156,6 +2168,30 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   input endpoint that does so lets a blocking `AudioRecord.read` wait until
   the app stops it. Proper: silence in its place, as Android's audio service
   gives. (crates/andruna-media/src/stream.rs)
+- **A refused home network on a Public network** (ADR 0247) - Windows counts
+  its devices as the internet there, so only the checks in lx, sysd and
+  WebView refuse them; native code that calls Windows directly is not
+  stopped, nor is a page the app opens by a name that resolves to a local
+  address. Proper: a block rule in Windows' firewall for the container's SID
+  and the local ranges, made by an elevated helper with the user's consent.
+  (crates/andruna-lx/src/inet/local.rs, crates/andruna-webview/src/ui.rs)
+- **The home network allowed while the app runs** (ADR 0247) - datagrams and
+  incoming connections on a Private network work only after the app's next
+  start, and so does its WebView. Proper: datagram sockets made by sysd too,
+  or an offer to start the app again. (crates/andruna-lx/src/inet)
+- **A page that records while its app is left** (ADR 0248) - WebView2 opens
+  the camera and the microphone of `getUserMedia` itself, so a page that
+  records goes on when the app is no longer in use. Proper: the WebView
+  host ends the page's capture when sysd says that the app is not in use.
+  (crates/andruna-webview/src/ui.rs)
+- **An app is not told that it hears silence** (ADR 0248) -
+  `AudioRecordingConfiguration.isClientSilenced` stays false. Proper: the
+  recording configurations carry the state of
+  `while-in-use`. (java/services AudioService)
+- **"Only this time" lasts until the process ends** - Android ends it a
+  minute after the app was left, unless a foreground service goes on.
+  Proper: a timer in sysd on `while-in-use`, which revokes and ends the
+  process as Android does. (crates/andruna-sysd/src/permissions.rs)
 
 ## Drags from Windows (ADR 0241)
 
@@ -2188,3 +2224,33 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   a folder when the drag comes over a window; on a network drive that does
   not answer, the drag stops for that time. Proper: ask on another thread and
   answer when it is known. (crates/andruna-sysd/src/drag/mod.rs)
+
+## An app's own proxy and adapter (ADR 0250)
+
+- **What passes a chosen adapter by** - programs an app starts, Windows'
+  name lookups, WebRTC in web pages and native code that calls Windows
+  directly use the adapter Windows chooses. Proper: hand the choice to child
+  processes, a resolver bound to the adapter (`DnsQueryEx` with an interface
+  index), and a filter per container SID, which needs an administrator.
+  (crates/andruna-lx/src/inet/route.rs)
+- **WebView's proxy at the next start** - the browser takes it on its command
+  line. Proper: restart the browser when no page is open, or say on the page
+  that the app has to start again. (crates/andruna-webview/src/ui.rs)
+- **Legacy broadcasts are the PC's** - `CONNECTIVITY_ACTION` tells every app
+  about the default network, also one tied to another adapter; the queries
+  answer right. Proper: a broadcast per app. (java/services
+  NetworkCallbacks.java, ConnectivityService.java)
+- **Own proxies are HTTP only** - no SOCKS, no script per app, and only the
+  Basic login. Proper: Digest and Negotiate in sysd; SOCKS behind the same
+  address. (crates/andruna-sysd/src/app_proxy.rs)
+- **Windows' proxy change is told to every app** - an app with a proxy of its
+  own gets Windows' in the `PROXY_CHANGE_ACTION` broadcast and its own right
+  after. Proper: a broadcast per app. (java/services SystemServer.java)
+- **Only the first proxy of a list for checked downloads** - a download of an
+  app that was not asked for the home network is connected by sysd
+  (`app_proxy::bridge`), which takes the first entry of a script's answer;
+  when that proxy is down the download waits instead of trying the next.
+  Proper: go through the list. (crates/andruna-sysd/src/app_proxy.rs `serve`)
+- **A process that does not read** - a test for a process that stops reading
+  sysd's channel (it must not hold up other apps) needs a process of its own.
+  (crates/andruna-sysd/src/apps/mod.rs `post`)

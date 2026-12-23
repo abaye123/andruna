@@ -15,6 +15,9 @@
 //! andruna-system 2                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! network <n> <network>...        (the networks apps have, crate::network::line)
+//! network-others <n> <network>... (the PC's other ones, ADR 0250)
+//! package-network <name> <network id|auto|none> <windows|none|own> <host|-> <port>
+//!                                                     the user's choices for the package (ADR 0250)
 //! locales <tag,...>                                   the user's languages changed (ADR 0139)
 //! power <ac|battery|unknown> <percent|-> <saver|normal>   the PC's power state (ADR 0123)
 //! wifi <absent|disconnected|connected> <ipv4|->     the PC's Wi-Fi adapter (ADR 0124)
@@ -23,6 +26,8 @@
 //! package <name> <uid> <permission,...|->             a package and its granted permissions
 //! installer-list <hex of installer-allowlist.json|->  Andruna's curated installer list (ADR 0174)
 //! package-signers <name> <sha256,...|->               a package's signing certificate digests
+//! package-links <name> <on|off> <installed, ms> <host,...|->
+//!                                                     the hosts whose sites confirmed the package (ADR 0249)
 //! launch <seq> <package> <uid> <activity|->           before the app's process starts
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
 //! window <package> <pid> <surface> <left> <top> <width> <height> <density>
@@ -113,6 +118,9 @@
 //! @andruna process-state <package> <pid> <used|cached> <state>
 //!                                                     how important the process is now: cached when
 //!                                                     nobody needs it, with Android's PROCESS_STATE_*
+//! @andruna while-in-use <package> <pid> <uses|->      what the process may use now of `location`,
+//!                                                     `camera` and `microphone`, joined by commas
+//!                                                     (ADR 0248)
 //! @andruna focus <package> <task>                     an activity was started in a package whose window
 //!                                                     is open: bring it forward (ADR 0187)
 //! @andruna task-to-back <package> <task>              minimize the package's task window (ADR 0187)
@@ -190,6 +198,7 @@ use std::time::{Duration, Instant};
 
 use andruna_compositor::config::{ActivitySpec, RequestedOrientation, WindowLayout};
 
+use crate::apps::in_use::Uses;
 use crate::wm::{TaskChange, TaskDisplay};
 
 /// The system server's package name (the framework's own, as on Android).
@@ -316,6 +325,12 @@ pub enum Reply {
         pid: u32,
         cached: bool,
         state: i32,
+    },
+    /// `while-in-use <package> <pid> <uses>` (ADR 0248).
+    WhileInUse {
+        package: String,
+        pid: u32,
+        uses: Uses,
     },
     /// What a package's media session shows in Windows' media controls
     /// (ADR 0133).
@@ -873,6 +888,19 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
                 reason: reason.to_string(),
             }
         }
+        "while-in-use" => {
+            let package = w.next()?;
+            let pid = w.next()?.parse().ok()?;
+            let uses = Uses::parse(w.next()?)?;
+            if !andruna_ipc::is_valid_package_name(package) {
+                return None;
+            }
+            Reply::WhileInUse {
+                package: package.to_string(),
+                pid,
+                uses,
+            }
+        }
         "process-state" => {
             let package = w.next()?;
             let pid = w.next()?.parse().ok()?;
@@ -1013,6 +1041,20 @@ pub fn package_signers_line(package: &str, signers: &[String]) -> String {
 /// app that installed it, `-` for an install by the user.
 pub fn package_installer_line(package: &str, installer: Option<&str>) -> String {
     format!("package-installer {package} {}\n", installer.unwrap_or("-"))
+}
+
+/// The `package-links` line: which links of the web open `package`.
+pub fn package_links_line(package: &str, links: &crate::site_links::Verified) -> String {
+    let hosts = if links.hosts.is_empty() {
+        "-".to_string()
+    } else {
+        links.hosts.join(",")
+    };
+    let on = if links.on { "on" } else { "off" };
+    format!(
+        "package-links {package} {on} {} {hosts}\n",
+        links.installed_ms
+    )
 }
 
 /// Why the system server may start a process without a window
@@ -1302,6 +1344,13 @@ pub enum ProcessRequest {
         package: String,
         pid: u32,
         cached: bool,
+    },
+    /// What the process may use now of the camera, the microphone and the
+    /// location (ADR 0248).
+    Uses {
+        package: String,
+        pid: u32,
+        uses: Uses,
     },
     /// The launch `seq` was refused (`failed`). `attached`: its process
     /// serves the system server already and goes on; else it has nothing to
@@ -1865,6 +1914,19 @@ impl SystemServer {
                 });
                 return;
             }
+            Reply::WhileInUse { package, pid, uses } => {
+                drop(s);
+                crate::info!(
+                    "while_in_use",
+                    package = package,
+                    pid = pid,
+                    location = uses.location,
+                    camera = uses.camera,
+                    microphone = uses.microphone
+                );
+                self.process_request(ProcessRequest::Uses { package, pid, uses });
+                return;
+            }
             Reply::PackageReset { package, dropped } => {
                 crate::info!("package_reset", package = package, dropped = dropped);
                 s.reset.insert(package, dropped);
@@ -2197,6 +2259,25 @@ impl SystemServer {
         self.send(&package_installer_line(package, installer))
     }
 
+    /// Tells the system server which links of the web open `package`.
+    pub fn announce_links(
+        &self,
+        package: &str,
+        links: &crate::site_links::Verified,
+    ) -> io::Result<()> {
+        self.send(&package_links_line(package, links))
+    }
+
+    /// Tells the system server which network and proxy `package` has.
+    pub fn announce_network(
+        &self,
+        package: &str,
+        network: crate::app_network::Network,
+        proxy: crate::app_network::Shown,
+    ) -> io::Result<()> {
+        self.send(&crate::app_network::line(package, network, proxy))
+    }
+
     /// Tells the services to forget `package`: its data was cleared, or it
     /// was removed (`removed`).
     pub fn reset_package(&self, package: &str, removed: bool) -> io::Result<()> {
@@ -2332,6 +2413,8 @@ impl SystemServer {
                 self.send(&crate::wifi::line(wifi))
             }
             Change::Networks(networks) => self.send(&crate::network::line(networks)),
+            Change::Others(networks) => self.send(&crate::network::others_line(networks)),
+            Change::Settled(_) => Ok(()),
         }
     }
 
@@ -2341,9 +2424,11 @@ impl SystemServer {
         &self,
         wifi: &crate::wifi::WifiState,
         networks: &[crate::network::Network],
+        others: &[crate::network::Network],
     ) -> io::Result<()> {
         use crate::network::Change;
         self.network_changed(Change::Wifi(wifi))?;
+        self.network_changed(Change::Others(others))?;
         self.network_changed(Change::Networks(networks))
     }
 
@@ -2721,6 +2806,18 @@ mod tests {
         assert!(parse_reply("@andruna kill-process a.b 7 package-changed").is_some());
         assert!(parse_reply("@andruna kill-process a.b 7 memory").is_some());
         assert_eq!(
+            parse_reply("@andruna while-in-use org.example.app 7 camera,microphone"),
+            Some(Reply::WhileInUse {
+                package: "org.example.app".into(),
+                pid: 7,
+                uses: Uses {
+                    location: false,
+                    camera: true,
+                    microphone: true
+                }
+            })
+        );
+        assert_eq!(
             parse_reply("@andruna process-state org.example.app 7 cached 19"),
             Some(Reply::ProcessState {
                 package: "org.example.app".into(),
@@ -2744,6 +2841,10 @@ mod tests {
             "@andruna kill-process a.b 7 idle extra",
             "@andruna stop-process org.example.app 7",
             "@andruna process-state org.example.app 7 idle 19",
+            "@andruna while-in-use org.example.app 7",
+            "@andruna while-in-use org.example.app 7 everything",
+            "@andruna while-in-use org.example.app x camera",
+            "@andruna while-in-use ..\\x 7 camera",
             "@andruna process-state ..\\x 7 used 2",
         ] {
             assert_eq!(parse_reply(bad), None, "{bad}");
@@ -2888,6 +2989,21 @@ mod tests {
         assert_eq!(
             package_installer_line("a.b", None),
             "package-installer a.b -\n"
+        );
+        let mut links = crate::site_links::Verified {
+            on: true,
+            installed_ms: 5,
+            hosts: vec!["a.example".into(), "*.b.example".into()],
+        };
+        assert_eq!(
+            package_links_line("a.b", &links),
+            "package-links a.b on 5 a.example,*.b.example\n"
+        );
+        links.hosts.clear();
+        links.on = false;
+        assert_eq!(
+            package_links_line("a.b", &links),
+            "package-links a.b off 5 -\n"
         );
         assert_eq!(bluetooth_line(None), "bluetooth absent - -\n");
         let a = andruna_bluetooth::Adapter {
@@ -3297,16 +3413,19 @@ mod tests {
             )
             .unwrap(),
         );
-        s.network_now(&Default::default(), &[]).unwrap();
+        s.network_now(&Default::default(), &[], &[]).unwrap();
         s.launch(1, "com.example.app", 10_001, Some(".Main"), false)
             .unwrap();
         let mut text = String::new();
         let mut reader = io::BufReader::new(r);
-        for _ in 0..START_LINES + 3 {
+        for _ in 0..START_LINES + 4 {
             io::BufRead::read_line(&mut reader, &mut text).unwrap();
         }
         assert!(text.starts_with("andruna-system 2\ndisplay "), "{text}");
-        assert!(text.contains("\nwifi absent -\nnetwork 0\n"), "{text}");
+        assert!(
+            text.contains("\nwifi absent -\nnetwork-others 0\nnetwork 0\n"),
+            "{text}"
+        );
         assert!(
             text.ends_with("\nlaunch 1 com.example.app 10001 .Main\n"),
             "{text}"

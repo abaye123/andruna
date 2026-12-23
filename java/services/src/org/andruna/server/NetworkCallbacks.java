@@ -38,7 +38,10 @@ public final class NetworkCallbacks<K> {
         DEFAULT,
         /** The default network below a VPN. */
         SYSTEM_DEFAULT,
-        /** The best network that satisfies the request. */
+        /**
+         * The best network that satisfies the request, also one that is not
+         * the default and that nobody else hears of.
+         */
         REQUEST,
         /** Every network that satisfies the request. */
         LISTEN
@@ -49,6 +52,14 @@ public final class NetworkCallbacks<K> {
     /** Whether a network's capabilities satisfy a request. */
     public interface Matcher<K> {
         boolean satisfied(K request, NetworkState network);
+    }
+
+    /**
+     * The networks a request's app has (ADR 0250): the PC's, or the one of
+     * the adapter the user chose for it, or none.
+     */
+    public interface View<K> {
+        List<NetworkState> of(K request, List<NetworkState> networks, List<NetworkState> others);
     }
 
     /** Gets what is to be sent, in order. */
@@ -74,14 +85,33 @@ public final class NetworkCallbacks<K> {
 
     private final Matcher<K> mMatcher;
     private final Sink<K> mSink;
+    private final View<K> mView;
     private final Map<K, Entry> mEntries = new LinkedHashMap<>();
     private List<NetworkState> mNetworks = Collections.emptyList();
+    /** The PC's networks that are not the default one (sysd's {@code network-others}). */
+    private List<NetworkState> mOthers = Collections.emptyList();
+    /** The network each request is on; read on other threads too. */
+    private final Map<K, Integer> mRequested = new java.util.concurrent.ConcurrentHashMap<>();
     /** The networks whose connected broadcast was due. */
     private final Set<Integer> mLegacy = new HashSet<>();
 
     public NetworkCallbacks(Matcher<K> matcher, Sink<K> sink) {
+        this(matcher, sink, (request, networks, others) -> networks);
+    }
+
+    public NetworkCallbacks(Matcher<K> matcher, Sink<K> sink, View<K> view) {
         mMatcher = matcher;
         mSink = sink;
+        mView = view;
+    }
+
+    private List<NetworkState> view(K request) {
+        return mView.of(request, mNetworks, mOthers);
+    }
+
+    /** Whether a listen hears of {@code n}. */
+    private boolean listens(K request, NetworkState n) {
+        return byId(view(request), n.id) != null && mMatcher.satisfied(request, n);
     }
 
     /** The default network below a VPN, or the VPN when that is not known; null for none. */
@@ -94,12 +124,22 @@ public final class NetworkCallbacks<K> {
         return networks.isEmpty() ? null : networks.get(0);
     }
 
+    /**
+     * The networks of an app the user tied to network {@code id}: that one,
+     * or none when it is gone.
+     */
+    public static List<NetworkState> only(int id, List<NetworkState> networks,
+            List<NetworkState> others) {
+        NetworkState n = byId(union(networks, others), id);
+        return n != null ? Collections.singletonList(n) : Collections.emptyList();
+    }
+
     /** Adds a request; its callback hears at once of a network it has. */
     public void add(K request, Kind kind) {
         Entry e = new Entry(kind);
         mEntries.put(request, e);
         if (kind == Kind.LISTEN) {
-            for (NetworkState n : mNetworks) {
+            for (NetworkState n : view(request)) {
                 if (mMatcher.satisfied(request, n)) {
                     e.on.add(n.id);
                     mSink.callback(request, What.AVAILABLE, n);
@@ -108,6 +148,7 @@ public final class NetworkCallbacks<K> {
             return;
         }
         NetworkState n = best(request, kind);
+        requestedNow(request, e, n);
         if (n != null) {
             e.on.add(n.id);
             mSink.callback(request, What.AVAILABLE, n);
@@ -116,6 +157,7 @@ public final class NetworkCallbacks<K> {
 
     /** Removes a request; false when there is none. */
     public boolean remove(K request) {
+        mRequested.remove(request);
         return mEntries.remove(request) != null;
     }
 
@@ -130,19 +172,64 @@ public final class NetworkCallbacks<K> {
     }
 
     private NetworkState best(K request, Kind kind) {
+        List<NetworkState> view = view(request);
         switch (kind) {
             case DEFAULT:
-                return mNetworks.isEmpty() ? null : mNetworks.get(0);
+                return view.isEmpty() ? null : view.get(0);
             case SYSTEM_DEFAULT:
-                return systemDefault(mNetworks);
+                return systemDefault(view);
             default:
-                for (NetworkState n : mNetworks) {
+                for (NetworkState n : view) {
                     if (mMatcher.satisfied(request, n)) {
                         return n;
                     }
                 }
+                // An app the user tied to an adapter gets no other.
+                if (view == mNetworks) {
+                    for (NetworkState n : mOthers) {
+                        if (mMatcher.satisfied(request, n)) {
+                            return n;
+                        }
+                    }
+                }
                 return null;
         }
+    }
+
+    /**
+     * The ids of the networks these requests of kind {@link Kind#REQUEST}
+     * are on. Safe on any thread.
+     */
+    public Set<Integer> requested(java.util.function.Predicate<K> of) {
+        Set<Integer> out = new HashSet<>();
+        for (Map.Entry<K, Integer> e : mRequested.entrySet()) {
+            if (of.test(e.getKey())) {
+                out.add(e.getValue());
+            }
+        }
+        return out;
+    }
+
+    /** Notes which network a request of kind {@link Kind#REQUEST} is on; null for none. */
+    private void requestedNow(K request, Entry e, NetworkState n) {
+        if (e.kind != Kind.REQUEST) {
+            return;
+        }
+        if (n != null) {
+            mRequested.put(request, n.id);
+        } else {
+            mRequested.remove(request);
+        }
+    }
+
+    private static List<NetworkState> union(List<NetworkState> a, List<NetworkState> b) {
+        List<NetworkState> out = new ArrayList<>(a);
+        for (NetworkState n : b) {
+            if (byId(a, n.id) == null) {
+                out.add(n);
+            }
+        }
+        return out;
     }
 
     private static NetworkState byId(List<NetworkState> networks, int id) {
@@ -156,20 +243,35 @@ public final class NetworkCallbacks<K> {
 
     /** The networks are {@code now}, the default one first. */
     public void update(List<NetworkState> now) {
+        update(now, mOthers);
+    }
+
+    /** As {@link #update(List)}, with the PC's other networks. */
+    public void update(List<NetworkState> now, List<NetworkState> others) {
         final List<NetworkState> before = mNetworks;
+        final List<NetworkState> allBefore = union(before, mOthers);
+        final List<NetworkState> all = union(now, others);
         final NetworkState oldDefault = systemDefault(before);
         final NetworkState newDefault = systemDefault(now);
         mNetworks = now;
-        for (NetworkState gone : before) {
+        mOthers = others;
+        for (NetworkState gone : allBefore) {
             if (byId(now, gone.id) != null) {
                 continue;
             }
+            // One that is no longer the default may still be there.
+            boolean there = byId(others, gone.id) != null;
             for (Map.Entry<K, Entry> e : entries()) {
+                if (there && (e.getValue().kind != Kind.LISTEN
+                        || listens(e.getKey(), gone))) {
+                    continue;
+                }
                 if (e.getValue().on.remove(gone.id)) {
                     mSink.callback(e.getKey(), What.LOST, gone);
                 }
             }
-            if (mLegacy.remove(gone.id)) {
+            // A default network that is still there is replaced, below.
+            if ((!there || gone != oldDefault) && mLegacy.remove(gone.id)) {
                 mSink.legacy(gone, false, gone == oldDefault);
             }
         }
@@ -181,22 +283,23 @@ public final class NetworkCallbacks<K> {
                 continue;
             }
             NetworkState n = best(e.getKey(), entry.kind);
+            requestedNow(e.getKey(), entry, n);
             if (n != null && !entry.on.contains(n.id)) {
                 entry.on.clear();
                 entry.on.add(n.id);
                 fresh.add(e.getKey());
                 mSink.callback(e.getKey(), What.AVAILABLE, n);
             } else if (n == null && !entry.on.isEmpty()) {
-                NetworkState old = byId(now, entry.on.iterator().next());
+                NetworkState old = byId(all, entry.on.iterator().next());
                 entry.on.clear();
                 mSink.callback(e.getKey(), What.LOST, old);
             }
         }
-        for (NetworkState n : now) {
-            NetworkState was = byId(before, n.id);
+        for (NetworkState n : all) {
+            NetworkState was = byId(allBefore, n.id);
             for (Map.Entry<K, Entry> e : entries()) {
                 if (e.getValue().kind == Kind.LISTEN && e.getValue().on.contains(n.id)
-                        && !mMatcher.satisfied(e.getKey(), n)) {
+                        && !listens(e.getKey(), n)) {
                     e.getValue().on.remove(n.id);
                     mSink.callback(e.getKey(), What.LOST, n);
                 }
@@ -209,7 +312,7 @@ public final class NetworkCallbacks<K> {
             }
             for (Map.Entry<K, Entry> e : entries()) {
                 if (e.getValue().kind == Kind.LISTEN && !e.getValue().on.contains(n.id)
-                        && mMatcher.satisfied(e.getKey(), n)) {
+                        && listens(e.getKey(), n)) {
                     e.getValue().on.add(n.id);
                     mSink.callback(e.getKey(), What.AVAILABLE, n);
                 }
@@ -230,10 +333,16 @@ public final class NetworkCallbacks<K> {
         }
     }
 
-    /** A link property all networks share (the proxy) changed. */
-    public void linkChanged() {
-        for (NetworkState n : mNetworks) {
-            changed(n, What.LINK, Collections.emptySet());
+    /** A link property all networks share (the proxy) changed for some requests. */
+    public void linkChanged(java.util.function.Predicate<K> of) {
+        Set<K> not = new HashSet<>();
+        for (Map.Entry<K, Entry> e : entries()) {
+            if (!of.test(e.getKey())) {
+                not.add(e.getKey());
+            }
+        }
+        for (NetworkState n : union(mNetworks, mOthers)) {
+            changed(n, What.LINK, not);
         }
     }
 

@@ -33,6 +33,9 @@ const EINVAL: i32 = 22;
 const EAFNOSUPPORT: i32 = 97;
 /// Linux `ETIMEDOUT`.
 const ETIMEDOUT: i32 = 110;
+/// Linux `ENETUNREACH` and `EHOSTUNREACH`.
+const ENETUNREACH: i32 = 101;
+const EHOSTUNREACH: i32 = 113;
 /// Linux `ECONNREFUSED`.
 const ECONNREFUSED: i32 = 111;
 /// Linux `AF_INET` and `AF_INET6`.
@@ -181,9 +184,11 @@ pub fn line(s: &Settings) -> String {
     format!("proxy {host} {port} {excl} {pac}\n")
 }
 
-/// The loopback endpoints a proxy host names: a loopback address, or
-/// `localhost` (both of its addresses).
-fn loopback_endpoints(host: &str, port: u16) -> Vec<SocketAddr> {
+/// The endpoints of a proxy host that an app may not reach itself: a
+/// loopback address, `localhost` (both of its addresses), or an address of
+/// the local network, which an app without that permission must reach for
+/// the internet (ADR 0247).
+fn brokered_endpoints(host: &str, port: u16) -> Vec<SocketAddr> {
     if host.eq_ignore_ascii_case("localhost") {
         return vec![
             SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port),
@@ -191,7 +196,10 @@ fn loopback_endpoints(host: &str, port: u16) -> Vec<SocketAddr> {
         ];
     }
     match host.parse::<IpAddr>() {
-        Ok(ip) if ip.to_canonical().is_loopback() => {
+        Ok(ip)
+            if ip.to_canonical().is_loopback()
+                || andruna_lx::inet::local::is_local(&SocketAddr::new(ip, port)) =>
+        {
             vec![SocketAddr::new(ip.to_canonical(), port)]
         }
         _ => vec![],
@@ -278,7 +286,7 @@ fn endpoints_of(st: &State) -> Vec<SocketAddr> {
         .settings
         .proxy
         .as_ref()
-        .map(|(h, p)| loopback_endpoints(h, *p))
+        .map(|(h, p)| brokered_endpoints(h, *p))
         .unwrap_or_default();
     for e in &st.pac_local {
         if !v.contains(e) {
@@ -468,7 +476,7 @@ pub fn resolve(url: &str) -> String {
         let Some((h, p)) = e.strip_prefix("PROXY ").and_then(host_port) else {
             continue;
         };
-        for ep in loopback_endpoints(&h, p) {
+        for ep in brokered_endpoints(&h, p) {
             added |= with_state(|st| {
                 if st.pac_local.contains(&ep) || st.pac_local.len() >= MAX_PAC_LOCAL {
                     return false;
@@ -484,19 +492,41 @@ pub fn resolve(url: &str) -> String {
     answer
 }
 
+/// The first proxy of a PAC answer ([`resolve`]); `None`: a direct
+/// connection comes first.
+pub fn first_proxy(answer: &str) -> Option<(String, u16)> {
+    host_port(answer.split(';').next()?.trim().strip_prefix("PROXY ")?)
+}
+
 /// Connects a TCP socket of Linux `family` to `target`, one of the
 /// loopback endpoints apps may reach, outside the container, and
 /// duplicates it into process `pid`: the `WSAPROTOCOL_INFOW` bytes, or the
-/// Linux errno. Any other target is refused.
-pub fn connect_for(pid: u32, family: i32, target: &str) -> Result<Vec<u8>, i32> {
+/// Linux errno. With `local_network`, `target` may also be a device of the
+/// local network, never this PC (ADR 0247), reached through the adapter
+/// `index`. Without `windows` the app does not use Windows' proxy (ADR
+/// 0250). Any other target is refused.
+pub fn connect_for(
+    pid: u32,
+    family: i32,
+    target: &str,
+    local_network: bool,
+    windows: bool,
+    index: Option<u32>,
+) -> Result<Vec<u8>, i32> {
+    use andruna_lx::inet::local;
     let addr: SocketAddr = target.parse().map_err(|_| EINVAL)?;
-    let canon = SocketAddr::new(addr.ip().to_canonical(), addr.port());
-    let allowed = with_state(|s| endpoints_of(s).contains(&canon));
+    // An IPv6 address keeps its scope (the adapter of a link-local one).
+    let canon = match addr.ip().to_canonical() {
+        IpAddr::V4(ip) => SocketAddr::new(ip.into(), addr.port()),
+        IpAddr::V6(_) => addr,
+    };
+    let near = local_network && local::is_local(&canon) && !local::is_own(canon.ip());
+    let allowed = near || (windows && with_state(|s| endpoints_of(s).contains(&canon)));
     if !allowed {
         warn!("proxy_connect_refused", pid = pid, target = target);
         return Err(ECONNREFUSED);
     }
-    win::connect_and_duplicate(pid, family, canon)
+    win::connect_and_duplicate(pid, family, canon, index).map(|(info, _)| info)
 }
 
 /// The Windows calls.
@@ -516,7 +546,10 @@ pub mod win {
     use windows::Win32::Networking::WinSock as ws;
     use windows::core::{HSTRING, PCWSTR, PWSTR};
 
-    use super::{AF_INET, AF_INET6, EAFNOSUPPORT, ECONNREFUSED, ETIMEDOUT, WinConfig};
+    use super::{
+        AF_INET, AF_INET6, EAFNOSUPPORT, ECONNREFUSED, EHOSTUNREACH, ENETUNREACH, ETIMEDOUT,
+        WinConfig,
+    };
 
     /// Takes a string WinHTTP allocated.
     fn take(p: PWSTR) -> Option<String> {
@@ -621,6 +654,8 @@ pub mod win {
     fn errno(wsa: i32) -> i32 {
         match wsa {
             x if x == ws::WSAETIMEDOUT.0 => ETIMEDOUT,
+            x if x == ws::WSAEHOSTUNREACH.0 => EHOSTUNREACH,
+            x if x == ws::WSAENETUNREACH.0 => ENETUNREACH,
             _ => ECONNREFUSED,
         }
     }
@@ -631,7 +666,46 @@ pub mod win {
         pid: u32,
         family: i32,
         target: SocketAddr,
-    ) -> Result<Vec<u8>, i32> {
+        index: Option<u32>,
+    ) -> Result<(Vec<u8>, SocketAddr), i32> {
+        let s = connected(family, target, index)?;
+        let from = s.local_addr().map_err(|_| ECONNREFUSED)?;
+        let mut info = ws::WSAPROTOCOL_INFOW::default();
+        // SAFETY: a live connected socket; `info` receives the duplicate's
+        // description for process `pid`.
+        if unsafe { ws::WSADuplicateSocketW(raw(&s), pid, &mut info) } != 0 {
+            return Err(errno(last()));
+        }
+        // SAFETY: a plain-data structure viewed as its bytes.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                &info as *const ws::WSAPROTOCOL_INFOW as *const u8,
+                size_of::<ws::WSAPROTOCOL_INFOW>(),
+            )
+        };
+        Ok((bytes.to_vec(), from))
+    }
+
+    fn raw(s: &std::net::TcpStream) -> ws::SOCKET {
+        use std::os::windows::io::AsRawSocket;
+        ws::SOCKET(s.as_raw_socket() as usize)
+    }
+
+    /// Connects to `target` through the adapter `index`; never through
+    /// another one.
+    pub fn connect(target: SocketAddr, index: Option<u32>) -> Result<std::net::TcpStream, i32> {
+        connected(
+            if target.is_ipv4() { AF_INET } else { AF_INET6 },
+            target,
+            index,
+        )
+    }
+
+    fn connected(
+        family: i32,
+        target: SocketAddr,
+        index: Option<u32>,
+    ) -> Result<std::net::TcpStream, i32> {
         startup();
         let v6 = match (family, target) {
             (AF_INET6, _) => true,
@@ -652,10 +726,39 @@ pub mod win {
         }
         .map_err(|_| errno(last()))?;
         let s = Sock(s);
-        let r = if v6 {
+        if v6 {
+            // Also IPv4, and before the adapter is set for it.
             let off = 0i32.to_ne_bytes();
             // SAFETY: a live socket; a four-byte option value.
             unsafe { ws::setsockopt(s.0, ws::IPPROTO_IPV6.0, ws::IPV6_V6ONLY, Some(&off)) };
+        }
+        // A peer that vanished without a word (sleep, a VPN that dropped)
+        // ends the connection after about two minutes.
+        let tcp = ws::IPPROTO_TCP.0;
+        for (level, name, value) in [
+            (ws::SOL_SOCKET, ws::SO_KEEPALIVE, 1i32),
+            (tcp, ws::TCP_KEEPIDLE, 60),
+            (tcp, ws::TCP_KEEPINTVL, 10),
+            (tcp, ws::TCP_KEEPCNT, 6),
+        ] {
+            // SAFETY: a live socket; a four-byte option value.
+            unsafe { ws::setsockopt(s.0, level, name, Some(&value.to_ne_bytes())) };
+        }
+        // An adapter does not lead to the PC itself.
+        let ip = target.ip().to_canonical();
+        if let Some(i) = index.filter(|_| !andruna_lx::inet::local::is_own(ip)) {
+            // IP_UNICAST_IF takes the index in network byte order.
+            let (level, value) = if ip.is_ipv4() {
+                (ws::IPPROTO_IP.0, i.to_be_bytes())
+            } else {
+                (ws::IPPROTO_IPV6.0, i.to_ne_bytes())
+            };
+            // SAFETY: a live socket; a four-byte option value.
+            if unsafe { ws::setsockopt(s.0, level, ws::IP_UNICAST_IF, Some(&value)) } != 0 {
+                return Err(ENETUNREACH);
+            }
+        }
+        let r = if v6 {
             let ip = match target {
                 SocketAddr::V4(a) => a.ip().to_ipv6_mapped(),
                 SocketAddr::V6(a) => *a.ip(),
@@ -666,6 +769,9 @@ pub mod win {
                 ..Default::default()
             };
             a.sin6_addr.u.Byte = ip.octets();
+            if let SocketAddr::V6(t) = target {
+                a.Anonymous.sin6_scope_id = t.scope_id();
+            }
             // SAFETY: a live socket and a valid address of its size.
             unsafe {
                 ws::connect(
@@ -696,20 +802,52 @@ pub mod win {
         if r == ws::SOCKET_ERROR {
             return Err(errno(last()));
         }
-        let mut info = ws::WSAPROTOCOL_INFOW::default();
-        // SAFETY: a live connected socket; `info` receives the duplicate's
-        // description for process `pid`.
-        if unsafe { ws::WSADuplicateSocketW(s.0, pid, &mut info) } != 0 {
-            return Err(errno(last()));
-        }
-        // SAFETY: a plain-data structure viewed as its bytes.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                &info as *const ws::WSAPROTOCOL_INFOW as *const u8,
-                size_of::<ws::WSAPROTOCOL_INFOW>(),
-            )
+        use std::os::windows::io::FromRawSocket;
+        let raw = s.0.0;
+        std::mem::forget(s);
+        // SAFETY: a live socket, owned by the stream from here on.
+        Ok(unsafe { std::net::TcpStream::from_raw_socket(raw as u64) })
+    }
+
+    /// Whether this process has the end `peer` of a connection to `here`,
+    /// both on the loopback of IPv4.
+    pub fn own_connection(peer: std::net::SocketAddrV4, here: std::net::SocketAddrV4) -> bool {
+        use windows::Win32::NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_CONNECTIONS,
         };
-        Ok(bytes.to_vec())
+        let mut size = 64 * 1024u32;
+        for _ in 0..5 {
+            let mut buf = vec![0u32; size.div_ceil(4) as usize];
+            // SAFETY: `buf` is writable for `size` bytes.
+            let r = unsafe {
+                GetExtendedTcpTable(
+                    Some(buf.as_mut_ptr().cast()),
+                    &mut size,
+                    false,
+                    ws::AF_INET.0.into(),
+                    TCP_TABLE_OWNER_PID_CONNECTIONS,
+                    0,
+                )
+            };
+            match r {
+                0 => {
+                    const WORDS: usize = size_of::<MIB_TCPROW_OWNER_PID>() / 4;
+                    // State, local address and port, remote address and
+                    // port, process; addresses and ports in network order.
+                    let port = |w: u32| u16::from_be(w as u16);
+                    let ip = |w: u32| std::net::Ipv4Addr::from(w.to_ne_bytes());
+                    return buf[1..].chunks_exact(WORDS).take(buf[0] as usize).any(|r| {
+                        (ip(r[1]), port(r[2])) == (*peer.ip(), peer.port())
+                            && (ip(r[3]), port(r[4])) == (*here.ip(), here.port())
+                            && r[5] == std::process::id()
+                    });
+                }
+                // ERROR_INSUFFICIENT_BUFFER
+                122 => size += 16 * 1024,
+                _ => return false,
+            }
+        }
+        false
     }
 }
 
@@ -799,18 +937,23 @@ mod tests {
     }
 
     #[test]
-    fn loopback_endpoints_are_the_local_proxys_only() {
+    fn the_brokered_endpoints_are_the_proxys_only() {
         assert_eq!(
-            loopback_endpoints("127.0.0.1", 8888),
+            brokered_endpoints("127.0.0.1", 8888),
             ["127.0.0.1:8888".parse::<SocketAddr>().unwrap()]
         );
-        assert_eq!(loopback_endpoints("localhost", 3128).len(), 2);
+        assert_eq!(brokered_endpoints("localhost", 3128).len(), 2);
         assert_eq!(
-            loopback_endpoints("::ffff:127.0.0.1", 1),
+            brokered_endpoints("::ffff:127.0.0.1", 1),
             ["127.0.0.1:1".parse::<SocketAddr>().unwrap()]
         );
-        assert!(loopback_endpoints("proxy.corp", 8080).is_empty());
-        assert!(loopback_endpoints("192.168.1.1", 8080).is_empty());
+        assert!(brokered_endpoints("proxy.corp", 8080).is_empty());
+        assert!(brokered_endpoints("203.0.113.1", 8080).is_empty());
+        // On the local network: also for an app that may not go there.
+        assert_eq!(
+            brokered_endpoints("10.255.255.1", 8080),
+            ["10.255.255.1:8080".parse::<SocketAddr>().unwrap()]
+        );
     }
 
     #[test]

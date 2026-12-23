@@ -34,7 +34,11 @@ apps = [
     "servicemanager",
     "shortcuts",
     "special_access",
+    "local_network",
     "tasks",
+    "while_in_use",
+    "site_links",
+    "app_network",
 ]
 # What apps ask of the system: services, devices, media, input, graphics.
 services = [

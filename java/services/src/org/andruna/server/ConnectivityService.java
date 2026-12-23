@@ -49,7 +49,10 @@ import org.andruna.server.gen.UnsupportedIConnectivityManager;
  * page, NOT_METERED and NOT_ROAMING as Windows' connection cost says. The
  * proxy is Windows' (sysd's {@code proxy} line, ADR 0148): a direct proxy
  * with its exclusion list, or a PAC proxy that {@link ProxyService}
- * resolves.
+ * resolves. An app the user tied to an adapter has that adapter's network
+ * only, and one with a proxy of its own has that ({@link Control.AppNetwork},
+ * ADR 0250); requestNetwork finds also a network that is not the default
+ * one.
  *
  * <p>Changes reach the registered callbacks and CONNECTIVITY_ACTION's
  * receivers in Android's order ({@link NetworkCallbacks}), on one thread,
@@ -79,12 +82,16 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
     private final class Registered implements IBinder.DeathRecipient {
         final NetworkRequest request;
         final int uid;
+        /** The app's package; null for the system. */
+        final String packageName;
         final Messenger messenger;
         final IBinder binder;
 
-        Registered(NetworkRequest request, int uid, Messenger messenger, IBinder binder) {
+        Registered(NetworkRequest request, int uid, String packageName, Messenger messenger,
+                IBinder binder) {
             this.request = request;
             this.uid = uid;
+            this.packageName = packageName;
             this.messenger = messenger;
             this.binder = binder;
         }
@@ -107,10 +114,13 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
     /** What the callbacks know; used on {@link #mHandler}'s thread only. */
     private final NetworkCallbacks<Registered> mCallbacks;
     private volatile List<NetworkState> mNetworks = Collections.emptyList();
+    /** The PC's networks that are not the default one (ADR 0250). */
+    private volatile List<NetworkState> mOthers = Collections.emptyList();
     /** On {@link #mHandler}'s thread only, as {@link #mPending}. */
     private Consumer<Intent> mBroadcaster;
     /** Networks reported before the activity manager exists. */
     private List<NetworkState> mPending;
+    private List<NetworkState> mPendingOthers;
 
     public ConnectivityService(Control control) {
         mControl = control;
@@ -129,13 +139,49 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
                     public void legacy(NetworkState network, boolean connected, boolean none) {
                         sendLegacyBroadcast(network, connected, none);
                     }
-                });
+                },
+                (r, networks, others) -> control.viewOf(r.packageName, networks, others));
         HandlerThread t = new HandlerThread("andruna-connectivity");
         t.start();
         mHandler = new Handler(t.getLooper());
         // Each list is taken, in order: a network that is being replaced
         // is in one of them only.
-        control.addNetworkListener(n -> mHandler.post(() -> update(n)));
+        control.addNetworkListener(n -> {
+            List<NetworkState> others = control.otherNetworks();
+            mHandler.post(() -> update(n, others));
+        });
+    }
+
+    /** The package of an app's uid; null for the system. */
+    private String packageOf(int uid) {
+        if (uid < Process.FIRST_APPLICATION_UID) {
+            return null;
+        }
+        List<Control.Pkg> p = mControl.packagesForUid(uid);
+        return p.isEmpty() ? null : p.get(0).name;
+    }
+
+    private String caller() {
+        return packageOf(Binder.getCallingUid());
+    }
+
+    /** The networks of a package, the default one first (ADR 0250). */
+    private List<NetworkState> networksOf(String packageName) {
+        return mControl.viewOf(packageName, mNetworks, mOthers);
+    }
+
+    /**
+     * The user chose another adapter or proxy for {@code packageName}
+     * (ADR 0250).
+     */
+    public void appChanged(String packageName, boolean proxy) {
+        mHandler.post(() -> {
+            // The same networks: only that app's requests see others.
+            mCallbacks.update(mNetworks, mOthers);
+            if (proxy) {
+                mCallbacks.linkChanged(r -> packageName.equals(r.packageName));
+            }
+        });
     }
 
     /** Who sends CONNECTIVITY_ACTION (the activity manager). */
@@ -143,7 +189,7 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
         mHandler.post(() -> {
             mBroadcaster = broadcaster;
             if (mPending != null) {
-                update(mPending);
+                update(mPending, mPendingOthers);
                 mPending = null;
             }
         });
@@ -151,17 +197,20 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
 
     /** Windows' proxy changed: it is part of every network's link properties. */
     public void proxyChanged() {
-        mHandler.post(mCallbacks::linkChanged);
+        mHandler.post(() -> mCallbacks.linkChanged(r -> true));
     }
 
-    private void update(List<NetworkState> now) {
+    private void update(List<NetworkState> now, List<NetworkState> others) {
         if (mBroadcaster == null) {
             mPending = now;
+            mPendingOthers = others;
             return;
         }
-        Slog.i(TAG, "networks " + now + ", " + mCallbacks.size() + " callback(s)");
+        Slog.i(TAG, "networks " + now + ", others " + others + ", " + mCallbacks.size()
+                + " callback(s)");
         mNetworks = now;
-        mCallbacks.update(now);
+        mOthers = others;
+        mCallbacks.update(now, others);
     }
 
     public Coverage coverage() {
@@ -179,13 +228,22 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
 
     /** The network apps' traffic uses, a VPN included; null without one. */
     private NetworkState active() {
-        List<NetworkState> n = mNetworks;
+        return activeOf(caller());
+    }
+
+    private NetworkState activeOf(String packageName) {
+        List<NetworkState> n = networksOf(packageName);
         return n.isEmpty() ? null : n.get(0);
     }
 
     private NetworkState byId(Network network) {
         if (network != null) {
             for (NetworkState n : mNetworks) {
+                if (n.id == network.getNetId()) {
+                    return n;
+                }
+            }
+            for (NetworkState n : mOthers) {
                 if (n.id == network.getNetId()) {
                     return n;
                 }
@@ -215,7 +273,7 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
 
     /** The legacy API's network of {@code type}: the default one or a VPN. */
     private NetworkState byLegacyType(int type) {
-        List<NetworkState> networks = mNetworks;
+        List<NetworkState> networks = networksOf(caller());
         NetworkState system = NetworkCallbacks.systemDefault(networks);
         for (NetworkState n : networks) {
             if ((n == system || n.isVpn()) && type != ConnectivityManager.TYPE_NONE
@@ -260,19 +318,21 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
 
     @Override
     public Network getActiveNetworkForUid(int uid, boolean ignoreBlocked) {
-        return getActiveNetwork();
+        NetworkState n = activeOf(packageOf(uid));
+        return n != null ? new Network(n.id) : null;
     }
 
     @Override
     public NetworkInfo getActiveNetworkInfo() {
         // Below a VPN the network that carries it, as on Android.
-        NetworkState n = NetworkCallbacks.systemDefault(mNetworks);
+        NetworkState n = NetworkCallbacks.systemDefault(networksOf(caller()));
         return n != null ? info(n) : null;
     }
 
     @Override
     public NetworkInfo getActiveNetworkInfoForUid(int uid, boolean ignoreBlocked) {
-        return getActiveNetworkInfo();
+        NetworkState n = NetworkCallbacks.systemDefault(networksOf(packageOf(uid)));
+        return n != null ? info(n) : null;
     }
 
     @Override
@@ -310,10 +370,26 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
 
     @Override
     public Network[] getAllNetworks() {
-        List<NetworkState> n = mNetworks;
-        Network[] out = new Network[n.size()];
-        for (int i = 0; i < out.length; i++) {
-            out[i] = new Network(n.get(i).id);
+        String app = caller();
+        java.util.Set<Integer> ids = new java.util.LinkedHashSet<>();
+        for (NetworkState n : networksOf(app)) {
+            ids.add(n.id);
+        }
+        // Another network is up for the app that asked for it, as Android
+        // brings up the cellular one beside Wi-Fi.
+        if (app != null) {
+            for (int id : mCallbacks.requested(r -> app.equals(r.packageName))) {
+                for (NetworkState n : mOthers) {
+                    if (n.id == id) {
+                        ids.add(id);
+                    }
+                }
+            }
+        }
+        Network[] out = new Network[ids.size()];
+        int i = 0;
+        for (int id : ids) {
+            out[i++] = new Network(id);
         }
         return out;
     }
@@ -380,7 +456,7 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
     }
 
     /** The network's addresses, routes and DNS servers, with Windows' proxy. */
-    private LinkProperties linkProperties(NetworkState n) {
+    private LinkProperties linkProperties(NetworkState n, String packageName) {
         LinkProperties lp = new LinkProperties();
         lp.setInterfaceName(n.iface);
         lp.setMtu(n.mtu);
@@ -412,7 +488,7 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
         for (String d : n.dns) {
             lp.addDnsServer(InetAddresses.parseNumericAddress(d));
         }
-        lp.setHttpProxy(proxyInfo(mControl.proxy()));
+        lp.setHttpProxy(proxyInfo(mControl.proxyOf(packageName)));
         return lp;
     }
 
@@ -428,19 +504,20 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
     @Override
     public LinkProperties getLinkProperties(Network network) {
         NetworkState n = byId(network);
-        return n != null ? linkProperties(n) : null;
+        return n != null ? linkProperties(n, caller()) : null;
     }
 
     @Override
     public LinkProperties getLinkPropertiesForType(int networkType) {
         NetworkState n = byLegacyType(networkType);
-        return n != null ? linkProperties(n) : null;
+        return n != null ? linkProperties(n, caller()) : null;
     }
 
     @Override
     public LinkProperties getActiveLinkProperties() {
-        NetworkState n = NetworkCallbacks.systemDefault(mNetworks);
-        return n != null ? linkProperties(n) : null;
+        String app = caller();
+        NetworkState n = NetworkCallbacks.systemDefault(networksOf(app));
+        return n != null ? linkProperties(n, app) : null;
     }
 
     @Override
@@ -535,6 +612,7 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
             NetworkCallbacks.Kind kind, int legacyType, Messenger messenger, IBinder binder,
             int timeoutMs) {
         int uid = Binder.getCallingUid();
+        String packageName = packageOf(uid);
         Registered r;
         synchronized (mRequests) {
             int own = 0;
@@ -545,8 +623,8 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
                 throw new ServiceSpecificException(ConnectivityManager.Errors.TOO_MANY_REQUESTS);
             }
             int id = mNextRequestId++;
-            r = new Registered(new NetworkRequest(caps, legacyType, id, type), uid, messenger,
-                    binder);
+            r = new Registered(new NetworkRequest(caps, legacyType, id, type), uid,
+                    packageName, messenger, binder);
             mRequests.put(id, r);
         }
         if (binder != null) {
@@ -593,7 +671,7 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
                 // The request's timeout no longer runs.
                 mHandler.removeCallbacksAndMessages(r);
                 put(b, capabilities(n));
-                put(b, linkProperties(n));
+                put(b, linkProperties(n, r.packageName));
                 sendMessage(r, ConnectivityManager.CALLBACK_AVAILABLE, b);
                 break;
             case LOST:
@@ -604,7 +682,7 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
                 sendMessage(r, ConnectivityManager.CALLBACK_CAP_CHANGED, b);
                 break;
             case LINK:
-                put(b, linkProperties(n));
+                put(b, linkProperties(n, r.packageName));
                 sendMessage(r, ConnectivityManager.CALLBACK_IP_CHANGED, b);
                 break;
         }
@@ -677,15 +755,15 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
 
     @Override
     public ProxyInfo getProxyForNetwork(Network network) {
-        // Every network's (and the global) proxy: Windows'.
+        // Every network's (and the global) proxy: the app's own, or Windows'.
         if (network != null && byId(network) == null) {
             return null;
         }
-        return proxyInfo(mControl.proxy());
+        return proxyInfo(mControl.proxyOf(caller()));
     }
 
     @Override
     public ProxyInfo getGlobalProxy() {
-        return proxyInfo(mControl.proxy());
+        return proxyInfo(mControl.proxyOf(caller()));
     }
 }

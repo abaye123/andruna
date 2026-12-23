@@ -334,6 +334,12 @@ mod probe {
         Ok(Ok(ip))
     }
 
+    /// One datagram to `to`.
+    pub fn udp_send(to: &SocketAddr) -> Result<(), i32> {
+        let fd = socket(family(to), SOCK_DGRAM | SOCK_NONBLOCK)?;
+        send(&fd, b"", Some(to)).map(|_| ())
+    }
+
     /// A DNS query for `example.com` (A) over UDP to `server`; Ok when an
     /// answer to it comes back.
     pub fn udp_dns(server: &SocketAddr) -> Result<(), i32> {
@@ -457,6 +463,7 @@ fn child_probes() {
             },
             "tcp" => outcome(probe::tcp(&addr())),
             "tls" => outcome(probe::tls(&addr(), PUBLIC_NAME)),
+            "udp" => outcome(probe::udp_send(&addr())),
             "udpdns" => outcome(probe::udp_dns(&addr())),
             "resolve" => match probe::resolve(arg) {
                 Ok(Ok(ip)) => format!("ok {ip}"),
@@ -641,6 +648,9 @@ impl Child {
                         pid,
                         family.parse().unwrap(),
                         target,
+                        false,
+                        true,
+                        None,
                     ) {
                         Ok(info) => format!(
                             "connected ok {}",
@@ -728,6 +738,7 @@ fn s(v: &str) -> String {
 }
 
 const INTERNET: &str = "android.permission.INTERNET";
+const LOCAL_NETWORK: &str = "android.permission.ACCESS_LOCAL_NETWORK";
 
 /// The result of probe `p` must be `want`, reached within `ms`.
 fn expect(results: &[(String, u128)], probes: &[String], p: &str, want: &str, ms: u128) {
@@ -877,14 +888,42 @@ fn loopback_stays_within_the_package() {
     srv.p.kill();
 }
 
-/// The local network with `INTERNET` (ADR 0100): a TCP connection to the
-/// default gateway (port 53, no data sent) ends as it does for a program
-/// outside any container; without `INTERNET` it is `EACCES`. Whether
-/// Windows counts the gateway as private depends on the network's
-/// profile; with `INTERNET` the app holds both capabilities, so the
-/// outcome is the same either way.
+/// The local network (ADR 0247) without the permission, in a process that
+/// has no channel to sysd, as a program an app starts: refused at once by
+/// the token, whatever the network's profile in Windows, over TCP and UDP
+/// and in an IPv6 socket. The addresses are of nobody.
 #[test]
-fn local_network_with_internet() {
+fn local_network_without_the_permission() {
+    let pkg = Pkg::install("nolan");
+    let mut probes = vec![];
+    for a in [
+        "10.255.255.1:9",
+        "[::ffff:10.255.255.1]:9",
+        "[fd00:dead:beef::1]:9",
+    ] {
+        probes.extend([format!("tcp={a}"), format!("udp={a}")]);
+    }
+    probes.push(s("udp=239.255.255.250:9"));
+    let r = run(&pkg, &[INTERNET], &probes);
+    for p in &probes {
+        let want = if p.starts_with("tcp") {
+            "errno 110"
+        } else {
+            "errno 1"
+        };
+        let i = probes.iter().position(|x| x == p).unwrap();
+        assert_eq!(r[i].0, want, "{p}");
+        assert!(r[i].1 < 2000, "{p}");
+    }
+}
+
+/// The local network with both permissions: a TCP connection to the
+/// default gateway (port 53, no data sent) ends as it does for a program
+/// outside any container; without `INTERNET` it is `EACCES`. With both the
+/// app holds both capabilities, so the outcome is the same whatever the
+/// network's profile in Windows.
+#[test]
+fn local_network_with_the_permission() {
     let Some(gw) = default_gateway() else {
         eprintln!("skipped: no IPv4 default gateway");
         return;
@@ -901,9 +940,9 @@ fn local_network_with_internet() {
     };
     let probes = vec![format!("tcp={to}")];
     let pkg = Pkg::install("lan");
-    let r = run(&pkg, &[INTERNET], &probes);
+    let r = run(&pkg, &[INTERNET, LOCAL_NETWORK], &probes);
     expect(&r, &probes, &probes[0], want, 10_000);
-    let r = run(&pkg, &[], &probes);
+    let r = run(&pkg, &[LOCAL_NETWORK], &probes);
     expect(&r, &probes, &probes[0], "errno 13", 2000);
 }
 
@@ -975,12 +1014,15 @@ fn a_local_proxy_is_the_only_loopback_endpoint_outside() {
     );
     let r: Vec<(String, u128)> = probes.iter().map(|p| c.result(p)).collect();
     // sysd's own check, whatever the app asks.
-    let refused = andruna_sysd::proxy::connect_for(c.p.pid, 2, &format!("127.0.0.1:{other_port}"));
+    // Also with the local network allowed: this PC is not a device of it.
+    let other_target = format!("127.0.0.1:{other_port}");
+    let refused = [false, true]
+        .map(|lan| andruna_sysd::proxy::connect_for(c.p.pid, 2, &other_target, lan, true, None));
     c.finish();
     expect(&r, &probes, &probes[0], "ok", 5000);
     expect(&r, &probes, &probes[1], "ok", 5000);
     assert_ne!(r[2].0, "ok", "another loopback port was reached");
-    assert_eq!(refused, Err(111));
+    assert_eq!(refused, [Err(111), Err(111)]);
     server.join().unwrap();
     // No proxy configured: nothing is exempt.
     andruna_sysd::proxy::set_source(andruna_sysd::proxy::Source::Fixed(Default::default()));

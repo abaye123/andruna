@@ -1,6 +1,8 @@
 # 0100 - Network access follows the INTERNET permission
 
-**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-12-01)
+**Status:** accepted by the maintainer, 2026-12-01 (proposed 2026-12-01);
+the local network is superseded by
+[ADR 0247](0247-the-home-network-is-asked-for.md)
 
 ## Context
 Each package runs in its own AppContainer (ADR 0007, 0036), whose

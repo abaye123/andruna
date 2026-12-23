@@ -26,6 +26,8 @@ pub mod accounts;
 pub mod activity;
 pub mod alarms;
 pub mod app_installs;
+pub mod app_network;
+pub mod app_proxy;
 pub mod appcontainer;
 pub mod apps;
 pub mod binder;
@@ -90,6 +92,7 @@ pub mod server;
 pub mod share;
 pub mod shared_media;
 pub mod shortcuts;
+pub mod site_links;
 pub mod speech;
 pub mod state_file;
 pub mod supervisor;
@@ -969,6 +972,12 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         ),
     ));
     supervisor.set_app_links(app_links.clone());
+    // Which links of the web open the apps, as their sites say (ADR 0249).
+    let site_links = supervisor.set_up_site_links(
+        layout.root.join("system").join("site-links.json"),
+        store.clone(),
+        Arc::new(passkey::fetch::Https),
+    );
     // Only the installed product writes to the user's own folders (ADR
     // 0236).
     if cfg.root.is_none() && cfg.instance == DEFAULT_INSTANCE {
@@ -1005,6 +1014,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
                 // For an uninstall that was cut off.
                 sup.accounts().forget_uninstalled();
                 app_links.reconcile();
+                site_links.sync();
             });
     }
     // microG as system packages (ADR 0178), from the install folder, off

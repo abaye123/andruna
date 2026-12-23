@@ -9,6 +9,8 @@ use super::AssetLinks;
 pub const MAX_BODY: usize = 256 * 1024;
 /// The time limit of each step (resolve, connect, send, receive), in ms.
 pub const STEP_MS: i32 = 10_000;
+/// The time limit for the whole answer after its headers.
+const BODY_TIME: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Asset links from the relying party's site.
 pub struct Https;
@@ -18,8 +20,39 @@ impl AssetLinks for Https {
         if !super::valid_rp_id(rp_id) {
             return Err("not a domain name".into());
         }
-        let body = win::get(rp_id, "/.well-known/assetlinks.json")?;
-        String::from_utf8(body).map_err(|_| "not UTF-8".to_string())
+        self.asset_links(rp_id).map_err(|e| e.to_string())
+    }
+}
+
+/// Why a site's asset links were not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unread {
+    /// The site answered without them: another status than 200 (a redirect
+    /// among them), or something that is no such file.
+    Refused(String),
+    /// Nobody knows what the site says: no connection, no answer in time.
+    Failed(String),
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Refused(s) | Self::Failed(s)) = self;
+        f.write_str(s)
+    }
+}
+
+impl From<String> for Unread {
+    fn from(s: String) -> Self {
+        Self::Failed(s)
+    }
+}
+
+impl Https {
+    /// `https://<host>/.well-known/assetlinks.json`; `host` is a domain
+    /// name.
+    pub fn asset_links(&self, host: &str) -> Result<String, Unread> {
+        let body = win::get(host, "/.well-known/assetlinks.json")?;
+        String::from_utf8(body).map_err(|_| Unread::Refused("not UTF-8".into()))
     }
 }
 
@@ -35,7 +68,7 @@ mod win {
     };
     use windows::core::{HSTRING, PCWSTR, w};
 
-    use super::{MAX_BODY, STEP_MS};
+    use super::{BODY_TIME, MAX_BODY, STEP_MS, Unread};
 
     /// A WinHTTP handle, closed when dropped.
     struct Handle(*mut c_void);
@@ -58,7 +91,7 @@ mod win {
     }
 
     /// GET `https://<host><path>`: the body of a 200 answer.
-    pub fn get(host: &str, path: &str) -> Result<Vec<u8>, String> {
+    pub fn get(host: &str, path: &str) -> Result<Vec<u8>, Unread> {
         // SAFETY: a new session with the user's proxy settings; closed by
         // its Handle.
         let session = open(
@@ -130,9 +163,16 @@ mod win {
         }
         .map_err(|e| format!("status: {e}"))?;
         if status != 200 {
-            return Err(format!("HTTP status {status}"));
+            let why = format!("HTTP status {status}");
+            // A server in trouble says nothing about its files.
+            return Err(if status >= 500 || status == 429 {
+                Unread::Failed(why)
+            } else {
+                Unread::Refused(why)
+            });
         }
         let mut body = Vec::new();
+        let end = std::time::Instant::now() + BODY_TIME;
         let mut buf = vec![0u8; 16 * 1024];
         loop {
             let mut read = 0u32;
@@ -151,7 +191,10 @@ mod win {
             }
             body.extend_from_slice(&buf[..read as usize]);
             if body.len() > MAX_BODY {
-                return Err("too long".into());
+                return Err(Unread::Refused("too long".into()));
+            }
+            if std::time::Instant::now() > end {
+                return Err(Unread::Failed("the answer took too long".into()));
             }
         }
         Ok(body)

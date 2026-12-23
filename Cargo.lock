@@ -208,6 +208,7 @@ dependencies = [
  "andruna-sensors",
  "andruna-seqpacket",
  "png",
+ "serde",
  "serde_json",
  "windows",
  "windows-collections",
