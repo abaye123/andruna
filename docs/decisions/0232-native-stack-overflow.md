@@ -39,7 +39,8 @@ describes.
   the crash report names the overflow.
 - Another exception near the end of the stack, or host code called there, can
   use the guard without an overflow. The first time the thread goes on with
-  only the lowest 8 KiB armed; the whole guard is armed again when that
+  only the lowest 8 KiB armed (16 KiB on a processor with AMX, whose
+  record would not fit: Windows ended the process there); the whole guard is armed again when that
   exception is over or at a later system call.
 - The guest's view stays: `/proc/self/maps` and `pthread_getattr_np` show the
   same guard, and other accesses to it are `SEGV_ACCERR` as before. The main

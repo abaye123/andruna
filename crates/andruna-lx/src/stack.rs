@@ -27,7 +27,7 @@
 //! An exception of any other kind can also find too little room: near the
 //! end of the stack its record or its handlers reach the zone, and so can
 //! host code the guest called. Windows opens the zone for them too. The
-//! first time, only its lowest part is armed again ([`KEEP`]) and the thread
+//! first time, only its lowest part is armed again ([`keep`]) and the thread
 //! goes on (the zone is *lowered*); reaching that part is an overflow. All of
 //! it is armed again when that exception is over, or at the next system call
 //! made with the stack pointer clear of the zone ([`settle`]).
@@ -65,8 +65,23 @@ pub const MAX_ZONE: usize = 64 << 10;
 const ROOM: u64 = 8 << 10;
 
 /// The part of the zone that stays armed when a dispatch or host code used
-/// the part above it.
-const KEEP: usize = 8 << 10;
+/// the part above it: reaching it is an overflow, whose record and first
+/// handler must fit in it. With the vector registers of AVX-512, 8 KiB do;
+/// what the processor saves beyond that (AMX: 8 KiB) comes on top.
+fn keep() -> usize {
+    const KEEP: usize = 8 << 10;
+    #[cfg(target_arch = "x86_64")]
+    {
+        /// The state up to AVX-512 and the protection keys, rounded up.
+        const KEPT_STATE: usize = 2816;
+        // SAFETY: every x86_64 processor has CPUID. Leaf 0xD is the bytes
+        // of all state Windows enabled; every one Windows 11 runs on has it.
+        let state = unsafe { core::arch::x86_64::__cpuid_count(0xD, 0) }.ebx as usize;
+        KEEP + state.saturating_sub(KEPT_STATE).next_multiple_of(PAGE_SIZE)
+    }
+    #[cfg(target_arch = "aarch64")]
+    KEEP
+}
 
 /// The farthest below the stack pointer that the kernel writes when it
 /// dispatches an exception (11.7 KiB with AMX). ART's probes lie beyond:
@@ -641,7 +656,7 @@ unsafe fn classify(ep: *mut EXCEPTION_POINTERS, here: Option<u64>) -> Hit {
                 rec.ExceptionInformation[1] = sp as usize - 8;
                 return Hit::Overflow;
             }
-            if (host || by_kernel) && !t.lowered.get() && hi - lo > KEEP {
+            if (host || by_kernel) && !t.lowered.get() && hi - lo > keep() {
                 return Hit::Lower;
             }
             as_access_violation(rec);
@@ -722,7 +737,7 @@ fn lower(t: &Thread, here: u64) {
     let (lo, hi) = t.zone.get();
     // The way back through ntdll uses a little stack below `here`.
     let clear = (here as usize - 1024) & !(PAGE_SIZE - 1);
-    let top = (lo + KEEP).min(clear.max(lo));
+    let top = (lo + keep()).min(clear.max(lo));
     mem::arm_pages(lo, top);
     mem::open_pages(top, hi);
     t.lowered.set(true);
