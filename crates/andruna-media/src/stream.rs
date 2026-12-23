@@ -623,6 +623,42 @@ fn changed_endpoint(
     }
 }
 
+/// How long an endpoint may hold frames without playing any before the
+/// stream goes on without it. A Bluetooth headset may need two seconds to
+/// start.
+const STALL: Duration = Duration::from_secs(3);
+/// How long a stream plays into nothing before it tries such an endpoint
+/// again.
+const STALL_RETRY: Duration = Duration::from_secs(30);
+
+/// Notices an endpoint that takes frames and plays none: some drivers do so
+/// (and Windows' own players hang with them). The writer would wait for ever.
+#[derive(Default)]
+struct Watch {
+    position: u64,
+    still: Duration,
+    seen: Option<Instant>,
+}
+
+impl Watch {
+    /// Whether an endpoint that plays (`busy`: it was started and holds
+    /// frames) has stood still at `position` for [`STALL`]. Only time this
+    /// thread ran counts: after the PC slept, the endpoint gets its time.
+    fn stalled(&mut self, now: Instant, busy: bool, position: u64) -> bool {
+        let step = self
+            .seen
+            .replace(now)
+            .map_or(Duration::ZERO, |t| now.saturating_duration_since(t));
+        if !busy || position != self.position {
+            self.position = position;
+            self.still = Duration::ZERO;
+            return false;
+        }
+        self.still += step.min(Duration::from_millis(100));
+        self.still >= STALL
+    }
+}
+
 fn output(
     sh: &Shared,
     e: &windows::Win32::Media::Audio::IMMDeviceEnumerator,
@@ -637,6 +673,9 @@ fn output(
     let mut lost = false;
     let mut null_clock: Option<(Instant, u64)> = None;
     let mut retry = Instant::now();
+    let mut watch = Watch::default();
+    // The endpoint stands still: play into nothing for now.
+    let mut stalled = false;
     loop {
         let handles: Vec<_> = match &cur {
             Some(ep) => vec![ep.client.event.handle(), sh.wake.handle()],
@@ -653,7 +692,10 @@ fn output(
             seen_gen = g;
             reroute |= changed_endpoint(e, &cfg, &cur);
         }
-        if cur.is_none() && !reroute && Instant::now() >= retry {
+        // A client that handles a change itself is not told that the same
+        // endpoint is back: only a real change disconnects it.
+        let again = !(stalled && cfg.disconnect_on_change);
+        if cur.is_none() && !reroute && again && Instant::now() >= retry {
             reroute = changed_endpoint(e, &cfg, &cur);
             retry = Instant::now() + Duration::from_millis(500);
         }
@@ -661,6 +703,10 @@ fn output(
         let mut i = sh.lock();
         if i.close {
             break;
+        }
+        if reroute {
+            stalled = false;
+            watch = Watch::default();
         }
         if reroute && !i.disconnected {
             lost = false;
@@ -810,6 +856,8 @@ fn output(
                 running = false;
             }
             let (p, qpc) = c.position()?;
+            let busy = running && c.padding()? > 0;
+            stalled = watch.stalled(Instant::now(), busy, p);
             let pos = (base + p).min(i.read);
             if pos != i.position || i.position_ns == 0 || running {
                 i.position = pos;
@@ -825,6 +873,19 @@ fn output(
             } else {
                 crate::log(true, format_args!("output: {err}"));
             }
+        }
+        if stalled && let Some(ep) = cur.take() {
+            crate::log(
+                true,
+                format_args!("the output endpoint plays nothing: the stream goes on without it"),
+            );
+            let _ = ep.client.stop();
+            running = false;
+            // What it held counts as played, as for a lost endpoint.
+            base = i.read;
+            i.position = i.read;
+            null_clock = None;
+            retry = Instant::now() + STALL_RETRY;
         }
         if cur.is_none() {
             // A null sink: consume in real time.
@@ -972,5 +1033,43 @@ fn input(
         && running
     {
         let _ = ep.client.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs `w` for `ms`, asked every 10 ms, from `t`; when it said stalled.
+    fn run(w: &mut Watch, t: &mut Instant, ms: u64, busy: bool, pos: impl Fn(u64) -> u64) -> bool {
+        (0..ms / 10).any(|k| {
+            *t += Duration::from_millis(10);
+            w.stalled(*t, busy, pos(k))
+        })
+    }
+
+    #[test]
+    fn an_endpoint_that_plays_nothing_is_noticed() {
+        let (mut w, mut t) = (Watch::default(), Instant::now());
+        // It plays, or has nothing to play, or is not started.
+        assert!(!run(&mut w, &mut t, 10_000, true, |k| k * 480));
+        assert!(!run(&mut w, &mut t, 10_000, false, |_| 7));
+        // It stands still.
+        assert!(!run(&mut w, &mut t, 2_900, true, |_| 7));
+        assert!(run(&mut w, &mut t, 200, true, |_| 7));
+        // A slow start is none.
+        let mut w = Watch::default();
+        assert!(!run(&mut w, &mut t, 2_900, true, |_| 0));
+        assert!(!run(&mut w, &mut t, 10_000, true, |k| 1 + k));
+    }
+
+    #[test]
+    fn time_the_pc_slept_does_not_count() {
+        let (mut w, mut t) = (Watch::default(), Instant::now());
+        assert!(!run(&mut w, &mut t, 1_000, true, |_| 7));
+        t += Duration::from_secs(3600);
+        assert!(!w.stalled(t, true, 7));
+        assert!(!run(&mut w, &mut t, 1_500, true, |_| 7));
+        assert!(run(&mut w, &mut t, 1_000, true, |_| 7));
     }
 }

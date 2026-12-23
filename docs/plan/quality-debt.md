@@ -2103,3 +2103,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   camera and barcode apps turn preview frames into pictures with, throws
   `UnsatisfiedLinkError`. Proper: its JPEG encoder on libjpeg-turbo,
   without libultrahdr. (aosp/modules/hwui.cmake)
+- **A sensor connection's late reply leaks its handle** - `SENSOR_REPLY`
+  that arrives after the caller gave up is not closed, because its bytes do
+  not say which call they answer. Proper: a request id in the reply, as for
+  the other calls (PendingCalls). (java/services Broker.java)
+- **An input device that delivers nothing** - an output endpoint that stands
+  still is noticed after 3 seconds and the stream goes on without it; an
+  input endpoint that does so lets a blocking `AudioRecord.read` wait until
+  the app stops it. Proper: silence in its place, as Android's audio service
+  gives. (crates/andruna-media/src/stream.rs)
