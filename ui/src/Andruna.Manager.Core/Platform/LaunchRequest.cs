@@ -14,6 +14,9 @@ namespace Andruna.Manager.Core.Platform;
 /// </summary>
 public sealed record LaunchRequest(string Page, string? Package = null, string? InstallFile = null, bool Background = false)
 {
+    /// <summary>The app's page asks at once whether to uninstall the app (Uninstall in the library's menu).</summary>
+    public bool AskUninstall { get; init; }
+
     /// <summary>
     /// From the crash dialog's "Send report" (ADR 0161): the crash to report;
     /// the diagnostics page then opens the sending flow for <see cref="Package"/>.
