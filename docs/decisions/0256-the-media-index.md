@@ -19,7 +19,11 @@ date, and only simple selections.
   number, with what is gone, in pages of 1000. It keeps the rows (ids stay
   across restarts) and answers queries; before each query it asks for the
   changes and for the app's access.
-- **Bounded** (P): 100,000 files, 12 folders deep. Hidden files and folders
+- **Not seen is not gone.** A folder whose drive is away, or that Windows does
+  not list, keeps its entries. An app's own item that the index does not have
+  stays the app's until sysd finds no file for it.
+- **Bounded** (P): 100,000 files, 50,000 of one app, 12 folders deep; when
+  there are more, only the apps with the most have fewer. Hidden files and folders
   with `.nomedia` are files, not media. Files that are only in the cloud are
   listed and not opened, so nothing is downloaded.
 - **A file's content is untrusted.** The parsers are ours, in safe Rust, read

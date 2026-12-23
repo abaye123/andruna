@@ -3962,7 +3962,9 @@ impl Supervisor {
         {
             server.app_ended(&r.package, r.start_seq, &end.describe());
         }
-        if !replaced && let Some(shared) = self.shared_media.get() {
+        // Also when the app runs again already: what was allowed was for the
+        // process that ended.
+        if let Some(shared) = self.shared_media.get() {
             shared.forget(&r.package);
         }
         // "Only this time" ends with the process (ADR 0134): a write, so
@@ -4174,6 +4176,16 @@ impl crate::shared_media::Host for MediaHost {
             .upgrade()
             .map(|s| s.user_folders().parents())
             .unwrap_or_default()
+    }
+
+    fn there(&self, dir: &str) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|s| s.user_folders().there(dir))
+    }
+
+    fn running(&self, package: &str) -> Option<u32> {
+        self.0.upgrade()?.host_pid(package)
     }
 
     fn owner(&self, folder: &crate::user_folders::SharedFolder) -> Option<(String, u32)> {

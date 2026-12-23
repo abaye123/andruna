@@ -43,6 +43,7 @@ final class MediaRequests {
 
     /** As sysd's MAX_ASKED. */
     private static final int MAX_ITEMS = 2000;
+    private static final int MAX_REFUSALS = 100;
 
     /** The media provider's page. */
     private static final ComponentName PAGE = new ComponentName(
@@ -92,7 +93,25 @@ final class MediaRequests {
         return create(app, action, uris, on);
     }
 
-    PendingIntent create(BrokerCodec.Caller app, int action, List<Uri> uris, Boolean on) {
+    private final java.util.concurrent.atomic.AtomicInteger mRefusals =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * What a refused write to {@code uri} gives the app to ask the user with.
+     * Of these an app has {@link #MAX_REFUSALS}; an older one is cancelled.
+     */
+    PendingIntent refusal(BrokerCodec.Caller app, Uri uri) {
+        return create(app, WRITE, List.of(uri), null, "refused-"
+                + Math.floorMod(mRefusals.getAndIncrement(), MAX_REFUSALS));
+    }
+
+    private PendingIntent create(BrokerCodec.Caller app, int action, List<Uri> uris, Boolean on) {
+        // Each request is one of its own.
+        return create(app, action, uris, on, UUID.randomUUID().toString());
+    }
+
+    private PendingIntent create(BrokerCodec.Caller app, int action, List<Uri> uris, Boolean on,
+            String identifier) {
         if (uris.isEmpty() || uris.size() > MAX_ITEMS) {
             throw new IllegalArgumentException(uris.size() + " items in a request");
         }
@@ -104,8 +123,7 @@ final class MediaRequests {
             }
         }
         Intent intent = new Intent().setComponent(PAGE)
-                // Each request is one of its own.
-                .setIdentifier(UUID.randomUUID().toString())
+                .setIdentifier(identifier)
                 .putExtra(ACTION, action)
                 .putExtra(ON, on == null || on)
                 .putParcelableArrayListExtra(EXTRA_CLIP_DATA, new ArrayList<>(uris));

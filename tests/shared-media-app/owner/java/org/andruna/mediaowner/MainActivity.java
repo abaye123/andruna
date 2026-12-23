@@ -25,9 +25,9 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try {
                 make();
-                Log.i("test", "media-owner: done");
+                Log.w("test", "media-owner: done");
             } catch (Exception e) {
-                Log.i("test", "media-owner: FAILED " + e);
+                Log.w("test", "media-owner: FAILED " + e);
             }
         }, "media").start();
     }

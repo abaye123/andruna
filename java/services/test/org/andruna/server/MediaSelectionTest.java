@@ -91,6 +91,28 @@ public final class MediaSelectionTest {
         is("1,3", "_id IN (?2, ?1)", "3", "1");
         is("", "_id IN ()");
         is("1,2,3,10", "media_type != ?", "none");
+        is("1", "_display_name GLOB '[a-c].*'");
+        is("2,10", "_display_name GLOB '[^a0-9]*'");
+        is("1,10", "_display_name NOT GLOB '*[0-9]*'");
+        is("", "_display_name GLOB '[a*'");
+        is("1,2", "bucket_id = -5 AND TRUE");
+        is("1,2,3,10", "_id IS TRUE");
+        is("", "_id IS NOT TRUE");
+        is("10", "media_type IS NOT TRUE");
+        is("1,10", "duration IS NOT TRUE");
+        is("", "_id = '1d'");
+        // A name that is no column: refused, and quoted a text, as by SQLite.
+        java.util.function.Predicate<String> known = List.of("_id", "_display_name")::contains;
+        for (String s : new String[] {"no_such IS NULL", "_id=1 OR no_such=1", "a.no_such=1"}) {
+            try {
+                MediaSelection.parse(s, null, known);
+                throw new AssertionError("accepted: " + s);
+            } catch (IllegalArgumentException e) {
+                // As it should.
+            }
+        }
+        MediaSelection quoted = MediaSelection.parse("_display_name IS NOT \"a.jpg\"", null, known);
+        check(!quoted.test(ROWS.get(0)::get) && quoted.test(ROWS.get(1)::get), "a quoted text");
         for (String s : new String[] {"_id = ", "_id = ?", "(_id = 1", "_id = 1)", "'open",
                 "_id IN (SELECT _id FROM files)", "1) UNION SELECT * FROM x --", "_id = 1; DROP",
                 "1) GROUP BY (bucket_id", "EXISTS (SELECT 1)", "a b", "_id = 0x10", "AND",

@@ -253,7 +253,17 @@ pub fn open_checked(
         ));
     }
     let truncate = how.write && how.truncate;
-    if truncate {
+    if truncate && how.append {
+        // A handle that only appends cannot shorten the file.
+        let w = OpenOptions::new()
+            .write(true)
+            .share_mode(SHARE_ALL)
+            .open(&at)?;
+        if win::file_id(&w)? != win::file_id(&f)? {
+            return Err(DocError::NotFound);
+        }
+        w.set_len(0)?;
+    } else if truncate {
         f.set_len(0)?;
     }
     Ok((f, if truncate { 0 } else { md.len() }))

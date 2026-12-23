@@ -16,6 +16,10 @@ pub(super) struct Says {
     /// The signer of each installed app.
     pub installed: HashMap<String, String>,
     pub answer: bool,
+    /// The processes; 1 for an app that is not here.
+    pub running: HashMap<String, Option<u32>>,
+    /// The app ends while the user is asked.
+    pub ends: bool,
     pub asked: Vec<(String, MediaAction, Vec<String>)>,
 }
 
@@ -57,6 +61,12 @@ impl Host for FakeHost {
             .map(|d| self.root.join("user").join(d).join("Andruna"))
             .into()
     }
+    fn there(&self, dir: &str) -> bool {
+        self.root.join("user").join(dir).is_dir()
+    }
+    fn running(&self, package: &str) -> Option<u32> {
+        self.says().running.get(package).copied().unwrap_or(Some(1))
+    }
     fn owner(&self, f: &SharedFolder) -> Option<(String, u32)> {
         let (package, signers) = f.made_for.as_ref()?;
         let same = self.says().installed.get(package) == signers.first();
@@ -72,6 +82,9 @@ impl Host for FakeHost {
     fn ask(&self, package: &str, action: MediaAction, names: &[String]) -> bool {
         let mut s = self.says();
         s.asked.push((package.into(), action, names.to_vec()));
+        if s.ends {
+            s.running.insert(package.into(), None);
+        }
         s.answer
     }
     fn changed(&self) {
@@ -558,4 +571,113 @@ pub(super) struct Synced {
     pub reset: bool,
     pub items: Vec<MediaItem>,
     pub removed: Vec<(String, String)>,
+}
+
+/// The user's yes is for the process that asked, and for no later one.
+#[test]
+fn a_yes_ends_with_the_process_that_asked() {
+    let w = World::new("process");
+    let p = "Andruna/Camera/Pictures/a.jpg";
+    let ask = || {
+        w.media
+            .ask("org.view", MediaAction::Write, &[p.to_string()])
+    };
+    let writes = || w.media.open_mode("org.view", p, "rw").is_ok();
+    w.host.says().access.insert("org.view".into(), READ_MEDIA);
+    w.host.says().answer = true;
+    // Its request, which another app kept, when it does not run: not asked.
+    w.host.says().running.insert("org.view".into(), None);
+    assert!(matches!(ask(), Err(DocError::Denied)));
+    assert!(w.host.says().asked.is_empty());
+    // It ends while the user is asked.
+    w.host.says().running.clear();
+    w.host.says().ends = true;
+    assert!(!ask().unwrap());
+    assert!(!writes());
+    w.host.says().ends = false;
+    w.host.says().running.clear();
+    assert!(ask().unwrap());
+    assert!(writes());
+    w.media.forget("org.view");
+    assert!(!writes());
+    // A mark of the media store's is no right to change the file.
+    assert!(
+        w.media
+            .ask("org.view", MediaAction::Favorite, &[p.to_string()])
+            .unwrap()
+    );
+    assert!(!writes());
+}
+
+#[test]
+fn a_deleted_file_leaves_the_index_at_once() {
+    let w = World::new("deleted");
+    w.host.says().access.insert("org.view".into(), ALL);
+    let now = sync_all(&w, 0, 0);
+    let p = "Andruna/Notes/Download/plan.pdf";
+    w.media.delete("org.view", p).unwrap();
+    let then = sync_all(&w, now.session, now.upto);
+    assert_eq!(
+        then.removed,
+        [("Notes".to_string(), "Download/plan.pdf".to_string())]
+    );
+    assert!(matches!(
+        w.media.delete("org.view", p),
+        Err(DocError::NotFound)
+    ));
+}
+
+/// Whatever is wrong with a hidden file, it is not there.
+#[test]
+fn errors_do_not_tell_of_hidden_files() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let w = World::new("errors");
+    w.host
+        .says()
+        .access
+        .insert("org.view".into(), access::IMAGES);
+    let hidden = "Andruna/Notes/Download/plan.pdf";
+    let file = |r| w.media.file("org.view", r, |_| Ok(1));
+    let list = |path: &str| {
+        file(FileRequest::List {
+            path: path.into(),
+            from: 0,
+        })
+    };
+    assert_eq!(list(hidden), FileReply::Error(2));
+    assert_eq!(list("Andruna/Notes/Download/no.pdf"), FileReply::Error(2));
+    // Locked by a Windows program.
+    let real = w.host.path("Download", "Notes/plan.pdf");
+    let lock = File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&real)
+        .unwrap();
+    for mode in ["r", "rw", "wt"] {
+        let r = w.media.open_mode("org.view", hidden, mode);
+        assert!(matches!(r, Err(DocError::NotFound)), "{mode}: {r:?}");
+    }
+    let r = w.media.delete("org.view", hidden);
+    assert!(matches!(r, Err(DocError::NotFound)), "{r:?}");
+    drop(lock);
+    assert_eq!(fs::read(&real).unwrap(), b"plan");
+}
+
+#[test]
+fn a_file_is_shortened_and_appended_to() {
+    let w = World::new("append");
+    w.host.says().access.insert("org.view".into(), ALL);
+    let how = How {
+        write: true,
+        append: true,
+        truncate: true,
+        ..How::default()
+    };
+    let p = "Andruna/Camera/Pictures/a.jpg";
+    let (mut f, n) = w.media.open("org.view", p, how).unwrap();
+    assert_eq!(n, 0);
+    f.write_all(b"new").unwrap();
+    drop(f);
+    let real = w.host.path("Pictures", "Camera/a.jpg");
+    assert_eq!(fs::read(real).unwrap(), b"new");
 }

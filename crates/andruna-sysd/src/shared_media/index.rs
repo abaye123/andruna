@@ -18,12 +18,14 @@ use andruna_ipc::media::{MediaInfo, MediaItem, MediaKind, Response};
 use serde_json::{Value, json};
 
 use super::{Host, meta};
-use crate::documents::{mime, shared};
+use crate::documents::{DocError, mime, shared};
 use crate::user_folders::SharedFolder;
 use crate::{info, state_file, warn};
 
 /// The most files the index has.
 pub const MAX_FILES: usize = 100_000;
+/// The most files of one app, so that none takes the place of the others.
+const MAX_OF_ONE: usize = 50_000;
 /// The deepest directory below an app's folder that is looked at.
 const MAX_DEPTH: usize = 12;
 /// The most items in one answer.
@@ -71,6 +73,8 @@ struct State {
     running: bool,
     /// Whether the names are known.
     ready: bool,
+    /// Whether the last walk failed, or nobody is to wait for the first.
+    late: bool,
     /// Whether something may have changed.
     poked: bool,
     session: u64,
@@ -144,21 +148,35 @@ impl Index {
         self.changed.notify_all();
     }
 
+    /// sysd deleted a file: the next answer tells it, as on Android, also
+    /// before the next walk.
+    pub fn deleted(&self, folder: &str, path: &str) {
+        self.lock().remove(&(folder.to_string(), path.to_string()));
+    }
+
     /// What changed since `after` of `session`.
     pub fn sync(self: &Arc<Self>, session: u64, after: u64) -> io::Result<Response> {
         self.start()?;
         // Before the lock: it looks at the disk.
-        let owners = self.owners()?;
+        let mut owners = self.owners()?;
         let s = self.lock();
         let (mut s, _) = self
             .changed
-            .wait_timeout_while(s, FIRST_WAIT, |s| s.running && !s.ready)
+            .wait_timeout_while(s, FIRST_WAIT, |s| s.running && !s.ready && !s.late)
             .unwrap_or_else(|e| e.into_inner());
         if !s.ready {
+            // The next ones do not wait again, each behind the other.
+            s.late = true;
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "the media files are not known yet",
             ));
+        }
+        // A folder that cannot be seen now keeps its owner.
+        for (name, owner) in &s.owners {
+            if !owners.contains_key(name) && !self.seen(&s, name) {
+                owners.insert(name.clone(), owner.clone());
+            }
         }
         // An app that was installed or is gone: its files have another owner.
         if s.owners != owners {
@@ -217,6 +235,17 @@ impl Index {
             .collect())
     }
 
+    /// Whether the files known of the app's folder `name` can be seen now.
+    fn seen(&self, s: &State, name: &str) -> bool {
+        let dirs: BTreeSet<&str> = s
+            .entries
+            .range((name.to_string(), String::new())..)
+            .take_while(|((f, _), _)| f == name)
+            .filter_map(|((_, p), _)| p.split('/').next())
+            .collect();
+        dirs.iter().all(|d| self.host.there(d))
+    }
+
     fn start(self: &Arc<Self>) -> io::Result<()> {
         let mut s = self.lock();
         if s.running {
@@ -237,13 +266,43 @@ impl Index {
     /// is.
     fn scan(&self, kept: &HashMap<Key, Entry>) -> io::Result<bool> {
         let mut found = BTreeMap::new();
+        // Of what lies below these nothing is known now: it is not gone.
+        let mut unknown = Vec::new();
+        let mut counts = BTreeMap::new();
         for f in self.host.folders()? {
-            if !walk(&f, &mut found) {
-                warn!("shared_media_too_many_files", most = MAX_FILES);
-                break;
+            let count = counts.entry(f.name.clone()).or_insert(0);
+            if !walk(&f, count, &mut found, &mut unknown) {
+                warn!("shared_media_too_many_files", most = MAX_OF_ONE);
             }
         }
         let mut s = self.lock();
+        let mut there = HashMap::new();
+        let mut missing: Vec<(Key, Entry)> = Vec::new();
+        // At the first walk, what an earlier run knew.
+        let earlier = if s.ready { None } else { Some(kept.iter()) };
+        for (k, e) in s.entries.iter().chain(earlier.into_iter().flatten()) {
+            if found.contains_key(k) {
+                continue;
+            }
+            let dir = k.1.split('/').next().unwrap_or_default().to_string();
+            let known = *there.entry(dir).or_insert_with_key(|d| self.host.there(d));
+            if !known || unknown.iter().any(|(f, p)| *f == k.0 && k.1.starts_with(p)) {
+                missing.push((k.clone(), e.clone()));
+            }
+        }
+        for (k, e) in missing {
+            *counts.entry(k.0.clone()).or_insert(0) += 1;
+            found.insert(k, e);
+        }
+        let most = share(counts.into_values().collect(), MAX_FILES);
+        let (mut of, mut n) = (String::new(), 0);
+        found.retain(|(f, _), _| {
+            if *f != of {
+                (of, n) = (f.clone(), 0);
+            }
+            n += 1;
+            n <= most
+        });
         let before = s.last;
         let gone: Vec<Key> = s
             .entries
@@ -268,6 +327,7 @@ impl Index {
         }
         s.trim();
         s.ready = true;
+        s.late = false;
         let changed = s.last != before;
         drop(s);
         self.changed.notify_all();
@@ -311,7 +371,12 @@ impl Index {
             .entries
             .iter()
             .filter_map(|((folder, path), e)| {
-                let i = e.info.as_ref()?;
+                let none = MediaInfo::default();
+                // What is no media has nothing to be read.
+                let i = match e.kind {
+                    MediaKind::None => &none,
+                    _ => e.info.as_ref()?,
+                };
                 Some(json!([
                     folder,
                     path,
@@ -321,10 +386,11 @@ impl Index {
                     i.duration_ms,
                     i.taken_ms,
                     [i.title, i.artist, i.album],
+                    e.kind.to_u8(),
                 ]))
             })
             .collect();
-        let data = serde_json::to_vec(&json!({ "version": 1, "files": files }))?;
+        let data = serde_json::to_vec(&json!({ "version": 2, "files": files }))?;
         state_file::keep(&self.file, &data)?;
         state_file::settle(&self.file)
     }
@@ -346,7 +412,7 @@ impl Index {
 
 fn parse_kept(data: &[u8]) -> Option<HashMap<Key, Entry>> {
     let v: Value = serde_json::from_slice(data).ok()?;
-    if v["version"] != 1 {
+    if v["version"] != 2 {
         return None;
     }
     let one = |f: &Value| {
@@ -356,7 +422,7 @@ fn parse_kept(data: &[u8]) -> Option<HashMap<Key, Entry>> {
         Some((
             (f[0].as_str()?.to_string(), path.to_string()),
             Entry {
-                kind: MediaKind::of_mime(mime::for_name(path)),
+                kind: MediaKind::from_u8(u8::try_from(f[8].as_u64()?).ok()?)?,
                 size: f[2].as_u64()?,
                 modified_ms: f[3].as_i64()?,
                 info: Some(MediaInfo {
@@ -397,16 +463,47 @@ pub(super) fn unix_ms(filetime: u64) -> i64 {
     (filetime / 10_000) as i64 - 11_644_473_600_000
 }
 
-/// The files of one app's folder; `false` when there are too many.
-fn walk(f: &SharedFolder, out: &mut BTreeMap<Key, Entry>) -> bool {
+/// The most each may have, so that all have at most `all` together and only
+/// the largest have less than they need.
+fn share(mut counts: Vec<usize>, mut all: usize) -> usize {
+    counts.sort_unstable();
+    let mut left = counts.len();
+    for n in counts {
+        if n > all / left {
+            return all / left;
+        }
+        all -= n;
+        left -= 1;
+    }
+    usize::MAX
+}
+
+/// The files of one app's folder, `count` with those of its others; `false`
+/// when there are too many. `unknown` gets what could not be listed (folder,
+/// path).
+fn walk(
+    f: &SharedFolder,
+    count: &mut usize,
+    out: &mut BTreeMap<Key, Entry>,
+    unknown: &mut Vec<Key>,
+) -> bool {
     // (the directory below the folder, whether media in it is to be seen,
     // how deep)
     let mut dirs = vec![(String::new(), true, 0)];
     while let Some((dir, shown, depth)) = dirs.pop() {
-        // One that went meanwhile, is a link by now, or that sysd may not
-        // read.
-        let Ok(list) = shared::list(&f.path, &dir) else {
-            continue;
+        let list = match shared::list(&f.path, &dir) {
+            Ok(l) => l,
+            // It went meanwhile, or is a link by now.
+            Err(DocError::NotFound | DocError::Denied) => continue,
+            Err(_) => {
+                let below = if dir.is_empty() {
+                    format!("{}/", f.dir)
+                } else {
+                    format!("{}/{dir}/", f.dir)
+                };
+                unknown.push((f.name.clone(), below));
+                continue;
+            }
         };
         let shown = shown && !list.iter().any(|e| e.name.eq_ignore_ascii_case(".nomedia"));
         for e in list {
@@ -427,9 +524,10 @@ fn walk(f: &SharedFolder, out: &mut BTreeMap<Key, Entry>) -> bool {
                 }
                 continue;
             }
-            if out.len() >= MAX_FILES {
+            if *count >= MAX_OF_ONE {
                 return false;
             }
+            *count += 1;
             let kind = if shown {
                 MediaKind::of_mime(mime::for_name(&e.name))
             } else {
@@ -484,8 +582,9 @@ fn run(me: Weak<Index>) {
         let start = Instant::now();
         let mut changed = i.scan(&kept).unwrap_or_else(|e| {
             warn!("shared_media_scan_failed", error = e);
-            // Nobody waits ten seconds for it.
-            i.lock().ready = true;
+            // Nobody waits ten seconds for it; what is not known is no
+            // empty folder.
+            i.lock().late = true;
             i.changed.notify_all();
             false
         });

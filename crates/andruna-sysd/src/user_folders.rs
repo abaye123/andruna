@@ -692,6 +692,22 @@ impl UserFolders {
         Ok(out)
     }
 
+    /// Whether what [`UserFolders::all`] says of the directory `dir` is all
+    /// there is: not while its drive is away or Windows refuses to list it.
+    pub fn there(&self, dir: &str) -> bool {
+        let base = MAPPED
+            .iter()
+            .find(|(d, _, _)| *d == dir)
+            .and_then(|(_, base, _)| self.0.base.folder(*base));
+        base.is_some_and(|b| {
+            b.is_dir()
+                && match std::fs::read_dir(b.join(PARENT)) {
+                    Ok(_) => true,
+                    Err(e) => e.kind() == io::ErrorKind::NotFound,
+                }
+        })
+    }
+
     /// The directories whose folders [`UserFolders::all`] lists.
     pub fn parents(&self) -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = MAPPED

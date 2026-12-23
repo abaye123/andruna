@@ -47,7 +47,9 @@ store and through their paths.
   `createWriteRequest`, `createDeleteRequest`, `createTrashRequest` and
   `createFavoriteRequest` ask for up to 2000 items. sysd shows the question
   (the app, how many files, the first names) and remembers a yes for the
-  files themselves (volume and file id) until the app's process ends.
+  files themselves (volume and file id) until the app's process ends. The
+  question is for the process that asked: a request of an app that does not
+  run is refused.
 - **Taking a permission back** ends the app's process, as ADR 0203 says, and
   with it the handles it has.
 - **Files outside the `Andruna` folders are not visible** to any app through

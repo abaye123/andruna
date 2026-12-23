@@ -35,12 +35,22 @@ final class MediaSelection {
         mWhole = whole;
     }
 
-    /** The selection, or null for one that takes every row. */
     static MediaSelection parse(String selection, String[] args) {
+        return parse(selection, args, c -> true);
+    }
+
+    /**
+     * The selection, or null for one that takes every row. {@code known}
+     * says whether there is a column (in small letters): with another one a
+     * selection is refused, as by SQLite, and does not match by accident.
+     */
+    static MediaSelection parse(String selection, String[] args,
+            java.util.function.Predicate<String> known) {
         if (selection == null || selection.isBlank()) {
             return null;
         }
         Parser p = new Parser(selection, args);
+        p.mKnown = known;
         Value v = p.or();
         p.end();
         return new MediaSelection(v);
@@ -69,7 +79,10 @@ final class MediaSelection {
             return (Boolean) v ? 1.0 : 0.0;
         }
         try {
-            return v == null ? null : Double.valueOf(v.toString().trim());
+            // Not Java's own forms (5d, 0x1p3, NaN).
+            String s = v == null ? "" : v.toString().trim();
+            return s.isEmpty() || !s.matches("[-+]?[0-9.]+([eE][-+]?[0-9]+)?") ? null
+                    : Double.valueOf(s);
         } catch (NumberFormatException e) {
             return null;
         }
@@ -96,7 +109,8 @@ final class MediaSelection {
 
     /**
      * SQLite's {@code LIKE} ({@code %}, {@code _}, ASCII case folded) and
-     * {@code GLOB} ({@code *}, {@code ?}, as written). Its cost is at most
+     * {@code GLOB} ({@code *}, {@code ?}, {@code [a-z]}, {@code [^a-z]}, as
+     * written; with {@code any} being {@code *}). Its cost is at most
      * the product of the lengths.
      */
     static boolean matches(String s, String pattern, char any, char one, int escape,
@@ -109,10 +123,14 @@ final class MediaSelection {
             boolean literal = j < pattern.length() && pattern.charAt(j) == escape
                     && j + 1 < pattern.length();
             char p = j < pattern.length() ? pattern.charAt(literal ? j + 1 : j) : 0;
+            int behind = any == '*' && p == '[' ? set(pattern, j, s.charAt(i)) : 0;
             if (j < pattern.length() && !literal && p == any) {
                 star = j++;
                 from = i;
-            } else if (j < pattern.length() && (!literal && p == one
+            } else if (behind > 0) {
+                i++;
+                j = behind;
+            } else if (behind == 0 && j < pattern.length() && (!literal && p == one
                     || same(p, s.charAt(i), fold))) {
                 i++;
                 j += literal ? 2 : 1;
@@ -127,6 +145,33 @@ final class MediaSelection {
             j++;
         }
         return j == pattern.length();
+    }
+
+    /**
+     * Where the pattern goes on behind the set at {@code j} when {@code c} is
+     * in it, else -1 (also for one that does not end).
+     */
+    private static int set(String pattern, int j, char c) {
+        int k = j + 1;
+        boolean not = k < pattern.length() && pattern.charAt(k) == '^';
+        if (not) {
+            k++;
+        }
+        boolean in = false;
+        for (int first = k; k < pattern.length(); k++) {
+            char p = pattern.charAt(k);
+            if (p == ']' && k > first) {
+                return in != not ? k + 1 : -1;
+            }
+            if (k + 2 < pattern.length() && pattern.charAt(k + 1) == '-'
+                    && pattern.charAt(k + 2) != ']') {
+                in |= p <= c && c <= pattern.charAt(k + 2);
+                k += 2;
+            } else {
+                in |= p == c;
+            }
+        }
+        return -1;
     }
 
     private static boolean same(char a, char b, boolean fold) {
@@ -231,6 +276,7 @@ final class MediaSelection {
         private int mAt;
         private int mNext;
         private int mDepth;
+        private java.util.function.Predicate<String> mKnown = c -> true;
 
         Parser(String s, String[] args) {
             mTokens = tokens(s);
@@ -317,8 +363,14 @@ final class MediaSelection {
                 Token t = peek();
                 if (take("IS")) {
                     boolean not = take("NOT");
-                    Value right = sum();
                     Value v = left;
+                    if (peek().is("TRUE") || peek().is("FALSE")) {
+                        Boolean want = peek().is("TRUE");
+                        mAt++;
+                        left = row -> want.equals(truth(v.of(row))) != not;
+                        continue;
+                    }
+                    Value right = sum();
                     left = row -> {
                         Object a = v.of(row);
                         Object b = right.of(row);
@@ -509,6 +561,10 @@ final class MediaSelection {
                     return row -> a;
                 }
                 case 'q':
+                    if (!peek().is(".") && !mKnown.test(t.text.toLowerCase(Locale.ROOT))) {
+                        // To SQLite a quoted name that no column has is a text.
+                        return row -> t.text;
+                    }
                     return column(t.text);
                 case 'o':
                     if (t.text.equals("(")) {
@@ -529,6 +585,9 @@ final class MediaSelection {
                     String w = t.text.toUpperCase(Locale.ROOT);
                     if (w.equals("NULL")) {
                         return row -> null;
+                    }
+                    if ((w.equals("TRUE") || w.equals("FALSE")) && !peek().is(".")) {
+                        return row -> w.equals("TRUE") ? 1L : 0L;
                     }
                     if (peek().is("(")) {
                         return function(w);
@@ -595,6 +654,9 @@ final class MediaSelection {
                 mAt++;
             }
             String c = last.toLowerCase(Locale.ROOT);
+            if (!mKnown.test(c)) {
+                throw unknown("no column " + c);
+            }
             return row -> row.apply(c);
         }
     }

@@ -1268,8 +1268,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   have no thumbnail and music no album art; the details of Matroska and WebM
   files are not read; `album_id`, `artist_id` and the collections of albums,
   artists, genres and playlists are missing; a picture's location is given to
-  apps without `ACCESS_MEDIA_LOCATION`; `applyBatch` passes no selection; each
-  change of a folder has all folders listed again. Files that do not lie in
+  apps without `ACCESS_MEDIA_LOCATION`; an app can learn that an item id is
+  in use, and by which app, from `checkUriPermission` for another uid and
+  from the addresses in change notices; each change of a folder has all
+  folders listed again. Files that do not lie in
   the user's folders are items only after `scan_file`. Proper: each of these,
   and an incremental watch. (MediaStoreProvider, andruna-sysd
   `shared_media`)

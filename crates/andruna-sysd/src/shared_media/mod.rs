@@ -55,6 +55,11 @@ pub trait Host: Send + Sync {
     fn folders(&self) -> io::Result<Vec<SharedFolder>>;
     /// Where they are.
     fn parents(&self) -> Vec<PathBuf>;
+    /// Whether [`Host::folders`] can say all there is of the directory
+    /// `dir`: not while its drive is away.
+    fn there(&self, dir: &str) -> bool;
+    /// The process of the app that runs now.
+    fn running(&self, package: &str) -> Option<u32>;
     /// The installed app whose folder it is, and its uid: the package it was
     /// made for, signed as then.
     fn owner(&self, folder: &SharedFolder) -> Option<(String, u32)>;
@@ -186,6 +191,19 @@ impl SharedMedia {
         self.host.owner(folder).is_some_and(|(p, _)| p == package)
     }
 
+    /// The error `e` of a file that `package` asked for by `path`: one it may
+    /// not see is not there, whatever is wrong with it.
+    fn hide(&self, package: &str, folder: &SharedFolder, path: &str, e: DocError) -> DocError {
+        let kind = kind_of(Path::new(path)).access();
+        // A short name (`SECRET~1.JPG`) does not tell the kind.
+        let seen = !path.contains('~') && self.host.access(package) & kind != 0;
+        if seen || self.owns(package, folder) {
+            e
+        } else {
+            DocError::NotFound
+        }
+    }
+
     /// Whether the app may make new files among another app's.
     fn may_create(&self, package: &str, folder: &SharedFolder) -> bool {
         self.host.access(package) & access::WRITE != 0 || self.owns(package, folder)
@@ -217,6 +235,7 @@ impl SharedMedia {
         shared::open_checked(&folder.path, &rest, how, &|f, at| {
             self.check(package, &folder, write, f, at)
         })
+        .map_err(|e| self.hide(package, &folder, &rest, e))
     }
 
     /// [`SharedMedia::open`] in a `ParcelFileDescriptor` mode.
@@ -249,6 +268,10 @@ impl SharedMedia {
         shared::delete_checked(&folder.path, &rest, &|f, at| {
             self.check(package, &folder, true, f, at)
         })
+        .map_err(|e| self.hide(package, &folder, &rest, e))?;
+        self.index
+            .deleted(&folder.name, &format!("{}/{rest}", folder.dir));
+        Ok(())
     }
 
     /// Renames a file of the app's own storage, or of the tree within its
@@ -299,7 +322,13 @@ impl SharedMedia {
                     .unwrap_or_default(),
             );
         }
+        // An answer is for the process that asked: another app may hold the
+        // request of one that ended.
+        let process = self.host.running(package).ok_or(DocError::Denied)?;
         let yes = self.host.ask(package, action, &names);
+        // Held until the end: `forget` comes after the process is gone.
+        let mut all = self.allowed();
+        let yes = yes && self.host.running(package) == Some(process);
         info!(
             "media_request",
             package = package,
@@ -308,7 +337,6 @@ impl SharedMedia {
             allowed = yes
         );
         if yes && matches!(action, MediaAction::Write | MediaAction::Delete) {
-            let mut all = self.allowed();
             let mine = all.entry(package.to_string()).or_default();
             if mine.len() + ids.len() > MAX_ALLOWED {
                 // The app is asked again for the older ones.
@@ -322,11 +350,12 @@ impl SharedMedia {
     /// Answers the media store for `package`.
     pub fn answer(&self, package: &str, request: Request) -> Result<Response, DocError> {
         Ok(match request {
-            Request::Access => {
+            Request::Access => Response::Access(self.host.access(package)),
+            Request::Sync { session, after } => {
+                // The app itself looks for media.
                 self.host.first_use(package);
-                Response::Access(self.host.access(package))
+                self.index.sync(session, after)?
             }
-            Request::Sync { session, after } => self.index.sync(session, after)?,
             Request::Move { from, to } => {
                 self.rename(package, &from, &to)?;
                 self.index.poke();
@@ -413,7 +442,8 @@ impl SharedMedia {
             }
             At::Below(folder, rest) => (folder, rest),
         };
-        let (f, at) = shared::look(&folder.path, &rest)?;
+        let (f, at) =
+            shared::look(&folder.path, &rest).map_err(|e| self.hide(package, &folder, &rest, e))?;
         let md = f.metadata()?;
         if md.is_dir() {
             return Ok(FileReply::Directory {
@@ -444,7 +474,10 @@ impl SharedMedia {
             At::Folder(all) => all.iter().map(|f| directory(f.dir.into())).collect(),
             At::Below(folder, rest) => {
                 let own = self.owns(package, &folder);
-                shared::list(&folder.path, &rest)?
+                // Also for a file, which cannot be listed: whether it is there
+                // is not told here.
+                shared::list(&folder.path, &rest)
+                    .map_err(|_| DocError::NotFound)?
                     .into_iter()
                     .filter(|e| {
                         let kind = MediaKind::of_mime(mime::for_name(&e.name));

@@ -133,14 +133,20 @@ fn what_is_kept_is_used_again() {
     w.put("Pictures", "Camera/real.jpg", b"other");
     index.scan(&kept).unwrap();
     assert_eq!(index.lock().entries[&key].info, None);
-    for bad in [
+    for (n, bad) in [
         &b"{"[..],
         b"",
         b"[]",
-        b"{\"version\":1,\"files\":[[1,2],{}]}",
-    ] {
-        fs::write(&file, bad).unwrap();
-        let i = Index::new(host.clone(), &w.host.root.join("system"));
+        b"{\"version\":2,\"files\":[[1,2],{}]}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // Not where another index writes meanwhile.
+        let other = w.host.root.join(format!("other-{n}"));
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("shared-media.json"), bad).unwrap();
+        let i = Index::new(host.clone(), &other);
         assert!(i.kept().is_empty());
         i.sync(0, 0).unwrap();
     }
@@ -168,4 +174,49 @@ fn old_changes_are_forgotten_not_lost() {
     assert!(s.forgotten > 0 && s.entries.len() == 1);
     // One number for each file.
     assert_eq!(s.changes.values().filter(|k| **k == key(0)).count(), 1);
+}
+
+/// A drive that is away, or a folder that cannot be read: nothing is gone.
+#[test]
+fn what_cannot_be_seen_is_not_gone() {
+    let w = World::new("away");
+    // Without the thread, whose watch holds the folders.
+    let system = w.host.root.join("system");
+    fs::create_dir_all(&system).unwrap();
+    let new = || Index::new(w.host.clone(), &system);
+    let i = new();
+    i.scan(&HashMap::new()).unwrap();
+    let places = w.host.folders().unwrap().into_iter();
+    let places = places
+        .map(|f| ((f.name, f.dir.to_string()), f.path))
+        .collect();
+    while i.read_some(&places) {}
+    i.keep().unwrap();
+    let before = i.lock().last;
+    let (music, away) = (w.host.root.join("user/Music"), w.host.root.join("away"));
+    fs::rename(&music, &away).unwrap();
+    assert!(!i.scan(&HashMap::new()).unwrap());
+    assert_eq!(i.lock().last, before);
+    assert_eq!(i.lock().entries.len(), 5);
+    // Another run, while it is still away.
+    let i = new();
+    let kept = i.kept();
+    assert_eq!(kept.len(), 5);
+    i.scan(&kept).unwrap();
+    assert_eq!(i.lock().entries.len(), 5);
+    // Back, and without the file.
+    fs::rename(&away, &music).unwrap();
+    fs::remove_file(w.host.path("Music", "Mine/song.mp3")).unwrap();
+    i.scan(&kept).unwrap();
+    assert_eq!(i.lock().entries.len(), 4);
+}
+
+/// One app with very many files takes no place of the others.
+#[test]
+fn the_limit_is_shared_fairly() {
+    assert_eq!(share(vec![], 100), usize::MAX);
+    assert_eq!(share(vec![100], 100), usize::MAX);
+    assert_eq!(share(vec![101], 100), 100);
+    assert_eq!(share(vec![500, 3, 7], 100), 90);
+    assert_eq!(share(vec![500, 3, 400], 100), 48);
 }

@@ -111,7 +111,9 @@ public final class MediaIndexTest {
         r.removed.add(new String[] {"App", dir + "two.jpg"});
         r.removed.add(new String[] {"App", "no/such.jpg"});
         x.merge(r);
-        check(x.get(two2) == null && theirs.uid == -1, "gone, and nobody's");
+        // The app may still know better: only its own, and to be looked at.
+        check(x.get(two2).folder.isEmpty() && x.get(two2).dirty && theirs.uid == -1,
+                "gone, and nobody's");
 
         // Across a run the ids stay, also of files that nobody owns.
         written();
@@ -123,10 +125,42 @@ public final class MediaIndexTest {
                 && at(x, "App", dir + "one.jpg").id == own.id, "the same ids");
 
         // The app goes: what is in the user's folders stays, without it.
-        check(x.forget("a.b") == 2, "its private items go");
+        check(x.forget("a.b") == 3, "its private items go");
         check(x.get(own.id).uid == -1 && x.session() == 0, "its files stay");
         x.merge(items(1, true, false));
         check(x.rows().isEmpty(), "no files, no items");
+
+        // An index that lost sight of an app's file, and finds it again: the
+        // same item with what the app said of it.
+        x.merge(items(2, true, false, one));
+        MediaIndex.Row r1 = at(x, "App", dir + "one.jpg");
+        r1.favorite = true;
+        x.merge(items(3, true, false));
+        check(x.get(r1.id) == r1 && r1.folder.isEmpty(), "kept");
+        x.merge(items(4, true, false, one));
+        check(at(x, "App", dir + "one.jpg") == r1 && r1.favorite && !r1.dirty, "found again");
+
+        // The app writes; the index still tells the size from before.
+        r1.written = true;
+        r1.dirty = true;
+        r1.size = 5_000_000;
+        x.merge(items(5, false, false, file("App", dir + "one.jpg", "a.b", 10_001, 0)));
+        check(r1.size == 5_000_000 && r1.dirty, "an old size is not taken");
+
+        // Below .nomedia, and not any more.
+        MediaWire.Item hidden = file("App", dir + "one.jpg", "a.b", 10_001, 1);
+        hidden.kind = 0;
+        x.merge(items(6, false, false, hidden));
+        check(r1.mediaType == 0, "no media");
+        x.merge(items(7, false, false, file("App", dir + "one.jpg", "a.b", 10_001, 1)));
+        check(r1.mediaType == 1, "media again");
+
+        // Deleted here before the index saw it: what it tells is checked.
+        x.gone(r1);
+        x.remove(r1.id);
+        check(!x.change(r1) && x.get(r1.id) == null, "a removed item does not come back");
+        x.merge(items(8, false, false, file("App", dir + "one.jpg", "a.b", 10_001, 2)));
+        check(at(x, "App", dir + "one.jpg").dirty, "to be looked at");
     }
 
     public static void main(String[] args) throws IOException {

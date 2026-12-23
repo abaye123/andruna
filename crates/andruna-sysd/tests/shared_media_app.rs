@@ -263,7 +263,7 @@ fn apps_reach_each_others_files_as_the_user_allows() {
             "tree: Media owner,Media viewer",
             "root lists it: true",
             "plan by path: FileNotFoundException ENOENT",
-            "pic path /storage/emulated/0/Andruna/Media owner/Pictures/Trip/pic.jpg",
+            "pic path /sdcard/Andruna/Media owner/Pictures/Trip/pic.jpg",
             "pic columns: 40x30 Pictures/Trip/ Trip image/jpeg",
             "pic by address: jpeg",
             "pic by path: jpeg",

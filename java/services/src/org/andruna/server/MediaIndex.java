@@ -63,6 +63,11 @@ final class MediaIndex {
          * since, or read from the index.
          */
         boolean dirty;
+        /**
+         * Opened for writing in this run: what the index says of its size may
+         * be from before.
+         */
+        boolean written;
         /** Other columns the app set: String or Long. */
         final Map<String, Object> extra = new TreeMap<>();
 
@@ -180,11 +185,17 @@ final class MediaIndex {
         }
     }
 
-    /** The file of {@code x} is gone from its folder. */
+    /**
+     * sysd's index does not have the file of {@code x} (any more). An app's
+     * item is only its own from now on, and stays until the app looks for it
+     * and sysd has no file: the index may not see all there is.
+     */
     private void lose(Row x) {
-        if (x.pending) {
+        if (x.uid >= 0) {
             x.folder = "";
             x.file = null;
+            x.dirty = true;
+            mGeneration++;
         } else {
             mRows.remove(x.id);
             mGeneration++;
@@ -214,10 +225,21 @@ final class MediaIndex {
         x.folder = i.folder;
         x.relativePath = i.path.substring(0, slash + 1);
         x.displayName = i.path.substring(slash + 1);
-        x.size = i.size;
-        x.dateModified = i.modifiedMs / 1000;
+        if (x.written) {
+            x.dateModified = Math.max(x.dateModified, i.modifiedMs / 1000);
+        } else {
+            x.size = i.size;
+            x.dateModified = i.modifiedMs / 1000;
+        }
+        // Media or not can change with the folder (.nomedia). The app may
+        // have said another type than the name does; that stays.
+        if (x.mimeType.equals(i.mimeType) || x.file != null && x.file.kind != i.kind) {
+            x.mediaType = i.kind;
+        }
         x.file = i;
-        x.dirty = false;
+        // The index may tell of a file that was deleted or renamed since.
+        x.dirty = x.written || added && (mGone.contains(key(i.folder, i.path))
+                || mGone.contains(key(String.valueOf(uid), i.path)));
         if (!known) {
             x.generationModified = ++mGeneration;
             if (added) {
@@ -226,6 +248,29 @@ final class MediaIndex {
         }
         mRows.put(x.id, x);
         return x;
+    }
+
+    /** Files deleted or renamed here, which sysd's index may not know yet. */
+    private final java.util.LinkedHashSet<String> mGone = new java.util.LinkedHashSet<>();
+
+    /** The file of {@code r} was deleted, or gets another name now. */
+    synchronized void gone(Row r) {
+        mGone.add(key(String.valueOf(r.uid), r.path()));
+        if (!r.folder.isEmpty()) {
+            mGone.add(key(r.folder, r.path()));
+        }
+        while (mGone.size() > 10_000) {
+            mGone.remove(mGone.iterator().next());
+        }
+    }
+
+    /** {@link #put} for an item that is still there; whether it is. */
+    synchronized boolean change(Row r) {
+        if (mRows.get(r.id) != r) {
+            return false;
+        }
+        put(r);
+        return true;
     }
 
     Collection<Row> rows() {

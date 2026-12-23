@@ -41,7 +41,7 @@ public class MainActivity extends Activity {
     private ContentResolver mResolver;
 
     private static void say(String s) {
-        Log.i("test", "media-viewer: " + s);
+        Log.w("test", "media-viewer: " + s);
     }
 
     private interface Try {
