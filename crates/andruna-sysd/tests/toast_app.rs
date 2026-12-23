@@ -2,7 +2,9 @@
 //! (tests/toast-app) shows a toast with a view of its own, then a text
 //! toast, then one it cancels. The view is a window of the app's task
 //! window (its color is in the window's picture); each toast waits for the
-//! one before, and the app is told when a text toast comes and goes.
+//! one before, and the app is told when a text toast comes and goes. Last,
+//! the picture of the window for a problem report (ADR 0261): taken of this
+//! window, but not while the app has FLAG_SECURE on it.
 //!
 //! Needs what crates/andruna-sysd/tests/window_activity.rs needs; skipped
 //! without it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -84,6 +86,43 @@ fn toasts_wait_for_each_other_and_a_view_is_shown() {
         ]
     );
     assert!(share() < 0.001, "the toast's view is still there");
+
+    let captures = world.root.join("captures");
+    let capture = || {
+        supervisor
+            .windows()
+            .report_capture(PACKAGE, window, &captures)
+    };
+    let until = |what: &str, want: &dyn Fn(&str) -> bool| {
+        let end = Instant::now() + Duration::from_secs(60);
+        loop {
+            let got = capture();
+            if want(&got) {
+                return got;
+            }
+            assert!(Instant::now() < end, "{what}: still {got:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let files = || std::fs::read_dir(&captures).map_or(0, |d| d.count());
+    until("FLAG_SECURE", &|c| c == "protected");
+    let before = files();
+    assert_eq!(capture(), "protected");
+    assert_eq!(files(), before, "a picture of a protected window");
+    // MainActivity clears the flag after 6 s.
+    let id = until("without FLAG_SECURE", &|c| c.len() == 32);
+    let png = std::fs::read(captures.join(format!("{id}.png"))).expect("the picture");
+    let mut r = png::Decoder::new(std::io::Cursor::new(png))
+        .read_info()
+        .unwrap();
+    let mut rgb = vec![0; r.output_buffer_size()];
+    let (width, height) = (r.info().width, r.info().height);
+    r.next_frame(&mut rgb).unwrap();
+    let shot = supervisor.windows().screenshot(window).expect("screenshot");
+    assert_eq!((width, height), (shot.width, shot.height));
+    // MainActivity.BACKGROUND, in the middle.
+    let at = ((height / 2) * width + width / 2) as usize * 3;
+    assert_eq!(rgb[at..at + 3], [0x20; 3]);
 
     supervisor.shutdown();
     let root = world.root.clone();
