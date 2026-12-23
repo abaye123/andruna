@@ -231,7 +231,14 @@ final class PictureCapture {
         return all <= pixels ? 1 : Math.sqrt(pixels / all);
     }
 
+    /** The largest picture read into the system server's memory; a camera's are smaller. */
+    private static final long MAX_IN_MEMORY = 48 << 20;
+
     private static Bitmap thumbnail(ParcelFileDescriptor picture) throws IOException {
+        long size = picture.getStatSize();
+        if (size > MAX_IN_MEMORY) {
+            throw new IOException("a picture of " + size + " bytes is too large for a small one");
+        }
         byte[] data;
         try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(picture.dup())) {
             data = in.readAllBytes();

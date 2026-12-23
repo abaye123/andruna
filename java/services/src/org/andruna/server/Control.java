@@ -952,6 +952,17 @@ public final class Control {
         mClicks = l;
     }
 
+    /** Runs {@code r}; what an app's intent makes it throw does not end the system server. */
+    private static void press(Runnable r, String name) {
+        new Thread(() -> {
+            try {
+                r.run();
+            } catch (RuntimeException e) {
+                Slog.w(TAG, name + " failed", e);
+            }
+        }, name).start();
+    }
+
     private boolean applyNotificationClick(String[] w) {
         ClickListener l = mClicks;
         if (w.length != 4 || l == null) {
@@ -966,7 +977,7 @@ public final class Control {
             return false;
         }
         // Not on this thread: what starts may ask sysd, whose lines it reads.
-        new Thread(() -> l.clicked(w[1], id, tag), "andruna-notification-click").start();
+        press(() -> l.clicked(w[1], id, tag), "andruna-notification-click");
         return true;
     }
 
@@ -990,8 +1001,8 @@ public final class Control {
         } catch (IllegalArgumentException e) {
             return false;
         }
-        new Thread(() -> l.pressed(w[1], id, tag, index, key, text, w[6].equals("locked")),
-                "andruna-notification-action").start();
+        press(() -> l.pressed(w[1], id, tag, index, key, text, w[6].equals("locked")),
+                "andruna-notification-action");
         return true;
     }
 

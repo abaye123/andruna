@@ -918,9 +918,18 @@ fn a_webview_at_the_top_of_an_immersive_activity_leaves_the_title_bar() {
         );
     }
     // The caption moves the window; the buttons are Windows' own.
-    let mid = (client.left + client.width() / 2, client.top + caption / 2);
-    assert_eq!(win::nc_hit_test(h, mid.0, mid.1), HTCAPTION, "caption");
+    // (On a small screen the buttons reach to the middle of the window.)
     let b = win::client_to_screen(h, win::caption_button_bounds(h).expect("caption buttons"));
+    let beside = if win::caption_mirrored(h) {
+        b.right + 8
+    } else {
+        b.left - 8
+    };
+    assert_eq!(
+        win::nc_hit_test(h, beside, client.top + caption / 2),
+        HTCAPTION,
+        "caption at {beside}, buttons {b:?}"
+    );
     let third = b.width() / 3;
     let mut order = [HTMINBUTTON, HTMAXBUTTON, HTCLOSE];
     if win::caption_mirrored(h) {

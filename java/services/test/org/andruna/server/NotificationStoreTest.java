@@ -114,6 +114,27 @@ public final class NotificationStoreTest {
                 && a.shown.get(1).id == 2 && a.shown.get(1).content == null, "version 1");
     }
 
+    /** The newest notifications keep their intents, up to the limit. */
+    private static void limit() {
+        int size = NotificationStore.MAX_INTENTS / 4;
+        java.util.List<NotificationStore.Shown> shown = new java.util.ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            NotificationStore.Shown s = new NotificationStore.Shown(null, i, "c", false);
+            s.content = new KeptIntent("com.example.chat", 10_001, 2, i, 0, new byte[size / 2]);
+            s.presses.add(new NotificationStore.Press(0, 0, false, null,
+                    new KeptIntent("com.example.chat", 10_001, 1, i, 0, new byte[size / 2])));
+            shown.add(s);
+        }
+        NotificationStore.limit(shown);
+        for (int i = 0; i < 6; i++) {
+            NotificationStore.Shown s = shown.get(i);
+            boolean kept = i >= 2;
+            check((s.content != null) == kept && s.presses.size() == (kept ? 1 : 0),
+                    "intents of notification " + i);
+        }
+        NotificationStore.limit(new java.util.ArrayList<>());
+    }
+
     private static void text() {
         check(NotificationText.body("short", "the whole text", null, null).equals("the whole text"),
                 "big text");
@@ -134,6 +155,7 @@ public final class NotificationStoreTest {
     public static void main(String[] args) throws Exception {
         store(Path.of(args[0]));
         older(Path.of(args[0]));
+        limit();
         text();
         System.out.println("notification store and text, " + sFailures + " failures");
         if (sFailures != 0) {

@@ -114,7 +114,7 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
         mPackages = packages;
         mSenders = senders;
         mStore = store;
-        senders.setChangeListener(this::senderChanged);
+        senders.addChangeListener(this::senderChanged);
         mCoverage = new Coverage(NAME, getClass(), IAlarmManager.Stub.class);
     }
 

@@ -161,6 +161,32 @@ final class NotificationStore {
         }
     }
 
+    /**
+     * What the intents of one package's notifications may take together:
+     * the whole file is written at every change.
+     */
+    static final int MAX_INTENTS = 256 << 10;
+
+    /**
+     * Leaves out the intents of the oldest of {@code shown} (they come
+     * first) beyond {@link #MAX_INTENTS}: a click on those opens the app.
+     */
+    static void limit(List<Shown> shown) {
+        long all = 0;
+        for (int i = shown.size() - 1; i >= 0; i--) {
+            Shown s = shown.get(i);
+            long size = s.content != null ? s.content.intents.length : 0;
+            for (Press p : s.presses) {
+                size += p.intent.intents.length;
+            }
+            all += size;
+            if (all > MAX_INTENTS) {
+                s.content = null;
+                s.presses.clear();
+            }
+        }
+    }
+
     /** What {@code apps} answers when the file is written replaces what was kept. */
     void save(Supplier<Map<String, App>> apps) {
         mFile.write(() -> bytes(apps.get()));

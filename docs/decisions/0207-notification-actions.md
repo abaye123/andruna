@@ -80,6 +80,9 @@ its own. A click or press without a running system server starts it first.
 - A typed reply reaches the app as before. A press that needs an unlocked
   session, and `FLAG_AUTO_CANCEL`, are honoured.
 - An intent over 64 KiB, or one with a Binder or a file descriptor in it, is
-  not kept: the app is opened.
+  not kept, nor are those of the oldest notifications beyond 256 KiB for a
+  package: the app is opened.
+- A one-shot intent is taken off the disk before it is sent, so it is sent at
+  most once; one the app cancels or changes is kept as it is then.
 - Ongoing notifications are still taken away at the start.
 - A file of the earlier version is read; its notifications open the app.
