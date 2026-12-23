@@ -307,6 +307,15 @@ public final class Packages {
         return b.toString();
     }
 
+    /** The installed packages that run as {@code uid}. */
+    List<String> namesOf(int uid) {
+        List<String> names = new ArrayList<>();
+        for (Control.Pkg p : mControl.packagesForUid(uid)) {
+            names.add(p.name);
+        }
+        return names;
+    }
+
     public int uid(String name) {
         if (FRAMEWORK.equals(name)) {
             return Process.SYSTEM_UID;

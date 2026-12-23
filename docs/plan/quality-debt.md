@@ -1686,11 +1686,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   per request, stages 2 and 3, and a client library check that may run in
   CI if one becomes allowed.
 
-- **App ops** - camera, microphone and the other runtime permission ops
-  are answered as allowed without looking at the permission (the location
-  ops do), `MODE_FOREGROUND` is never answered, and notes are not kept (no
-  history, no watchers). Proper: each op's mode from its permission, and
-  Android's attributed op history.
+- **A MediaPlayer released from its own MediaDataSource** - `readAt` runs on
+  the player's thread, so a `release()` or `reset()` called inside it would
+  have that thread join itself; the join is refused and the media is closed
+  under the read. Proper fix: hand the end to the player's thread when the
+  caller is that thread. Where: `stopThreads` in
+  `aosp/guest/jni/media_player.cpp`.
+- **App ops** - notes are not kept (no usage history), and the watchers of
+  active, started and noted ops are not told (those of modes are). Proper:
+  Android's attributed op history and its watchers.
   (java/services/src/org/andruna/server/AppOpsService.java)
 
 - **Window chrome** (ADR 0145) - the bottom bar cannot be hidden (no

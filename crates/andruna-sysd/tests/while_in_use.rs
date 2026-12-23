@@ -103,6 +103,12 @@ fn the_camera_the_microphone_and_the_location_are_for_an_app_in_use() {
     // Another app in use changes nothing for it.
     sup.start(OTHER).expect("start the other app");
     wait_for(&world, &sup, finished, "camera taken away");
+    wait_for(
+        &world,
+        &sup,
+        finished,
+        "told android:camera org.andruna.inuse",
+    );
     let at = wait_for(&world, &sup, finished, MICROPHONE);
     let refused = |at: usize| {
         let l = world.reports(PACKAGE, "inuse")[at - 1].clone();

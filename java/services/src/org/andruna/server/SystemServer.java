@@ -59,6 +59,7 @@ public final class SystemServer {
                 pkg -> LocationManagerService.servedByOther(packages.uid(pkg), pkg));
         s.put(AppOpsService.NAME, ops);
         control.addPackageListener(ops::forgetPackage);
+        control.setOpsListener(ops::modesMayHaveChanged);
         s.put(PermissionCheckerService.NAME, new PermissionCheckerService(ops));
         s.put(UserManagerService.NAME, new UserManagerService());
         ContentService content = new ContentService();
@@ -173,6 +174,7 @@ public final class SystemServer {
         am.setAppServices(appServices);
         // The camera, the microphone and the location are for apps in use (ADR 0248).
         ops.setInUse(am::mayUse);
+        am.setUsesListener(ops::modesMayHaveChanged);
         am.setLocationUsableListener(location::usableAgain);
         location.setUsable(uid -> ops.checkOperation(android.app.AppOpsManager.OP_COARSE_LOCATION,
                 uid, null) == android.app.AppOpsManager.MODE_ALLOWED);

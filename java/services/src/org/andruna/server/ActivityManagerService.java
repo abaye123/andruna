@@ -520,9 +520,17 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
         Control.reply("while-in-use " + p.packageName + " " + pid + " "
                 + WhileInUse.words(uses));
+        mUsesChanged.accept(p.packageName);
         if ((uses & WhileInUse.LOCATION) != 0) {
             mLocationUsable.accept(p.packageName);
         }
+    }
+
+    private volatile java.util.function.Consumer<String> mUsesChanged = p -> { };
+
+    /** {@code listener} is told a package whose {@link #mayUse} changed. */
+    void setUsesListener(java.util.function.Consumer<String> listener) {
+        mUsesChanged = listener;
     }
 
     void setLocationUsableListener(java.util.function.Consumer<String> listener) {

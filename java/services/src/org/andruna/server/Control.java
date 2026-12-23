@@ -1374,9 +1374,9 @@ public final class Control {
                     Pkg before = mPackages.put(w[1], new Pkg(w[1], Integer.parseInt(w[2]),
                             granted, rationale, ops));
                     // The modes of the runtime permissions' ops follow them.
-                    if (before == null ? !ops.isEmpty() || !granted.isEmpty()
-                            : !before.ops.equals(ops) || !before.granted.equals(granted)) {
-                        opsChanged();
+                    if (before == null
+                            || !before.ops.equals(ops) || !before.granted.equals(granted)) {
+                        opsChanged(w[1]);
                     }
                     if (before != null && !granted.contains(POST_NOTIFICATIONS)
                             && before.granted.contains(POST_NOTIFICATIONS)) {
@@ -1547,7 +1547,7 @@ public final class Control {
             rationale.remove(s);
         }
         mPackages.put(name, new Pkg(name, p.uid, granted, rationale, p.ops));
-        opsChanged();
+        opsChanged(name);
     }
 
     /**
@@ -1562,15 +1562,23 @@ public final class Control {
         List<String> ops = new ArrayList<>(p.ops);
         ops.add(op);
         mPackages.put(name, new Pkg(name, p.uid, p.granted, p.rationale, ops));
-        opsChanged();
+        opsChanged(name);
     }
 
     /**
      * Apps cache app op modes (AppOpsManager's IpcDataCache): a mode that
      * changed is told, as Android's AppOpsService does on every change.
      */
-    private static void opsChanged() {
+    private void opsChanged(String packageName) {
         android.app.AppOpsManager.invalidateAppOpModeCache();
+        mOpsChanged.accept(packageName);
+    }
+
+    private volatile java.util.function.Consumer<String> mOpsChanged = p -> { };
+
+    /** {@code l} is told a package whose app op modes may have changed; it must not block. */
+    void setOpsListener(java.util.function.Consumer<String> l) {
+        mOpsChanged = l;
     }
 
     /** The names of the packages sysd announced. */

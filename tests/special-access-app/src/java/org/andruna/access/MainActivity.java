@@ -94,6 +94,21 @@ public class MainActivity extends Activity {
         return held == op && op == listed ? "" + held : held + "/" + op + "/" + listed;
     }
 
+    /** Says the changes of modes the app is told, until it stops watching. */
+    private void watchModes() {
+        AppOpsManager ops = getSystemService(AppOpsManager.class);
+        AppOpsManager.OnOpChangedListener all = (op, pkg) -> say("told " + op + " " + pkg);
+        ops.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, getPackageName(), all);
+        AppOpsManager.OnOpChangedListener one = new AppOpsManager.OnOpChangedListener() {
+            @Override
+            public void onOpChanged(String op, String pkg) {
+                ops.stopWatchingMode(this);
+                say("told once " + op + " " + pkg);
+            }
+        };
+        ops.startWatchingMode(AppOpsManager.OPSTR_WRITE_SETTINGS, null, one);
+    }
+
     private Intent page(int i) {
         return new Intent(PAGES[i][1], Uri.parse("package:" + getPackageName()));
     }
@@ -129,6 +144,7 @@ public class MainActivity extends Activity {
         say("denied " + put(Settings.System.SCREEN_OFF_TIMEOUT, "60000"));
         say("secure " + thrown(() -> Settings.Secure.putString(getContentResolver(),
                 "default_input_method", "x")));
+        watchModes();
         open(0);
     }
 

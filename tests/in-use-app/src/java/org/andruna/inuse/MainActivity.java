@@ -140,6 +140,9 @@ public class MainActivity extends Activity {
 
     private static void watch(Context app) {
         String said = "";
+        app.getSystemService(AppOpsManager.class).startWatchingMode(
+                AppOpsManager.OPSTR_CAMERA, null, AppOpsManager.WATCH_FOREGROUND_CHANGES,
+                (op, pkg) -> say("told " + op + " " + pkg));
         while (true) {
             AppOpsManager ops = app.getSystemService(AppOpsManager.class);
             String now = "microphone=" + ops.checkOpNoThrow(AppOpsManager.OPSTR_RECORD_AUDIO,
