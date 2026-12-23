@@ -650,7 +650,7 @@ fn guest_frames(s: &XlState) -> Vec<String> {
     // AAPCS64 frame records: [fp] = the caller's fp, [fp + 8] = its lr.
     let mut fp = s.x[29];
     for i in 1..32 {
-        if fp == 0 || fp % 8 != 0 || !is_mapped(fp) || !is_mapped(fp + 8) {
+        if fp == 0 || !fp.is_multiple_of(8) || !is_mapped(fp) || !is_mapped(fp + 8) {
             break;
         }
         // SAFETY: both words are in committed memory (checked above).
