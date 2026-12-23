@@ -70,6 +70,15 @@ public final class BrokerCodec {
     public static final int CHOOSE = 0x0331;
     /** The {@code location} service (ADR 0136). */
     public static final int LOCATION = 0x0350;
+    /** Drags from Windows (ADR 0241): sysd's notice, and what a view under one takes. */
+    public static final int DRAG = 0x0351;
+    public static final int DRAG_ACCEPT = 0x0352;
+    /** The steps of {@link #DRAG}, in {@code action}. */
+    public static final int DRAG_ENTER = 0;
+    public static final int DRAG_MOVE = 1;
+    public static final int DRAG_LEAVE = 2;
+    public static final int DRAG_DROP = 3;
+    public static final int DRAG_END = 4;
     /** A Bluetooth request (andruna-bluetooth's wire format) for the caller (ADR 0135). */
     public static final int BLUETOOTH = 0x0340;
     /** A sensor request (andruna-sensors' wire format) for the caller (ADR 0167). */
@@ -520,6 +529,10 @@ public final class BrokerCodec {
         public int failed;
         /** Seconds a 503 asked to wait, 0 without one. */
         public int retryAfter;
+        // DRAG and DRAG_ACCEPT (with name, action and clip).
+        public long drag;
+        public int x;
+        public int y;
         // Notices.
         public List<Caller> callers;
     }
@@ -675,6 +688,16 @@ public final class BrokerCodec {
             case INSTALL_COMMIT -> w.caller(m.caller).u32(m.request).bool(m.flag);
             case INSTALL_ABANDON, SHARE_ABANDON -> w.caller(m.caller).u32(m.request);
             case TAKE_PICTURE -> w.caller(m.caller);
+            case DRAG_ACCEPT -> w.caller(m.caller).u64(m.drag).bool(m.flag);
+            case DRAG -> {
+                w.u64(m.drag).str(m.name).u8(m.action);
+                if (m.action == DRAG_ENTER || m.action == DRAG_MOVE || m.action == DRAG_DROP) {
+                    w.u64(m.x).u64(m.y);
+                }
+                if (m.action == DRAG_ENTER || m.action == DRAG_DROP) {
+                    w.clip(m.clip);
+                }
+            }
             case PRINT_OPEN -> w.caller(m.caller).u32(m.request).str(m.title).u32(m.width)
                     .u32(m.height).bool(m.flag);
             case PRINT_PAGE, PRINT_DRAW -> w.caller(m.caller).u32(m.request);
@@ -886,6 +909,15 @@ public final class BrokerCodec {
             return new Caller(uid, str());
         }
 
+        /** A pixel position, an i32 in 8 bytes. */
+        int pixel() throws DecodeException {
+            long v = u64();
+            if (v != (int) v) {
+                throw new DecodeException("pixel " + v);
+            }
+            return (int) v;
+        }
+
         Clip clip() throws DecodeException {
             Clip c = new Clip();
             c.label = str();
@@ -1045,6 +1077,26 @@ public final class BrokerCodec {
                 m.request = r.u32();
             }
             case TAKE_PICTURE -> m.caller = r.caller();
+            case DRAG_ACCEPT -> {
+                m.caller = r.caller();
+                m.drag = r.u64();
+                m.flag = r.bool();
+            }
+            case DRAG -> {
+                m.drag = r.u64();
+                m.name = r.str();
+                m.action = r.u8();
+                if (m.action < DRAG_ENTER || m.action > DRAG_END) {
+                    throw new DecodeException("drag step " + m.action);
+                }
+                if (m.action == DRAG_ENTER || m.action == DRAG_MOVE || m.action == DRAG_DROP) {
+                    m.x = r.pixel();
+                    m.y = r.pixel();
+                }
+                if (m.action == DRAG_ENTER || m.action == DRAG_DROP) {
+                    m.clip = r.clip();
+                }
+            }
             case PRINT_OPEN -> {
                 m.caller = r.caller();
                 m.request = r.u32();

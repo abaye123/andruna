@@ -39,6 +39,7 @@ public class DialogGoldenTests
         { "request.request_dialog_camera_source", SysdRequest.RequestDialog("com.example.bank", new DialogBody.CameraSource("Integrated Camera"), 60_000) },
         { "request.request_dialog_chooser", SysdRequest.RequestDialog("com.example.bank", Share, 60_000) },
         { "request.request_dialog_accounts", SysdRequest.RequestDialog("com.example.mail", Accounts, 60_000) },
+        { "request.request_dialog_frame_image", SysdRequest.RequestDialog("com.example.bank", FrameImage, 60_000) },
         { "request.request_dialog_take_picture", SysdRequest.RequestDialog("com.example.chat", TakePicture, 60_000) },
         { "request.get_location_settings", SysdRequest.GetLocationSettings("com.example.maps") },
         { "request.set_manual_location_app", SysdRequest.SetManualLocation("com.example.maps", Haifa) },
@@ -46,6 +47,8 @@ public class DialogGoldenTests
     };
 
     private static readonly DialogBody Accounts = new DialogBody.Accounts(["user@example.org", "second@example.org"]);
+
+    private static readonly DialogBody FrameImage = new DialogBody.FrameImage(@"C:\Users\user\AppData\Local\Andruna\system\framing\1a2b.jpg", 1920, 1080);
 
     private static readonly DialogBody TakePicture = new DialogBody.TakePicture(@"C:\Users\user\AppData\Local\Andruna\system\captures\1a2b", true);
 
@@ -92,6 +95,7 @@ public class DialogGoldenTests
         { "response.pick_result_cancelled", new SysdResponse.PickResult(new PickOutcome(0, [])) },
         { "response.dialogs_camera_source", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(11, "com.example.bank", "Bank", string.Empty, new DialogBody.CameraSource("Integrated Camera")))) },
         { "response.dialogs_accounts", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(15, "com.example.mail", "Mail", string.Empty, Accounts))) },
+        { "response.dialogs_frame_image", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(17, "com.example.bank", "Bank", string.Empty, FrameImage))) },
         { "response.dialogs_take_picture", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(16, "com.example.chat", "Chat", string.Empty, TakePicture))) },
         { "response.dialogs_chooser", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(12, "com.example.bank", "Bank", string.Empty, Share))) },
         {
@@ -247,6 +251,8 @@ internal sealed class RecordingDialogs : IDialogPresenter
     public List<(DialogSession Session, InstallRequestPrompt Prompt)> Installs { get; } = [];
 
     public void ShowTakePicture(DialogSession session, TakePicturePrompt prompt) => session.FinishPicked([Path.Combine(prompt.Folder, TakePicturePrompt.FileName)]);
+
+    public void ShowFrameImage(DialogSession session, FrameImagePrompt prompt) => session.FinishPicked([new ImageFraming(100, 100, prompt.Width, prompt.Height).Answer()]);
 
     public void ShowInstallRequest(DialogSession session, InstallRequestPrompt prompt)
     {
@@ -616,6 +622,71 @@ public class PermissionPromptTests
         Assert.Equal(["a@example.org", "b@example.org"], p.Entries.Select(e => e.Text));
         Assert.Equal([(ushort?)1, (ushort?)2], p.Entries.Select(e => p.Answer(e, false)));
         Assert.DoesNotContain("example", new DialogBody.Accounts(["a@example.org"]).ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FrameImage_NamesTheApp()
+    {
+        var p = FrameImagePrompt.For(new SysdDialog(4, "com.example.bank", "Bank", string.Empty, new DialogBody.FrameImage(@"C:\framing\1.jpg", 1920, 1080)), Strings);
+        Assert.Contains("Bank", p.Heading, StringComparison.Ordinal);
+        Assert.Equal((1920u, 1080u), (p.Width, p.Height));
+    }
+
+    [Fact]
+    public void Framing_StartsWithTheWholeImage()
+    {
+        var f = new ImageFraming(400, 200, 100, 100);
+        Assert.Equal("0 0 0 65536 65536", f.Answer());
+        Assert.Equal(new FramePart(0, 0.25, 1, 0.5), f.Image);
+
+        // Nothing to move, and nothing smaller than the whole image.
+        f.Move(0.3, 0.3);
+        f.ZoomTo(0.2);
+        f.ZoomTo(double.NaN);
+        Assert.Equal("0 0 0 65536 65536", f.Answer());
+    }
+
+    [Fact]
+    public void Framing_GivesWhatTheFrameShows()
+    {
+        // At 2 the height fills the frame, and half of the width does.
+        var f = new ImageFraming(400, 200, 100, 100);
+        f.ZoomTo(2);
+        Assert.Equal("0 16384 0 32768 65536", f.Answer());
+        f.Move(5, 5);
+        Assert.Equal("0 0 0 32768 65536", f.Answer());
+        f.Move(-5, 0);
+        Assert.Equal("0 32768 0 32768 65536", f.Answer());
+
+        // Turned, its right end is at the bottom.
+        f.Turn();
+        Assert.Equal("1 0 32768 65536 32768", f.Answer());
+        f.Turn();
+        f.Turn();
+        f.Turn();
+        Assert.Equal("0 32768 0 32768 65536", f.Answer());
+    }
+
+    [Fact]
+    public void Framing_ZoomsAboutThePointer()
+    {
+        var f = new ImageFraming(100, 100, 0, 0);
+        f.ZoomTo(2, 0, 0);
+        Assert.Equal("0 0 0 32768 32768", f.Answer());
+        f.ZoomTo(4, 1, 1);
+        Assert.Equal("0 16384 16384 16384 16384", f.Answer());
+        f.ZoomTo(1000);
+        Assert.Equal(ImageFraming.MaxZoom, f.Zoom);
+    }
+
+    [Fact]
+    public void Framing_WithoutAShapeHasTheImages()
+    {
+        var f = new ImageFraming(400, 200, 0, 0);
+        Assert.Equal(2, f.Shape);
+        f.Turn();
+        Assert.Equal(0.5, f.Shape);
+        Assert.Equal("1 0 0 65536 65536", f.Answer());
     }
 
     [Fact]

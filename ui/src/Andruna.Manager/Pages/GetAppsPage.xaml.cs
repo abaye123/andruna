@@ -22,7 +22,7 @@ public sealed partial class GetAppsPage : Page
             App.Service,
             Loc.Strings,
             App.Launcher,
-            (path, app) => InstallDialog.ShowAsync(XamlRoot, [path], ActualTheme, app));
+            (path, app) => InstallDialog.ShowAsync(XamlRoot, new[] { path }, ActualTheme, app));
         InitializeComponent();
         Breadcrumb.ItemsSource = new[] { Loc.Get("LibraryTitle"), Loc.Get("GetAppsTitle") };
     }

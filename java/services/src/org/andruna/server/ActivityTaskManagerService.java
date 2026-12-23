@@ -589,6 +589,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return start(List.of(s));
     }
 
+    /** As above for a stack of activities, the last one on top (a shortcut's). */
+    int startForUser(int uid, String packageName, Intent[] intents) {
+        List<Start> all = new ArrayList<>();
+        for (Intent i : intents) {
+            all.add(new Start(Origin.USER, uid, packageName, uid, i, null));
+        }
+        return start(all);
+    }
+
     /**
      * The one entry for what the user opens from outside of Android (a link
      * in a browser): {@code intent} for the activity {@code target}, which

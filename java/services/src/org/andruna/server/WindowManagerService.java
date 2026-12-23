@@ -25,14 +25,16 @@ public final class WindowManagerService extends UnsupportedIWindowManager {
     private final Control.DisplaySpec mDisplay;
     private final Control mControl;
     private final WindowsHello mHello;
+    private final DragDrop mDrags;
     private final Coverage mCoverage;
 
     public WindowManagerService(Control.DisplaySpec display, Control control,
-            WindowsHello hello) {
+            WindowsHello hello, DragDrop drags) {
         super(Permissions.Enforcer.INSTANCE);
         mDisplay = display;
         mControl = control;
         mHello = hello;
+        mDrags = drags;
         mCoverage = new Coverage(NAME, getClass(), IWindowManager.Stub.class);
     }
 
@@ -51,7 +53,7 @@ public final class WindowManagerService extends UnsupportedIWindowManager {
 
     @Override
     public IWindowSession openSession(IWindowSessionCallback callback) {
-        return new WindowSession(mDisplay, mControl, TaskWindows.INSTANCE);
+        return new WindowSession(mDisplay, mControl, TaskWindows.INSTANCE, mDrags);
     }
 
     @Override

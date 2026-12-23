@@ -59,6 +59,7 @@ stays open.
 | ClearPackageData | 0x000B | `str` package, `bool` cache only | DataCleared (0x800B): `u64` bytes deleted. Cache only: the contents of `cache` and `code_cache` (credential and device protected) and the external cache; the app may run. Otherwise the app is stopped and its data directory emptied, its keystore keys and URI grants deleted, and the system server drops its notifications, alarms, jobs, shortcuts, pending intents and receivers (as on uninstall) |
 | ClickNotification | 0x00A0 | `str` package, `i32` notification id, `str` tag | Started (0x8003), as StartPackage; pid 0 when the package is yet to start (ADR 0187) |
 | PressNotificationAction | 0x00A1 | `str` package, `i32` notification id, `str` tag, `u8` action index, `u32` action key (both from its event), `str` typed text (at most 32 KiB, empty for none) | Started (0x8003), as ClickNotification (ADR 0207) |
+| OpenShortcut | 0x00A2 | `str` package, `str` shortcut id (at most 300 bytes) | Started (0x8003), as ClickNotification (ADR 0251) |
 | WaitEvents | 0x0010 | `u64` epoch, `u64` after, `u32` timeout ms | Events (0x8010): `u64` epoch, `u64` next, `bool` missed, `u32` count, events |
 | GetMissingFunctions | 0x0011 | `str` package | MissingFunctions (0x8011): `u64` updated ms, `u32` count, (`str` name, `u64` calls) each, most-called first |
 | ReportMissingFunctions | 0x0012 | `u32` count, (`str` name, `u64` calls) each | Reported (0x8012) |
@@ -149,7 +150,7 @@ To keep parallel work from colliding:
 | 0x0040..=0x004F | location settings |
 | 0x0050..=0x005F | the launcher's starting window |
 | 0x0060..=0x006F | installs with progress and cancel |
-| 0x00A0..=0x00AF | what the user clicked in the shell (notifications) |
+| 0x00A0..=0x00AF | what the user clicked in the shell (notifications, jump lists) |
 
 Responses use the same number with the high bit set. Error codes 11..=31
 belong to the package manager, 32..=47 to the 0x0010 range, 48..=63 to
@@ -223,6 +224,7 @@ u16 type, u32 body length, body
 | 7 | Save a password (ADR 0208) | `str` user name, `bool` a saved one is updated | 0 not now, 1 save, 2 never for this app |
 | 8 | Install an app another app asks for ([ADR 0211](../../docs/decisions/0211-apps-that-install-apps.md); the header's package is the app that asks) | `str` package, `str` label, `str` icon PNG path, `str` version name, `u64` version code, `str` installed version name, `u64` installed version code (both empty or 0: not installed), `strs` permissions, `strs` permissions the installed version does not request | 0 dismissed (Cancel), 1 install |
 | 9 | Uninstall an app another app asks for (ADR 0211) | `str` package, `str` label, `str` icon PNG path | 0 dismissed (Cancel), 1 uninstall |
+| 14 | Frame an image ([ADR 0252](../../docs/decisions/0252-framing-an-image-for-an-app.md)) | `str` JPEG path, `u32` width, `u32` height of the frame (0 by 0: the image's own shape) | 0 dismissed, 1 framed (only through FinishPicker with one text: quarters clockwise, left, top, width, height in 1/65536 of the turned image) |
 
 Unknown types are skipped and answered 0. RequestDialog is a test
 trigger: sysd accepts it only with `--test-dialogs` (else NotPermitted)

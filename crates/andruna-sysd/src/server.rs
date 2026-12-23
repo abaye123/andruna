@@ -334,6 +334,23 @@ impl Context {
                     }
                 }
             }
+            Request::OpenShortcut { package, id } => {
+                match self.supervisor.open_shortcut(&package, &id, peer_pid) {
+                    Ok((pid, already_running)) => Response::Started {
+                        pid,
+                        already_running,
+                    },
+                    Err(f) => {
+                        info!(
+                            "open_shortcut_refused",
+                            package = package,
+                            code = format!("{:?}", f.code),
+                            reason = f.message
+                        );
+                        Response::error(f.code, f.message)
+                    }
+                }
+            }
             Request::ClickNotification { package, id, tag } => {
                 match self
                     .supervisor
@@ -835,6 +852,7 @@ fn dialog_kind(b: &andruna_ipc::DialogBody) -> &'static str {
         andruna_ipc::DialogBody::InstallFailed(_) => "install_failed",
         andruna_ipc::DialogBody::Accounts(_) => "accounts",
         andruna_ipc::DialogBody::TakePicture(_) => "take_picture",
+        andruna_ipc::DialogBody::FrameImage(_) => "frame_image",
         andruna_ipc::DialogBody::Unknown(_) => "unknown",
     }
 }

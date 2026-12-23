@@ -421,7 +421,7 @@ impl Dialogs {
     ) -> Result<Claimed, ReportError> {
         self.finish_with(pid, id, choice::PICKED, paths, |b, _, n| match b {
             DialogBody::FilePicker(f) => f.accepts_count(n),
-            DialogBody::TakePicture(_) => n == 1,
+            DialogBody::TakePicture(_) | DialogBody::FrameImage(_) => n == 1,
             _ => false,
         })
     }

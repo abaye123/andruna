@@ -109,6 +109,9 @@ public interface IDialogPresenter
     /// <summary>The camera window (ADR 0240); the session gets the picture's path or the choice.</summary>
     void ShowTakePicture(DialogSession session, TakePicturePrompt prompt);
 
+    /// <summary>The framing window (ADR 0252); the session gets the framed part or the choice.</summary>
+    void ShowFrameImage(DialogSession session, FrameImagePrompt prompt);
+
     /// <summary>sysd cancelled the dialog (its requester gave up): close it without a choice.</summary>
     void Close(ulong id);
 }
@@ -269,6 +272,10 @@ public sealed class DialogPump(
             case DialogBody.TakePicture:
                 Track(session);
                 presenter.ShowTakePicture(session, TakePicturePrompt.For(d, strings));
+                break;
+            case DialogBody.FrameImage:
+                Track(session);
+                presenter.ShowFrameImage(session, FrameImagePrompt.For(d, strings));
                 break;
             case DialogBody.SignInOffer offer:
                 Track(session);

@@ -76,6 +76,9 @@ struct Args {
     /// standard input. Not an argument: other programs can read a command
     /// line, and some record them.
     reply: bool,
+    /// `--shortcut <id in hex>`: the user chose that shortcut of the app in
+    /// its jump list (ADR 0251).
+    shortcut: Option<String>,
     /// `--no-starting-window`: start the app without the starting window
     /// (sysd's task window shows its splash itself).
     no_starting_window: bool,
@@ -117,6 +120,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, Failure> {
     let mut notification = None;
     let mut action = None;
     let mut reply = false;
+    let mut shortcut = None;
     let mut no_starting_window = false;
     let mut view = None;
     // Not `std::env::args`, which panics on invalid Unicode.
@@ -154,6 +158,15 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, Failure> {
                 )
             }
             "--reply-stdin" => reply = true,
+            "--shortcut" => {
+                shortcut = Some(
+                    it.next()
+                        .and_then(Result::ok)
+                        .and_then(|id| unhex(&id))
+                        .filter(|id| !id.is_empty())
+                        .ok_or_else(usage)?,
+                )
+            }
             "--instance" => instance = it.next().and_then(Result::ok).ok_or_else(usage)?,
             "--root" => {
                 root = Some(PathBuf::from(
@@ -166,7 +179,12 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, Failure> {
         }
     }
     let (package, activity) = if view.is_some() {
-        if package.is_some() || uninstall || keep_data || notification.is_some() {
+        if package.is_some()
+            || uninstall
+            || keep_data
+            || notification.is_some()
+            || shortcut.is_some()
+        {
             return Err(usage());
         }
         (String::new(), None)
@@ -174,6 +192,9 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, Failure> {
         split_target(&package.ok_or_else(usage)?)
     };
     if (action.is_some() && notification.is_none()) || (reply && action.is_none()) {
+        return Err(usage());
+    }
+    if shortcut.is_some() && (uninstall || activity.is_some() || notification.is_some()) {
         return Err(usage());
     }
     if uninstall && (activity.is_some() || notification.is_some()) {
@@ -190,6 +211,7 @@ fn parse_args(args: impl Iterator<Item = OsString>) -> Result<Args, Failure> {
         notification,
         action,
         reply,
+        shortcut,
         no_starting_window,
         view,
     })
@@ -217,14 +239,19 @@ fn read_reply() -> Result<String, Failure> {
 /// Splits `<id>[:<tag in hex>]`.
 fn parse_notification(s: &str) -> Option<(i32, String)> {
     let (id, tag) = s.split_once(':').unwrap_or((s, ""));
-    if !tag.len().is_multiple_of(2) {
+    Some((id.parse().ok()?, unhex(tag)?))
+}
+
+/// The text whose UTF-8 bytes `s` has in hex.
+fn unhex(s: &str) -> Option<String> {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
-    let bytes = (0..tag.len())
+    let bytes = (0..s.len())
         .step_by(2)
-        .map(|i| u8::from_str_radix(tag.get(i..i + 2)?, 16).ok())
+        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
         .collect::<Option<Vec<u8>>>()?;
-    Some((id.parse().ok()?, String::from_utf8(bytes).ok()?))
+    String::from_utf8(bytes).ok()
 }
 
 /// Splits `<package>[/<activity>]` (Android's component name form). An
@@ -367,6 +394,7 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
     // With a starting window no sysd ran, so the notification's intent is
     // gone and the app is opened.
     let mut notification = args.notification.as_ref().filter(|_| !with_window);
+    let mut shortcut = args.shortcut.as_ref();
     let text = if args.reply {
         read_reply()?
     } else {
@@ -403,6 +431,10 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
                 id: *id,
                 tag: tag.clone(),
             },
+            (None, _, _) if shortcut.is_some() => Request::OpenShortcut {
+                package: args.package.clone(),
+                id: shortcut.cloned().unwrap_or_default(),
+            },
             (None, activity, Some(h)) => Request::StartWithWindow {
                 package: args.package.clone(),
                 activity: activity.clone().unwrap_or_default(),
@@ -423,6 +455,14 @@ fn start_package(args: &Args, handoff: Option<&Handoff>) -> Result<(), Failure> 
                 ..
             }) if notification.is_some() => {
                 notification = None;
+                attempt = 0;
+            }
+            // As above, for a sysd older than shortcuts.
+            Ok(Response::Error {
+                code: ErrorCode::UnknownRequest,
+                ..
+            }) if shortcut.is_some() => {
+                shortcut = None;
                 attempt = 0;
             }
             // A sysd older than the starting window (ADR 0165): its own
@@ -771,6 +811,10 @@ fn main() {
         if let Some((id, _)) = &args.notification {
             fields.push(("notification", id.to_string()));
         }
+        if args.shortcut.is_some() {
+            // Not which: its id may name a person.
+            fields.push(("shortcut", "true".to_string()));
+        }
         if let Some((index, _)) = args.action {
             fields.push(("notification_action", index.to_string()));
         }
@@ -787,7 +831,9 @@ fn main() {
         // (measured: about 70 ms against 150-220 ms).
         let sysd_running = Endpoint::for_current_user(&args.instance)
             .is_ok_and(|e| Client::connect(&e, Duration::ZERO).is_ok());
-        let shown = (!args.no_starting_window && !sysd_running)
+        // A shortcut's activity is the system server's to start, in the
+        // window sysd opens for it.
+        let shown = (!args.no_starting_window && args.shortcut.is_none() && !sysd_running)
             .then(|| starting::data_root(args.root.as_deref()))
             .flatten()
             .and_then(|root| {
@@ -828,6 +874,28 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Args, &'static str> {
         parse_args(args.iter().map(OsString::from)).map_err(|f| f.key)
+    }
+
+    /// What a jump list's entry runs (`desktop::shortcut_arguments`).
+    #[test]
+    fn a_shortcut_goes_with_a_package_alone() {
+        let line = andruna_pkg::desktop::shortcut_arguments("a.b", "chat \u{5d0}");
+        let words: Vec<&str> = line.split(' ').collect();
+        let args = parse(&words).expect("arguments");
+        assert_eq!(args.package, "a.b");
+        assert_eq!(args.shortcut.as_deref(), Some("chat \u{5d0}"));
+        for bad in [
+            &["--shortcut", "", "a.b"][..],
+            &["--shortcut", "6", "a.b"],
+            &["--shortcut", "ff", "a.b"],
+            &["--shortcut", "61"],
+            &["--shortcut", "61", "a.b/.Main"],
+            &["--shortcut", "61", "--uninstall", "a.b"],
+            &["--shortcut", "61", "--notification", "1", "a.b"],
+            &["--shortcut", "61", "--view", "x:y"],
+        ] {
+            assert_eq!(parse(bad).err(), Some("usage"), "{bad:?}");
+        }
     }
 
     #[test]

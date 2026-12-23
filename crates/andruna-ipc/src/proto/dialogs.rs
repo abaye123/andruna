@@ -66,6 +66,8 @@ mod dialog_type {
     pub const INSTALL_FAILED: u16 = 10;
     pub const ACCOUNTS: u16 = 11;
     pub const TAKE_PICTURE: u16 = 12;
+    // 13: ADR 0245.
+    pub const FRAME_IMAGE: u16 = 14;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -417,6 +419,20 @@ pub struct TakePictureDialog {
     pub image: bool,
 }
 
+/// Lets the user zoom, move and turn the image they chose in place of a
+/// camera before the app gets it (type 14, ADR 0252). Answered with the
+/// part of it they framed (`FinishPicker`, one text:
+/// `<turns> <left> <top> <width> <height>`, clockwise quarters and then
+/// 1/65536 of the turned image) or [`choice::DISMISSED`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrameImageDialog {
+    /// The image as a JPEG, upright, made for this dialog.
+    pub path: String,
+    /// The shape of what the app gets; 0 by 0: the image's own.
+    pub width: u32,
+    pub height: u32,
+}
+
 /// What a dialog asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogBody {
@@ -444,6 +460,8 @@ pub enum DialogBody {
     Accounts(AccountsDialog),
     /// Type 12.
     TakePicture(TakePictureDialog),
+    /// Type 14.
+    FrameImage(FrameImageDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -477,6 +495,8 @@ impl DialogBody {
             Self::TakePicture(d) => {
                 c == choice::DISMISSED || (c == choice::PICTURE_CHOOSE_IMAGE && d.image)
             }
+            // The part comes with `FinishPicker`.
+            Self::FrameImage(_) => c == choice::DISMISSED,
             Self::Unknown(_) => c == choice::DISMISSED,
         }
     }
@@ -593,6 +613,12 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.u8(u8::from(d.image));
             dialog_type::TAKE_PICTURE
         }
+        DialogBody::FrameImage(d) => {
+            body.str(&d.path);
+            body.u32(d.width);
+            body.u32(d.height);
+            dialog_type::FRAME_IMAGE
+        }
         // Never produced by a server; written with an empty body.
         DialogBody::Unknown(t) => *t,
     };
@@ -659,6 +685,11 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
         dialog_type::TAKE_PICTURE => DialogBody::TakePicture(TakePictureDialog {
             folder: b.str()?,
             image: b.bool()?,
+        }),
+        dialog_type::FRAME_IMAGE => DialogBody::FrameImage(FrameImageDialog {
+            path: b.str()?,
+            width: b.u32()?,
+            height: b.u32()?,
         }),
         dialog_type::SIGN_IN_OFFER => DialogBody::SignInOffer(SignInOfferDialog {
             left: b.i32()?,

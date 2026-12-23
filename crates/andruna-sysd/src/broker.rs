@@ -109,6 +109,8 @@ pub struct Broker {
     print: Option<Arc<crate::print::Print>>,
     /// Pictures taken for apps (ADR 0240).
     pictures: Option<Arc<crate::pictures::Pictures>>,
+    /// Drags from Windows onto apps' windows (ADR 0241).
+    drags: Option<Arc<crate::drag::Drags>>,
     /// The channel served now: the last one opened.
     current: Mutex<Option<Arc<SeqPacket>>>,
 }
@@ -232,6 +234,7 @@ impl Broker {
             share: None,
             print: None,
             pictures: None,
+            drags: None,
             current: Mutex::new(None),
         }
     }
@@ -341,6 +344,12 @@ impl Broker {
         self
     }
 
+    /// Tells the system server of drags from Windows (ADR 0241).
+    pub fn with_drags(mut self, drags: Arc<crate::drag::Drags>) -> Self {
+        self.drags = Some(drags);
+        self
+    }
+
     /// Serves `Choose` too (ADR 0187).
     pub fn with_chooser(mut self, h: ChooserHandler) -> Self {
         self.chooser = Some(h);
@@ -417,6 +426,7 @@ impl Broker {
             | Call::Share { caller, .. }
             | Call::ShareAbandon { caller, .. }
             | Call::TakePicture { caller }
+            | Call::DragAccept { caller, .. }
             | Call::PrintOpen { caller, .. }
             | Call::PrintPage { caller, .. }
             | Call::PrintDraw { caller, .. }
@@ -436,10 +446,13 @@ impl Broker {
         // The system server asks for the radio for itself too (the
         // adapter's state, one scan for all apps): its caller is `android`.
         // So do the account manager (its own account list, ADR 0181) and
-        // the NFC service (the readers, ADR 0230), and the text to speech
-        // service for the list of voices (ADR 0239).
+        // the NFC service (the readers, ADR 0230). It also holds the files
+        // dropped on apps' windows, and opens them for the apps it granted
+        // them to (ADR 0241). The text to speech service asks for the list
+        // of voices (ADR 0239).
         let system = matches!(&call, Call::Bluetooth { caller, .. } | Call::Sensor { caller, .. }
             | Call::Nfc { caller, .. }
+            | Call::DocOpen { caller, .. } | Call::DocQuery { caller, .. }
             | Call::Speech { caller, .. }
             | Call::Account { caller, .. } if caller.package == "android");
         if !system && let Err(r) = package_ok(Self::caller(&call)) {
@@ -827,6 +840,13 @@ impl Broker {
                 },
                 None => Reply::error(ErrorCode::Unsupported, "no camera window in this sysd"),
             },
+            Call::DragAccept { caller, drag, on } => match &self.drags {
+                Some(d) => {
+                    d.accept(&caller.package, drag, on);
+                    Reply::Done
+                }
+                None => Reply::error(ErrorCode::Unsupported, "no drags in this sysd"),
+            },
             Call::Keystore { caller, request } => match &self.keystore {
                 Some(k) => Reply::Keystore(k.handle(&caller.package, &request)),
                 None => Reply::error(ErrorCode::Unsupported, "no keystore in this sysd"),
@@ -850,6 +870,9 @@ impl Broker {
         }
         if let Some(s) = take(&self.nfc) {
             s.reset();
+        }
+        if let Some(d) = &self.drags {
+            d.set_sink(None);
         }
         if let Some(p) = &self.print {
             p.reset();
@@ -926,6 +949,12 @@ impl Broker {
             let s8 = sender.clone();
             downloads.set_sink(Some(Arc::new(move |event| {
                 s8.send(0, &Message::Notice(Notice::Download(event)));
+            })));
+        }
+        if let Some(drags) = &self.drags {
+            let s10 = sender.clone();
+            drags.set_sink(Some(Arc::new(move |notice| {
+                s10.send(0, &Message::Notice(notice));
             })));
         }
         if let Some(watch) = &self.contacts_changes {

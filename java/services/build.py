@@ -190,6 +190,7 @@ STATE = ["org/andruna/server/StateFile.java", "org/andruna/server/StateWriter.ja
          "org/andruna/server/StateSettler.java"]
 HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/BrokerCodec.java"],
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-broker.txt"),
+              ("org.andruna.server.DragTargetsTest", ["org/andruna/server/DragTargets.java"], None),
               ("org.andruna.server.PendingCallsTest",
                ["org/andruna/server/PendingCalls.java", "org/andruna/server/BrokerCodec.java",
                 "org/andruna/server/SpeechWire.java"], ""),
