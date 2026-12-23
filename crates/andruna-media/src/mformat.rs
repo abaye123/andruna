@@ -62,6 +62,7 @@ pub const ENCODING_PCM_16: i32 = 2;
 /// MediaFormat.COLOR_STANDARD_BT709 / BT601_NTSC.
 pub const COLOR_STANDARD_BT709: i32 = 1;
 pub const COLOR_STANDARD_BT601_NTSC: i32 = 4;
+pub const COLOR_STANDARD_BT2020: i32 = 6;
 /// MediaFormat.COLOR_RANGE_FULL / LIMITED.
 pub const COLOR_RANGE_FULL: i32 = 1;
 pub const COLOR_RANGE_LIMITED: i32 = 2;

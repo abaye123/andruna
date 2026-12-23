@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::process::Command;
 
+use crate::nasm;
 use crate::toolchain;
 use crate::util::{self, Error, Result};
 
@@ -132,7 +133,12 @@ pub fn build(arch: Arch, release: bool) -> Result<()> {
         target,
     ]);
     if release {
-        cmd.arg("--release");
+        // AV1 decodes several times faster with its assembly (ADR 0257);
+        // arm64's is assembled by clang.
+        cmd.args(["--release", "--features", "andruna-app/video-asm"]);
+        if arch == Arch::X64 {
+            cmd.env("NASM", nasm::ensure()?);
+        }
     }
     cmd.env(toolchain::ENV_VAR, &llvm)
         .env(linker_env_var(target), &linker)

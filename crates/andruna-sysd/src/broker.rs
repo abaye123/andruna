@@ -205,6 +205,7 @@ fn package_ok(c: &Caller) -> Result<(), Reply> {
 
 impl Broker {
     pub fn new(clipboard: Arc<Clipboard>, documents: Arc<Documents>) -> Self {
+        crate::winrt::keep();
         Self {
             clipboard,
             documents,
