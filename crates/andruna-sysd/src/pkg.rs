@@ -479,15 +479,94 @@ pub struct Emptied {
     pub first_error: Option<String>,
 }
 
-/// Deletes the contents of `dir`, not `dir` itself (it keeps its security
-/// descriptor; what is created in it later inherits it). Links are deleted,
-/// never followed. A missing `dir` is empty.
-pub fn empty_dir(dir: &Path) -> Emptied {
+/// Keeps a directory of an app's data what it is while sysd empties it. The
+/// app can write there, so it could put a junction in the place of the
+/// directory or of one above it, and sysd would delete in the junction's
+/// target. An open file in the directory prevents that: Windows renames no
+/// directory with an open file below it and makes no junction of one that
+/// is not empty.
+struct HeldDir {
+    /// Deleted when it is closed.
+    _guard: std::fs::File,
+    name: std::ffi::OsString,
+}
+
+impl HeldDir {
+    /// `None`: there is no such directory. An error when `dir` is not
+    /// where its name says, below the parent of the app's `data`, which is
+    /// sysd's own.
+    fn new(data: &Path, dir: &Path) -> std::io::Result<Option<Self>> {
+        use std::io::{Error, ErrorKind};
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        const DELETE: u32 = 0x0001_0000;
+        const GENERIC_WRITE: u32 = 0x4000_0000;
+
+        if !dir.is_dir() {
+            return Ok(None);
+        }
+        let own = data.parent().ok_or(ErrorKind::InvalidInput)?;
+        let below = dir
+            .strip_prefix(own)
+            .map_err(|_| Error::from(ErrorKind::InvalidInput))?;
+        let own = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(own)?;
+        let want = crate::documents::win::final_path(&own)?.join(below);
+        let id: String = crate::appcontainer::random_bytes(8)?
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let name = std::ffi::OsString::from(format!(".andruna-clear-{id}"));
+        let guard = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .access_mode(GENERIC_WRITE | DELETE)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+            .open(dir.join(&name))?;
+        let at = crate::documents::win::final_path(&guard)?;
+        let same = at.parent().is_some_and(|p| {
+            p.to_string_lossy().to_lowercase() == want.to_string_lossy().to_lowercase()
+        });
+        if !same {
+            return Err(Error::new(
+                ErrorKind::PermissionDenied,
+                "a link leads out of the app's data",
+            ));
+        }
+        Ok(Some(Self {
+            _guard: guard,
+            name,
+        }))
+    }
+}
+
+/// Deletes the contents of `dir`, which is an app's `data` directory or in
+/// it, not `dir` itself (it keeps its security descriptor; what is created
+/// in it later inherits it). Links are deleted, never followed, and when
+/// `dir` or a directory above it is one, nothing is deleted ([`HeldDir`]).
+/// A missing `dir` is empty.
+pub fn empty_dir(data: &Path, dir: &Path) -> Emptied {
     let mut r = Emptied::default();
+    let held = match HeldDir::new(data, dir) {
+        Ok(Some(h)) => h,
+        Ok(None) => return r,
+        Err(e) => {
+            r.failed = 1;
+            r.first_error = Some(format!("{}: {e}", dir.display()));
+            return r;
+        }
+    };
     let Ok(entries) = std::fs::read_dir(dir) else {
         return r;
     };
     for e in entries.flatten() {
+        if e.file_name() == held.name {
+            continue;
+        }
         let p = e.path();
         let Ok(meta) = std::fs::symlink_metadata(&p) else {
             continue;
@@ -499,7 +578,7 @@ pub fn empty_dir(dir: &Path) -> Emptied {
         };
         let res = if meta.is_dir() && !meta.is_symlink() {
             std::fs::remove_dir_all(&p)
-        } else if meta.is_dir() {
+        } else if std::os::windows::fs::FileTypeExt::is_symlink_dir(&meta.file_type()) {
             // A directory link: remove the link only.
             std::fs::remove_dir(&p)
         } else {
@@ -554,7 +633,7 @@ pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
     let result = if cache_only {
         let mut all = Emptied::default();
         for d in cache_dirs(&data, package) {
-            let r = empty_dir(&d);
+            let r = empty_dir(&data, &d);
             all.freed += r.freed;
             all.failed += r.failed;
             all.first_error = all.first_error.or(r.first_error);
@@ -564,7 +643,7 @@ pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
         if let Some(r) = stop_and_wait(ctx, package, "cleared", StopCause::DataCleared) {
             return r;
         }
-        let r = empty_dir(&data);
+        let r = empty_dir(&data, &data);
         ctx.supervisor.documents().forget_package(package);
         ctx.supervisor.reset_package_in_framework(package, false);
         let ks = ctx.supervisor.keystore().clone();
@@ -675,5 +754,117 @@ impl andruna_pkg::hooks::InstallHooks for AppContainerHooks {
 pub fn list_names(store: &Store) -> Response {
     Response::Packages {
         packages: store.list().into_iter().map(|r| r.package).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    struct Tree(PathBuf);
+
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let d =
+                std::env::temp_dir().join(format!("andruna-clear-{name}-{}", std::process::id()));
+            fs::create_dir_all(d.join("data/a.b/data/user/0/a.b/cache/sub")).unwrap();
+            fs::create_dir_all(d.join("other/a.b/cache")).unwrap();
+            fs::write(d.join("other/keep.txt"), b"keep").unwrap();
+            fs::write(d.join("other/a.b/cache/keep.txt"), b"keep").unwrap();
+            Self(d)
+        }
+
+        fn data(&self) -> PathBuf {
+            self.0.join("data").join("a.b")
+        }
+
+        fn cache(&self) -> PathBuf {
+            cache_dirs(&self.data(), "a.b").remove(0)
+        }
+
+        /// A junction needs no privilege, so an app could have made it.
+        fn link(&self, at: &Path, to: &str) {
+            let o = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .arg(at.to_str().unwrap().replace('/', "\\"))
+                .arg(self.0.join(to).to_str().unwrap().replace('/', "\\"))
+                .output()
+                .unwrap();
+            assert!(o.status.success(), "{o:?}");
+        }
+
+        fn others_are_there(&self) {
+            assert!(self.0.join("other/keep.txt").exists());
+            assert!(self.0.join("other/a.b/cache/keep.txt").exists());
+        }
+    }
+
+    impl Drop for Tree {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_directory_is_emptied_and_stays() {
+        let t = Tree::new("empty");
+        let c = t.cache();
+        assert_eq!(empty_dir(&t.data(), &c.join("none")), Emptied::default());
+        fs::write(c.join("a"), [0; 10]).unwrap();
+        fs::write(c.join("sub/b"), [0; 5]).unwrap();
+        // A link in it goes, not what it leads to.
+        t.link(&c.join("link"), "other");
+        let r = empty_dir(&t.data(), &c);
+        assert_eq!((r.failed, r.first_error), (0, None));
+        assert!(r.freed >= 15);
+        assert_eq!(fs::read_dir(&c).unwrap().count(), 0);
+        // Again, with nothing in it; then all of the data.
+        assert_eq!(empty_dir(&t.data(), &c), Emptied::default());
+        assert_eq!(empty_dir(&t.data(), &t.data()).failed, 0);
+        assert_eq!(fs::read_dir(t.data()).unwrap().count(), 0);
+        t.others_are_there();
+    }
+
+    #[test]
+    fn a_link_in_the_place_of_a_directory_is_not_followed() {
+        // The cache itself, the app's directory above it, the data.
+        let t = Tree::new("links");
+        let cache = t.cache();
+        let app = cache.parent().unwrap().to_path_buf();
+        for (at, to) in [
+            (cache.clone(), "other"),
+            (app.parent().unwrap().to_path_buf(), "other"),
+            (t.data(), "other"),
+        ] {
+            fs::remove_dir_all(&at).unwrap();
+            t.link(&at, to);
+            let dir = if at == t.data() {
+                t.data()
+            } else {
+                cache.clone()
+            };
+            let r = empty_dir(&t.data(), &dir);
+            assert_eq!((r.freed, r.failed), (0, 1), "{at:?}: {r:?}");
+            t.others_are_there();
+            assert_eq!(fs::read_dir(t.0.join("other")).unwrap().count(), 2);
+            fs::remove_dir(&at).unwrap();
+            fs::create_dir_all(&cache).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_directory_being_emptied_cannot_be_replaced() {
+        let t = Tree::new("held");
+        let c = t.cache();
+        fs::remove_dir(c.join("sub")).unwrap();
+        let held = HeldDir::new(&t.data(), &c).unwrap().unwrap();
+        let app = c.parent().unwrap();
+        assert!(fs::rename(&c, app.join("moved")).is_err());
+        assert!(fs::rename(app, app.with_file_name("moved")).is_err());
+        assert!(fs::remove_dir(&c).is_err());
+        assert!(fs::remove_file(c.join(&held.name)).is_err());
+        drop(held);
+        assert_eq!(fs::read_dir(&c).unwrap().count(), 0);
     }
 }
