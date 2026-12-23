@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -39,6 +40,7 @@
 
 #include "input_surface.h"
 #include "media_common.h"
+#include "native_held.h"
 
 namespace andruna_media {
 namespace {
@@ -86,6 +88,9 @@ struct Slot {
 };
 
 struct Codec {
+    // Held by what starts and stops the pump, which waits for it without
+    // `mu`; taken before `mu`.
+    std::mutex control;
     std::mutex mu;
     uint64_t h = 0;
     jobject self = nullptr;  // weak global: the MediaCodec
@@ -94,7 +99,7 @@ struct Codec {
     bool encoder = false;
     bool configured = false;
     bool started = false;
-    bool released = false;
+    bool released = false;  // and then never configured again
     std::vector<Slot> in;
     std::vector<Slot> out;
     size_t inCapacity = 0;
@@ -115,16 +120,9 @@ struct Codec {
     bool errorPosted = false;
 };
 
-Codec* get(JNIEnv* env, jobject thiz) {
-    return reinterpret_cast<Codec*>(static_cast<intptr_t>(env->GetLongField(thiz, gContext)));
-}
-
-Codec* need(JNIEnv* env, jobject thiz) {
-    Codec* c = get(env, thiz);
-    if (c == nullptr || c->released) {
-        throwIt(env, "java/lang/IllegalStateException", "released");
-        return nullptr;
-    }
+andruna::Held<Codec> need(JNIEnv* env, jobject thiz) {
+    auto c = andruna::heldOf<Codec>(env, thiz, gContext);
+    if (!c) throwIt(env, "java/lang/IllegalStateException", "released");
     return c;
 }
 
@@ -306,6 +304,7 @@ void pumpMain(Codec* c) {
     }
 }
 
+// With `control` held.
 void stopPump(Codec* c, std::unique_lock<std::mutex>& g) {
     if (!c->pump.joinable()) return;
     c->pumpQuit = true;
@@ -364,7 +363,7 @@ void setup(JNIEnv* env, jobject thiz, jstring name, jboolean nameIsType, jboolea
         throwIt(env, "java/io/IOException", msg.c_str());
         return;
     }
-    Codec* c = new Codec();
+    auto c = std::make_shared<Codec>();
     c->h = h;
     c->self = env->NewWeakGlobalRef(thiz);
     char cname[64] = {};
@@ -378,20 +377,19 @@ void setup(JNIEnv* env, jobject thiz, jstring name, jboolean nameIsType, jboolea
                c->name.find(".mpeg4.") != std::string::npos ||
                c->name.find(".h263.") != std::string::npos ||
                c->name.find(".mpeg2.") != std::string::npos;
-    env->SetLongField(thiz, gContext, static_cast<jlong>(reinterpret_cast<intptr_t>(c)));
+    andruna::setHeld(env, thiz, gContext, std::move(c));
 }
 
 void release(JNIEnv* env, jobject thiz) {
-    Codec* c = get(env, thiz);
+    const auto c = andruna::takeHeld<Codec>(env, thiz, gContext);
     if (!c) return;
-    env->SetLongField(thiz, gContext, 0);
-    {
-        std::unique_lock<std::mutex> g(c->mu);
-        c->released = true;
-        closeCodec(c, g);
-    }
+    std::lock_guard<std::mutex> control(c->control);
+    std::unique_lock<std::mutex> g(c->mu);
+    c->released = true;
+    c->configured = c->started = false;
+    closeCodec(c, g);
     env->DeleteWeakGlobalRef(c->self);
-    delete c;
+    c->self = nullptr;
 }
 
 // Back to the uninitialized state: a new instance of the same codec (the
@@ -401,7 +399,10 @@ void renew(Codec* c) {
     dropInput(c);
     if (c->h) andruna_codec_close(c->h);
     c->h = 0;
-    if (andruna_codec_create(c->name.c_str(), ANDRUNA_CODEC_BY_NAME, &h) == 0) c->h = h;
+    if (!c->released &&
+        andruna_codec_create(c->name.c_str(), ANDRUNA_CODEC_BY_NAME, &h) == 0) {
+        c->h = h;
+    }
     c->configured = c->started = c->paused = c->errorPosted = false;
     c->formatPending = c->buffersChanged = c->buffersExposed = false;
     c->surface.reset();
@@ -410,8 +411,9 @@ void renew(Codec* c) {
 }
 
 void reset(JNIEnv* env, jobject thiz) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
+    std::lock_guard<std::mutex> control(c->control);
     std::unique_lock<std::mutex> g(c->mu);
     stopPump(c, g);
     renew(c);
@@ -419,7 +421,7 @@ void reset(JNIEnv* env, jobject thiz) {
 }
 
 void setCallback(JNIEnv* env, jobject thiz, jobject cb) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     if (c->started) {
@@ -431,9 +433,14 @@ void setCallback(JNIEnv* env, jobject thiz, jobject cb) {
 
 void configure(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray values, jobject surface,
                jobject crypto, jobject descrambler, jint flags) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
+    std::lock_guard<std::mutex> control(c->control);
     std::unique_lock<std::mutex> g(c->mu);
+    if (c->released) {
+        throwIt(env, "java/lang/IllegalStateException", "released");
+        return;
+    }
     if (c->configured) {
         throwIt(env, "java/lang/IllegalStateException", "configured already");
         return;
@@ -496,7 +503,7 @@ void configure(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray values
 }
 
 void setSurface(JNIEnv* env, jobject thiz, jobject surface) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     if (!c->surface) {
@@ -508,7 +515,7 @@ void setSurface(JNIEnv* env, jobject thiz, jobject surface) {
 }
 
 void detachSurface(JNIEnv* env, jobject thiz) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     c->surface.reset();
@@ -531,7 +538,7 @@ void setInput(Codec* c, std::shared_ptr<InputSurface> s) {
 }
 
 jobject createInputSurface(JNIEnv* env, jobject thiz) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return nullptr;
     std::unique_lock<std::mutex> g(c->mu);
     if (!wantsInput(env, c)) return nullptr;
@@ -546,8 +553,9 @@ jobject createInputSurface(JNIEnv* env, jobject thiz) {
 }
 
 void start(JNIEnv* env, jobject thiz) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
+    std::lock_guard<std::mutex> control(c->control);
     std::unique_lock<std::mutex> g(c->mu);
     if (!c->configured) {
         throwIt(env, "java/lang/IllegalStateException", "not configured");
@@ -563,13 +571,14 @@ void start(JNIEnv* env, jobject thiz) {
     c->started = true;
     c->paused = false;
     if (c->input) c->input->run(true);
-    if (c->async && !c->pump.joinable()) c->pump = std::thread(pumpMain, c);
+    if (c->async && !c->pump.joinable()) c->pump = std::thread(pumpMain, c.get());
     c->cv.notify_all();
 }
 
 void stop(JNIEnv* env, jobject thiz) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
+    std::lock_guard<std::mutex> control(c->control);
     std::unique_lock<std::mutex> g(c->mu);
     stopPump(c, g);
     // The callback stays set, as on Android.
@@ -577,7 +586,7 @@ void stop(JNIEnv* env, jobject thiz) {
 }
 
 void flush(JNIEnv* env, jobject thiz) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     if (!c->started) {
@@ -592,7 +601,7 @@ void flush(JNIEnv* env, jobject thiz) {
 
 void queueInput(JNIEnv* env, jobject thiz, jint index, jint offset, jint size, jlong timeUs,
                 jint flags) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     if (!c->started || index < 0 || size_t(index) >= c->in.size() || !c->in[size_t(index)].client) {
@@ -611,7 +620,7 @@ void queueInput(JNIEnv* env, jobject thiz, jint index, jint offset, jint size, j
 }
 
 void queueInputs(JNIEnv* env, jobject thiz, jint index, jobjectArray infos) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     if (!c->started || index < 0 || size_t(index) >= c->in.size() || !c->in[size_t(index)].client ||
@@ -654,7 +663,7 @@ int64_t nowUs() {
 }
 
 jint dequeueInput(JNIEnv* env, jobject thiz, jlong timeoutUs) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return INFO_TRY_AGAIN_LATER;
     std::unique_lock<std::mutex> g(c->mu);
     if (!c->started || c->async) {
@@ -672,7 +681,7 @@ jint dequeueInput(JNIEnv* env, jobject thiz, jlong timeoutUs) {
 }
 
 jint dequeueOutput(JNIEnv* env, jobject thiz, jobject info, jlong timeoutUs) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return INFO_TRY_AGAIN_LATER;
     std::unique_lock<std::mutex> g(c->mu);
     if (!c->started || c->async) {
@@ -707,7 +716,7 @@ jint dequeueOutput(JNIEnv* env, jobject thiz, jobject info, jlong timeoutUs) {
 }
 
 void releaseOutput(JNIEnv* env, jobject thiz, jint index, jboolean render, jboolean, jlong) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     if (index < 0 || size_t(index) >= c->out.size() || !c->out[size_t(index)].client) {
@@ -723,7 +732,7 @@ void releaseOutput(JNIEnv* env, jobject thiz, jint index, jboolean render, jbool
 }
 
 void signalEndOfInput(JNIEnv* env, jobject thiz) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     if (!c->started || !c->input || !c->input->endOfStream()) {
@@ -732,7 +741,7 @@ void signalEndOfInput(JNIEnv* env, jobject thiz) {
 }
 
 jobject formatNative(JNIEnv* env, jobject thiz, jboolean input) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return nullptr;
     std::unique_lock<std::mutex> g(c->mu);
     if (!c->configured) {
@@ -746,7 +755,7 @@ jobject formatNative(JNIEnv* env, jobject thiz, jboolean input) {
 }
 
 jobject outputFormatOf(JNIEnv* env, jobject thiz, jint index) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return nullptr;
     std::unique_lock<std::mutex> g(c->mu);
     if (index < 0 || size_t(index) >= c->out.size() || !c->out[size_t(index)].client) {
@@ -757,7 +766,7 @@ jobject outputFormatOf(JNIEnv* env, jobject thiz, jint index) {
 }
 
 jobjectArray buffers(JNIEnv* env, jobject thiz, jboolean input) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return nullptr;
     std::unique_lock<std::mutex> g(c->mu);
     if (!c->started || c->async) {
@@ -780,7 +789,7 @@ jobjectArray buffers(JNIEnv* env, jobject thiz, jboolean input) {
 }
 
 jobject buffer(JNIEnv* env, jobject thiz, jboolean input, jint index) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return nullptr;
     std::unique_lock<std::mutex> g(c->mu);
     std::vector<Slot>& slots = input ? c->in : c->out;
@@ -798,7 +807,7 @@ jobject buffer(JNIEnv* env, jobject thiz, jboolean input, jint index) {
 // A dequeued raw video buffer as an Image (YUV_420_888) over its memory:
 // an encoder's input, or a decoder's output without a Surface.
 jobject image(JNIEnv* env, jobject thiz, jboolean input, jint index) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return nullptr;
     std::unique_lock<std::mutex> g(c->mu);
     std::vector<Slot>& slots = input ? c->in : c->out;
@@ -859,7 +868,7 @@ jobject image(JNIEnv* env, jobject thiz, jboolean input, jint index) {
 }
 
 jstring canonicalName(JNIEnv* env, jobject thiz) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     return c ? env->NewStringUTF(c->name.c_str()) : nullptr;
 }
 
@@ -878,7 +887,7 @@ jobject emptyListOf(JNIEnv* env, jobject) { return emptyList(env); }
 jobject emptyListStatic(JNIEnv* env, jclass) { return emptyList(env); }
 
 void setParameters(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray values) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     Bytes f;
@@ -943,7 +952,7 @@ void releasePersistent(JNIEnv* env, jclass, jobject surface) {
 }
 
 void setInputSurface(JNIEnv* env, jobject thiz, jobject surface) {
-    Codec* c = need(env, thiz);
+    const auto c = need(env, thiz);
     if (!c) return;
     std::unique_lock<std::mutex> g(c->mu);
     if (!wantsInput(env, c)) return;

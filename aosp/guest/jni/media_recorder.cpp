@@ -58,6 +58,7 @@
 #include <android/log.h>
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -66,6 +67,7 @@
 #include "andruna_recorder.h"
 #include "input_surface.h"
 #include "media_common.h"
+#include "native_held.h"
 
 namespace andruna_media {
 namespace {
@@ -95,11 +97,13 @@ struct Video {
     bool timeLapse = false;
 };
 
-enum class State { Initial, SourceSet, FormatSet, Prepared, Recording, Paused };
+// Failed: start failed, and only reset and release go on from there.
+enum class State { Initial, SourceSet, FormatSet, Prepared, Recording, Paused, Failed };
 
 struct Recorder {
     std::mutex m;
     State state = State::Initial;
+    bool released = false;
     bool audio = false;
     bool video = false;
     andruna_recorder_config cfg{};
@@ -134,15 +138,27 @@ jfieldID gContext;  // MediaRecorder.mNativeContext
 jclass gClass;
 jmethodID gPost;  // MediaRecorder.postEventFromNative
 
-Recorder* recorderOf(JNIEnv* env, jobject thiz) {
-    return reinterpret_cast<Recorder*>(env->GetLongField(thiz, gContext));
-}
+// A MediaRecorder's Recorder, locked: another thread may release it at any
+// time, and then only the one that waits here still has it. Null, with an
+// exception, once it was released.
+class Use {
+public:
+    Use(JNIEnv* env, jobject thiz) : mHeld(andruna::heldOf<Recorder>(env, thiz, gContext)) {
+        if (mHeld) {
+            mLock = std::unique_lock<std::mutex>(mHeld->m);
+            if (!mHeld->released) return;
+        }
+        jniThrowException(env, "java/lang/IllegalStateException", "released");
+        mGone = true;
+    }
 
-Recorder* need(JNIEnv* env, jobject thiz) {
-    Recorder* r = recorderOf(env, thiz);
-    if (!r) jniThrowException(env, "java/lang/IllegalStateException", "released");
-    return r;
-}
+    Recorder* get() const { return mGone ? nullptr : mHeld.get(); }
+
+private:
+    andruna::Held<Recorder> mHeld;
+    std::unique_lock<std::mutex> mLock;  // given up before mHeld
+    bool mGone = false;
+};
 
 void illegalState(JNIEnv* env, const char* what) {
     jniThrowException(env, "java/lang/IllegalStateException", what);
@@ -366,35 +382,33 @@ void resetAll(JNIEnv* env, Recorder* r) {
 void nativeInit(JNIEnv*, jclass) {}
 
 void nativeSetup(JNIEnv* env, jobject thiz, jobject weakThis, jstring, jobject) {
-    auto* r = new Recorder();
-    resetConfig(r);
+    auto r = std::make_shared<Recorder>();
+    resetConfig(r.get());
     r->weakRef = env->NewGlobalRef(weakThis);
-    env->SetLongField(thiz, gContext, reinterpret_cast<jlong>(r));
+    andruna::setHeld(env, thiz, gContext, std::move(r));
 }
 
 void nativeRelease(JNIEnv* env, jobject thiz) {
-    Recorder* r = recorderOf(env, thiz);
+    const auto held = andruna::takeHeld<Recorder>(env, thiz, gContext);
+    Recorder* r = held.get();
     if (!r) return;
-    env->SetLongField(thiz, gContext, 0);
-    {
-        std::lock_guard<std::mutex> l(r->m);
-        resetAll(env, r);
-    }
-    if (r->weakRef) env->DeleteGlobalRef(r->weakRef);
-    delete r;
+    std::lock_guard<std::mutex> l(r->m);
+    resetAll(env, r);
+    dropRef(env, &r->weakRef);
+    r->released = true;
 }
 
 void nativeReset(JNIEnv* env, jobject thiz) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     resetAll(env, r);
 }
 
 void setAudioSource(JNIEnv* env, jobject thiz, jint) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::Initial && r->state != State::SourceSet) {
         return illegalState(env, "setAudioSource called in an invalid state");
     }
@@ -403,9 +417,9 @@ void setAudioSource(JNIEnv* env, jobject thiz, jint) {
 }
 
 void setVideoSource(JNIEnv* env, jobject thiz, jint source) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::Initial && r->state != State::SourceSet) {
         return illegalState(env, "setVideoSource called in an invalid state");
     }
@@ -419,9 +433,9 @@ void setVideoSource(JNIEnv* env, jobject thiz, jint source) {
 }
 
 void setOutputFormat(JNIEnv* env, jobject thiz, jint format) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::SourceSet) {
         return illegalState(env, "setOutputFormat called in an invalid state");
     }
@@ -430,9 +444,9 @@ void setOutputFormat(JNIEnv* env, jobject thiz, jint format) {
 }
 
 void setAudioEncoder(JNIEnv* env, jobject thiz, jint encoder) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::FormatSet) {
         return illegalState(env, "setAudioEncoder called in an invalid state");
     }
@@ -440,9 +454,9 @@ void setAudioEncoder(JNIEnv* env, jobject thiz, jint encoder) {
 }
 
 void setVideoEncoder(JNIEnv* env, jobject thiz, jint encoder) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::FormatSet) {
         return illegalState(env, "setVideoEncoder called in an invalid state");
     }
@@ -450,9 +464,9 @@ void setVideoEncoder(JNIEnv* env, jobject thiz, jint encoder) {
 }
 
 void setVideoSize(JNIEnv* env, jobject thiz, jint width, jint height) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::FormatSet) {
         return illegalState(env, "setVideoSize called in an invalid state");
     }
@@ -465,9 +479,9 @@ void setVideoSize(JNIEnv* env, jobject thiz, jint width, jint height) {
 }
 
 void setVideoFrameRate(JNIEnv* env, jobject thiz, jint rate) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::FormatSet) {
         return illegalState(env, "setVideoFrameRate called in an invalid state");
     }
@@ -480,7 +494,8 @@ void setVideoFrameRate(JNIEnv* env, jobject thiz, jint rate) {
 
 // "key=value" parameters (MediaRecorder's Java setters send them).
 void setParameter(JNIEnv* env, jobject thiz, jstring params) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
     if (!params) {
         jniThrowException(env, "java/lang/IllegalArgumentException", "no parameters");
@@ -490,7 +505,6 @@ void setParameter(JNIEnv* env, jobject thiz, jstring params) {
     if (!s) return;
     std::string all(s);
     env->ReleaseStringUTFChars(params, s);
-    std::lock_guard<std::mutex> l(r->m);
     size_t at = 0;
     while (at <= all.size()) {
         size_t end = all.find(';', at);
@@ -531,16 +545,16 @@ void setParameter(JNIEnv* env, jobject thiz, jstring params) {
 }
 
 void setMaxDuration(JNIEnv* env, jobject thiz, jint ms) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     r->cfg.max_duration_ms = ms;
 }
 
 void setMaxFileSize(JNIEnv* env, jobject thiz, jlong bytes) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     r->cfg.max_file_bytes = bytes;
 }
 
@@ -548,7 +562,8 @@ jfieldID gDescriptor;  // FileDescriptor.descriptor
 jfieldID gSurface;     // MediaRecorder.mSurface
 
 void setOutputFile(JNIEnv* env, jobject thiz, jobject fileDescriptor) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
     if (!fileDescriptor) {
         jniThrowException(env, "java/lang/IllegalArgumentException", "no file descriptor");
@@ -560,20 +575,19 @@ void setOutputFile(JNIEnv* env, jobject thiz, jobject fileDescriptor) {
         jniThrowException(env, "java/io/IOException", "invalid file descriptor");
         return;
     }
-    std::lock_guard<std::mutex> l(r->m);
     if (r->fd >= 0) close(r->fd);
     r->fd = copy;
 }
 
 void setNextOutputFile(JNIEnv* env, jobject thiz, jobject) {
     // Only one file per recording: as Android without a next file.
-    if (need(env, thiz)) illegalState(env, "setNextOutputFile is not supported");
+    if (Use(env, thiz).get()) illegalState(env, "setNextOutputFile is not supported");
 }
 
 void prepare(JNIEnv* env, jobject thiz) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::FormatSet || r->fd < 0) {
         return illegalState(env, "prepare called in an invalid state");
     }
@@ -631,9 +645,9 @@ void prepare(JNIEnv* env, jobject thiz) {
 }
 
 void start(JNIEnv* env, jobject thiz) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::Prepared) return illegalState(env, "start called in an invalid state");
     // Nothing of a longer file that was there before stays (a pipe has no
     // length).
@@ -646,6 +660,7 @@ void start(JNIEnv* env, jobject thiz) {
     }
     if (andruna_recorder_start(r->handle) != 0) {
         endPictures(env, r);
+        r->state = State::Failed;
         return illegalState(env, "start failed.");
     }
     if (r->video) {
@@ -660,6 +675,7 @@ void start(JNIEnv* env, jobject thiz) {
                 __android_log_print(ANDROID_LOG_WARN, kTag, "the camera does not record (%d)", e);
                 andruna_recorder_pause(r->handle);
                 endPictures(env, r);
+                r->state = State::Failed;
                 return illegalState(env, "start failed.");
             }
         }
@@ -670,9 +686,9 @@ void start(JNIEnv* env, jobject thiz) {
 }
 
 void pauseRec(JNIEnv* env, jobject thiz) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state == State::Paused) return;
     if (r->state != State::Recording) return illegalState(env, "pause called in an invalid state");
     if (r->video) {
@@ -684,9 +700,9 @@ void pauseRec(JNIEnv* env, jobject thiz) {
 }
 
 void resumeRec(JNIEnv* env, jobject thiz) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state == State::Recording) return;
     if (r->state != State::Paused) return illegalState(env, "resume called in an invalid state");
     if (andruna_recorder_start(r->handle) != 0) return illegalState(env, "resume failed.");
@@ -698,9 +714,9 @@ void resumeRec(JNIEnv* env, jobject thiz) {
 }
 
 void stop(JNIEnv* env, jobject thiz) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::Recording && r->state != State::Paused) {
         return illegalState(env, "stop called in an invalid state");
     }
@@ -719,9 +735,9 @@ void stop(JNIEnv* env, jobject thiz) {
 }
 
 jint getMaxAmplitude(JNIEnv* env, jobject thiz) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return 0;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->handle == 0) {
         illegalState(env, "getMaxAmplitude called in an invalid state");
         return 0;
@@ -731,9 +747,9 @@ jint getMaxAmplitude(JNIEnv* env, jobject thiz) {
 }
 
 jobject getSurface(JNIEnv* env, jobject thiz) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return nullptr;
-    std::lock_guard<std::mutex> l(r->m);
     // As Android: from prepare to stop, and not a persistent one.
     if (!r->input || r->persistent || r->wants.source != VIDEO_SOURCE_SURFACE) {
         illegalState(env, "failed to get surface");
@@ -743,9 +759,9 @@ jobject getSurface(JNIEnv* env, jobject thiz) {
 }
 
 void setInputSurface(JNIEnv* env, jobject thiz, jobject surface) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     std::shared_ptr<InputSurface> s = persistentInputSurface(env, surface);
     if (!s) {
         jniThrowException(env, "java/lang/IllegalArgumentException", "not a PersistentSurface");
@@ -756,9 +772,9 @@ void setInputSurface(JNIEnv* env, jobject thiz, jobject surface) {
 }
 
 void setCamera(JNIEnv* env, jobject thiz, jobject camera) {
-    Recorder* r = need(env, thiz);
+    const Use use(env, thiz);
+    Recorder* r = use.get();
     if (!r) return;
-    std::lock_guard<std::mutex> l(r->m);
     if (r->handle != 0) return illegalState(env, "setCamera called after prepare");
     dropRef(env, &r->camera);
     if (camera != nullptr) r->camera = env->NewGlobalRef(camera);
@@ -773,16 +789,16 @@ jobject getMetrics(JNIEnv* env, jobject) {
 
 jboolean setInputDevice(JNIEnv* env, jobject thiz, jint id) {
     // Only the default input (as the capture follows it).
-    return need(env, thiz) && id == 0 ? JNI_TRUE : JNI_FALSE;
+    return Use(env, thiz).get() && id == 0 ? JNI_TRUE : JNI_FALSE;
 }
 
 jint routedDeviceId(JNIEnv* env, jobject thiz) {
-    need(env, thiz);
+    const Use use(env, thiz);
     return 0;
 }
 
 jintArray routedDeviceIds(JNIEnv* env, jobject thiz) {
-    need(env, thiz);
+    const Use use(env, thiz);
     return env->NewIntArray(0);
 }
 
@@ -790,21 +806,21 @@ void enableDeviceCallback(JNIEnv*, jobject, jboolean) {}
 
 jint activeMicrophones(JNIEnv* env, jobject thiz, jobject) {
     // No microphone characteristics are known: the list stays empty.
-    return need(env, thiz) ? 0 : -1;
+    return Use(env, thiz).get() ? 0 : -1;
 }
 
 jint portId(JNIEnv* env, jobject thiz) {
-    Recorder* r = need(env, thiz);
-    return r ? jint(r->handle & 0x7fffffff) : 0;
+    const Use use(env, thiz);
+    return use.get() ? jint(use.get()->handle & 0x7fffffff) : 0;
 }
 
 jint micDirection(JNIEnv* env, jobject thiz, jint) {
-    need(env, thiz);
+    const Use use(env, thiz);
     return -38;  // INVALID_OPERATION: Windows has no microphone direction
 }
 
 jint micZoom(JNIEnv* env, jobject thiz, jfloat) {
-    need(env, thiz);
+    const Use use(env, thiz);
     return -38;
 }
 

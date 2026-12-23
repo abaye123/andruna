@@ -124,6 +124,7 @@ public class MainActivity extends Activity {
         encodeSurface(false);
         encodeSurface(true);
         record();
+        releases(video);
         player(false);
         player(true);
     }
@@ -611,6 +612,33 @@ public class MainActivity extends Activity {
         return r;
     }
 
+    /** Another thread asks for the amplitude while the recorder goes. */
+    static void releaseWhileRead(File file) throws Exception {
+        MediaRecorder r = recorder(file);
+        r.prepare();
+        r.start();
+        java.util.concurrent.CountDownLatch asked = new java.util.concurrent.CountDownLatch(1);
+        Thread reader = new Thread(() -> {
+            try {
+                while (true) {
+                    r.getMaxAmplitude();
+                    asked.countDown();
+                }
+            } catch (IllegalStateException e) {
+                // Stopped or released.
+            }
+        });
+        reader.start();
+        asked.await();
+        try {
+            r.stop();
+        } catch (RuntimeException e) {
+            // Nothing was drawn.
+        }
+        r.release();
+        reader.join();
+    }
+
     void record() throws Exception {
         File file = new File(getFilesDir(), "recorded.mp4");
         MediaRecorder r = recorder(file);
@@ -626,6 +654,7 @@ public class MainActivity extends Activity {
         MediaRecorder empty = r;
         refused += " " + thrown(() -> { empty.stop(); return null; });
         r.release();
+        for (int i = 0; i < 10; i++) releaseWhileRead(file);
 
         r = recorder(file);
         r.prepare();
@@ -658,6 +687,66 @@ public class MainActivity extends Activity {
                 + f.getInteger(MediaFormat.KEY_WIDTH) + "x" + f.getInteger(MediaFormat.KEY_HEIGHT)
                 + " pause " + (gap < 900_000 ? "out" : "in " + gap) + " refuses " + refused);
         ex.release();
+    }
+
+    interface Use {
+        /** False when the object is of no use any more. */
+        boolean once();
+    }
+
+    /** Releases on this thread while another one is inside the object. */
+    static void releaseInUse(Use use, Runnable release) throws Exception {
+        java.util.concurrent.CountDownLatch used = new java.util.concurrent.CountDownLatch(1);
+        Thread t = new Thread(() -> {
+            try {
+                while (use.once()) used.countDown();
+            } catch (IllegalStateException e) {
+                // Released.
+            }
+            used.countDown();
+        });
+        t.start();
+        used.await();
+        Thread.sleep(20);
+        release.run();
+        t.join();
+    }
+
+    void releases(int video) throws Exception {
+        for (int i = 0; i < 10; i++) {
+            MediaPlayer p = new MediaPlayer();
+            try (AssetFileDescriptor fd = getAssets().openFd("clip.mp4")) {
+                p.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
+            }
+            p.prepare();
+            releaseInUse(() -> p.getCurrentPosition() >= 0, p::release);
+
+            MediaExtractor ex = open();
+            MediaFormat f = ex.getTrackFormat(video);
+            ex.release();
+            MediaCodec c = MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+            c.configure(f, null, null, 0);
+            c.start();
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            releaseInUse(() -> {
+                c.dequeueOutputBuffer(info, 50_000);
+                return true;
+            }, c::release);
+
+            // Silence; the write waits for room.
+            android.media.AudioTrack t = new android.media.AudioTrack.Builder()
+                    .setAudioFormat(new android.media.AudioFormat.Builder()
+                            .setSampleRate(48000)
+                            .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                            .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_STEREO)
+                            .build())
+                    .setBufferSizeInBytes(19200)
+                    .build();
+            t.play();
+            byte[] silence = new byte[192000];
+            releaseInUse(() -> t.write(silence, 0, silence.length) > 0, t::release);
+        }
+        report("releases in use ok");
     }
 
     void encodeSurface(boolean persistent) throws Exception {

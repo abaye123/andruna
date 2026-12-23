@@ -285,6 +285,10 @@ fn an_app_decodes_and_plays_audio_and_video() {
          refuses IllegalStateException IOException RuntimeException"
     );
 
+    // Objects released while another thread is inside a method of them: the
+    // process lives on.
+    assert_eq!(find("releases "), "releases in use ok");
+
     // MediaPlayer: the size and duration, then the clip at its own pace.
     let p = find("player duration ");
     assert!(p.ends_with(" size 160x120"), "{p}");

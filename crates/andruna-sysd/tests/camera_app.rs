@@ -314,6 +314,11 @@ fn camera_is_asked_for_and_captured_through_sysd() {
                 .to_string()
         };
         assert_eq!(word("size="), word("profile="), "{video}");
+        assert_eq!(
+            word("released="),
+            "start_failed.,start_called_in_an_invalid_state,",
+            "a recording of a released camera: {video}"
+        );
         if !real {
             // The 1280x720 preview has the 4:3 picture between black bars;
             // the 4:3 video of it is cropped to the picture, which the

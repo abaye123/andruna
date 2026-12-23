@@ -57,11 +57,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <vector>
 
 #include "andruna_audio.h"
 #include "andruna_jni.h"
+#include "native_held.h"
 
 namespace {
 
@@ -188,7 +190,11 @@ struct Track {
     bool lowLatency = false;
     bool counted = false;  // counted in gPlaying
 
+    // Held while the track starts, stops or is released, not while data is
+    // written: release ends a write that waits.
+    std::mutex control;
     std::mutex mu;
+    bool released = false;  // written with both held; no thread starts any more
     // Static tracks: the data at offset 0 and the loop.
     std::vector<uint8_t> staticData;
     uint32_t staticFrames = 0;
@@ -218,8 +224,8 @@ jmethodID gTrackPost;     // AudioTrack.postEventFromNative
 jfieldID gMasksCount;     // AudioFormat$ChannelMasks.mChannelCount
 jfieldID gAttrFlags;      // AudioAttributes.mFlags
 
-Track* trackOf(JNIEnv* env, jobject thiz) {
-    return reinterpret_cast<Track*>(env->GetLongField(thiz, gTrackField));
+andruna::Held<Track> trackOf(JNIEnv* env, jobject thiz) {
+    return andruna::heldOf<Track>(env, thiz, gTrackField);
 }
 
 struct andruna_audio_status statusOf(Track* t) {
@@ -275,7 +281,7 @@ void* monitorMain(void* p) {
 
 void ensureMonitor(Track* t) {
     std::lock_guard<std::mutex> l(t->mu);
-    if (t->monitorJoinable) return;
+    if (t->monitorJoinable || t->released) return;
     t->monitorRun = true;
     if (pthread_create(&t->monitor, nullptr, monitorMain, t) == 0) {
         t->monitorJoinable = true;
@@ -356,7 +362,8 @@ jint atSetup(JNIEnv* env, jobject thiz, jobject weakThis, jobject attributes, ji
     int frameBytes = channels * bytesPerSample(enc);
     uint32_t capacity = bufferBytes > 0 ? uint32_t(bufferBytes / frameBytes) : 0;
 
-    Track* t = new Track();
+    auto held = std::make_shared<Track>();
+    Track* t = held.get();
     t->frameBytes = frameBytes;
     t->encoding = enc;
     t->isStatic = mode == MODE_STATIC;
@@ -373,7 +380,6 @@ jint atSetup(JNIEnv* env, jobject thiz, jobject weakThis, jobject attributes, ji
     int32_t r = andruna_audio_open(&c, &t->info, &t->h);
     if (r != 0) {
         __android_log_print(ANDROID_LOG_WARN, kTag, "cannot open the audio output (error %d)", r);
-        delete t;
         return SETUP_NATIVEINITFAILED;
     }
     if (t->isStatic) {
@@ -388,14 +394,18 @@ jint atSetup(JNIEnv* env, jobject thiz, jobject weakThis, jobject attributes, ji
         session = newSessionId();
         env->SetIntArrayRegion(jSession, 0, 1, &session);
     }
-    env->SetLongField(thiz, gTrackField, reinterpret_cast<jlong>(t));
+    andruna::setHeld(env, thiz, gTrackField, std::move(held));
     return SUCCESS;
 }
 
 void atRelease(JNIEnv* env, jobject thiz) {
-    Track* t = trackOf(env, thiz);
+    const auto t = andruna::takeHeld<Track>(env, thiz, gTrackField);
     if (!t) return;
-    env->SetLongField(thiz, gTrackField, 0);
+    std::lock_guard<std::mutex> control(t->control);
+    {
+        std::lock_guard<std::mutex> l(t->mu);
+        t->released = true;
+    }
     stopFeeder(t);
     if (t->monitorJoinable) {
         t->monitorRun = false;
@@ -403,12 +413,13 @@ void atRelease(JNIEnv* env, jobject thiz) {
     }
     setCounted(t, false);
     andruna_audio_close(t->h);
+    // Only the monitor used it.
     if (t->weakRef) env->DeleteGlobalRef(t->weakRef);
-    delete t;
+    t->weakRef = nullptr;
 }
 
-Track* need(JNIEnv* env, jobject thiz) {
-    Track* t = trackOf(env, thiz);
+andruna::Held<Track> need(JNIEnv* env, jobject thiz) {
+    auto t = trackOf(env, thiz);
     if (!t) {
         jniThrowException(env, "java/lang/IllegalStateException",
                           "Unable to retrieve AudioTrack pointer");
@@ -417,8 +428,10 @@ Track* need(JNIEnv* env, jobject thiz) {
 }
 
 void atStart(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return;
+    std::lock_guard<std::mutex> control(t->control);
+    if (t->released) return;
     struct andruna_audio_status s = statusOf(t);
     if (t->isStatic) {
         if (s.state != ANDRUNA_AUDIO_STATE_PAUSED) {
@@ -442,8 +455,9 @@ void atStart(JNIEnv* env, jobject thiz) {
 }
 
 void atStop(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return;
+    std::lock_guard<std::mutex> control(t->control);
     if (t->isStatic) {
         // A static track stops at once (and plays from its start next).
         stopFeeder(t);
@@ -456,14 +470,15 @@ void atStop(JNIEnv* env, jobject thiz) {
 }
 
 void atPause(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return;
+    std::lock_guard<std::mutex> control(t->control);
     andruna_audio_pause(t->h);
     setCounted(t, false);
 }
 
 void atFlush(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t || t->isStatic) return;
     if (andruna_audio_flush(t->h) == 0) {
         t->posBase = statusOf(t).position;
@@ -519,7 +534,7 @@ jint writeArray(JNIEnv* env, Track* t, size_t elemSize, jint offset, jint count,
 
 jint atWriteBytes(JNIEnv* env, jobject thiz, jbyteArray data, jint offset, jint size, jint,
                   jboolean blocking) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     if (!data) return ERROR_BAD_VALUE;
     return writeArray(env, t, 1, offset, size, blocking, [&](uint8_t* dst, jint off, jint n) {
@@ -529,7 +544,7 @@ jint atWriteBytes(JNIEnv* env, jobject thiz, jbyteArray data, jint offset, jint 
 
 jint atWriteShorts(JNIEnv* env, jobject thiz, jshortArray data, jint offset, jint size, jint,
                    jboolean blocking) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     if (!data) return ERROR_BAD_VALUE;
     return writeArray(env, t, 2, offset, size, blocking, [&](uint8_t* dst, jint off, jint n) {
@@ -539,7 +554,7 @@ jint atWriteShorts(JNIEnv* env, jobject thiz, jshortArray data, jint offset, jin
 
 jint atWriteFloats(JNIEnv* env, jobject thiz, jfloatArray data, jint offset, jint size, jint,
                    jboolean blocking) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     if (!data) return ERROR_BAD_VALUE;
     return writeArray(env, t, 4, offset, size, blocking, [&](uint8_t* dst, jint off, jint n) {
@@ -549,7 +564,7 @@ jint atWriteFloats(JNIEnv* env, jobject thiz, jfloatArray data, jint offset, jin
 
 jint atWriteBuffer(JNIEnv* env, jobject thiz, jobject buffer, jint position, jint size, jint,
                    jboolean blocking) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     auto* p = static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer));
     if (!p || position < 0 || size < 0) return ERROR_BAD_VALUE;
@@ -559,9 +574,10 @@ jint atWriteBuffer(JNIEnv* env, jobject thiz, jobject buffer, jint position, jin
 }
 
 jint atReloadStatic(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     if (!t->isStatic) return ERROR_INVALID_OPERATION;
+    std::lock_guard<std::mutex> control(t->control);
     stopFeeder(t);
     andruna_audio_stop_now(t->h);
     t->staticStart = 0;
@@ -570,13 +586,13 @@ jint atReloadStatic(JNIEnv* env, jobject thiz) {
 }
 
 jint atGetBufferSize(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     return jint(statusOf(t).buffer_frames);
 }
 
 jint atSetBufferSize(JNIEnv* env, jobject thiz, jint frames) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     if (t->isStatic) return ERROR_INVALID_OPERATION;
     if (frames < 0) return ERROR_BAD_VALUE;
@@ -584,29 +600,29 @@ jint atSetBufferSize(JNIEnv* env, jobject thiz, jint frames) {
 }
 
 jint atGetCapacity(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     return t ? jint(t->info.capacity_frames) : ERROR;
 }
 
 void atSetVolume(JNIEnv* env, jobject thiz, jfloat l, jfloat r) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (t) andruna_audio_set_volume(t->h, l, r);
 }
 
 jint atSetPlaybackRate(JNIEnv* env, jobject thiz, jint rate) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     // Only the track's own rate: the stream's rate is fixed when it opens.
     return uint32_t(rate) == t->info.sample_rate ? SUCCESS : ERROR_INVALID_OPERATION;
 }
 
 jint atGetPlaybackRate(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     return t ? jint(t->info.sample_rate) : ERROR;
 }
 
 void atSetPlaybackParams(JNIEnv* env, jobject thiz, jobject params) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t || !params) return;
     jclass c = env->GetObjectClass(params);
     jmethodID speed = env->GetMethodID(c, "getSpeed", "()F");
@@ -629,7 +645,7 @@ void atSetPlaybackParams(JNIEnv* env, jobject thiz, jobject params) {
 }
 
 jobject atGetPlaybackParams(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return nullptr;
     jclass c = env->FindClass("android/media/PlaybackParams");
     if (!c) return nullptr;
@@ -647,7 +663,7 @@ jobject atGetPlaybackParams(JNIEnv* env, jobject thiz) {
 }
 
 jint atSetMarker(JNIEnv* env, jobject thiz, jint m) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     t->marker = m;
     if (m > 0) ensureMonitor(t);
@@ -655,12 +671,12 @@ jint atSetMarker(JNIEnv* env, jobject thiz, jint m) {
 }
 
 jint atGetMarker(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     return t ? t->marker.load() : ERROR;
 }
 
 jint atSetPeriod(JNIEnv* env, jobject thiz, jint p) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     t->period = p;
     if (p > 0) ensureMonitor(t);
@@ -668,18 +684,18 @@ jint atSetPeriod(JNIEnv* env, jobject thiz, jint p) {
 }
 
 jint atGetPeriod(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     return t ? t->period.load() : ERROR;
 }
 
 jlong atWrittenFrames(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return 0;
     return t->isStatic ? jlong(t->staticFrames) : jlong(statusOf(t).written);
 }
 
 jint atSetPosition(JNIEnv* env, jobject thiz, jint pos) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     struct andruna_audio_status s = statusOf(t);
     if (!t->isStatic || s.state == ANDRUNA_AUDIO_STATE_STARTED) return ERROR_INVALID_OPERATION;
@@ -689,7 +705,7 @@ jint atSetPosition(JNIEnv* env, jobject thiz, jint pos) {
 }
 
 jint atGetPosition(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     uint64_t p = statusOf(t).position - t->posBase;
     if (t->isStatic && t->loopCount != 0 && t->loopEnd > t->loopStart && p >= t->loopEnd) {
@@ -701,7 +717,7 @@ jint atGetPosition(JNIEnv* env, jobject thiz) {
 }
 
 jint atGetLatency(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     // The queue's capacity plus the endpoint's buffer (two periods), in ms.
     uint32_t frames = t->info.capacity_frames + 2 * t->info.burst_frames + t->info.latency_frames;
@@ -709,18 +725,18 @@ jint atGetLatency(JNIEnv* env, jobject thiz) {
 }
 
 jint atUnderruns(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     return t ? jint(statusOf(t).underruns) : ERROR;
 }
 
 jint atFlags(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     return (t->info.flags & ANDRUNA_AUDIO_LOW_LATENCY) || t->lowLatency ? OUTPUT_FLAG_FAST : 0;
 }
 
 jint atTimestamp(JNIEnv* env, jobject thiz, jlongArray out) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     if (!out || env->GetArrayLength(out) < 2) return ERROR_BAD_VALUE;
     struct andruna_audio_status s = statusOf(t);
@@ -739,7 +755,7 @@ jobject atMetrics(JNIEnv* env, jobject thiz) {
 }
 
 jint atSetLoop(JNIEnv* env, jobject thiz, jint start, jint end, jint count) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     if (!t->isStatic) return ERROR_INVALID_OPERATION;
     if (count != 0 && (start < 0 || end <= start || uint32_t(end) > t->staticFrames)) {
@@ -776,14 +792,14 @@ jint atAuxLevel(JNIEnv* env, jobject thiz, jfloat) {
 }
 
 jboolean atSetOutputDevice(JNIEnv* env, jobject thiz, jint id) {
-    Track* t = trackOf(env, thiz);
+    const auto t = trackOf(env, thiz);
     if (!t) return JNI_FALSE;
     // Only the default output: streams follow it.
     return id == 0 || uint32_t(id) == defaultOutput().id ? JNI_TRUE : JNI_FALSE;
 }
 
 jintArray atRoutedDevices(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return nullptr;
     uint32_t id = statusOf(t).device_id;
     jintArray a = env->NewIntArray(id ? 1 : 0);
@@ -795,14 +811,14 @@ jintArray atRoutedDevices(JNIEnv* env, jobject thiz) {
 }
 
 void atEnableDeviceCallback(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return;
     t->deviceCallback = true;
     ensureMonitor(t);
 }
 
 void atDisableDeviceCallback(JNIEnv* env, jobject thiz) {
-    Track* t = trackOf(env, thiz);
+    const auto t = trackOf(env, thiz);
     if (t) t->deviceCallback = false;
 }
 
@@ -835,7 +851,7 @@ jint atInvalidOperation_I(JNIEnv* env, jobject thiz, jintArray) {
 }
 
 jint atPortId(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     return t ? jint(statusOf(t).device_id) : ERROR;
 }
 
@@ -844,7 +860,7 @@ void atVoid_s(JNIEnv*, jobject, jstring) {}
 void atVoid_i(JNIEnv*, jobject, jint) {}
 
 jint atSetStartThreshold(JNIEnv* env, jobject thiz, jint frames) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     if (frames < 1) return ERROR_BAD_VALUE;
     // Playback starts at once; the threshold is kept for the getter.
@@ -853,7 +869,7 @@ jint atSetStartThreshold(JNIEnv* env, jobject thiz, jint frames) {
 }
 
 jint atGetStartThreshold(JNIEnv* env, jobject thiz) {
-    Track* t = need(env, thiz);
+    const auto t = need(env, thiz);
     if (!t) return ERROR;
     return t->startThreshold > 0 ? t->startThreshold : jint(t->info.burst_frames);
 }
@@ -1163,6 +1179,8 @@ const ToneDef kTones[] = {
 };
 
 struct Tone {
+    std::mutex control;  // held while a tone starts or ends
+    bool released = false;
     uint64_t h = 0;
     uint32_t rate = 0;
     float volume = 1.0f;
@@ -1176,8 +1194,8 @@ struct Tone {
 
 jfieldID gToneField;  // ToneGenerator.mNativeContext
 
-Tone* toneOf(JNIEnv* env, jobject thiz) {
-    return reinterpret_cast<Tone*>(env->GetLongField(thiz, gToneField));
+andruna::Held<Tone> toneOf(JNIEnv* env, jobject thiz) {
+    return andruna::heldOf<Tone>(env, thiz, gToneField);
 }
 
 void* toneMain(void* p) {
@@ -1237,7 +1255,7 @@ void toneStopThread(Tone* t) {
 }
 
 void toneSetup(JNIEnv* env, jobject thiz, jint, jint volume, jstring) {
-    Tone* t = new Tone();
+    auto t = std::make_shared<Tone>();
     andruna_audio_config c{};
     c.size = sizeof(c);
     c.direction = ANDRUNA_AUDIO_OUTPUT;
@@ -1246,27 +1264,26 @@ void toneSetup(JNIEnv* env, jobject thiz, jint, jint volume, jstring) {
     andruna_audio_info info{};
     info.size = sizeof(info);
     if (andruna_audio_open(&c, &info, &t->h) != 0) {
-        delete t;
         jniThrowException(env, "java/lang/RuntimeException", "Init failed");
         return;
     }
     t->rate = info.sample_rate;
     t->volume = std::clamp(float(volume) / 100.0f, 0.0f, 1.0f);
     t->session = newSessionId();
-    env->SetLongField(thiz, gToneField, reinterpret_cast<jlong>(t));
+    andruna::setHeld(env, thiz, gToneField, std::move(t));
 }
 
 void toneRelease(JNIEnv* env, jobject thiz) {
-    Tone* t = toneOf(env, thiz);
+    const auto t = andruna::takeHeld<Tone>(env, thiz, gToneField);
     if (!t) return;
-    env->SetLongField(thiz, gToneField, 0);
+    std::lock_guard<std::mutex> control(t->control);
+    t->released = true;
     toneStopThread(t);
     andruna_audio_close(t->h);
-    delete t;
 }
 
 jboolean toneStart(JNIEnv* env, jobject thiz, jint type, jint durationMs) {
-    Tone* t = toneOf(env, thiz);
+    const auto t = toneOf(env, thiz);
     if (!t) {
         jniThrowException(env, "java/lang/RuntimeException", "Method called after release()");
         return JNI_FALSE;
@@ -1276,6 +1293,8 @@ jboolean toneStart(JNIEnv* env, jobject thiz, jint type, jint durationMs) {
         if (d.type == type) def = &d;
     }
     if (!def) return JNI_FALSE;  // a tone this generator does not have
+    std::lock_guard<std::mutex> control(t->control);
+    if (t->released) return JNI_FALSE;
     toneStopThread(t);
     andruna_audio_stop_now(t->h);
     andruna_audio_flush(t->h);
@@ -1291,16 +1310,17 @@ jboolean toneStart(JNIEnv* env, jobject thiz, jint type, jint durationMs) {
 }
 
 void toneStop(JNIEnv* env, jobject thiz) {
-    Tone* t = toneOf(env, thiz);
+    const auto t = toneOf(env, thiz);
     if (!t) {
         jniThrowException(env, "java/lang/RuntimeException", "Method called after release()");
         return;
     }
+    std::lock_guard<std::mutex> control(t->control);
     toneStopThread(t);
 }
 
 jint toneSession(JNIEnv* env, jobject thiz) {
-    Tone* t = toneOf(env, thiz);
+    const auto t = toneOf(env, thiz);
     if (!t) {
         jniThrowException(env, "java/lang/RuntimeException", "Method called after release()");
         return 0;
@@ -1335,12 +1355,12 @@ jfieldID gRecordField;    // AudioRecord.mNativeAudioRecordHandle
 jfieldID gTsFrame;        // AudioTimestamp.framePosition
 jfieldID gTsTime;         // AudioTimestamp.nanoTime
 
-Record* recordOf(JNIEnv* env, jobject thiz) {
-    return reinterpret_cast<Record*>(env->GetLongField(thiz, gRecordField));
+andruna::Held<Record> recordOf(JNIEnv* env, jobject thiz) {
+    return andruna::heldOf<Record>(env, thiz, gRecordField);
 }
 
-Record* needRecord(JNIEnv* env, jobject thiz) {
-    Record* r = recordOf(env, thiz);
+andruna::Held<Record> needRecord(JNIEnv* env, jobject thiz) {
+    auto r = recordOf(env, thiz);
     if (!r) {
         jniThrowException(env, "java/lang/IllegalStateException",
                           "Unable to retrieve AudioRecord pointer");
@@ -1373,7 +1393,7 @@ jint arSetup(JNIEnv* env, jobject thiz, jobject weakThis, jobject, jintArray jRa
     jint rate = 0;
     env->GetIntArrayRegion(jRate, 0, 1, &rate);
     int frameBytes = channels * bytesPerSample(enc);
-    Record* r = new Record();
+    auto r = std::make_shared<Record>();
     r->frameBytes = frameBytes;
     andruna_audio_config c{};
     c.size = sizeof(c);
@@ -1387,7 +1407,6 @@ jint arSetup(JNIEnv* env, jobject thiz, jobject weakThis, jobject, jintArray jRa
     if (e != 0) {
         __android_log_print(ANDROID_LOG_WARN, kRecordTag, "cannot open the audio input (error %d%s)",
                             e, e == -EACCES ? ": RECORD_AUDIO not granted" : "");
-        delete r;
         return SETUP_NATIVEINITFAILED;
     }
     r->weakRef = env->NewGlobalRef(weakThis);
@@ -1399,21 +1418,20 @@ jint arSetup(JNIEnv* env, jobject thiz, jobject weakThis, jobject, jintArray jRa
         session = newSessionId();
         env->SetIntArrayRegion(jSession, 0, 1, &session);
     }
-    env->SetLongField(thiz, gRecordField, reinterpret_cast<jlong>(r));
+    andruna::setHeld(env, thiz, gRecordField, std::move(r));
     return SUCCESS;
 }
 
 void arRelease(JNIEnv* env, jobject thiz) {
-    Record* r = recordOf(env, thiz);
+    const auto r = andruna::takeHeld<Record>(env, thiz, gRecordField);
     if (!r) return;
-    env->SetLongField(thiz, gRecordField, 0);
     andruna_audio_close(r->h);
     if (r->weakRef) env->DeleteGlobalRef(r->weakRef);
-    delete r;
+    r->weakRef = nullptr;
 }
 
 jint arStart(JNIEnv* env, jobject thiz, jint, jint) {
-    Record* r = needRecord(env, thiz);
+    const auto r = needRecord(env, thiz);
     if (!r) return ERROR;
     int32_t e = andruna_audio_start(r->h);
     if (e == -ENODEV) return ERROR_DEAD_OBJECT;
@@ -1421,7 +1439,7 @@ jint arStart(JNIEnv* env, jobject thiz, jint, jint) {
 }
 
 void arStop(JNIEnv* env, jobject thiz) {
-    Record* r = needRecord(env, thiz);
+    const auto r = needRecord(env, thiz);
     if (r) andruna_audio_stop(r->h);
 }
 
@@ -1458,7 +1476,7 @@ jint readArray(JNIEnv* env, Record* r, size_t elemSize, jint offset, jint count,
 
 jint arReadBytes(JNIEnv* env, jobject thiz, jbyteArray data, jint offset, jint size,
                  jboolean blocking) {
-    Record* r = recordOf(env, thiz);
+    const auto r = recordOf(env, thiz);
     if (!r) return ERROR_INVALID_OPERATION;
     if (!data) return ERROR_BAD_VALUE;
     return readArray(env, r, 1, offset, size, blocking, [&](uint8_t* src, jint off, jint n) {
@@ -1468,7 +1486,7 @@ jint arReadBytes(JNIEnv* env, jobject thiz, jbyteArray data, jint offset, jint s
 
 jint arReadShorts(JNIEnv* env, jobject thiz, jshortArray data, jint offset, jint size,
                   jboolean blocking) {
-    Record* r = recordOf(env, thiz);
+    const auto r = recordOf(env, thiz);
     if (!r) return ERROR_INVALID_OPERATION;
     if (!data) return ERROR_BAD_VALUE;
     return readArray(env, r, 2, offset, size, blocking, [&](uint8_t* src, jint off, jint n) {
@@ -1478,7 +1496,7 @@ jint arReadShorts(JNIEnv* env, jobject thiz, jshortArray data, jint offset, jint
 
 jint arReadFloats(JNIEnv* env, jobject thiz, jfloatArray data, jint offset, jint size,
                   jboolean blocking) {
-    Record* r = recordOf(env, thiz);
+    const auto r = recordOf(env, thiz);
     if (!r) return ERROR_INVALID_OPERATION;
     if (!data) return ERROR_BAD_VALUE;
     return readArray(env, r, 4, offset, size, blocking, [&](uint8_t* src, jint off, jint n) {
@@ -1487,7 +1505,7 @@ jint arReadFloats(JNIEnv* env, jobject thiz, jfloatArray data, jint offset, jint
 }
 
 jint arReadBuffer(JNIEnv* env, jobject thiz, jobject buffer, jint size, jboolean blocking) {
-    Record* r = recordOf(env, thiz);
+    const auto r = recordOf(env, thiz);
     if (!r) return ERROR_INVALID_OPERATION;
     auto* p = static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer));
     jlong cap = env->GetDirectBufferCapacity(buffer);
@@ -1496,31 +1514,31 @@ jint arReadBuffer(JNIEnv* env, jobject thiz, jobject buffer, jint size, jboolean
 }
 
 jint arBufferSize(JNIEnv* env, jobject thiz) {
-    Record* r = needRecord(env, thiz);
+    const auto r = needRecord(env, thiz);
     return r ? jint(r->info.capacity_frames) : ERROR;
 }
 
 jint arSetMarker(JNIEnv* env, jobject thiz, jint m) {
-    Record* r = needRecord(env, thiz);
+    const auto r = needRecord(env, thiz);
     if (!r) return ERROR;
     r->marker = m;
     return SUCCESS;
 }
 
 jint arGetMarker(JNIEnv* env, jobject thiz) {
-    Record* r = needRecord(env, thiz);
+    const auto r = needRecord(env, thiz);
     return r ? r->marker.load() : ERROR;
 }
 
 jint arSetPeriod(JNIEnv* env, jobject thiz, jint p) {
-    Record* r = needRecord(env, thiz);
+    const auto r = needRecord(env, thiz);
     if (!r) return ERROR;
     r->period = p;
     return SUCCESS;
 }
 
 jint arGetPeriod(JNIEnv* env, jobject thiz) {
-    Record* r = needRecord(env, thiz);
+    const auto r = needRecord(env, thiz);
     return r ? r->period.load() : ERROR;
 }
 
@@ -1545,13 +1563,13 @@ jint arMinBufferSize(JNIEnv*, jclass, jint rate, jint channels, jint format) {
 }
 
 jboolean arSetInputDevice(JNIEnv* env, jobject thiz, jint id) {
-    Record* r = needRecord(env, thiz);
+    const auto r = needRecord(env, thiz);
     // Only the default input (streams follow it).
     return r && (id == 0 || uint32_t(id) == r->info.device_id) ? JNI_TRUE : JNI_FALSE;
 }
 
 jintArray arRoutedDevices(JNIEnv* env, jobject thiz) {
-    Record* r = recordOf(env, thiz);
+    const auto r = recordOf(env, thiz);
     struct andruna_audio_status s{};
     if (r) s = recordStatus(r);
     jint id = jint(s.device_id ? s.device_id : (r ? r->info.device_id : 0));
@@ -1563,7 +1581,7 @@ jintArray arRoutedDevices(JNIEnv* env, jobject thiz) {
 void arDeviceCallback(JNIEnv*, jobject) {}
 
 jint arTimestamp(JNIEnv* env, jobject thiz, jobject out, jint timebase) {
-    Record* r = needRecord(env, thiz);
+    const auto r = needRecord(env, thiz);
     if (!r) return ERROR;
     if (!out) return ERROR_BAD_VALUE;
     struct andruna_audio_status s = recordStatus(r);
@@ -1586,7 +1604,7 @@ jint arActiveMicrophones(JNIEnv* env, jobject thiz, jobject) {
 }
 
 jint arPortId(JNIEnv* env, jobject thiz) {
-    Record* r = needRecord(env, thiz);
+    const auto r = needRecord(env, thiz);
     return r ? jint(r->h & 0x7fffffff) : 0;
 }
 

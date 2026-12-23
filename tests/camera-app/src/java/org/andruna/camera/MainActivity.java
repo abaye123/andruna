@@ -183,6 +183,52 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    static MediaRecorder videoOf(Camera c, CamcorderProfile p, File file) throws Exception {
+        MediaRecorder r = new MediaRecorder();
+        r.setCamera(c);
+        r.setVideoSource(MediaRecorder.VideoSource.CAMERA);
+        r.setOutputFormat(p.fileFormat);
+        r.setVideoSize(p.videoFrameWidth, p.videoFrameHeight);
+        r.setVideoEncoder(p.videoCodec);
+        r.setOutputFile(file.getPath());
+        r.prepare();
+        return r;
+    }
+
+    /**
+     * Releases the camera on another thread while its recording stops, then
+     * starts a recording of the released camera, twice: what start says.
+     */
+    String recordReleased(Camera c, CamcorderProfile p) throws Exception {
+        File file = new File(getFilesDir(), "released.mp4");
+        // The callback uses the camera, which it may not after the release.
+        c.setPreviewCallback(null);
+        MediaRecorder r = videoOf(c, p, file);
+        r.start();
+        Thread.sleep(500);
+        Thread t = new Thread(c::release);
+        t.start();
+        try {
+            r.stop();
+        } catch (RuntimeException e) {
+            // No picture came before the release.
+        }
+        t.join();
+        r.release();
+        r = videoOf(c, p, file);
+        String said = "";
+        for (int i = 0; i < 2; i++) {
+            try {
+                r.start();
+                said += "started,";
+            } catch (IllegalStateException e) {
+                said += e.getMessage().replace(' ', '_') + ",";
+            }
+        }
+        r.release();
+        return said;
+    }
+
     static final int GW = 8, GH = 6;
     /** The back camera's picture. */
     static volatile byte[] sPicture;
@@ -228,6 +274,7 @@ public class MainActivity extends Activity {
             r.stop();
             c.lock();
             c.stopPreview();
+            String released = recordReleased(c, p);
 
             ex.setDataSource(file.getPath());
             MediaFormat f = ex.getTrackFormat(0);
@@ -271,7 +318,7 @@ public class MainActivity extends Activity {
             return "frames=" + frames + " size=" + f.getInteger(MediaFormat.KEY_WIDTH) + "x"
                     + f.getInteger(MediaFormat.KEY_HEIGHT) + " profile=" + p.videoFrameWidth + "x"
                     + p.videoFrameHeight + " profiles=" + all + " luma=" + mean + " preview="
-                    + luma[0];
+                    + luma[0] + " released=" + released;
         } catch (Exception e) {
             Log.w("CameraTest", "record", e);
             return "threw " + e;
@@ -323,10 +370,16 @@ public class MainActivity extends Activity {
             if (item == null) {
                 return "insert=null";
             }
-            boolean hidden = row(item, null) == null;
+            // Not in its collection, but there at its own address.
+            Uri images = MediaStore.Images.Media.getContentUri(
+                    MediaStore.VOLUME_EXTERNAL_PRIMARY);
             Bundle pending = new Bundle();
+            pending.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "_id=?");
+            pending.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS,
+                    new String[] {item.getLastPathSegment()});
+            boolean hidden = row(images, pending) == null && row(item, null) != null;
             pending.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
-            boolean seen = row(item, pending) != null;
+            boolean seen = row(images, pending) != null;
             try (OutputStream out = cr.openOutputStream(item)) {
                 out.write(jpeg);
             }
