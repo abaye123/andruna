@@ -360,6 +360,7 @@ impl Supervisor {
         store: Box<dyn PackageStore>,
         activity: Arc<Activity>,
     ) -> io::Result<Self> {
+        crate::winrt::keep();
         let layout_root = layout.root.clone();
         let dialogs = Arc::new(Dialogs::default());
         let documents = Arc::new(Documents::new(
