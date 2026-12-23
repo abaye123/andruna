@@ -86,16 +86,17 @@ pub(super) fn drops(peer: &SocketAddr) -> bool {
 /// ADR 0225) has what its token has, and one outside a container everything.
 pub(super) fn access(ask: Ask) -> Option<Access> {
     static TOKEN: OnceLock<bool> = OnceLock::new();
-    let a = match gate() {
-        Some(g) => g.access(ask),
-        None => Some(
+    let Some(g) = gate() else {
+        // Not kept in `OPEN`: a gate that is installed later decides.
+        return Some(
             if *TOKEN.get_or_init(|| os::app_container_private_network().unwrap_or(true)) {
                 Access::Allowed
             } else {
                 Access::Refused
             },
-        ),
+        );
     };
+    let a = g.access(ask);
     if a == Some(Access::Allowed) {
         OPEN.store(true, Ordering::Relaxed);
     }
