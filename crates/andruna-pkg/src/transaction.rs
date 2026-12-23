@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::db::PackageRecord;
 use crate::error::{Code, Error, Result};
+use crate::held::{self, HeldDir};
 use crate::tree;
 
 /// The journal in the directory of the packages.
@@ -85,6 +86,23 @@ fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
             format!("{} -> {}: {e}", from.display(), to.display()),
         )
     })
+}
+
+/// Whether there is something at `path` itself. That it cannot be told is
+/// an error, not a no.
+fn there(path: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 impl Journal {
@@ -172,6 +190,7 @@ impl Entry {
 
     /// Moves the package's files into place; the caller undoes a failure.
     pub fn apply(&self) -> Result<()> {
+        let obbs = self.hold_obbs().map_err(io_err(&self.data_dir))?;
         for (i, (from, to)) in self.moves().iter().enumerate() {
             if i == self.old_files.len() {
                 tree::remove_empty_dirs(&self.app_dir);
@@ -188,7 +207,15 @@ impl Entry {
                 Error::new(Code::Io, what)
             })?;
         }
+        drop(obbs);
         std::fs::create_dir_all(&self.data_dir).map_err(io_err(&self.data_dir))
+    }
+
+    /// The directory of the expansion files, which the app can write to,
+    /// held (and made) while files move into it and out of it.
+    fn hold_obbs(&self) -> std::io::Result<Option<HeldDir>> {
+        let dir = self.obbs.first().and_then(|o| o.to.parent());
+        dir.map(|d| HeldDir::create(&self.data_dir, d)).transpose()
     }
 
     /// See [`Journal::undo`]. The previous files all moved aside before the
@@ -201,27 +228,42 @@ impl Entry {
                 failed.get_or_insert(e);
             }
         };
-        for o in self.obbs.iter().rev() {
+        let undo_obb = |o: &ObbMove| -> std::io::Result<()> {
             match &o.aside {
-                Some(a) if a.exists() => keep(move_file(a, &o.to)),
-                None if o.to.exists() && !o.from.exists() => {
-                    keep(std::fs::remove_file(&o.to));
-                }
-                _ => {}
+                Some(a) if there(a)? => move_file(a, &o.to),
+                // Back, not deleted: a file of that name that comes after
+                // this is the app's own, and another undo leaves it.
+                None if !there(&o.from)? && there(&o.to)? => move_file(&o.to, &o.from),
+                _ => Ok(()),
             }
+        };
+        match self.hold_obbs() {
+            Ok(_held) => {
+                for o in self.obbs.iter().rev() {
+                    keep(undo_obb(o));
+                }
+            }
+            // The app replaced the directory, and what was in it is gone.
+            // It cannot keep the other files from coming back.
+            Err(e) if held::leads_out(&e) => {}
+            Err(e) => keep(Err(e)),
         }
         for rel in &self.new_files {
             let at = self.app_dir.join(rel);
-            if !self.old_files.contains(rel) && at.exists() {
+            if !self.old_files.contains(rel) {
                 // Aside, not deleted: a file another program holds can move.
-                keep(move_file(&at, &self.staging.join(rel)));
+                keep(there(&at).and_then(|is| match is {
+                    true => move_file(&at, &self.staging.join(rel)),
+                    false => Ok(()),
+                }));
             }
         }
         for rel in &self.old_files {
             let aside = self.old_dir.join(rel);
-            if aside.exists() {
-                keep(move_file(&aside, &self.app_dir.join(rel)));
-            }
+            keep(there(&aside).and_then(|is| match is {
+                true => move_file(&aside, &self.app_dir.join(rel)),
+                false => Ok(()),
+            }));
         }
         if let Some(e) = failed {
             return Err(e);
@@ -381,6 +423,61 @@ mod tests {
         drop(held);
         j.undo().unwrap();
         assert_eq!(contents(&app), before);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_expansion_file_that_comes_after_an_undo_stays() {
+        let d = tmp("later");
+        let j = two(&d);
+        for e in &j.packages {
+            e.apply().unwrap();
+        }
+        j.undo().unwrap();
+        let patch = d.join("data").join("a.b").join("obb").join("patch.obb");
+        assert!(!patch.exists());
+        // The journal could not go, and the app downloaded the file.
+        write(&patch, "the app's");
+        j.undo().unwrap();
+        assert_eq!(std::fs::read_to_string(&patch).unwrap(), "the app's");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_link_in_the_place_of_the_expansion_files_is_not_followed() {
+        let d = tmp("obb-link");
+        let j = two(&d);
+        let e = &j.packages[0];
+        let (app, data) = (d.join("app").join("a.b"), d.join("data").join("a.b"));
+        let before = contents(&app);
+        let other = d.join("other");
+        write(&other.join("main.obb"), "the user's");
+        write(&other.join("patch.obb"), "the user's too");
+        let others = contents(&other);
+        let obb = data.join("obb");
+        let link = || crate::held::tests::junction(&obb, &other);
+
+        // Before the change: nothing moves at all.
+        std::fs::remove_dir_all(&obb).unwrap();
+        link();
+        assert!(e.apply().is_err());
+        assert_eq!(
+            (contents(&app), contents(&other)),
+            (before.clone(), others.clone())
+        );
+        j.undo().unwrap();
+        assert_eq!(contents(&other), others);
+
+        // Between the change and its undo: the package comes back.
+        std::fs::remove_dir(&obb).unwrap();
+        write(&obb.join("main.obb"), "old obb");
+        for e in &j.packages {
+            e.apply().unwrap();
+        }
+        std::fs::remove_dir_all(&obb).unwrap();
+        link();
+        j.undo().unwrap();
+        assert_eq!((contents(&app), contents(&other)), (before, others));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

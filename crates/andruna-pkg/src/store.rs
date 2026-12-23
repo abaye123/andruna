@@ -286,8 +286,15 @@ fn dir_size(p: &Path) -> u64 {
 /// partial delete never leaves a half package under its real name. Files
 /// are moved one by one, not the directory ([`crate::tree`]).
 fn remove_tree(p: &Path) {
-    if !p.exists() {
-        return;
+    match std::fs::symlink_metadata(p) {
+        Err(_) => return,
+        // An app can make a link of its data directory: the link goes, not
+        // what it leads to.
+        Ok(m) if m.is_symlink() => {
+            let _ = std::fs::remove_dir(p);
+            return;
+        }
+        Ok(_) => {}
     }
     let trash = p.with_file_name(format!(".trash-{}", random_hex(8)));
     // What cannot be moved is deleted in place.
@@ -1789,7 +1796,9 @@ impl Store {
             let to = obb.join(&o.name);
             transaction::ObbMove {
                 from: o.path.clone(),
-                aside: to.exists().then(|| aside.join(format!("{i}.old"))),
+                aside: std::fs::symlink_metadata(&to)
+                    .is_ok()
+                    .then(|| aside.join(format!("{i}.old"))),
                 to,
             }
         });

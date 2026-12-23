@@ -1,5 +1,6 @@
 //! The package manager requests, served by andruna-pkg's store.
 
+use andruna_pkg::held::HeldDir;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -479,71 +480,6 @@ pub struct Emptied {
     pub first_error: Option<String>,
 }
 
-/// Keeps a directory of an app's data what it is while sysd empties it. The
-/// app can write there, so it could put a junction in the place of the
-/// directory or of one above it, and sysd would delete in the junction's
-/// target. An open file in the directory prevents that: Windows renames no
-/// directory with an open file below it and makes no junction of one that
-/// is not empty.
-struct HeldDir {
-    /// Deleted when it is closed.
-    _guard: std::fs::File,
-    name: std::ffi::OsString,
-}
-
-impl HeldDir {
-    /// `None`: there is no such directory. An error when `dir` is not
-    /// where its name says, below the parent of the app's `data`, which is
-    /// sysd's own.
-    fn new(data: &Path, dir: &Path) -> std::io::Result<Option<Self>> {
-        use std::io::{Error, ErrorKind};
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
-        const DELETE: u32 = 0x0001_0000;
-        const GENERIC_WRITE: u32 = 0x4000_0000;
-
-        if !dir.is_dir() {
-            return Ok(None);
-        }
-        let own = data.parent().ok_or(ErrorKind::InvalidInput)?;
-        let below = dir
-            .strip_prefix(own)
-            .map_err(|_| Error::from(ErrorKind::InvalidInput))?;
-        let own = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-            .open(own)?;
-        let want = crate::documents::win::final_path(&own)?.join(below);
-        let id: String = crate::appcontainer::random_bytes(8)?
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        let name = std::ffi::OsString::from(format!(".andruna-clear-{id}"));
-        let guard = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .access_mode(GENERIC_WRITE | DELETE)
-            .share_mode(0)
-            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
-            .open(dir.join(&name))?;
-        let at = crate::documents::win::final_path(&guard)?;
-        let same = at.parent().is_some_and(|p| {
-            p.to_string_lossy().to_lowercase() == want.to_string_lossy().to_lowercase()
-        });
-        if !same {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "a link leads out of the app's data",
-            ));
-        }
-        Ok(Some(Self {
-            _guard: guard,
-            name,
-        }))
-    }
-}
-
 /// Deletes the contents of `dir`, which is an app's `data` directory or in
 /// it, not `dir` itself (it keeps its security descriptor; what is created
 /// in it later inherits it). Links are deleted, never followed, and when
@@ -551,7 +487,7 @@ impl HeldDir {
 /// A missing `dir` is empty.
 pub fn empty_dir(data: &Path, dir: &Path) -> Emptied {
     let mut r = Emptied::default();
-    let held = match HeldDir::new(data, dir) {
+    let held = match HeldDir::open(data, dir) {
         Ok(Some(h)) => h,
         Ok(None) => return r,
         Err(e) => {
@@ -560,16 +496,37 @@ pub fn empty_dir(data: &Path, dir: &Path) -> Emptied {
             return r;
         }
     };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return r;
+    let fail = |r: &mut Emptied, at: &Path, e: std::io::Error| {
+        r.failed += 1;
+        r.first_error
+            .get_or_insert_with(|| format!("{}: {e}", at.display()));
     };
-    for e in entries.flatten() {
-        if e.file_name() == held.name {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            fail(&mut r, dir, e);
+            return r;
+        }
+    };
+    for e in entries {
+        let e = match e {
+            Ok(e) => e,
+            Err(e) => {
+                fail(&mut r, dir, e);
+                break;
+            }
+        };
+        if e.file_name() == held.name() {
             continue;
         }
         let p = e.path();
-        let Ok(meta) = std::fs::symlink_metadata(&p) else {
-            continue;
+        let meta = match std::fs::symlink_metadata(&p) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                fail(&mut r, &p, e);
+                continue;
+            }
         };
         let size = if meta.is_dir() && !meta.is_symlink() {
             tree_size(&p)
@@ -586,12 +543,7 @@ pub fn empty_dir(data: &Path, dir: &Path) -> Emptied {
         };
         match res {
             Ok(()) => r.freed += size,
-            Err(err) => {
-                r.failed += 1;
-                if r.first_error.is_none() {
-                    r.first_error = Some(format!("{}: {err}", p.display()));
-                }
-            }
+            Err(e) => fail(&mut r, &p, e),
         }
     }
     r
@@ -858,12 +810,12 @@ mod tests {
         let t = Tree::new("held");
         let c = t.cache();
         fs::remove_dir(c.join("sub")).unwrap();
-        let held = HeldDir::new(&t.data(), &c).unwrap().unwrap();
+        let held = HeldDir::open(&t.data(), &c).unwrap().unwrap();
         let app = c.parent().unwrap();
         assert!(fs::rename(&c, app.join("moved")).is_err());
         assert!(fs::rename(app, app.with_file_name("moved")).is_err());
         assert!(fs::remove_dir(&c).is_err());
-        assert!(fs::remove_file(c.join(&held.name)).is_err());
+        assert!(fs::remove_file(c.join(held.name())).is_err());
         drop(held);
         assert_eq!(fs::read_dir(&c).unwrap().count(), 0);
     }

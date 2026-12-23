@@ -36,6 +36,7 @@ pub mod compile;
 pub mod db;
 pub mod desktop;
 pub mod error;
+pub mod held;
 pub mod hooks;
 pub mod icon;
 pub mod links;

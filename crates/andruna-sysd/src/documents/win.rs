@@ -1,18 +1,12 @@
 //! The Windows calls of the documents service. All `unsafe` code of
 //! `documents` is here.
 
-use std::ffi::OsString;
 use std::fs::File;
 use std::io;
-use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::PathBuf;
 
-use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, MAX_PATH};
-use windows::Win32::Storage::FileSystem::{
-    FILE_NAME_NORMALIZED, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW,
-    VOLUME_NAME_DOS,
-};
+use windows::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::UI::Shell::{
@@ -256,40 +250,7 @@ pub fn list_open(dir: &File) -> io::Result<Vec<Listed>> {
     }
 }
 
-/// The path Windows resolves an open file or folder to (junctions and
-/// symbolic links followed), as a DOS path without the `\\?\` prefix.
-pub fn final_path(f: &File) -> io::Result<PathBuf> {
-    let h = HANDLE(f.as_raw_handle());
-    let mut buf = vec![0u16; MAX_PATH as usize];
-    loop {
-        // SAFETY: `h` is an open handle borrowed from `f`; the buffer is
-        // valid for its length.
-        let n = unsafe {
-            GetFinalPathNameByHandleW(
-                h,
-                &mut buf,
-                GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_NORMALIZED.0 | VOLUME_NAME_DOS.0),
-            )
-        } as usize;
-        if n == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if n < buf.len() {
-            buf.truncate(n);
-            break;
-        }
-        buf.resize(n + 1, 0);
-    }
-    let s = OsString::from_wide(&buf).to_string_lossy().into_owned();
-    let s = if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        s
-    };
-    Ok(PathBuf::from(s))
-}
+pub use andruna_pkg::held::final_path;
 
 /// A handle of process `pid` that handles can be duplicated into.
 pub fn open_process_for_handles(pid: u32) -> io::Result<OwnedHandle> {

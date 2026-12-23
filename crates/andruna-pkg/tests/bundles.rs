@@ -677,6 +677,40 @@ fn xapk_installs_splits_and_expansion_files() {
     assert!(!obb_dir(&env.store.data_dir(PKG), "org.example.other").exists());
 }
 
+/// The app can make a link of its own data directory: an update through it
+/// and an uninstall change nothing where it leads.
+#[test]
+fn a_link_in_the_place_of_the_data_is_not_followed() {
+    let env = Env::new("datalink");
+    env.store
+        .install(&[env.write("app.xapk", &xapk(PKG, b"first", 1))])
+        .unwrap();
+    let other = env.dir.join("other");
+    let obb = obb_dir(&other, PKG);
+    std::fs::create_dir_all(&obb).unwrap();
+    let theirs = obb.join(format!("main.2.{PKG}.obb"));
+    std::fs::write(&theirs, b"the user's").unwrap();
+    let data = env.store.data_dir(PKG);
+    std::fs::remove_dir_all(&data).unwrap();
+    let o = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&data)
+        .arg(&other)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+
+    env.store
+        .install(&[env.write("app2.xapk", &xapk(PKG, b"second", 2))])
+        .unwrap_err();
+    assert_eq!(env.store.get(PKG).unwrap().version_code, 1);
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"the user's");
+    env.store.uninstall(PKG, false).unwrap();
+    assert!(std::fs::symlink_metadata(&data).is_err());
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"the user's");
+    assert_eq!(files(&obb), [format!("main.2.{PKG}.obb")]);
+}
+
 #[test]
 fn xapk_without_an_expansion_list() {
     let env = Env::new("xapk1");
