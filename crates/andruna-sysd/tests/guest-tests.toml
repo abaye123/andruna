@@ -30,6 +30,7 @@ apps = [
     "package_reset",
     "process",
     "process_states",
+    "remote_processes",
     "server",
     "servicemanager",
     "shortcuts",

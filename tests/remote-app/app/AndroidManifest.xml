@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.remote">
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <application android:name=".App" android:label="Remote" android:hasCode="true">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- A process of its own, private to the package. -->
+        <service android:name=".RemoteService" android:process=":remote" />
+        <service android:name=".RemoteJob" android:process=":remote"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <receiver android:name=".RemoteReceiver" android:process=":remote"
+            android:exported="true" />
+        <provider android:name=".RemoteProvider" android:process=":remote"
+            android:authorities="org.andruna.remote.one" android:exported="true" />
+        <!-- Each process of the app makes one. -->
+        <provider android:name=".EachProvider" android:multiprocess="true"
+            android:authorities="org.andruna.remote.each" android:exported="true" />
+        <!-- A global name, which the other package has too. -->
+        <service android:name=".GlobalService" android:process="org.andruna.common" />
+    </application>
+</manifest>
