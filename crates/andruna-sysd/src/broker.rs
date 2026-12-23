@@ -101,6 +101,8 @@ pub struct Broker {
     contacts_changes: Option<ContactsWatch>,
     /// What apps share with Windows (ADR 0229).
     share: Option<Arc<crate::share::Share>>,
+    /// The channel served now: the last one opened.
+    current: Mutex<Option<Arc<SeqPacket>>>,
 }
 
 pub use crate::documents::shared::SharedStorage;
@@ -215,6 +217,7 @@ impl Broker {
             contacts: None,
             contacts_changes: None,
             share: None,
+            current: Mutex::new(None),
         }
     }
 
@@ -728,13 +731,43 @@ impl Broker {
         }
     }
 
-    /// Serves `channel` until the peer closes it. Returns the thread.
+    /// Ends what the system server behind the last channel left open.
+    fn end_channel(&self) {
+        fn take<T>(m: &Mutex<Option<T>>) -> Option<T> {
+            m.lock().unwrap_or_else(|e| e.into_inner()).take()
+        }
+        if let Some(s) = take(&self.bluetooth) {
+            s.reset();
+        }
+        if let Some(s) = take(&self.sensors) {
+            s.reset();
+        }
+        if let Some(s) = take(&self.nsd) {
+            s.reset();
+        }
+        if let Some(s) = take(&self.nfc) {
+            s.reset();
+        }
+        // The next system server starts again what did not end.
+        if let Some(d) = &self.downloads {
+            d.set_sink(None);
+            d.reset();
+        }
+    }
+
+    /// Serves `channel` until the peer closes it. Returns the thread. What
+    /// an earlier channel left open ends first: its thread may see only
+    /// later that its system server is gone.
     pub fn serve(
         self: &Arc<Self>,
         channel: SeqPacket,
         peer: Peer,
     ) -> io::Result<thread::JoinHandle<()>> {
         let channel = Arc::new(channel);
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if current.replace(channel.clone()).is_some() {
+            self.end_channel();
+        }
         let sender = Arc::new(Sender {
             channel: channel.clone(),
             lock: Mutex::new(()),
@@ -847,29 +880,13 @@ impl Broker {
                     }
                 }
             }
-            if let Some(bt) = me
-                .bluetooth
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take()
-            {
-                bt.reset();
+            let mut current = me.current.lock().unwrap_or_else(|e| e.into_inner());
+            // A later channel that is open already ended this one.
+            if current.as_ref().is_some_and(|c| Arc::ptr_eq(c, &channel)) {
+                *current = None;
+                me.end_channel();
             }
-            if let Some(s) = me.sensors.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                s.reset();
-            }
-            if let Some(s) = me.nsd.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                s.reset();
-            }
-            if let Some(s) = me.nfc.lock().unwrap_or_else(|e| e.into_inner()).take() {
-                s.reset();
-            }
-            // The system server that asked is gone; the next one starts
-            // again what did not end.
-            if let Some(d) = &me.downloads {
-                d.set_sink(None);
-                d.reset();
-            }
+            drop(current);
             info!("broker_closed");
         })
     }
