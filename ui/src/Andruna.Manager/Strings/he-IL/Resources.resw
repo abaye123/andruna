@@ -345,6 +345,15 @@
   <data name="SettingsAppTitleBarDescription" xml:space="preserve">
     <value>שורת הכותרת של חלון כל אפליקציה מקבלת את צבע האפליקציה. כשהאפשרות כבויה: סגנון &#x2066;Windows&#x2069;. חלונות פתוחים משתנים מיד</value>
   </data>
+  <data name="SettingsAlarmsHeader" xml:space="preserve">
+    <value>שעון מעורר</value>
+  </data>
+  <data name="SettingsAlarmsWakeTitle" xml:space="preserve">
+    <value>שעון מעורר מעיר את המחשב ממצב שינה</value>
+  </data>
+  <data name="SettingsAlarmsWakeDescription" xml:space="preserve">
+    <value>שעון מעורר או תזכורת בשעה מדויקת של אפליקציה יפעלו גם כשהמחשב במצב שינה, כל עוד אתם מחוברים ל-&#x2066;Windows&#x2069;. ייתכן שהגדרות החשמל של &#x2066;Windows&#x2069; לא יאפשרו זאת, למשל כשהמחשב פועל על סוללה. מחשב כבוי לא יידלק.</value>
+  </data>
   <data name="SettingsCameraHeader" xml:space="preserve">
     <value>מצלמה</value>
   </data>

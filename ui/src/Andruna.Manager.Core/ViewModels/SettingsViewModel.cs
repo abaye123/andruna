@@ -20,6 +20,8 @@ public sealed class SettingsViewModel : ObservableObject
     private WindowSizeChoices _windowChoices;
     private readonly CameraSettingsStore? _camera;
     private bool _imageInPlace;
+    private readonly AlarmSettingsStore? _alarms;
+    private bool _alarmsWakePc;
     private readonly string _productVersion;
     private readonly IStrings _strings;
     private readonly ServiceConnection _service;
@@ -32,13 +34,15 @@ public sealed class SettingsViewModel : ObservableObject
     /// <summary>How often About asks sysd for its state while the page is visible.</summary>
     public static readonly TimeSpan ServiceWatchInterval = TimeSpan.FromSeconds(1);
 
-    public SettingsViewModel(SettingsStore store, ManagerSettings current, AppLanguage startupLanguage, AppIdentity identity, ServiceConnection service, IStrings strings, WindowSizeStore windows, CameraSettingsStore? camera = null)
+    public SettingsViewModel(SettingsStore store, ManagerSettings current, AppLanguage startupLanguage, AppIdentity identity, ServiceConnection service, IStrings strings, WindowSizeStore windows, CameraSettingsStore? camera = null, AlarmSettingsStore? alarms = null)
     {
         _store = store;
         _windows = windows;
         _windowChoices = windows.Load();
         _camera = camera;
         _imageInPlace = camera?.LoadImageInPlace() ?? false;
+        _alarms = alarms;
+        _alarmsWakePc = alarms?.LoadWake() ?? false;
         _settings = current;
         _startupLanguage = startupLanguage;
         _service = service;
@@ -239,6 +243,35 @@ public sealed class SettingsViewModel : ObservableObject
             {
                 _camera.SaveImageInPlace(value);
                 _imageInPlace = value;
+                SaveError = null;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                SaveError = _strings.Get("SettingsSaveFailed");
+            }
+
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
+    /// An app's alarm that must be on time wakes the sleeping PC (ADR 0234).
+    /// Off by default; sysd reads it within a minute, and when it ends.
+    /// </summary>
+    public bool AlarmsWakePc
+    {
+        get => _alarmsWakePc;
+        set
+        {
+            if (value == _alarmsWakePc || _alarms is null)
+            {
+                return;
+            }
+
+            try
+            {
+                _alarms.SaveWake(value);
+                _alarmsWakePc = value;
                 SaveError = null;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)

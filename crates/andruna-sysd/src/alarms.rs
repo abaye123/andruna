@@ -15,9 +15,10 @@
 //!
 //! An alarm that must be on time (exact, an alarm clock, allowed while
 //! idle) starts Andruna at its time; the inexact ones start it at most once
-//! in [`LATER_SPACING_MS`]. The task never wakes a sleeping PC; Windows runs
-//! a task it missed as soon as it can. A development or test root has no
-//! task.
+//! in [`LATER_SPACING_MS`]. That task never wakes a sleeping PC; Windows runs
+//! a task it missed as soon as it can. When the user asked for it in the
+//! settings ([`wakes_the_pc`]), a second task wakes the PC for the alarm that
+//! must be on time. A development or test root has no task.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -125,6 +126,10 @@ pub trait Timer: Send + Sync {
     /// Starts sysd at `at` (milliseconds of the wall clock) in place of the
     /// time given before; `None`: not at all. Called on one thread.
     fn set(&self, at: Option<u64>) -> io::Result<()>;
+
+    /// The same with a sleeping PC, which wakes up: a second time, beside
+    /// the one of [`Timer::set`].
+    fn set_wake(&self, at: Option<u64>) -> io::Result<()>;
 }
 
 /// No timer: a development or test root.
@@ -132,6 +137,10 @@ pub struct NoTimer;
 
 impl Timer for NoTimer {
     fn set(&self, _: Option<u64>) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn set_wake(&self, _: Option<u64>) -> io::Result<()> {
         Ok(())
     }
 }
@@ -159,6 +168,27 @@ pub struct Alarms {
     state: Mutex<State>,
     changed: Condvar,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+/// The user's choice, which the manager writes: UTF-8 `key=value` lines,
+/// `wake=yes` or off.
+const SETTINGS_FILE: &str = "alarm-settings.txt";
+
+/// Whether alarms wake the PC, per the settings file at `path`; None
+/// without one: the user never chose.
+fn wakes_the_pc(path: &Path) -> Option<bool> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(false),
+    };
+    let mut on = false;
+    for (k, v) in text.lines().filter_map(|l| l.split_once('=')) {
+        if k.trim() == "wake" {
+            on = v.trim() == "yes";
+        }
+    }
+    Some(on)
 }
 
 fn now_ms() -> u64 {
@@ -231,6 +261,10 @@ impl Alarms {
         let mut task: Option<Option<u64>> = (self.lock().next == Next::default()).then_some(None);
         // The next change waits until then.
         let mut task_pause: Option<Instant> = None;
+        // What the timer has to wake the PC for; unknown as above, unless
+        // the user never chose that.
+        let settings = self.path.with_file_name(SETTINGS_FILE);
+        let mut wake: Option<Option<u64>> = wakes_the_pc(&settings).is_none().then_some(None);
         let mut failed: Option<Instant> = None;
         loop {
             let (next, reports, stopping) = {
@@ -252,6 +286,28 @@ impl Alarms {
                 true => next.after_end(now, failed.is_some()),
                 false => next.start(now),
             };
+            // An alarm that passed while sysd runs has been delivered.
+            let wake_at = next
+                .on_time
+                .filter(|_| wakes_the_pc(&settings) == Some(true))
+                .and_then(|t| match stopping {
+                    true => Some(t.max(at.unwrap_or(t)).max(now + AFTER_END_MS)),
+                    false => (t > now).then_some(t),
+                });
+            let wake_served = wake == Some(wake_at);
+            if !wake_served && (stopping || !recent) {
+                match timer.set_wake(wake_at) {
+                    Ok(()) => {
+                        info!("alarm_wake_task", at_ms = format!("{wake_at:?}"));
+                        wake = Some(wake_at);
+                        task_pause = Some(Instant::now() + TASK_INTERVAL);
+                    }
+                    Err(e) => {
+                        warn!("alarm_wake_task_failed", error = e);
+                        task_pause = Some(Instant::now() + RETRY);
+                    }
+                }
+            }
             if stopping && task == Some(at) {
                 return;
             }
@@ -273,7 +329,7 @@ impl Alarms {
                 return;
             }
             let mut wait = LOOK;
-            if !served && recent {
+            if !(served && wake_served) && recent {
                 wait = TASK_INTERVAL;
             }
             for t in [next.on_time, next.later].into_iter().flatten() {
@@ -359,11 +415,24 @@ impl TaskTimer {
         format!("Andruna alarms {user}")
     }
 
+    /// The task that wakes the PC.
+    fn wake_name(user: &str) -> String {
+        format!("Andruna wake {user}")
+    }
+
+    fn register(&self, name: &str, at: Option<u64>, wake: bool) -> io::Result<()> {
+        match at {
+            // Not in the past: Windows would not run it.
+            Some(at) => tasks::register(name, &self.xml(at.max(now_ms() + 3000), wake)),
+            None => tasks::delete(name).map(|_| ()),
+        }
+    }
+
     /// The task's definition. No time limit (72 hours by default, after
     /// which Windows would end sysd and every app), a normal priority (a
     /// task's default is below that, also for the apps sysd starts), and
     /// not only on mains power.
-    fn xml(&self, at: u64) -> String {
+    fn xml(&self, at: u64, wake: bool) -> String {
         let exe = self.exe.display().to_string();
         let dir = self
             .exe
@@ -375,7 +444,7 @@ impl TaskTimer {
 <RegistrationInfo><Author>Andruna</Author><Description>Starts Andruna for the next alarm or reminder of an Android app.</Description></RegistrationInfo>
 <Triggers><TimeTrigger><StartBoundary>{at}</StartBoundary><Enabled>true</Enabled></TimeTrigger></Triggers>
 <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><WakeToRun>false</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><WakeToRun>{wake}</WakeToRun><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>5</Priority></Settings>
 <Actions Context="Author"><Exec><Command>{exe}</Command><WorkingDirectory>{dir}</WorkingDirectory></Exec></Actions>
 </Task>"#,
             at = utc(at),
@@ -388,25 +457,29 @@ impl TaskTimer {
 
 impl Timer for TaskTimer {
     fn set(&self, at: Option<u64>) -> io::Result<()> {
-        let name = Self::name(&self.user);
-        match at {
-            // Not in the past: Windows would not run it.
-            Some(at) => tasks::register(&name, &self.xml(at.max(now_ms() + 3000))),
-            None => tasks::delete(&name).map(|_| ()),
-        }
+        self.register(&Self::name(&self.user), at, false)
+    }
+
+    fn set_wake(&self, at: Option<u64>) -> io::Result<()> {
+        self.register(&Self::wake_name(&self.user), at, true)
     }
 }
 
-/// Deletes the current user's alarm task when it starts a sysd in `dir`
-/// (the uninstaller's step); whether there was one.
+/// Deletes the current user's alarm tasks that start a sysd in `dir` (the
+/// uninstaller's step); whether there was one.
 pub fn remove_task(dir: &Path, user: &str) -> io::Result<bool> {
-    let name = TaskTimer::name(user);
+    let alarms = remove_named(dir, &TaskTimer::name(user));
+    let wake = remove_named(dir, &TaskTimer::wake_name(user));
+    Ok(alarms? | wake?)
+}
+
+fn remove_named(dir: &Path, name: &str) -> io::Result<bool> {
     let command = format!(
         "<Command>{}\\",
         xml_text(dir.to_string_lossy().trim_end_matches('\\'))
     );
-    match tasks::definition(&name)? {
-        Some(xml) if xml.to_lowercase().contains(&command.to_lowercase()) => tasks::delete(&name),
+    match tasks::definition(name)? {
+        Some(xml) if xml.to_lowercase().contains(&command.to_lowercase()) => tasks::delete(name),
         _ => Ok(false),
     }
 }
@@ -596,7 +669,12 @@ mod tests {
     #[test]
     fn the_task_names_sysd_and_the_user() {
         let t = TaskTimer::new(r"C:\A & B\andruna-sysd.exe".into(), "S-1-5-21-7".into());
-        let x = t.xml(0);
+        let x = t.xml(0, false);
+        assert!(x.contains("<WakeToRun>false<"), "{x}");
+        assert_eq!(
+            x.replace("<WakeToRun>false<", "<WakeToRun>true<"),
+            t.xml(0, true)
+        );
         assert!(
             x.contains(r"<Command>C:\A &amp; B\andruna-sysd.exe</Command>"),
             "{x}"
@@ -619,8 +697,8 @@ mod tests {
         let name = format!("Andruna test {}", std::process::id());
         let at = now_ms() + 365 * 24 * HOUR;
         assert_eq!(tasks::definition(&name).unwrap(), None);
-        tasks::register(&name, &t.xml(at)).unwrap();
-        let second = tasks::register(&name, &t.xml(at + 60_000));
+        tasks::register(&name, &t.xml(at, false)).unwrap();
+        let second = tasks::register(&name, &t.xml(at + 60_000, true));
         let found = tasks::definition(&name);
         // Before any assertion: the task must not stay.
         let deleted = tasks::delete(&name);
@@ -641,6 +719,7 @@ mod tests {
             xml.contains(&local.replace('Z', &zone))
         }) || xml.contains(&utc(second));
         assert!(written, "{xml}");
+        assert!(xml.contains("<WakeToRun>true</WakeToRun>"), "{xml}");
         assert!(deleted.unwrap());
         assert!(!tasks::delete(&name).unwrap());
     }
@@ -653,6 +732,7 @@ mod tests {
         broken: AtomicBool,
         held: AtomicBool,
         times: Mutex<Vec<Option<u64>>>,
+        wakes: Mutex<Vec<Option<u64>>>,
         alarms: std::sync::OnceLock<std::sync::Weak<Alarms>>,
     }
 
@@ -681,6 +761,10 @@ mod tests {
     impl Timer for Arc<Fake> {
         fn set(&self, at: Option<u64>) -> io::Result<()> {
             self.times.lock().unwrap().push(at);
+            Ok(())
+        }
+        fn set_wake(&self, at: Option<u64>) -> io::Result<()> {
+            self.wakes.lock().unwrap().push(at);
             Ok(())
         }
     }
@@ -749,6 +833,55 @@ mod tests {
         assert_eq!(fake.starts.load(Ordering::SeqCst), 1);
         let last = fake.times.lock().unwrap().last().copied().flatten();
         assert!(last.is_some_and(|t| t >= before + HOUR), "{last:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only the alarm that must be on time wakes the PC, only while the
+    /// user wants that, and beside the task for an earlier inexact one.
+    #[test]
+    fn an_exact_alarm_wakes_the_pc_when_the_user_wants_that() {
+        let dir = root("wake");
+        let file = dir.join("system").join(SETTINGS_FILE);
+        let at = now_ms() + 5 * HOUR;
+        let next = Next {
+            on_time: Some(at),
+            later: Some(now_ms() + 2 * HOUR),
+        };
+        let wakes = |next| {
+            let (f, a) = run(&dir, Some(next));
+            a.finish();
+            assert_ne!(f.times.lock().unwrap().last(), Some(&Some(at)));
+            std::mem::take(&mut *f.wakes.lock().unwrap())
+        };
+        // Never chosen: Windows is not asked for anything.
+        assert_eq!(wakes(next), []);
+        for (text, want) in [
+            ("wake=no\n", None),
+            ("other=1\r\n wake = yes \r\n", Some(at)),
+            ("wake=yes\nwake=maybe\n", None),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(wakes(next), [want], "{text:?}");
+        }
+        std::fs::write(&file, "wake=yes\n").unwrap();
+        // An inexact one alone does not.
+        let later = Next {
+            on_time: None,
+            ..next
+        };
+        assert_eq!(wakes(later), [None]);
+        // One that is due as sysd ends comes a minute later.
+        let before = now_ms();
+        let (f, a) = run(&dir, None);
+        f.runs.store(true, Ordering::SeqCst);
+        a.report(Next {
+            on_time: Some(before + 1000),
+            later: None,
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        a.finish();
+        let last = f.wakes.lock().unwrap().last().copied().flatten();
+        assert!(last.is_some_and(|t| t >= before + 60_000), "{last:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

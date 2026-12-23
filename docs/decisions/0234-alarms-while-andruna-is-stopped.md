@@ -28,9 +28,14 @@ A stopped Andruna is a sleeping device, not a rebooted one.
   the user's own rights, while they are signed in, without a time limit and
   at normal priority: what sysd starts inherits both. A task that Windows
   missed runs as soon as it can.
-- **The PC is not woken.** The task has no `WakeToRun` until there is a
-  setting for it, which will be off by default.
-- The uninstaller removes the task that points into its folder. A
+- **The PC is woken only when the user asks for it**: a switch in the
+  manager's settings, off by default (`system\alarm-settings.txt`,
+  `wake=yes`). A second task ("Andruna wake <SID>") with `WakeToRun` then
+  starts sysd for the next alarm that must be on time; the inexact ones
+  never wake it. It is a task of its own because `WakeToRun` holds for a
+  whole task, and an inexact alarm may be due first. Windows' power plan can
+  still forbid wake timers.
+- The uninstaller removes the tasks that point into its folder. A
   development or test root (`--root`, `--instance`) has none.
 
 ## Alternatives

@@ -170,7 +170,7 @@ discovery: ADR 0212. Updates: ADR 0193. -->
 | Contacts: gaps | Apps cannot add, change or delete contacts. Contact groups and your own profile are empty. | Later |
 | Other permissions | The microphone, the camera, location, nearby devices, contacts, all files access, drawing over other apps and changing system settings are asked for, and can be taken back on the app's page; other permissions are granted when the app is installed. | Later |
 | Native code: gaps | Apps that need Vulkan, or the NDK's camera or neural network libraries, do not load their native code. Translated 64-bit ARM code on x64 is several times slower than native code in compute-heavy work (about 4 to 6 times in our measurements); app start is not noticeably slower. | Phase 5 |
-| Alarms while the PC sleeps | An alarm does not wake a sleeping PC; one that came due while the PC slept, was off or you were signed out goes off when you use the PC again. | Later |
+| Alarms while the PC sleeps | An alarm wakes a sleeping PC only when you turn that on in the settings; it is off by default. Otherwise one that came due while the PC slept, was off or you were signed out goes off when you use the PC again. | Later |
 | Graphics processor choice | The app page shows "Not available yet". | Later |
 | Reinstalling over kept data | If you uninstall Andruna, keep your apps, and install Andruna again, the apps' Start menu entries are not recreated. | Later |
 | Apps that own their window | A preview setting, off by default: the app's own process draws its window. The start window, the first screen taking its place in front, and bringing a running app's window forward work with it; the start window is still drawn by Andruna. | Later |
