@@ -158,10 +158,16 @@ beforeEach(() => {
       return json(404, {});
     }
     if (method === "PATCH") {
-      if (failPatch) {
+      if (failPatch === "lost before") {
+        throw new Error("network");
+      }
+      if (failPatch === true) {
         return json(500, {});
       }
       texts.set(path, JSON.parse(init.body).body);
+      if (failPatch === "lost after") {
+        throw new Error("network");
+      }
     }
     return json(200, { body: texts.get(path) });
   };
@@ -281,6 +287,17 @@ test("nothing stays stored when a picture or the issue fails", async () => {
   assert.equal(stored().length, 0);
   failPatch = false;
   assert.equal((await upload(ticket, [png(), png()])).status, 200, "the ticket still works afterwards");
+});
+
+test("no answer from GitHub: the pictures stay only when the issue shows them", async () => {
+  const filed = await report({ pictures: 1 });
+  const ticket = filed.json.pictures.upload;
+  failPatch = "lost before";
+  assert.equal((await upload(ticket, [png()])).json.error, "github_error");
+  assert.equal(stored().length, 0);
+  failPatch = "lost after";
+  assert.equal((await upload(ticket, [png()])).status, 200);
+  assert.equal(stored().length, 1);
 });
 
 test("an upload needs the key, a known ticket and the announced count", async () => {

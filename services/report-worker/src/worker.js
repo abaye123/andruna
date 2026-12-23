@@ -269,15 +269,36 @@ async function pictures(request, raw, url, ip, env, ctx) {
     await forget(kv, keys);
     return reply(503, { error: "storage_failed" });
   }
-  const r = await gh("PATCH", filed.target, {
-    body: text + picturesText(url.origin, filed.ids, checked.map((c) => c.type)),
-  });
+  let r;
+  try {
+    r = await gh("PATCH", filed.target, {
+      body: text + picturesText(url.origin, filed.ids, checked.map((c) => c.type)),
+    });
+  } catch (e) {
+    // No answer: the issue may show them or not.
+    console.error("picture issue", String(e));
+    const shown = await isShown(gh, filed);
+    if (shown === false) {
+      await forget(kv, keys);
+    }
+    return shown ? reply(200, done) : reply(502, { error: "github_error" });
+  }
   if (!r.ok) {
     // Not shown anywhere, so not kept either.
     await forget(kv, keys);
     return githubFailed(r);
   }
   return reply(200, done);
+}
+
+/** Whether the issue shows the pictures of `filed`; null when GitHub does not say. */
+async function isShown(gh, filed) {
+  try {
+    const r = await gh("GET", filed.target);
+    return r.ok ? ((await r.json()).body ?? "").includes(picturesMarker(filed.ids)) : null;
+  } catch {
+    return null;
+  }
 }
 
 async function forget(kv, keys) {
