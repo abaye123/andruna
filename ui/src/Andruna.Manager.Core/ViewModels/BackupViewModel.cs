@@ -272,8 +272,9 @@ public sealed class BackupViewModel : ObservableObject
             null => ServiceMessages.ForResult(r, _service.Host.IsInstalled, _strings).Message,
             { } code => ServiceMessages.ForError(code, _strings),
         };
-        // A restore that sysd ended with an error left the app's data alone.
-        if (IsRestore && r.ErrorCode is not null)
+        // A restore that sysd ended with an error left the app's data alone,
+        // except with this one, whose own text says where the data is.
+        if (IsRestore && r.ErrorCode is not (null or SysdErrorCode.AppDataNotSettled))
         {
             why += " " + _strings.Get("AppRestoreNothingChanged");
         }

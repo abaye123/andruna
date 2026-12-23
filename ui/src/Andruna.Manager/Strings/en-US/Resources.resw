@@ -1773,10 +1773,13 @@
     <value>The file you chose can't be read or written. Check that the folder is still there and that you may use it, or choose another one outside Andruna's folder.</value>
   </data>
   <data name="SysdErrorAppDataInUse" xml:space="preserve">
-    <value>The app's data is in use by another program, or changed meanwhile. Close programs that show its files, and try again.</value>
+    <value>The app's data is in use: the app is still downloading a file, another program shows its files, or it changed meanwhile. Wait for the download to end, close such programs, and try again.</value>
   </data>
   <data name="SysdErrorAppDataUnusable" xml:space="preserve">
     <value>The app's data can't be read or written completely.</value>
+  </data>
+  <data name="SysdErrorAppDataNotSettled" xml:space="preserve">
+    <value>A restore stopped halfway, and the app's previous data can't be put back in its place yet. Nothing of it was deleted. Close programs that show the app's files and start the app: Andruna first tries again. The app doesn't start until this succeeds.</value>
   </data>
   <data name="AppClearCacheFailedTitle" xml:space="preserve">
     <value>The cache wasn't cleared</value>

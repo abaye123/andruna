@@ -79,6 +79,7 @@ public static class ServiceMessages
         SysdErrorCode.BackupFile => strings.Get("SysdErrorBackupFile"),
         SysdErrorCode.AppDataInUse => strings.Get("SysdErrorAppDataInUse"),
         SysdErrorCode.AppDataUnusable => strings.Get("SysdErrorAppDataUnusable"),
+        SysdErrorCode.AppDataNotSettled => strings.Get("SysdErrorAppDataNotSettled"),
         SysdErrorCode.NoDialogHost => strings.Get("SysdErrorNoDialogHost"),
         SysdErrorCode.UnknownDialog => strings.Get("SysdErrorUnknownDialog"),
         SysdErrorCode.InvalidChoice => strings.Get("SysdErrorInvalidChoice"),

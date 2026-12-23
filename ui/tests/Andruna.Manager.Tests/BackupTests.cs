@@ -64,7 +64,7 @@ public sealed partial class BackupTests
                 ["response.restored_unknown_keys"] = Restored(BackupKeys.Unknown, 0),
                 ["response.cancel_noted"] = new SysdResponse.BackupCancelNoted(true),
             };
-            for (var c = SysdErrorCode.BackupNotAllowed; c <= SysdErrorCode.AppDataUnusable; c++)
+            for (var c = SysdErrorCode.BackupNotAllowed; c <= SysdErrorCode.AppDataNotSettled; c++)
             {
                 all[$"response.error_{(ushort)c}"] = new SysdResponse.Error(c, "detail");
             }
@@ -94,7 +94,7 @@ public sealed partial class BackupTests
     public void EveryErrorCode_HasItsOwnText_InBothLanguages()
     {
         var english = Resources("en-US");
-        for (var c = SysdErrorCode.BackupNotAllowed; c <= SysdErrorCode.AppDataUnusable; c++)
+        for (var c = SysdErrorCode.BackupNotAllowed; c <= SysdErrorCode.AppDataNotSettled; c++)
         {
             Assert.True(c.IsKnown());
             Assert.True(english.ContainsKey(ServiceMessages.ForError(c, Strings)), c.ToString());
@@ -208,6 +208,12 @@ public sealed partial class BackupTests
             var end = await vm.RunAsync(Chosen, "x");
             Assert.Equal(("AppRestoreFailedTitle", "SysdErrorBackupDamaged AppRestoreNothingChanged"), (end!.Title, end.Message));
             Assert.False(vm.Succeeded || vm.WasWrongPassword);
+        }
+
+        // The data is aside until sysd can put it back: not "kept".
+        await using (var sysd = Scripted(new SysdResponse.Error(SysdErrorCode.AppDataNotSettled, "detail")))
+        {
+            Assert.Equal("SysdErrorAppDataNotSettled", (await Vm(sysd, restore: true).RunAsync(Chosen, "x"))!.Message);
         }
 
         await using (var sysd = Scripted(new SysdResponse.Error(SysdErrorCode.WrongPassword, string.Empty)))
