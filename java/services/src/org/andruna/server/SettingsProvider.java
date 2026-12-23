@@ -181,6 +181,26 @@ public final class SettingsProvider extends ContentProvider {
         return true;
     }
 
+    /** Windows' clock has {@code hours}; whether apps see another clock now. */
+    boolean setClock(String hours) {
+        if (!mSystem.setClock(hours)) {
+            return false;
+        }
+        mContent.notifyChange(new Uri[] {Settings.System.getUriFor(Settings.System.TIME_12_24)},
+                null, true, 0, UserHandle.USER_ALL, 0, PACKAGE);
+        return true;
+    }
+
+    /** What every app's process starts with: the settings its main thread reads. */
+    Bundle coreSettings() {
+        Bundle b = new Bundle();
+        String clock = mSystem.get(Settings.System.TIME_12_24);
+        if (clock != null) {
+            b.putString(Settings.System.TIME_12_24, clock);
+        }
+        return b;
+    }
+
     /** The table of {@code method} after {@code prefix} ({@code PUT_system}). */
     private static String table(String method, String prefix) {
         String t = method != null && method.startsWith(prefix)

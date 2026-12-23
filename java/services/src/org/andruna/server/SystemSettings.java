@@ -78,7 +78,10 @@ public final class SystemSettings {
         }
     }
 
+    private static final String CLOCK = "time_12_24";
+
     private final StateFile mFile;
+    private String mClock;
     private final Map<String, Entry> mValues = new TreeMap<>();
 
     /** Values kept in {@code file} (null: in memory only), read from it now. */
@@ -89,7 +92,18 @@ public final class SystemSettings {
 
     public synchronized String get(String name) {
         Entry e = mValues.get(name);
-        return e != null ? e.value : null;
+        return e != null ? e.value : CLOCK.equals(name) ? mClock : null;
+    }
+
+    /**
+     * The hours of Windows' clock ("12" or "24", null: unknown), the value
+     * of {@code time_12_24} while no app wrote one; whether the setting
+     * changed with it.
+     */
+    synchronized boolean setClock(String hours) {
+        String before = get(CLOCK);
+        mClock = "12".equals(hours) || "24".equals(hours) ? hours : null;
+        return !java.util.Objects.equals(before, get(CLOCK));
     }
 
     /**

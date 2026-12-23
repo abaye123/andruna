@@ -12,7 +12,9 @@ use windows::Win32::Foundation::{
     LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::Globalization::{
-    GetUserDefaultLocaleName, GetUserPreferredUILanguages, MUI_LANGUAGE_NAME,
+    GetLocaleInfoEx, GetUserDefaultLocaleName, GetUserPreferredUILanguages,
+    LOCALE_IDIGITSUBSTITUTION, LOCALE_IFIRSTDAYOFWEEK, LOCALE_NOUSEROVERRIDE, LOCALE_SNATIVEDIGITS,
+    LOCALE_SSHORTTIME, MUI_LANGUAGE_NAME,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, COLOR_WINDOW, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_RTLREADING, DT_WORDBREAK,
@@ -161,6 +163,45 @@ pub fn user_locale_name() -> String {
         return String::new();
     }
     String::from_utf16_lossy(&buf[..n as usize - 1])
+}
+
+/// A value of the user's regional format (Settings > Region), or with
+/// `chosen` false what the format has before the user changed it; empty
+/// when Windows cannot tell.
+pub fn regional(what: Regional, chosen: bool) -> String {
+    let kind = match what {
+        Regional::ShortTime => LOCALE_SSHORTTIME,
+        Regional::FirstDay => LOCALE_IFIRSTDAYOFWEEK,
+        Regional::DigitUse => LOCALE_IDIGITSUBSTITUTION,
+        Regional::Digits => LOCALE_SNATIVEDIGITS,
+    };
+    let kind = if chosen {
+        kind
+    } else {
+        kind | LOCALE_NOUSEROVERRIDE
+    };
+    let mut buf = [0u16; 81];
+    // SAFETY: a null name is the user's locale; the slice is the buffer
+    // and its length.
+    let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), kind, Some(&mut buf)) };
+    if n <= 1 {
+        return String::new();
+    }
+    String::from_utf16_lossy(&buf[..n as usize - 1])
+}
+
+/// What [`regional`] reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Regional {
+    /// The short time's pattern (`HH:mm`, `h:mm tt`).
+    ShortTime,
+    /// The first day of the week, from 0, Monday.
+    FirstDay,
+    /// Whether numbers have the format's own digits: 0 by the text around
+    /// them, 1 never, 2 always.
+    DigitUse,
+    /// The format's own digits, from zero.
+    Digits,
 }
 
 /// Creates the named mutex. `Ok(None)` when it already exists, that is,

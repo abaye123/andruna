@@ -931,6 +931,7 @@ impl Supervisor {
         let _ = self.network().with_current(|w, n| server.network_now(w, n));
         self.wire_locales();
         let _ = server.locales_changed(&crate::locales::current());
+        let _ = server.clock_changed(crate::locales::clock());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.host(framework::SYSTEM_PACKAGE) {
                 h.kill(StopCause::StartFailed);
@@ -3157,11 +3158,30 @@ impl Supervisor {
             return;
         }
         let me = Arc::downgrade(self);
-        crate::locales::watch(move |tags| {
-            if let Some(sup) = me.upgrade() {
-                sup.locales_changed(tags);
-            }
-        });
+        let on_clock = me.clone();
+        crate::locales::watch(
+            move |tags| {
+                if let Some(sup) = me.upgrade() {
+                    sup.locales_changed(tags);
+                }
+            },
+            move |clock| {
+                if let Some(sup) = on_clock.upgrade() {
+                    sup.clock_changed(clock);
+                }
+            },
+        );
+    }
+
+    /// Windows' clock has 24 hours, or 12, now: running apps follow.
+    pub fn clock_changed(&self, clock: Option<bool>) {
+        info!(
+            "clock",
+            hours = crate::locales::clock_line(clock).trim_end()
+        );
+        if let Some(s) = self.system_server() {
+            let _ = s.clock_changed(clock);
+        }
     }
 
     /// The user's languages are `tags` now: running apps follow.

@@ -97,6 +97,16 @@ public final class Control {
     /** The user's languages sysd sent last (its {@code locales} line), or null. */
     private String mLocales;
     private java.util.function.Consumer<String> mLocalesListener;
+    private String mClock;
+    private java.util.function.Consumer<String> mClockListener;
+
+    /** Gets the hours of Windows' clock, "12", "24" or "-", as {@link #setLocalesListener}. */
+    synchronized void setClockListener(java.util.function.Consumer<String> l) {
+        mClockListener = l;
+        if (mClock != null) {
+            l.accept(mClock);
+        }
+    }
 
     /**
      * Gives {@code l} the user's languages (a list of language tags) sysd
@@ -1034,6 +1044,15 @@ public final class Control {
                     mLocales = w[1];
                     if (mLocalesListener != null) {
                         mLocalesListener.accept(mLocales);
+                    }
+                    return true;
+                case "clock":
+                    if (w.length != 2) {
+                        return false;
+                    }
+                    mClock = w[1];
+                    if (mClockListener != null) {
+                        mClockListener.accept(mClock);
                     }
                     return true;
                 case "network": {

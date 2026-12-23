@@ -45,6 +45,14 @@ public final class SystemSettingsTest {
         written();
         check(new SystemSettings(file).get("ringtone") == null, "stays removed");
 
+        // Windows' clock, until an app writes the setting.
+        check(s.get("time_12_24") == null, "no clock yet");
+        check(s.setClock("24") && "24".equals(s.get("time_12_24")), "Windows' clock");
+        check(!s.setClock("24"), "the same clock again");
+        check(s.put("a.b", "time_12_24", "12"), "an app's");
+        check(!s.setClock("-") && "12".equals(s.get("time_12_24")), "the app's stays");
+        check(s.put("a.b", "time_12_24", null) && s.get("time_12_24") == null, "neither");
+
         // One app cannot fill the table; another still can write.
         String big = "x".repeat(SystemSettings.MAX_PER_PACKAGE - 200);
         check(s.put("a.b", "big", big), "up to the limit");

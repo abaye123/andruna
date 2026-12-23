@@ -277,6 +277,8 @@ public final class SystemServer {
                 am.systemLocalesChanged();
             }
         }));
+        // Windows' 12 or 24 hour clock.
+        control.setClockListener(hours -> main.post(() -> am.clockChanged(hours)));
         // ACTION_LOCALE_CHANGED to an app whose own locales changed (ADR 0139).
         locales.setBroadcaster(am::sendSystemBroadcast);
         // The PC's Bluetooth radio through sysd (ADR 0135); without a radio

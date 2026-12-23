@@ -17,6 +17,12 @@
 //! becomes the new default locale list, and running apps get it as a
 //! configuration change.
 //!
+//! What the user changed in Windows' regional format goes along as Android's
+//! regional preferences do ([`Preferences`]): the first day of the week and
+//! the digits as Unicode extensions of the tags (`he-IL-u-fw-mon`), the 12
+//! or 24 hour clock as a `clock` control line ([`clock_line`]), which the
+//! system server serves as `Settings.System.TIME_12_24`.
+//!
 //! Development and tests can fix the list ([`TEST_ENV`], honored only with
 //! a development or test data root): scripted app runs then see the same
 //! locales on every PC. The fixed list goes into the guest the same way.
@@ -64,10 +70,119 @@ pub fn current() -> Vec<String> {
     if let Some(fixed) = FIXED.get() {
         return fixed.clone();
     }
-    android_tags(
+    let tags = android_tags(
         &crate::sys::preferred_ui_languages(),
         &crate::sys::user_locale_name(),
-    )
+    );
+    Preferences::read().apply(tags)
+}
+
+/// Whether Windows' clock has 24 hours; `None` when Windows cannot tell or
+/// the list is fixed: the locale decides then.
+pub fn clock() -> Option<bool> {
+    if FIXED.get().is_some() {
+        return None;
+    }
+    clock_of(&crate::sys::regional(crate::sys::Regional::ShortTime, true))
+}
+
+/// [`clock`] of a time pattern; quoted text in it is not a field.
+fn clock_of(pattern: &str) -> Option<bool> {
+    let mut quoted = false;
+    pattern.chars().find_map(|c| {
+        quoted ^= c == '\'';
+        match c {
+            'H' if !quoted => Some(true),
+            'h' if !quoted => Some(false),
+            _ => None,
+        }
+    })
+}
+
+/// The control line that carries [`clock`] into the system server.
+pub fn clock_line(clock: Option<bool>) -> String {
+    let c = match clock {
+        Some(true) => "24",
+        Some(false) => "12",
+        None => "-",
+    };
+    format!("clock {c}\n")
+}
+
+/// What the user changed in the regional format, as values of Unicode
+/// extension keys. A format as Windows ships it says nothing: the locale
+/// means the same to Android, and some apps' servers do not expect a tag
+/// with extensions.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Preferences {
+    /// `fw`
+    first_day: Option<&'static str>,
+    /// `nu`
+    digits: Option<&'static str>,
+}
+
+impl Preferences {
+    fn read() -> Self {
+        use crate::sys::{Regional, regional};
+        let both = |r| (regional(r, true), regional(r, false));
+        Self {
+            first_day: first_day(both(Regional::FirstDay)),
+            digits: digits(both(Regional::DigitUse), &regional(Regional::Digits, true)),
+        }
+    }
+
+    fn apply(&self, tags: Vec<String>) -> Vec<String> {
+        let mut u = String::new();
+        for (key, value) in [("fw", self.first_day), ("nu", self.digits)] {
+            if let Some(v) = value {
+                u.push_str(&format!("-{key}-{v}"));
+            }
+        }
+        if u.is_empty() {
+            return tags;
+        }
+        tags.into_iter().map(|t| format!("{t}-u{u}")).collect()
+    }
+}
+
+/// The first day the user chose, from (chosen, the format's own).
+fn first_day((chosen, own): (String, String)) -> Option<&'static str> {
+    if chosen == own {
+        return None;
+    }
+    const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+    DAYS.get(chosen.parse::<usize>().ok()?).copied()
+}
+
+/// The digits the user chose, from (chosen, the format's own) use and the
+/// format's digits.
+fn digits((chosen, own): (String, String), native: &str) -> Option<&'static str> {
+    if chosen == own {
+        return None;
+    }
+    match (chosen.as_str(), native.chars().next()) {
+        ("1", _) => Some("latn"),
+        ("2", Some(zero)) => Some(match zero {
+            '0' => "latn",
+            '\u{660}' => "arab",
+            '\u{6f0}' => "arabext",
+            '\u{966}' => "deva",
+            '\u{9e6}' => "beng",
+            '\u{a66}' => "guru",
+            '\u{ae6}' => "gujr",
+            '\u{b66}' => "orya",
+            '\u{be6}' => "tamldec",
+            '\u{c66}' => "telu",
+            '\u{ce6}' => "knda",
+            '\u{d66}' => "mlym",
+            '\u{e50}' => "thai",
+            '\u{ed0}' => "laoo",
+            '\u{f20}' => "tibt",
+            '\u{17e0}' => "khmr",
+            _ => return None,
+        }),
+        _ => None,
+    }
 }
 
 /// The first of the user's languages: the locale of app labels.
@@ -89,16 +204,21 @@ pub fn line(tags: &[String]) -> String {
     format!("locales {}\n", tags.join(","))
 }
 
-/// Calls `f` with the user's languages after each change of them in
-/// Windows' settings (from the first call on; never with a fixed list).
+/// Calls `f` with the user's languages and `on_clock` with [`clock`] after
+/// each change of them in Windows' settings (from the first call on; never
+/// with a fixed list).
 /// They are registry values: the language list and the region's format
 /// below `International`, the display language's order in `Desktop`.
-pub fn watch(f: impl Fn(&[String]) + Send + 'static) {
+pub fn watch(
+    f: impl Fn(&[String]) + Send + 'static,
+    on_clock: impl Fn(Option<bool>) + Send + 'static,
+) {
     use windows::Win32::System::Registry::HKEY_CURRENT_USER;
     if FIXED.get().is_some() {
         return;
     }
     let mut last = current();
+    let mut last_clock = clock();
     if let Err(e) = crate::regwatch::watch(
         "locale-watch",
         &[
@@ -110,6 +230,11 @@ pub fn watch(f: impl Fn(&[String]) + Send + 'static) {
             // Most changes of these keys are of other settings.
             if let Some(now) = changed(&mut last, current()) {
                 f(now);
+            }
+            let now = clock();
+            if now != last_clock {
+                last_clock = now;
+                on_clock(now);
             }
         },
     ) {
@@ -146,6 +271,10 @@ fn parts(tag: &str) -> Option<(String, String, String)> {
     let mut script = String::new();
     let mut region = String::new();
     for s in sub {
+        if s.len() == 1 {
+            // Extensions from here on.
+            break;
+        }
         if s.len() == 4 && script.is_empty() && region.is_empty() {
             let mut c = s.to_ascii_lowercase();
             c[..1].make_ascii_uppercase();
@@ -216,6 +345,48 @@ mod tests {
         // The maintainer's PC: Hebrew first, display language English, the
         // format Hebrew (Israel).
         assert_eq!(tags(&["he", "en-US"], "he-IL"), ["he-IL", "en-US"]);
+    }
+
+    #[test]
+    fn a_changed_regional_format_is_extensions_of_the_tags() {
+        let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(first_day(s("6", "6")), None, "the format's own");
+        assert_eq!(first_day(s("0", "6")), Some("mon"));
+        assert_eq!(first_day(s("6", "0")), Some("sun"));
+        assert_eq!(first_day(s("", "0")), None);
+        assert_eq!(first_day(s("7", "0")), None);
+        let arab = "\u{660}\u{661}";
+        assert_eq!(digits(s("0", "0"), arab), None);
+        assert_eq!(digits(s("1", "0"), arab), Some("latn"));
+        assert_eq!(digits(s("2", "0"), arab), Some("arab"));
+        assert_eq!(digits(s("0", "1"), arab), None);
+        let list = || vec!["he-IL".to_string(), "en-US".to_string()];
+        let p = Preferences::default();
+        assert_eq!(p.apply(list()), list());
+        let p = Preferences {
+            first_day: Some("mon"),
+            digits: Some("latn"),
+        };
+        let with = p.apply(list());
+        assert_eq!(with, ["he-IL-u-fw-mon-nu-latn", "en-US-u-fw-mon-nu-latn"]);
+        assert_eq!(language(&with[0]), "he");
+        // The extension's `fw` is no region.
+        assert_eq!(parts("he-u-fw-mon").unwrap().2, "");
+    }
+
+    #[test]
+    fn the_clock_is_the_short_times() {
+        assert_eq!(clock_of("HH:mm"), Some(true));
+        assert_eq!(clock_of("H:mm"), Some(true));
+        assert_eq!(clock_of("h:mm tt"), Some(false));
+        assert_eq!(clock_of("tt h:mm"), Some(false));
+        assert_eq!(clock_of("'Hora' h:mm"), Some(false));
+        assert_eq!(clock_of(""), None);
+        assert_eq!(clock_line(Some(true)), "clock 24\n");
+        assert_eq!(clock_line(Some(false)), "clock 12\n");
+        assert_eq!(clock_line(None), "clock -\n");
+        // What this PC says can be read.
+        assert!(clock_of(&crate::sys::regional(crate::sys::Regional::ShortTime, true)).is_some());
     }
 
     #[test]

@@ -183,6 +183,23 @@ fn a_language_change_reaches_running_apps() {
         assert_eq!(next(&log, seen, 0), [""; 0]);
     }
 
+    // Windows' clock, and a week the user made start on Monday: Arabic
+    // (Egypt) starts it on Saturday.
+    supervisor.locales_changed(&["ar-EG-u-fw-mon".to_string()]);
+    seen += next(&log, seen, 3).len();
+    // The other clock than the PC's, then the PC's.
+    let own = andruna_sysd::locales::clock().unwrap();
+    for day24 in [!own, own] {
+        let pattern = if day24 { "HH:mm" } else { "h:mm a" };
+        supervisor.clock_changed(Some(day24));
+        let r = next(&log, seen, 1);
+        assert_eq!(r, [format!("clock {day24} {pattern} monday=true")]);
+        seen += 1;
+        // The same clock again is no change.
+        supervisor.clock_changed(Some(day24));
+        assert_eq!(next(&log, seen, 0), [""; 0]);
+    }
+
     supervisor.shutdown();
     drop(inputd);
     drop(sm);

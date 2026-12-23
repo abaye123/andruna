@@ -2307,6 +2307,11 @@ impl SystemServer {
         self.send(&crate::locales::line(tags))
     }
 
+    /// Tells the system server whether Windows' clock has 24 hours (ADR 0139).
+    pub fn clock_changed(&self, clock: Option<bool>) -> io::Result<()> {
+        self.send(&crate::locales::clock_line(clock))
+    }
+
     /// Tells the system server Windows' proxy settings changed (ADR 0148).
     pub fn proxy_changed(&self, s: &crate::proxy::Settings) -> io::Result<()> {
         self.send(&crate::proxy::line(s))
