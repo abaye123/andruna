@@ -430,11 +430,10 @@ pub(crate) fn stop_and_wait_on(
     what: &str,
     cause: StopCause,
 ) -> Option<Response> {
-    if !supervisor.is_running(package) {
+    if supervisor.stop_for(package, cause).is_err() {
         // Nothing to stop.
         return None;
     }
-    let _ = supervisor.stop_for(package, cause);
     let until = Instant::now() + STOP_WAIT;
     while supervisor.is_running(package) {
         if Instant::now() > until {

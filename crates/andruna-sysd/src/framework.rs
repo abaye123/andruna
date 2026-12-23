@@ -55,6 +55,11 @@
 //!                                                     the activity there (ADR 0187)
 //! start-failed <package> <process> <reason...>        a `start-process` or `start` was refused
 //!                                                     (ADR 0187)
+//! process-limits <cached> <cached per app> <cached memory, bytes>
+//!                                                     how many processes nobody needs are kept
+//!                                                     (ADR 0262, [`crate::process_limits`])
+//! process-memory <run> <bytes>                        the private memory of a process that became
+//!                                                     cached (ADR 0262)
 //! open-link <seq> <package,...> <uri>                 a link from Windows for one of these packages (ADR 0199)
 //! ```
 //!
@@ -198,9 +203,14 @@
 //! it from `addToDisplay` through Binder.
 //!
 //! A line about a run that is over does nothing (it was on its way when the
-//! process ended), also when the process runs again meanwhile. Every package
-//! has its main process only so far: a `start-process` or `start` for
-//! another one is answered with `start-failed`.
+//! process ended), also when the process runs again meanwhile.
+//!
+//! A `start-process` names any process of the package: its services,
+//! receivers and providers run in the process their manifest names, each
+//! process once (ADR 0262). Activities run in the main process only so far:
+//! a `start` for another one is answered with `start-failed`. So is a
+//! `start-process` sysd got before the package was stopped, or while it is
+//! being stopped: no process of it comes in between.
 //!
 //! sysd answers `activity` with the task window's `task-config` once the
 //! compositor applied the attributes (a non-resizable activity's fixed
@@ -1133,6 +1143,21 @@ pub fn window_opened_line(run: &Run, activity: Option<&str>) -> String {
 /// or has enough again (`memory normal`).
 pub fn memory_line(low: bool) -> String {
     format!("memory {}\n", if low { "low" } else { "normal" })
+}
+
+/// The control line with the system server's part of the limits of app
+/// processes.
+pub fn process_limits_line(l: &crate::process_limits::ProcessLimits) -> String {
+    format!(
+        "process-limits {} {} {}\n",
+        l.cached, l.cached_per_app, l.cached_memory
+    )
+}
+
+/// The control line with the private memory of a process that became
+/// cached.
+pub fn process_memory_line(run: &Run, bytes: u64) -> String {
+    format!("process-memory {} {bytes}\n", run.words())
 }
 
 /// The control line answering a `start-process` or `start` that sysd
@@ -2439,6 +2464,16 @@ impl SystemServer {
         self.send(&memory_line(low))
     }
 
+    /// Tells the activity manager how many processes may be kept.
+    pub fn process_limits(&self, l: &crate::process_limits::ProcessLimits) -> io::Result<()> {
+        self.send(&process_limits_line(l))
+    }
+
+    /// Tells the activity manager what memory a cached process has.
+    pub fn process_memory(&self, run: &Run, bytes: u64) -> io::Result<()> {
+        self.send(&process_memory_line(run, bytes))
+    }
+
     /// Tells the window service about the package's task window (after
     /// its surface was handed to the app, and after each change).
     pub fn window(&self, run: &Run, w: &WindowInfo) -> io::Result<()> {
@@ -3676,6 +3711,18 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn the_lines_of_the_process_limits() {
+        assert_eq!(
+            process_limits_line(&crate::process_limits::ProcessLimits::DEFAULT),
+            "process-limits 4 2 536870912\n"
+        );
+        assert_eq!(
+            process_memory_line(&Run::new("a.b", "a.b:push", 7), 1024),
+            "process-memory a.b a.b:push 7 1024\n"
+        );
+    }
+
     /// A line names a process of its package, or it is none.
     #[test]
     fn a_line_names_a_process_of_its_package() {
