@@ -23,6 +23,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 mod accounts;
+mod backup;
 mod dialogs;
 mod events;
 pub mod google;
@@ -35,6 +36,10 @@ pub mod permissions;
 pub mod running;
 
 pub use accounts::{AccountApp, AccountEntry, AccountsRequest, AccountsResponse};
+pub use backup::{
+    BackupKeys, BackupProgress, BackupRequest, BackupResponse, BackupStage, MAX_BACKUP_PASSWORD,
+    MIN_BACKUP_PASSWORD,
+};
 pub use dialogs::{
     AccountAccessDialog, AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget,
     CrashDialog, Dialog, DialogBody, FilePickerDialog, FrameImageDialog, InstallDialog,
@@ -173,6 +178,9 @@ mod kind {
     pub const GET_APP_NETWORK: u16 = 0x00F0;
     pub const SET_APP_PROXY: u16 = 0x00F1;
     pub const SET_APP_ADAPTER: u16 = 0x00F2;
+
+    // 0x0100..=0x010F (responses 0x8100..=0x810F): saving and restoring an
+    // app's data (ADR 0263). See proto/backup.rs, which has the kinds.
 
     pub const PONG: u16 = 0x8001;
     pub const STATUS_REPLY: u16 = 0x8002;
@@ -586,6 +594,9 @@ pub enum Request {
     /// The accounts' page (ADR 0245); answered with [`Response::Accounts`].
     /// Not from an app process.
     Accounts(AccountsRequest),
+    /// Saves an app's data to a file, or restores it (ADR 0263); answered
+    /// with [`Response::Backup`]. Not from an app process.
+    Backup(BackupRequest),
     /// The apps that run, with a window or without (ADR 0187); answered
     /// with [`Response::RunningApps`]. Not from an app process.
     ListRunningApps,
@@ -809,6 +820,8 @@ pub enum Response {
     Passwords(PasswordsResponse),
     /// The answer to [`Request::Accounts`].
     Accounts(AccountsResponse),
+    /// The answer to [`Request::Backup`].
+    Backup(BackupResponse),
     Error {
         code: ErrorCode,
         message: String,
@@ -897,6 +910,32 @@ pub enum ErrorCode {
     /// No install of the caller has this handle (never begun, begun by
     /// another process, or ended and its result already given).
     UnknownInstall,
+    /// The app does not let its data be saved or restored, or what it says
+    /// about that cannot be read (ADR 0263).
+    BackupNotAllowed,
+    /// The password of a backup file is wrong.
+    WrongPassword,
+    /// A backup file is cut off, was changed, or is invalid.
+    BackupDamaged,
+    /// The chosen file is not a backup.
+    NotABackup,
+    /// The backup is of another app.
+    BackupOfOtherApp,
+    /// The backup is of an app of the same name by another signer.
+    BackupOfOtherSigner,
+    /// The backup is of a later version of the app than the installed one.
+    BackupOfNewerVersion,
+    /// A later version of Andruna wrote the backup.
+    BackupNewerFormat,
+    /// The drive has not enough room.
+    NoSpace,
+    /// The chosen file cannot be read or written.
+    BackupFile,
+    /// The app's data is in use, or changed meanwhile.
+    AppDataInUse,
+    /// The app's data cannot be read or written, or has something in it
+    /// that cannot be saved.
+    AppDataUnusable,
     /// A code this version does not know.
     Other(u16),
 }
@@ -937,6 +976,18 @@ impl ErrorCode {
             Self::DialogTimedOut => 51,
             Self::Cancelled => 23,
             Self::UnknownInstall => 24,
+            Self::BackupNotAllowed => 34,
+            Self::WrongPassword => 35,
+            Self::BackupDamaged => 36,
+            Self::NotABackup => 37,
+            Self::BackupOfOtherApp => 38,
+            Self::BackupOfOtherSigner => 39,
+            Self::BackupOfNewerVersion => 40,
+            Self::BackupNewerFormat => 41,
+            Self::NoSpace => 42,
+            Self::BackupFile => 43,
+            Self::AppDataInUse => 44,
+            Self::AppDataUnusable => 45,
             Self::Other(c) => c,
         }
     }
@@ -976,6 +1027,18 @@ impl ErrorCode {
             51 => Self::DialogTimedOut,
             23 => Self::Cancelled,
             24 => Self::UnknownInstall,
+            34 => Self::BackupNotAllowed,
+            35 => Self::WrongPassword,
+            36 => Self::BackupDamaged,
+            37 => Self::NotABackup,
+            38 => Self::BackupOfOtherApp,
+            39 => Self::BackupOfOtherSigner,
+            40 => Self::BackupOfNewerVersion,
+            41 => Self::BackupNewerFormat,
+            42 => Self::NoSpace,
+            43 => Self::BackupFile,
+            44 => Self::AppDataInUse,
+            45 => Self::AppDataUnusable,
             c => Self::Other(c),
         }
     }
@@ -1511,6 +1574,7 @@ impl Request {
             }
             Self::Passwords(p) => p.write(id),
             Self::Accounts(a) => a.write(id),
+            Self::Backup(b) => b.write(id),
             Self::ListRunningApps => Writer::new(kind::LIST_RUNNING_APPS, id),
             Self::StopApp { package } => {
                 let mut w = Writer::new(kind::STOP_APP, id);
@@ -1695,6 +1759,7 @@ impl Request {
                 timeout_ms: r.u32()?,
             },
             kind::SET_GOOGLE_TIER => Self::SetGoogleTier { tier: r.u8()? },
+            k if backup::is_request(k) => Self::Backup(BackupRequest::read(k, &mut r)?),
             k if accounts::is_request(k) => Self::Accounts(AccountsRequest::read(k, &mut r)?),
             k if passwords::is_request(k) => Self::Passwords(PasswordsRequest::read(k, &mut r)?),
             k => return Err(DecodeError::UnknownKind(k)),
@@ -1955,6 +2020,7 @@ impl Response {
             }
             Self::Passwords(p) => p.write(id),
             Self::Accounts(a) => a.write(id),
+            Self::Backup(b) => b.write(id),
             Self::GoogleAccount(s) => {
                 let mut w = Writer::new(kind::GOOGLE_ACCOUNT, id);
                 google::write_state(&mut w, s);
@@ -2132,6 +2198,7 @@ impl Response {
             },
             kind::RUNNING_APPS => Self::RunningApps(running::read_apps(&mut r)?),
             kind::GOOGLE_ACCOUNT => Self::GoogleAccount(google::read_state(&mut r)?),
+            k if backup::is_response(k) => Self::Backup(BackupResponse::read(k, &mut r)?),
             k if accounts::is_response(k) => Self::Accounts(AccountsResponse::read(k, &mut r)?),
             k if passwords::is_response(k) => Self::Passwords(PasswordsResponse::read(k, &mut r)?),
             kind::ERROR => Self::Error {
