@@ -347,6 +347,7 @@ public enum SysdErrorCode : ushort
     MissingBase = 22,
     MissingSplits = 25,
     DuplicatePermission = 26,
+    PermissionDowngrade = 27,
     NotPermitted = 32,
     SystemPackage = 33,
     NoDialogHost = 48,
@@ -363,7 +364,7 @@ public static class SysdErrorCodes
 
     /// <summary>True for the codes this client knows.</summary>
     public static bool IsKnown(this SysdErrorCode code) =>
-        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.DuplicatePermission or SysdErrorCode.NotPermitted or SysdErrorCode.SystemPackage
+        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.PermissionDowngrade or SysdErrorCode.NotPermitted or SysdErrorCode.SystemPackage
             or >= SysdErrorCode.NoDialogHost and <= SysdErrorCode.DialogTimedOut;
 }
 

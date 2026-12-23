@@ -74,7 +74,7 @@ pub fn link_activities(m: &Manifest, table: Option<&ResTable>) -> Vec<LinkActivi
 
 /// Reads them from a base APK, and whether the app is one for alarms or
 /// calls ([`crate::permissions::rings`]).
-pub fn of_apk(path: &Path) -> Result<(Vec<LinkActivity>, bool)> {
+pub fn of_apk(path: &Path) -> Result<(Vec<LinkActivity>, bool, Vec<String>)> {
     let map = MappedFile::open(path)
         .map_err(|e| Error::new(Code::Io, format!("{}: {e}", path.display())))?;
     let a = Archive::parse(&map)?;
@@ -89,6 +89,7 @@ pub fn of_apk(path: &Path) -> Result<(Vec<LinkActivity>, bool)> {
     Ok((
         link_activities(&m, table.as_ref()),
         crate::permissions::rings(&m),
+        crate::permissions::requested(&m),
     ))
 }
 

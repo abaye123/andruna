@@ -894,13 +894,21 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// The permissions `package` requests and its signature does not give
-    /// it ([`crate::protection::Registry::allows`]).
+    /// The permissions `package` requests and does not get, whatever the
+    /// user says: its signature does not give them
+    /// ([`crate::protection::Registry::allows`]), or the user would have to
+    /// be asked with a name that misleads.
     pub fn refused(&self, package: &str) -> Vec<String> {
         let db = self.db.packages();
         db.get(package)
             .map(|r| {
-                let refused = |p: &&String| !db.registry().allows(r, p);
+                let unasked = |p: &str| {
+                    crate::permissions::asks_at_runtime(r)
+                        && crate::permissions::runtime(p).is_none()
+                        && db.registry().declared_dangerous(p)
+                        && !crate::protection::can_be_shown(p)
+                };
+                let refused = |p: &&String| !db.registry().allows(r, p) || unasked(p);
                 r.permissions.iter().filter(refused).cloned().collect()
             })
             .unwrap_or_default()
@@ -909,7 +917,8 @@ impl Store {
     /// The permissions `package` requests that other packages (or itself)
     /// declare as `dangerous`: the user is asked for each
     /// ([`crate::protection::Registry::declared_dangerous`]). One whose
-    /// name would mislead in that question is not held, nor asked for.
+    /// name would mislead in that question is not asked for, nor held
+    /// ([`Store::refused`]).
     pub fn declared_dangerous(&self, package: &str) -> Vec<String> {
         let db = self.db.packages();
         db.get(package)
@@ -922,15 +931,17 @@ impl Store {
             .unwrap_or_default()
     }
 
-    /// Records the link activities (ADR 0199) and
-    /// [`crate::permissions::rings`] of every package installed before they
-    /// were recorded; returns how many. A package whose APK
+    /// Records the link activities (ADR 0199), [`crate::permissions::rings`]
+    /// and the permissions ([`crate::permissions::RULES`]) of every package
+    /// installed before they were recorded as they are now; returns how many. A package whose APK
     /// cannot be read is tried again at the next start.
     pub fn write_missing_links(&self) -> usize {
         let mut written = 0;
-        let missing = |r: &PackageRecord| r.links.is_none() || r.rings.is_none();
+        let missing = |r: &PackageRecord| {
+            r.links.is_none() || r.rings.is_none() || r.rules < crate::permissions::RULES
+        };
         for r in self.list().into_iter().filter(missing) {
-            let Ok((links, rings)) =
+            let Ok((links, rings, permissions)) =
                 crate::links::of_apk(&self.app_dir(&r.package).join("base.apk"))
             else {
                 continue;
@@ -942,6 +953,9 @@ impl Store {
                 if same {
                     n.links = Some(links);
                     n.rings = Some(rings);
+                    // Answers for one it no longer has wait for an update.
+                    n.permissions = permissions;
+                    n.rules = crate::permissions::RULES;
                 }
                 same
             });
@@ -1206,6 +1220,17 @@ impl Store {
                     ),
                 ));
             }
+            use crate::permissions::RUNTIME_PERMISSIONS_SDK;
+            let target = set.base.manifest.target_sdk;
+            if target < RUNTIME_PERMISSIONS_SDK && old.target_sdk >= RUNTIME_PERMISSIONS_SDK {
+                return Err(Error::new(
+                    Code::PermissionDowngrade,
+                    format!(
+                        "{package} targets API {target}, the installed version {}",
+                        old.target_sdk
+                    ),
+                ));
+            }
         }
         let mut declared = apk::declared_permissions(&set.base.path)?;
         if let Some(known) = old.as_ref().and_then(|o| o.declared.as_ref()) {
@@ -1351,11 +1376,7 @@ impl Store {
             abi: set.abi.clone(),
             has_code: m.has_code,
             launchers,
-            permissions: {
-                let mut p = m.permissions.iter().map(|p| p.name.clone()).collect();
-                crate::permissions::add_implied(m.target_sdk, &mut p);
-                p
-            },
+            permissions: crate::permissions::requested(m),
             declared: Some(declared),
             installed_ms: old.as_ref().map(|o| o.installed_ms).unwrap_or(now),
             updated_ms: now,

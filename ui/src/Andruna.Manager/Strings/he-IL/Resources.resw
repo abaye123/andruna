@@ -1236,6 +1236,9 @@
   <data name="SysdErrorDuplicatePermission" xml:space="preserve">
     <value>אפליקציה אחרת במחשב, של מפתח אחר, כבר מגדירה הרשאה שהאפליקציה הזו מגדירה. הסירו קודם את האפליקציה האחרת, או הורידו את שתיהן מאותו מקור.</value>
   </data>
+  <data name="SysdErrorPermissionDowngrade" xml:space="preserve">
+    <value>הגרסה הזו נבנתה עבור גרסת אנדרואיד שלא שאלה על הרשאות, ולכן הייתה מקבלת את כולן בלי לשאול אתכם. כדי להשתמש בה בכל זאת, הסירו קודם את האפליקציה; הנתונים שלה יימחקו.</value>
+  </data>
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>לא ניתן היה לשמור את האפליקציה במחשב. בדקו שיש מקום פנוי בדיסק ונסו שוב.</value>
   </data>

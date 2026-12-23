@@ -1236,6 +1236,9 @@
   <data name="SysdErrorDuplicatePermission" xml:space="preserve">
     <value>Another app on this PC already uses a permission this app defines, and it is signed by a different developer. Uninstall the other app first, or get both from the same source.</value>
   </data>
+  <data name="SysdErrorPermissionDowngrade" xml:space="preserve">
+    <value>This version was made for an Android that did not ask about permissions, so it would get all of them without asking you. To use it anyway, uninstall the app first; its data is deleted.</value>
+  </data>
   <data name="SysdErrorInstallFailed" xml:space="preserve">
     <value>The app couldn't be saved on this PC. Check that there is free disk space and try again.</value>
   </data>

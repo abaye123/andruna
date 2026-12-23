@@ -37,6 +37,7 @@ pub fn error_code(c: Code) -> ErrorCode {
         Code::IncompatibleAbi => ErrorCode::IncompatibleAbi,
         Code::Downgrade => ErrorCode::Downgrade,
         Code::DuplicatePermission => ErrorCode::DuplicatePermission,
+        Code::PermissionDowngrade => ErrorCode::PermissionDowngrade,
         Code::NotInstalled => ErrorCode::NotInstalled,
         Code::Io | Code::Database | Code::CompileFailed | Code::Desktop => ErrorCode::InstallFailed,
         Code::Cancelled => ErrorCode::Cancelled,

@@ -93,7 +93,10 @@ public final class PermissionManagerService extends UnsupportedIPermissionManage
     @Override
     public boolean shouldShowRequestPermissionRationale(String packageName,
             String permissionName, int deviceId, int userId) {
-        return Permissions.rationale(packageName, permissionName);
+        // As Android: only for a package of the caller's.
+        int uid = Binder.getCallingUid();
+        return (!UserHandle.isApp(uid) || mPackages.uid(packageName) == uid)
+                && Permissions.rationale(packageName, permissionName);
     }
 
     // --- declared permissions and groups -------------------------------------------

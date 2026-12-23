@@ -797,6 +797,9 @@ pub enum ErrorCode {
     /// The package declares a permission that another signer's installed
     /// package owns.
     DuplicatePermission,
+    /// The update targets an API level below 23, the installed package a
+    /// later one: it would get its permissions without asking.
+    PermissionDowngrade,
     /// No manager took the dialog in time (none runs, or it cannot be
     /// started).
     NoDialogHost,
@@ -845,6 +848,7 @@ impl ErrorCode {
             Self::MissingBase => 22,
             Self::MissingSplits => 25,
             Self::DuplicatePermission => 26,
+            Self::PermissionDowngrade => 27,
             Self::NoDialogHost => 48,
             Self::UnknownDialog => 49,
             Self::InvalidChoice => 50,
@@ -883,6 +887,7 @@ impl ErrorCode {
             22 => Self::MissingBase,
             25 => Self::MissingSplits,
             26 => Self::DuplicatePermission,
+            27 => Self::PermissionDowngrade,
             48 => Self::NoDialogHost,
             49 => Self::UnknownDialog,
             50 => Self::InvalidChoice,

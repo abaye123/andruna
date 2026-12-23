@@ -110,12 +110,22 @@ sensors and physical activity; `GET_ACCOUNTS` joins the contacts, and
 - **Apps already installed.** Those that had notifications keep them, as
   Android 13 kept those of the apps on a phone. The other groups are asked
   for when the app requests them next. An app whose update begins to target
-  API 33 keeps notifications that were on.
+  API 33 keeps notifications that were on, and what the user allowed for
+  files holds for photos and videos and for audio. One that goes back below
+  API 33 does not turn on notifications nobody allowed.
+- **An update that would stop asking is refused**: one that targets an API
+  level below 23 in place of a version that asks (Android's
+  `INSTALL_FAILED_PERMISSION_MODEL_DOWNGRADE`).
+- A permission with a `maxSdkVersion` below this Android version is not
+  requested, also of apps installed before this was looked at.
 - microG, which Andruna ships, gets the new groups at install as a phone's
   own Play services do; location, contacts and devices are asked for as
   before.
 - Turning notifications off does not end the app's process: nothing of them
-  is open in it.
+  is open in it. Those shown go, and only the controls of what the app plays
+  are still shown, as on Android.
+- The permission, its app op and `requestedPermissionsFlags` give an app the
+  same answer.
 - A permission is not a capability: a PC has no telephony, SMS or body
   sensors, and the services say so after a permission is given too.
 - Not asked for: `ACCESS_LOCAL_NETWORK` (ADR 0100) and the permissions of

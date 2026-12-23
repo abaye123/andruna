@@ -67,6 +67,10 @@ pub enum Code {
     DuplicatePermission,
     /// The update has a lower version code than the installed package.
     Downgrade,
+    /// The update targets an API level below 23 while the installed package
+    /// targets a later one: it would get every permission without asking
+    /// (Android's `INSTALL_FAILED_PERMISSION_MODEL_DOWNGRADE`).
+    PermissionDowngrade,
     /// The package is not installed.
     NotInstalled,
     /// The package database is damaged or of an unknown version.
@@ -103,6 +107,7 @@ impl Code {
             Self::IncompatibleAbi => "incompatible_abi",
             Self::DuplicatePermission => "duplicate_permission",
             Self::Downgrade => "downgrade",
+            Self::PermissionDowngrade => "permission_downgrade",
             Self::NotInstalled => "not_installed",
             Self::Database => "database",
             Self::CompileFailed => "compile_failed",

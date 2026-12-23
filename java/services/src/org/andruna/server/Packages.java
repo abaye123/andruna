@@ -420,8 +420,13 @@ public final class Packages {
                 != 0) {
             collectSignatures(name, p);
         }
+        // Which of the requested permissions it holds
+        // (requestedPermissionsFlags).
+        Control.Pkg held = (flags & PackageManager.GET_PERMISSIONS) != 0
+                ? mControl.pkg(name) : null;
         PackageInfo pi = PackageParser.generatePackageInfo(p, new int[0], flags, 0, 0,
-                Collections.emptySet(), userState(name), USER);
+                held != null ? new android.util.ArraySet<>(held.granted)
+                        : Collections.emptySet(), userState(name), USER);
         if (pi == null) {
             return null;
         }
