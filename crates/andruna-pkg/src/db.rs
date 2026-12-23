@@ -156,6 +156,13 @@ pub struct Packages {
     registry: Registry,
 }
 
+/// None installed.
+impl Default for Packages {
+    fn default() -> Self {
+        Self::new(Document::default())
+    }
+}
+
 impl Packages {
     fn new(doc: Document) -> Self {
         Self {

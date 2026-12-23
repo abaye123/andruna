@@ -82,6 +82,9 @@ pub const CAP_INSTALLED_DATA: u32 = 1;
 /// Capability flag: the older signer still gets the newer one's
 /// `signature` permissions.
 pub const CAP_PERMISSION: u32 = 4;
+/// Capability flag: the older signer still manages the accounts of the
+/// newer one's authenticator.
+pub const CAP_AUTH: u32 = 16;
 
 impl SigningDetails {
     /// Whether a package signed as `self` may update one installed with
@@ -119,6 +122,21 @@ impl SigningDetails {
                 .past()
                 .iter()
                 .any(|e| e.cert_sha256 == other.signers[0] && e.flags & flag != 0)
+    }
+
+    /// Whether `other` manages the accounts of an authenticator signed as
+    /// `self` (Android's `PackageManagerInternal.hasSignatureCapability`
+    /// with `AUTH`): the same certificate now, one this package rotated away
+    /// from and still trusts with it, or one that rotated from this
+    /// package's.
+    pub fn shares_accounts_with(&self, other: &SigningDetails) -> bool {
+        self.check_capability(other, CAP_AUTH)
+            || (self.signers.len() == 1
+                && other.signers.len() == 1
+                && other
+                    .past()
+                    .iter()
+                    .any(|e| e.cert_sha256 == self.signers[0]))
     }
 
     /// Whether `other` is signed by this package's certificate now or was

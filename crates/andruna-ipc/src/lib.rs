@@ -38,7 +38,8 @@ pub use pipe::{
     Client, Connection, DEFAULT_INSTANCE, Endpoint, Error, PipeListener, PipeSecurity, Waker,
 };
 pub use proto::{
-    AccountsDialog, AppLink, CameraSourceDialog, ChooserDialog, ChooserTarget, CompileStatus,
+    AccountAccessDialog, AccountApp, AccountEntry, AccountsDialog, AccountsRequest,
+    AccountsResponse, AppLink, CameraSourceDialog, ChooserDialog, ChooserTarget, CompileStatus,
     CrashDialog, Dialog, DialogBody, ErrorCode, Event, EventKind, FilePickerDialog, InstallDialog,
     InstallFailedDialog, InstallOutcome, InstallProgress, InstallStage, LinkApp, LinkState,
     LocationUses, MAX_NOTIFICATION_ACTIONS, MAX_REPLY, ManualLocation, MissingFunction,

@@ -88,8 +88,8 @@ pub struct Broker {
     hello: Option<Arc<crate::hello::HelloService>>,
     /// Passkeys for the apps (ADR 0177).
     passkeys: Option<Arc<crate::passkey::PasskeyService>>,
-    /// The account manager's accounts (ADR 0181).
-    accounts: Option<Arc<crate::gms::GoogleServices>>,
+    /// The account manager's accounts (ADR 0181, ADR 0245).
+    accounts: Option<Arc<crate::accounts::Accounts>>,
     /// Saved passwords for the `autofill` service (ADR 0208).
     passwords: Option<Arc<crate::passwords::PasswordService>>,
     /// Installs and uninstalls apps ask for (ADR 0211).
@@ -282,7 +282,7 @@ impl Broker {
     }
 
     /// Serves the account manager's calls too (ADR 0181).
-    pub fn with_accounts(mut self, accounts: Arc<crate::gms::GoogleServices>) -> Self {
+    pub fn with_accounts(mut self, accounts: Arc<crate::accounts::Accounts>) -> Self {
         self.accounts = Some(accounts);
         self
     }

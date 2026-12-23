@@ -6,10 +6,10 @@
 //! rewrites it after an intended change.
 
 use andruna_ipc::{
-    AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget, CrashDialog, Dialog,
-    DialogBody, ErrorCode, FilePickerDialog, InstallDialog, InstallFailedDialog, LocationUses,
-    ManualLocation, PermissionDialog, PickedDocument, PickerMode, Request, Response,
-    TakePictureDialog, UninstallDialog, WindowsLocation, choice,
+    AccountAccessDialog, AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget,
+    CrashDialog, Dialog, DialogBody, ErrorCode, FilePickerDialog, InstallDialog,
+    InstallFailedDialog, LocationUses, ManualLocation, PermissionDialog, PickedDocument,
+    PickerMode, Request, Response, TakePictureDialog, UninstallDialog, WindowsLocation, choice,
 };
 
 fn haifa() -> ManualLocation {
@@ -224,12 +224,30 @@ fn take_picture() -> DialogBody {
 
 fn accounts() -> DialogBody {
     DialogBody::Accounts(AccountsDialog {
-        names: vec!["user@example.org".into(), "second@example.org".into()],
+        names: vec!["user@example.org".into(), "dana".into()],
+        apps: vec![String::new(), "Notes".into()],
     })
 }
 
 fn responses() -> Vec<(&'static str, u32, Response)> {
     vec![
+        (
+            "response.dialogs_account_access",
+            45,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 17,
+                    package: "com.example.tasks".into(),
+                    label: "Tasks".into(),
+                    icon_png: String::new(),
+                    body: DialogBody::AccountAccess(AccountAccessDialog {
+                        account: "dana".into(),
+                        app: "Notes".into(),
+                    }),
+                }),
+            },
+        ),
         (
             "response.dialogs_accounts",
             44,

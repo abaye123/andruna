@@ -2,12 +2,7 @@
 //! its user data and the scoped tokens issued for apps, in one file
 //! encrypted with DPAPI for the Windows user (`system\accounts.dat`).
 //!
-//! The file is read once and kept in memory; every change writes it again
-//! (a new file, then a rename) and its caller waits for that. Who only reads
-//! does not wait (ADR 0206): the accounts in memory change once the file
-//! has. Nothing in it is ever written in plain
-//! text, logged or returned by `Debug`. A file that cannot be decrypted
-//! (the profile moved to another PC or user, a damaged file) is moved
+//! The file is a [`SecretFile`]. One that cannot be decrypted is moved
 //! aside as `accounts-unreadable-<ms>.dat` and the store starts empty: the
 //! user signs in again, as after a reset.
 //!
@@ -26,11 +21,10 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
 
-use andruna_ipc::account::{Account, MAX_SECRET, Secret};
+use andruna_ipc::account::{Account, Secret};
 
-use crate::warn;
+use crate::secret_file::{Form, Reader, SecretFile, Writer};
 
 const MAGIC: &[u8] = b"andruna-accounts 1\n";
 
@@ -113,14 +107,7 @@ impl std::fmt::Debug for Entry {
 }
 
 /// The encrypted file and its contents.
-pub struct AccountStore {
-    path: PathBuf,
-    /// Held from reading the accounts for a change until the file and
-    /// `loaded` have it: one change after another.
-    changing: Mutex<()>,
-    /// What the file has; held only to read or replace it.
-    loaded: Mutex<Option<BTreeMap<Account, Entry>>>,
-}
+pub struct AccountStore(SecretFile<BTreeMap<Account, Entry>>);
 
 impl AccountStore {
     /// The store in `system_dir` (`system\accounts.dat`).
@@ -129,45 +116,31 @@ impl AccountStore {
     }
 
     pub fn at(path: PathBuf) -> Self {
-        Self {
+        Self(SecretFile::new(
             path,
-            changing: Mutex::new(()),
-            loaded: Mutex::new(None),
-        }
+            Form {
+                entropy: ENTROPY,
+                encode,
+                decode,
+            },
+        ))
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        self.0.path()
     }
 
-    fn changing(&self) -> MutexGuard<'_, ()> {
-        self.changing.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn loaded(&self) -> MutexGuard<'_, Option<BTreeMap<Account, Entry>>> {
-        self.loaded.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Runs `f` on the accounts as the file has them.
+    /// [`SecretFile::read`].
     pub fn read<T>(&self, f: impl FnOnce(&BTreeMap<Account, Entry>) -> T) -> T {
-        f(self.loaded().get_or_insert_with(|| self.load()))
+        self.0.read(f)
     }
 
-    /// Runs `f` on the accounts to change them; when it returns true with
-    /// its answer, they are written. When that fails, the accounts stay as
-    /// they were, as the file has them.
+    /// [`SecretFile::with`].
     pub fn with<T>(
         &self,
         f: impl FnOnce(&mut BTreeMap<Account, Entry>) -> (T, bool),
     ) -> io::Result<T> {
-        let _one = self.changing();
-        let mut accounts = self.read(BTreeMap::clone);
-        let (out, changed) = f(&mut accounts);
-        if changed {
-            self.save(&accounts)?;
-            *self.loaded() = Some(accounts);
-        }
-        Ok(out)
+        self.0.with(f)
     }
 
     /// The accounts kept, sorted.
@@ -191,154 +164,45 @@ impl AccountStore {
 
     /// Forgets every account and deletes the file.
     pub fn clear(&self) -> io::Result<()> {
-        let _one = self.changing();
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-        *self.loaded() = Some(BTreeMap::new());
-        Ok(())
+        self.0.clear()
     }
-
-    fn load(&self) -> BTreeMap<Account, Entry> {
-        let blob = match std::fs::read(&self.path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return BTreeMap::new(),
-            Err(e) => {
-                warn!("accounts_unreadable", error = e);
-                return BTreeMap::new();
-            }
-        };
-        let plain = crate::sys::dpapi_unprotect(&blob, ENTROPY).map(Secret::new);
-        match plain
-            .map_err(|e| e.to_string())
-            .and_then(|p| decode(p.expose()))
-        {
-            Ok(a) => a,
-            Err(reason) => {
-                let ms = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_millis())
-                    .unwrap_or(0);
-                let aside = self
-                    .path
-                    .with_file_name(format!("accounts-unreadable-{ms}.dat"));
-                let moved = std::fs::rename(&self.path, &aside).is_ok();
-                warn!("accounts_reset", reason = reason, moved_aside = moved);
-                BTreeMap::new()
-            }
-        }
-    }
-
-    fn save(&self, accounts: &BTreeMap<Account, Entry>) -> io::Result<()> {
-        if accounts.is_empty() {
-            return match std::fs::remove_file(&self.path) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-                _ => Ok(()),
-            };
-        }
-        let plain = encode(accounts);
-        let blob = crate::sys::dpapi_protect(plain.expose(), ENTROPY)?;
-        if let Some(dir) = self.path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = self.path.with_extension("dat.new");
-        std::fs::write(&tmp, &blob)?;
-        std::fs::rename(&tmp, &self.path)
-    }
-}
-
-fn put(out: &mut Vec<u8>, b: &[u8]) {
-    out.extend_from_slice(&(b.len() as u32).to_le_bytes());
-    out.extend_from_slice(b);
 }
 
 fn encode(accounts: &BTreeMap<Account, Entry>) -> Secret {
-    let mut out = MAGIC.to_vec();
-    out.extend_from_slice(&(accounts.len() as u32).to_le_bytes());
-    for (a, e) in accounts {
-        put(&mut out, a.name.as_bytes());
-        put(&mut out, a.account_type.as_bytes());
-        put(&mut out, e.password.expose());
-        out.extend_from_slice(&(e.user_data.len() as u32).to_le_bytes());
-        for (k, v) in &e.user_data {
-            put(&mut out, k.as_bytes());
-            put(&mut out, v.expose());
-        }
-        out.extend_from_slice(&(e.tokens.len() as u32).to_le_bytes());
-        for ((pkg, ty), v) in &e.tokens {
-            put(&mut out, pkg.as_bytes());
-            put(&mut out, ty.as_bytes());
-            put(&mut out, v.expose());
-        }
-    }
-    Secret::new(out)
-}
-
-struct R<'a>(&'a [u8]);
-
-impl<'a> R<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
-        if self.0.len() < n {
-            return Err("the account file is truncated".into());
-        }
-        let (a, b) = self.0.split_at(n);
-        self.0 = b;
-        Ok(a)
-    }
-    fn u32(&mut self) -> Result<usize, String> {
-        let b = self.take(4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
-    }
-    fn bytes(&mut self) -> Result<&'a [u8], String> {
-        let n = self.u32()?;
-        if n > MAX_SECRET {
-            return Err("a value in the account file is too long".into());
-        }
-        self.take(n)
-    }
-    fn str(&mut self) -> Result<String, String> {
-        String::from_utf8(self.bytes()?.to_vec()).map_err(|_| "invalid UTF-8".to_string())
-    }
-    fn secret(&mut self) -> Result<Secret, String> {
-        Ok(Secret::new(self.bytes()?))
-    }
-    fn count(&mut self) -> Result<usize, String> {
-        let n = self.u32()?;
-        if n > self.0.len() / 4 {
-            return Err("a count in the account file is too large".into());
-        }
-        Ok(n)
-    }
+    let mut w = Writer(MAGIC.to_vec());
+    w.list(accounts.iter(), |w, (a, e)| {
+        w.bytes(a.name.as_bytes());
+        w.bytes(a.account_type.as_bytes());
+        w.bytes(e.password.expose());
+        w.list(e.user_data.iter(), |w, (k, v)| {
+            w.bytes(k.as_bytes());
+            w.bytes(v.expose());
+        });
+        w.list(e.tokens.iter(), |w, ((pkg, ty), v)| {
+            w.bytes(pkg.as_bytes());
+            w.bytes(ty.as_bytes());
+            w.bytes(v.expose());
+        });
+    });
+    w.done()
 }
 
 fn decode(b: &[u8]) -> Result<BTreeMap<Account, Entry>, String> {
     let Some(rest) = b.strip_prefix(MAGIC) else {
         return Err("not an account file of this version".into());
     };
-    let mut r = R(rest);
-    let mut out = BTreeMap::new();
-    for _ in 0..r.count()? {
-        let account = Account::new(r.str()?, r.str()?);
-        let mut e = Entry {
-            password: r.secret()?,
-            ..Default::default()
-        };
-        for _ in 0..r.count()? {
-            let k = r.str()?;
-            e.user_data.insert(k, r.secret()?);
-        }
-        for _ in 0..r.count()? {
-            let pkg = r.str()?;
-            let ty = r.str()?;
-            e.tokens.insert((pkg, ty), r.secret()?);
-        }
-        out.insert(account, e);
-    }
-    if !r.0.is_empty() {
-        return Err("trailing bytes in the account file".into());
-    }
+    let mut r = Reader(rest);
+    let out = r.list(|r| {
+        Ok((
+            Account::new(r.str()?, r.str()?),
+            Entry {
+                password: r.secret()?,
+                user_data: r.list(|r| Ok((r.str()?, r.secret()?)))?,
+                tokens: r.list(|r| Ok(((r.str()?, r.str()?), r.secret()?)))?,
+            },
+        ))
+    })?;
+    r.end()?;
     Ok(out)
 }
 
@@ -446,6 +310,53 @@ mod tests {
         let mut long = good.expose().to_vec();
         long.push(0);
         assert!(decode(&long).is_err());
+    }
+
+    /// The plain text of a file the first release with accounts wrote.
+    const OLD: &[u8] = b"andruna-accounts 1\n\x01\0\0\0\
+        \x10\0\0\0user@example.org\x0a\0\0\0com.google\x07\0\0\0made-up\
+        \x01\0\0\0\x02\0\0\0id\x01\0\0\x007\
+        \x02\0\0\0\x03\0\0\0a.b\x05\0\0\0email\x04\0\0\0ya29\
+        \x03\0\0\0a.c\x13\0\0\0org.andruna.visible\x01\0\0\x001";
+
+    #[test]
+    fn a_file_of_an_earlier_release_is_read() {
+        let d = dir("old");
+        std::fs::create_dir_all(&d).unwrap();
+        let s = AccountStore::new(&d);
+        let blob = crate::sys::dpapi_protect(OLD, b"org.andruna.sysd.accounts").unwrap();
+        std::fs::write(s.path(), blob).unwrap();
+        s.read(|a| {
+            assert_eq!(a.len(), 1);
+            let e = &a[&Account::new("user@example.org", "com.google")];
+            assert_eq!(e.password.expose(), b"made-up");
+            assert_eq!(e.user_data["id"].expose(), b"7");
+            let token = &e.tokens[&("a.b".to_string(), "email".to_string())];
+            assert_eq!(token.expose(), b"ya29");
+            assert!(e.visible_to("a.c") && !e.visible_to("a.b"));
+            // It is written as it was read.
+            assert_eq!(encode(a).expose(), OLD);
+        });
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_now_is_not_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = dir("held");
+        sample(&AccountStore::new(&d));
+        let s = AccountStore::new(&d);
+        // Another program has the file and shares nothing.
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(s.path())
+            .unwrap();
+        assert!(s.accounts().is_empty());
+        assert!(s.with(|a| (a.clear(), true)).is_err());
+        drop(held);
+        assert_eq!(s.accounts().len(), 1);
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
