@@ -55,9 +55,7 @@ sp<MediaCodecInfo> describe(int32_t index) {
     const std::vector<int32_t> colors =
             host.video ? std::vector<int32_t>{COLOR_FormatYUV420Flexible,
                                               COLOR_FormatYUV420SemiPlanar,
-                                              // No input surface for an encoder yet.
-                                              (host.flags & 1) ? COLOR_FormatYUV420Planar
-                                                               : COLOR_FormatSurface}
+                                              COLOR_FormatSurface}
                        : std::vector<int32_t>{};
     p.writeInt32(int32_t(colors.size()));
     for (int32_t c : colors) p.writeInt32(c);

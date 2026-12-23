@@ -12,8 +12,8 @@
 //!   this module's, translated to the ANGLE pbuffer in every function that
 //!   takes or returns a surface;
 //! - `EGL_NATIVE_VISUAL_ID` is the Android pixel format of the config, and
-//!   `EGL_RECORDABLE_ANDROID` / `EGL_FRAMEBUFFER_TARGET_ANDROID` are
-//!   answered (no config is recordable or a framebuffer target yet);
+//!   `EGL_RECORDABLE_ANDROID` (configs of 8 bits a channel, ADR 0258) and
+//!   `EGL_FRAMEBUFFER_TARGET_ANDROID` (none) are answered;
 //! - `eglGetProcAddress` returns guest-callable addresses;
 //! - `eglGetError` also reports errors raised here.
 
@@ -431,12 +431,16 @@ gfn! {
             // SAFETY: the guest's terminated list (EGL contract).
             let list = unsafe { read_list::<i32>(attribs) };
             let mut out: Vec<i32> = Vec::with_capacity(list.len() * 2 + 1);
+            let mut recorded = false;
             for (k, v) in list {
                 let k = k as i32;
-                if k == EGL_RECORDABLE_ANDROID || k == EGL_FRAMEBUFFER_TARGET_ANDROID {
+                if k == EGL_RECORDABLE_ANDROID {
+                    recorded = v == i64::from(EGL_TRUE);
+                    continue;
+                }
+                if k == EGL_FRAMEBUFFER_TARGET_ANDROID {
                     if v == i64::from(EGL_TRUE) {
-                        // No config can be recorded by a video encoder or
-                        // be a compositor target yet.
+                        // No config is a compositor target.
                         if num != 0 {
                             // SAFETY: the guest's EGLint* (EGL contract).
                             unsafe { (num as *mut i32).write_unaligned(0) };
@@ -448,6 +452,10 @@ gfn! {
                 out.extend([k, v as i32]);
             }
             out.push(EGL_NONE);
+            if recorded {
+                // SAFETY: the guest's arrays (EGL contract).
+                return unsafe { choose_recordable(dpy, &out, configs, size, num) };
+            }
             match angle_fn!("eglChooseConfig", fn(usize, usize, usize, i32, usize) -> u32) {
                 // SAFETY: forwarded with a terminated copy of the list.
                 Some(f) => unsafe { f(dpy, out.as_ptr() as usize, configs, size, num) },
@@ -455,6 +463,76 @@ gfn! {
             }
         })
     }
+}
+
+/// Whether a video encoder's input surface takes the config's pictures.
+fn recordable(dpy: usize, config: usize) -> bool {
+    let bits = |a| config_attrib(dpy, config, a);
+    [EGL_RED_SIZE, EGL_GREEN_SIZE, EGL_BLUE_SIZE]
+        .into_iter()
+        .all(|a| bits(a) == Some(8))
+        && matches!(bits(EGL_ALPHA_SIZE), Some(0 | 8))
+}
+
+/// `eglChooseConfig` for `attribs` (terminated) and recordable configs.
+///
+/// # Safety
+///
+/// `configs` is null or has room for `size` handles, `num` is null or an
+/// `EGLint*`.
+unsafe fn choose_recordable(
+    dpy: usize,
+    attribs: &[i32],
+    configs: usize,
+    size: i32,
+    num: usize,
+) -> u32 {
+    let Some(f) = angle_fn!(
+        "eglChooseConfig",
+        fn(usize, usize, usize, i32, usize) -> u32
+    ) else {
+        return EGL_FALSE;
+    };
+    if num == 0 {
+        set_error(EglError::BadParameter);
+        return EGL_FALSE;
+    }
+    let mut all = [0usize; 512];
+    let mut n = 0i32;
+    // SAFETY: a terminated list and out pointers of the sizes given.
+    let r = unsafe {
+        f(
+            dpy,
+            attribs.as_ptr() as usize,
+            all.as_mut_ptr() as usize,
+            all.len() as i32,
+            &mut n as *mut i32 as usize,
+        )
+    };
+    if r != EGL_TRUE {
+        return r;
+    }
+    let mut found = 0;
+    for c in &all[..(n.max(0) as usize).min(all.len())] {
+        if !recordable(dpy, *c) {
+            continue;
+        }
+        if configs != 0 {
+            if found >= size.max(0) {
+                break;
+            }
+            // SAFETY: below `size` (this function's contract).
+            unsafe {
+                (configs as *mut usize)
+                    .add(found as usize)
+                    .write_unaligned(*c)
+            };
+        }
+        found += 1;
+    }
+    // SAFETY: the guest's EGLint* (this function's contract).
+    unsafe { (num as *mut i32).write_unaligned(found) };
+    EGL_TRUE
 }
 
 /// `eglGetConfigAttrib` with Android's attributes, for host callers.
@@ -483,7 +561,7 @@ gfn! {
                     if config_attrib(dpy, config, EGL_RED_SIZE).is_none() {
                         return EGL_FALSE;
                     }
-                    EGL_FALSE as i32
+                    i32::from(attr == EGL_RECORDABLE_ANDROID && recordable(dpy, config))
                 }
                 _ => {
                     return match angle_fn!("eglGetConfigAttrib", fn(usize, usize, i32, usize) -> u32) {
@@ -994,12 +1072,30 @@ gfn! {
     }
 }
 
+gfn! {
+    /// The time goes with the buffers of a queue (an encoder's input
+    /// surface); a window shows its pictures at once.
+    unsafe fn presentation_time(_dpy: usize, s: usize, time: i64) -> u32 {
+        crate::guard(EGL_FALSE, || {
+            entered();
+            match ours(s) {
+                Some(Kind::Queue(q)) => q.lock().unwrap_or_else(|e| e.into_inner()).set_time(time),
+                Some(Kind::Window(_)) => {}
+                None => {
+                    set_error(EglError::BadSurface);
+                    return EGL_FALSE;
+                }
+            }
+            EGL_TRUE
+        })
+    }
+}
+
 surface_fns! {
     bind_tex_image = "eglBindTexImage"(buffer: i32);
     release_tex_image = "eglReleaseTexImage"(buffer: i32);
     copy_buffers = "eglCopyBuffers"(target: usize);
     set_damage_region = "eglSetDamageRegionKHR"(rects: usize, n: i32);
-    presentation_time = "eglPresentationTimeANDROID"(time: i64);
     query_surface64 = "eglQuerySurface64KHR"(attr: i32, value: usize);
     post_sub_buffer = "eglPostSubBufferNV"(x: i32, y: i32, w: i32, h: i32);
     query_surface_pointer = "eglQuerySurfacePointerANGLE"(attr: i32, value: usize);
@@ -1026,6 +1122,9 @@ surface_fns! {
 const ANDROID_EXTENSIONS: &[&str] = &[
     "EGL_ANDROID_get_native_client_buffer",
     "EGL_ANDROID_image_native_buffer",
+    // An encoder's input surface (ADR 0258).
+    "EGL_ANDROID_presentation_time",
+    "EGL_ANDROID_recordable",
     "EGL_KHR_swap_buffers_with_damage",
     // The window surfaces' back buffer age (query_surface).
     "EGL_EXT_buffer_age",
@@ -1247,6 +1346,7 @@ pub fn intercepts() -> Vec<(&'static str, usize)> {
         ("eglCreateImage", create_image as usize),
         ("eglQuerySurface", query_surface as usize),
         ("eglSurfaceAttrib", surface_attrib as usize),
+        ("eglPresentationTimeANDROID", presentation_time as usize),
     ];
     v.extend(surface_fn_table());
     v

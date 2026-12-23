@@ -121,6 +121,8 @@ pub(crate) struct MftEncoder {
     kind: &'static mtype::Kind,
     mft: IMFTransform,
     layout: Layout,
+    /// MediaFormat.KEY_COLOR_STANDARD of the pictures, when known.
+    standard: Option<i32>,
     /// A frame's length in 100 ns units.
     duration: i64,
     /// Bytes of one PCM frame, and frames a second (audio).
@@ -144,6 +146,7 @@ impl MftEncoder {
             kind,
             mft,
             layout: Layout::default(),
+            standard: None,
             duration: 0,
             block: 1,
             rate: 1,
@@ -218,7 +221,16 @@ impl MftEncoder {
             _ => eAVEncH264VProfile_Base,
         };
         let full = f.int(mf::COLOR_RANGE) == Some(mf::COLOR_RANGE_FULL);
-        let standard = f.int(mf::COLOR_STANDARD);
+        // Pictures of a Surface are RGB: the colours a decoder assumes of
+        // this size when the stream does not say.
+        let standard = f.int(mf::COLOR_STANDARD).or_else(|| {
+            (color == COLOR_SURFACE).then_some(if h >= 720 {
+                mf::COLOR_STANDARD_BT709
+            } else {
+                mf::COLOR_STANDARD_BT601_NTSC
+            })
+        });
+        self.standard = standard;
         let common = |t: &IMFMediaType| -> windows::core::Result<()> {
             // SAFETY: attribute writes on a type made here.
             unsafe {
@@ -283,13 +295,10 @@ impl MftEncoder {
         ] {
             o.set_int(k, v);
         }
-        for k in [
-            mf::COLOR_STANDARD,
-            mf::COLOR_RANGE,
-            mf::COLOR_TRANSFER,
-            mf::PROFILE,
-            mf::LEVEL,
-        ] {
+        if let Some(s) = standard {
+            o.set_int(mf::COLOR_STANDARD, s);
+        }
+        for k in [mf::COLOR_RANGE, mf::COLOR_TRANSFER, mf::PROFILE, mf::LEVEL] {
             if let Some(v) = f.int(k) {
                 o.set_int(k, v);
             }
@@ -477,6 +486,9 @@ impl Coder for MftEncoder {
         if self.kind.video {
             f.set_int(mf::STRIDE, self.layout.stride as i32);
             f.set_int(mf::SLICE_HEIGHT, self.layout.slice as i32);
+            if let Some(s) = self.standard {
+                f.set_int(mf::COLOR_STANDARD, s);
+            }
             if f.int(mf::COLOR_FORMAT) == Some(COLOR_FLEXIBLE) {
                 f.set_int(mf::COLOR_FORMAT, mf::COLOR_FORMAT_NV12);
             }

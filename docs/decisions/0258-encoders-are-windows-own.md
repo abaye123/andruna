@@ -27,7 +27,14 @@ every PC with its media features.
 - Raw video goes in as NV12 or I420 byte buffers or through
   `getInputImage`; `getOutputImage` works for decoders as well.
   `setParameters` takes a key frame request and a new bit rate.
-- The NDK's `AMediaCodec` has the same encoders.
+- **An input surface is a buffer queue in the app** (`createInputSurface`,
+  persistent surfaces, `setInputSurface`): each picture drawn with OpenGL ES
+  or a Canvas is read back, turned upright, scaled to the encoder's size and
+  converted to NV12 (BT.709 from 720 lines up, else BT.601), and queued with
+  the time EGL (`eglPresentationTimeANDROID`) or the queue gave it. A
+  producer waits, for 2 seconds at most, while the encoder is four pictures
+  behind. Every EGL config with 8 bits a channel is recordable.
+- The NDK's `AMediaCodec` has the same encoders and surfaces.
 - **`MediaMuxer` is written in `crates/andruna-media/src/mux.rs`**, not
   Windows' sink writer: that takes no decoding order, drops the times of
   the app's samples to its own and owns the file. The host returns writes
@@ -39,12 +46,12 @@ every PC with its media features.
 - WebM, HEIF and Ogg output, and `AMediaMuxer_append`, are refused.
 
 ## Consequences
-- An input surface (`createInputSurface`), which camera and OpenGL
-  recorders use, still fails, and `COLOR_FormatSurface` is not among an
-  encoder's colour formats. It is the next step.
+- Pictures of an input surface are copied and converted by the CPU: the
+  buffers of a producer on the GPU come back through a read of the frame.
 - Encoding is on the processor. HEVC, VP8, VP9, AV1, Opus, AMR and FLAC
   have no encoder here. Both are in docs/plan/quality-debt.md.
 - Tests encode pictures and a tone and decode them again
   (`crates/andruna-media/tests/encoder.rs`), and an app does the same in a
-  guest (`tests/media-codec-app`). Files of the muxer are read back by the
+  guest (`tests/media-codec-app`), also from an input surface with OpenGL ES
+  and a persistent one with a Canvas. Files of the muxer are read back by the
   extractor, sample by sample, there and in `tests/native-app`.

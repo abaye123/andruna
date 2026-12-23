@@ -70,8 +70,11 @@ int main(void) {
   EGLint vid = 0;
   CHECK(5, eglGetConfigAttrib(dpy, cfg, EGL_NATIVE_VISUAL_ID, &vid) && vid == 1);
   const EGLint recordable[] = {EGL_RECORDABLE_ANDROID, EGL_TRUE, EGL_NONE};
-  n = -1;
-  CHECK(6, eglChooseConfig(dpy, recordable, &cfg + 0, 0, &n) && n == 0);
+  EGLConfig video = 0;
+  EGLint bits = 0;
+  CHECK(6, eglChooseConfig(dpy, recordable, &video, 1, &n) && n == 1 &&
+               eglGetConfigAttrib(dpy, video, EGL_RECORDABLE_ANDROID, &vid) && vid == EGL_TRUE &&
+               eglGetConfigAttrib(dpy, video, EGL_RED_SIZE, &bits) && bits == 8);
 
   const EGLint pb_attrs[] = {EGL_WIDTH, 64, EGL_HEIGHT, 64, EGL_NONE};
   EGLSurface pb = eglCreatePbufferSurface(dpy, cfg, pb_attrs);

@@ -805,12 +805,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   writes its complaints about a stream to stderr. Proper: the PC's decoder
   through D3D11 where it has one, P010 output, rav1d's next release with
   its threads once their panics are errors. (crates/andruna-media/src/vdec.rs)
-- **Two encoders, on the processor** (ADR 0258) - H.264 and AAC only, no
-  input surface (`createInputSurface`, persistent surfaces), AAC at 44.1
-  and 48 kHz only, level and complexity ignored. Proper: input surfaces,
+- **Two encoders, on the processor** (ADR 0258) - H.264 and AAC only, AAC at 44.1
+  and 48 kHz only, level and complexity ignored. Proper:
   Windows' hardware encoders (asynchronous transforms) for H.264 and HEVC,
   Opus and AMR encoders, AAC's lower rates.
   (crates/andruna-media/src/encoder.rs)
+- **An encoder's input surface goes through the CPU** (ADR 0258) - pictures
+  are read back and converted to NV12 in the app process; repeating the last
+  picture (`repeat-previous-frame-after`), `max-fps-to-encoder`,
+  `capture-rate` and `create-input-buffers-suspended` are ignored; a
+  persistent surface of the NDK lives as long as the process. Proper: the
+  conversion on the GPU into a texture a hardware encoder takes, and the
+  keys. (`aosp/guest/media/input_surface.cpp`,
+  `aosp/guest/view/input_surface.cpp`)
 - **MediaMuxer writes MP4 and 3GPP only** (ADR 0258) - no WebM, HEIF or
   Ogg output, no VP8, VP9, AV1, Opus, MPEG-4 video, metadata or subtitle
   tracks, no HDR metadata, no `append`; the `moov` is always at the end,

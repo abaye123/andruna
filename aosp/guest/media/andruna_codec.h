@@ -104,7 +104,18 @@ struct andruna_nv12 {
     uint32_t flags;
 };
 
+// A picture of a graphic buffer.
+struct andruna_rgb {
+    uint32_t size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;     // bytes of a row
+    uint32_t format;     // HAL_PIXEL_FORMAT_*
+    uint32_t transform;  // NATIVE_WINDOW_TRANSFORM_*
+};
+
 #if defined(__cplusplus) && __cplusplus >= 201103L
+static_assert(sizeof(struct andruna_rgb) == 24, "andruna_rgb");
 static_assert(sizeof(struct andruna_media_io) == 16, "andruna_media_io");
 static_assert(sizeof(struct andruna_media_sample) == 32, "andruna_media_sample");
 static_assert(__builtin_offsetof(struct andruna_media_sample, bytes) == 24, "bytes");
@@ -184,6 +195,11 @@ ANDRUNA_CODEC_WEAK int32_t andruna_media_nv12_to_rgba(const void* src, uint64_t 
                                                       uint32_t x, uint32_t y, uint32_t w,
                                                       uint32_t h, void* dst,
                                                       uint32_t dst_stride);
+// The other way, for an encoder: scaled to `out` when the sizes differ.
+// -EOPNOTSUPP for a format it does not read.
+ANDRUNA_CODEC_WEAK int32_t andruna_media_rgb_to_nv12(const void* src, const struct andruna_rgb* in,
+                                                     void* dst, uint64_t bytes,
+                                                     const struct andruna_nv12* out);
 
 static inline int andruna_codec_available(void) {
     return andruna_codec_create != 0 && andruna_extractor_create != 0;

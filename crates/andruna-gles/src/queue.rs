@@ -279,6 +279,14 @@ impl QueueSurface {
         self.next()
     }
 
+    /// `eglPresentationTimeANDROID`: the time of the buffers queued next.
+    pub fn set_time(&self, ns: i64) {
+        self.window.perform(
+            crate::native_window::NATIVE_WINDOW_SET_BUFFERS_TIMESTAMP,
+            ns as usize,
+        );
+    }
+
     pub fn set_interval(&self, interval: i32) {
         self.window.set_interval(interval);
     }

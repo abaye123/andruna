@@ -21,8 +21,8 @@ into DirectComposition. Decisions: [ADR 0029](../../decisions/0029-angle-build-c
   for every function, and 0 for unknown names.
 - EGL on Android terms: `EGL_DEFAULT_DISPLAY` and `EGL_PLATFORM_ANDROID_KHR`
   are ANGLE's D3D11 display; `EGL_NATIVE_VISUAL_ID` is the HAL pixel format;
-  `EGL_RECORDABLE_ANDROID` / `EGL_FRAMEBUFFER_TARGET_ANDROID` are answered
-  (no such configs yet); `eglGetError` covers errors raised by Andruna.
+  `EGL_RECORDABLE_ANDROID` is true for configs with 8 bits a channel,
+  `EGL_FRAMEBUFFER_TARGET_ANDROID` for none; `eglGetError` covers errors raised by Andruna.
 - Current context per guest thread (ANGLE's per-thread state; one Windows
   thread per guest thread), checked with two threads current at once.
 - Window surfaces: `ANativeWindow` (Android layout) from a `WindowTarget`;

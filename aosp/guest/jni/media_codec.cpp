@@ -15,7 +15,10 @@
 //                    ANativeWindow_lock; quality debt); audio output as
 //                    16-bit PCM
 //
-// Not here, failing as on a device without them: input surfaces, secure
+// - input surface    an encoder's pictures drawn by the camera or OpenGL
+//                    (media/input_surface.h).
+//
+// Not here, failing as on a device without them: secure
 // (DRM) input, the block model (LinearBlock, HardwareBuffer), tunneling, frame-rendered callbacks, vendor parameters.
 
 #include <errno.h>
@@ -34,6 +37,7 @@
 #include <thread>
 #include <vector>
 
+#include "input_surface.h"
 #include "media_common.h"
 
 namespace andruna_media {
@@ -100,6 +104,7 @@ struct Codec {
     bool buffersChanged = false;
     bool buffersExposed = false;
     std::unique_ptr<VideoOut> surface;
+    std::shared_ptr<InputSurface> input;  // in place of input buffers
     Bytes inFormat;
     // Callback mode.
     bool async = false;
@@ -179,6 +184,7 @@ void allocate(Codec* c) {
 
 // An input slot the app may fill, or -1.
 int takeInput(Codec* c) {
+    if (c->input) return -1;  // its Surface is the input
     uint32_t pending = 0;
     andruna_codec_status(c->h, &pending, nullptr);
     if (pending >= kMaxPending) return -1;
@@ -310,8 +316,15 @@ void stopPump(Codec* c, std::unique_lock<std::mutex>& g) {
     c->pumpQuit = false;
 }
 
+// Before the host's codec is closed: no picture goes to it after this.
+void dropInput(Codec* c) {
+    if (c->input) c->input->detach();
+    c->input.reset();
+}
+
 void closeCodec(Codec* c, std::unique_lock<std::mutex>& g) {
     stopPump(c, g);
+    dropInput(c);
     if (c->h) andruna_codec_close(c->h);
     c->h = 0;
     c->surface.reset();
@@ -385,6 +398,7 @@ void release(JNIEnv* env, jobject thiz) {
 // host's is configured once), which configure() may set up again.
 void renew(Codec* c) {
     uint64_t h = 0;
+    dropInput(c);
     if (c->h) andruna_codec_close(c->h);
     c->h = 0;
     if (andruna_codec_create(c->name.c_str(), ANDRUNA_CODEC_BY_NAME, &h) == 0) c->h = h;
@@ -500,9 +514,35 @@ void detachSurface(JNIEnv* env, jobject thiz) {
     c->surface.reset();
 }
 
-jobject createInputSurface(JNIEnv* env, jobject) {
-    throwIt(env, "java/lang/IllegalStateException", "not an encoder");
-    return nullptr;
+// Whether an input surface can be set now; throws when not.
+bool wantsInput(JNIEnv* env, Codec* c) {
+    if (c->configured && !c->started && c->encoder && c->video && !c->input &&
+        formatInt(c->inFormat, "color-format", 0) == COLOR_FormatSurface) {
+        return true;
+    }
+    throwIt(env, "java/lang/IllegalStateException",
+            "an input surface needs a configured video encoder with COLOR_FormatSurface");
+    return false;
+}
+
+void setInput(Codec* c, std::shared_ptr<InputSurface> s) {
+    s->attach(c->h, InputSurface::layoutOf(c->inFormat));
+    c->input = std::move(s);
+}
+
+jobject createInputSurface(JNIEnv* env, jobject thiz) {
+    Codec* c = need(env, thiz);
+    if (!c) return nullptr;
+    std::unique_lock<std::mutex> g(c->mu);
+    if (!wantsInput(env, c)) return nullptr;
+    std::shared_ptr<InputSurface> s = InputSurface::create(0, 0);
+    if (!s) {
+        throwCodec(env, -ENOSYS, "no input surface in this process");
+        return nullptr;
+    }
+    jobject o = s->object(env);
+    if (o != nullptr) setInput(c, std::move(s));
+    return o;
 }
 
 void start(JNIEnv* env, jobject thiz) {
@@ -522,6 +562,7 @@ void start(JNIEnv* env, jobject thiz) {
     allocate(c);
     c->started = true;
     c->paused = false;
+    if (c->input) c->input->run(true);
     if (c->async && !c->pump.joinable()) c->pump = std::thread(pumpMain, c);
     c->cv.notify_all();
 }
@@ -681,8 +722,13 @@ void releaseOutput(JNIEnv* env, jobject thiz, jint index, jboolean render, jbool
     c->cv.notify_all();
 }
 
-void signalEndOfInput(JNIEnv* env, jobject) {
-    throwIt(env, "java/lang/IllegalStateException", "no input surface");
+void signalEndOfInput(JNIEnv* env, jobject thiz) {
+    Codec* c = need(env, thiz);
+    if (!c) return;
+    std::unique_lock<std::mutex> g(c->mu);
+    if (!c->started || !c->input || !c->input->endOfStream()) {
+        throwIt(env, "java/lang/IllegalStateException", "no input surface");
+    }
 }
 
 jobject formatNative(JNIEnv* env, jobject thiz, jboolean input) {
@@ -837,6 +883,12 @@ void setParameters(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray va
     std::unique_lock<std::mutex> g(c->mu);
     Bytes f;
     if (!c->started || !andruna_codec_parameters || !arraysToFormat(env, keys, values, f)) return;
+    if (c->input) {
+        const int64_t drop = formatInt(f, "drop-input-frames", -1);
+        if (drop >= 0) c->input->suspend(drop != 0);
+        const int64_t offset = formatInt(f, "time-offset-us", INT64_MIN);
+        if (offset != INT64_MIN) c->input->offset(offset);
+    }
     andruna_codec_parameters(c->h, f.data(), uint32_t(f.size()));
 }
 void ignoreInt(JNIEnv*, jobject, jint) {}
@@ -845,12 +897,63 @@ void ignoreBool(JNIEnv*, jobject, jboolean) {}
 void ignoreList(JNIEnv*, jobject, jobject) {}
 jobject parameterDescriptor(JNIEnv*, jobject, jstring) { return nullptr; }
 void unsupported(JNIEnv* env) { throwIt(env, "java/lang/IllegalStateException", "not supported"); }
-jobject persistentSurface(JNIEnv* env, jclass) {
-    unsupported(env);
-    return nullptr;
+
+// MediaCodec$PersistentSurface: a Surface whose mPersistentObject is a
+// std::shared_ptr<InputSurface>*.
+jfieldID persistentField(JNIEnv* env) {
+    static const jfieldID f = env->GetFieldID(
+            env->FindClass("android/media/MediaCodec$PersistentSurface"), "mPersistentObject", "J");
+    return f;
 }
-void releasePersistent(JNIEnv*, jclass, jobject) {}
-void setInputSurface(JNIEnv* env, jobject, jobject) { unsupported(env); }
+
+jobject persistentSurface(JNIEnv* env, jclass) {
+    std::shared_ptr<InputSurface> s = InputSurface::create(0, 0);
+    if (!s) {
+        unsupported(env);
+        return nullptr;
+    }
+    jclass cls = env->FindClass("android/media/MediaCodec$PersistentSurface");
+    jclass surface = env->FindClass("android/view/Surface");
+    jobject o = env->NewObject(cls, env->GetMethodID(cls, "<init>", "()V"));
+    if (o == nullptr) return nullptr;
+    jobject lock = env->GetObjectField(o, env->GetFieldID(surface, "mLock", "Ljava/lang/Object;"));
+    if (lock == nullptr || env->MonitorEnter(lock) != JNI_OK) return nullptr;
+    env->CallVoidMethod(o, env->GetMethodID(surface, "setNativeObjectLocked", "(J)V"),
+                        static_cast<jlong>(reinterpret_cast<intptr_t>(s->window())));
+    env->MonitorExit(lock);
+    env->SetLongField(o, persistentField(env),
+                      static_cast<jlong>(reinterpret_cast<intptr_t>(
+                              new std::shared_ptr<InputSurface>(std::move(s)))));
+    return o;
+}
+
+std::shared_ptr<InputSurface>* persistentOf(JNIEnv* env, jobject surface) {
+    return surface == nullptr ? nullptr
+                              : reinterpret_cast<std::shared_ptr<InputSurface>*>(
+                                        static_cast<intptr_t>(env->GetLongField(
+                                                surface, persistentField(env))));
+}
+
+void releasePersistent(JNIEnv* env, jclass, jobject surface) {
+    // A codec that uses it keeps it until it stops.
+    std::shared_ptr<InputSurface>* s = persistentOf(env, surface);
+    if (s == nullptr) return;
+    env->SetLongField(surface, persistentField(env), 0);
+    delete s;
+}
+
+void setInputSurface(JNIEnv* env, jobject thiz, jobject surface) {
+    Codec* c = need(env, thiz);
+    if (!c) return;
+    std::unique_lock<std::mutex> g(c->mu);
+    if (!wantsInput(env, c)) return;
+    std::shared_ptr<InputSurface>* s = persistentOf(env, surface);
+    if (s == nullptr) {
+        throwIt(env, "java/lang/IllegalArgumentException", "the surface was released");
+        return;
+    }
+    setInput(c, *s);
+}
 jobject mapHardwareBuffer(JNIEnv*, jclass, jobject) { return nullptr; }
 void closeImage(JNIEnv*, jclass, jlong) {}
 void queueLinearBlock(JNIEnv* env, jobject, jint, jobject, jobjectArray, jobjectArray, jobject,
@@ -988,8 +1091,8 @@ jobject listCapabilities(JNIEnv* env, jclass, jint index, jstring type) {
     }
     std::vector<jint> colors;
     if (i.video && (i.flags & 1)) {
-        // An encoder: no input surface yet (docs/plan/quality-debt.md).
-        colors = {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420SemiPlanar, COLOR_FormatYUV420Planar};
+        colors = {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420SemiPlanar, COLOR_FormatYUV420Planar,
+                  COLOR_FormatSurface};
     } else if (i.video) {
         colors = {COLOR_FormatYUV420Flexible, COLOR_FormatYUV420SemiPlanar, COLOR_FormatSurface};
     }

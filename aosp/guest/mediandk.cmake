@@ -27,6 +27,7 @@ add_library(mediandk SHARED
   "${_fnd}/AAtomizer.cpp" "${_fnd}/ABuffer.cpp" "${_fnd}/ADebug.cpp" "${_fnd}/AHandler.cpp"
   "${_fnd}/ALooper.cpp" "${_fnd}/ALooperRoster.cpp" "${_fnd}/AMessage.cpp" "${_fnd}/AString.cpp"
   "${_fnd}/AStringUtils.cpp" "${_fnd}/hexdump.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/media/input_surface.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/media/mediandk_codec.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/media/mediandk_codec_list.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/media/mediandk_extractor.cpp"

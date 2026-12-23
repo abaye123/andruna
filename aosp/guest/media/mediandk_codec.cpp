@@ -18,12 +18,14 @@
 #include <algorithm>
 #include <condition_variable>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "input_surface.h"
 #include "mediandk_priv.h"
 
 using namespace andruna_media;
@@ -56,6 +58,12 @@ struct Slot {
 };
 
 enum class Got { None, Buffer, Format, Error };
+
+// The surfaces of AMediaCodec_createPersistentInputSurface by their window.
+// They stay for the process's life: the NDK has no call that ends one but
+// ANativeWindow_release, which this file does not see (quality debt).
+std::mutex gPersistentMu;
+std::map<ANativeWindow*, std::shared_ptr<InputSurface>> gPersistent;
 
 int64_t monotonicNs() {
     timespec t{};
@@ -114,6 +122,7 @@ struct State {
     Bytes inFormat;
     Bytes outFormat;
     std::unique_ptr<VideoOut> surface;
+    std::shared_ptr<InputSurface> input;  // in place of input buffers
     bool async = false;
     AMediaCodecOnAsyncNotifyCallback callback{};
     void* userdata = nullptr;
@@ -121,7 +130,20 @@ struct State {
     void* renderedUserdata = nullptr;
     std::deque<std::pair<int64_t, int64_t>> renderedFrames;  // media us, system ns
 
+    // No picture goes to the host's codec after this.
+    void dropInput() {
+        if (input) input->detach();
+        input.reset();
+    }
+
+    // Whether an input surface can be set now.
+    bool wantsInput() const {
+        return configured && !started && encoder && video && !input &&
+                formatInt(inFormat, "color-format", 0) == kColorFormatSurface;
+    }
+
     ~State() {
+        dropInput();
         if (h) andruna_codec_close(h);
     }
 
@@ -150,6 +172,7 @@ struct State {
 
     // An input slot the app may fill, or -1.
     int takeInput() {
+        if (input) return -1;  // its window is the input
         uint32_t pending = 0;
         andruna_codec_status(h, &pending, nullptr);
         if (pending >= kMaxPending) return -1;
@@ -352,6 +375,7 @@ media_status_t AMediaCodec_delete(AMediaCodec* c) {
         c->s->quit = true;
         c->s->started = false;
         c->s->codec = nullptr;
+        c->s->dropInput();
         c->s->releaseSlots();
         c->s->cv.notify_all();
     }
@@ -423,6 +447,7 @@ media_status_t AMediaCodec_start(AMediaCodec* c) {
         s.out.assign(kOutputSlots, Slot{});
         for (Slot& o : s.out) o.mem.resize(s.outCapacity);
         s.started = true;
+        if (s.input) s.input->run(true);
     }
     s.paused = false;
     s.generation++;
@@ -437,6 +462,7 @@ media_status_t AMediaCodec_stop(AMediaCodec* c) {
     std::lock_guard<std::mutex> g(s.mu);
     // Back to the uninitialized state: configure() comes next. The host's
     // codec is configured once, so it is made again.
+    s.dropInput();
     andruna_codec_close(s.h);
     s.h = 0;
     const int32_t r = andruna_codec_create(s.name.c_str(), ANDRUNA_CODEC_BY_NAME, &s.h);
@@ -611,21 +637,51 @@ media_status_t AMediaCodec_setOutputSurface(AMediaCodec* c, ANativeWindow* windo
 media_status_t AMediaCodec_createInputSurface(AMediaCodec* c, ANativeWindow** surface) {
     if (c == nullptr || surface == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
     *surface = nullptr;
-    return AMEDIA_ERROR_INVALID_OPERATION;  // no input surfaces (quality debt)
+    State& s = *c->s;
+    std::lock_guard<std::mutex> g(s.mu);
+    if (!s.wantsInput()) return AMEDIA_ERROR_INVALID_OPERATION;
+    auto in = InputSurface::create(0, 0);
+    if (!in) return AMEDIA_ERROR_UNSUPPORTED;
+    in->attach(s.h, InputSurface::layoutOf(s.inFormat));
+    *surface = in->window();
+    s.input = std::move(in);
+    return AMEDIA_OK;
 }
 
 media_status_t AMediaCodec_createPersistentInputSurface(ANativeWindow** surface) {
     if (surface == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
     *surface = nullptr;
-    return AMEDIA_ERROR_UNSUPPORTED;
+    auto in = InputSurface::create(0, 0);
+    if (!in) return AMEDIA_ERROR_UNSUPPORTED;
+    *surface = in->window();
+    std::lock_guard<std::mutex> g(gPersistentMu);
+    gPersistent[*surface] = std::move(in);
+    return AMEDIA_OK;
 }
 
-media_status_t AMediaCodec_setInputSurface(AMediaCodec*, ANativeWindow*) {
-    return AMEDIA_ERROR_INVALID_PARAMETER;  // not a persistent input surface
+media_status_t AMediaCodec_setInputSurface(AMediaCodec* c, ANativeWindow* surface) {
+    if (c == nullptr || surface == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
+    std::shared_ptr<InputSurface> in;
+    {
+        std::lock_guard<std::mutex> g(gPersistentMu);
+        const auto it = gPersistent.find(surface);
+        if (it == gPersistent.end()) return AMEDIA_ERROR_INVALID_PARAMETER;
+        in = it->second;
+    }
+    State& s = *c->s;
+    std::lock_guard<std::mutex> g(s.mu);
+    if (!s.wantsInput()) return AMEDIA_ERROR_INVALID_OPERATION;
+    in->attach(s.h, InputSurface::layoutOf(s.inFormat));
+    s.input = std::move(in);
+    return AMEDIA_OK;
 }
 
 media_status_t AMediaCodec_signalEndOfInputStream(AMediaCodec* c) {
-    return c == nullptr ? AMEDIA_ERROR_INVALID_PARAMETER : AMEDIA_ERROR_INVALID_OPERATION;
+    if (c == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
+    State& s = *c->s;
+    std::lock_guard<std::mutex> g(s.mu);
+    return s.started && s.input && s.input->endOfStream() ? AMEDIA_OK
+                                                          : AMEDIA_ERROR_INVALID_OPERATION;
 }
 
 media_status_t AMediaCodec_setParameters(AMediaCodec* c, const AMediaFormat* params) {

@@ -265,6 +265,18 @@ fn an_app_decodes_and_plays_audio_and_video() {
         "decoded again 30 times ok color error ok"
     );
 
+    // An encoder's input surface: OpenGL's pictures upright, in their
+    // colours and at the times given; only with COLOR_FormatSurface.
+    assert_eq!(
+        find("input surface "),
+        "input surface drawn ok encoded 15 times ok decoded 15 color error ok \
+         refuses IllegalStateException"
+    );
+    assert_eq!(
+        find("persistent surface "),
+        "persistent surface drawn ok encoded 15 times ok decoded 15 color error ok"
+    );
+
     // MediaPlayer: the size and duration, then the clip at its own pace.
     let p = find("player duration ");
     assert!(p.ends_with(" size 160x120"), "{p}");
