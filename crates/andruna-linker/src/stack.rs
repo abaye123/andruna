@@ -306,6 +306,84 @@ fn host_step(regs: &Regs, at: u64, first: bool) -> Option<Regs> {
     Some(Regs::of(&c.0))
 }
 
+/// Whether Windows' search for a structured exception handler, from the
+/// code at `regs` outwards, reaches one: a handler of another module (a
+/// system function that probes memory, a window procedure's caller) or the
+/// thread's start, which runs the unhandled exception filter.
+///
+/// It does not when a frame on the way has no unwind table. Windows takes
+/// such code (guest ELF code whose call frame information `unwind.rs` did
+/// not translate, assembly) for a leaf function, reads a wrong return
+/// address and gives the process to Windows Error Reporting, without
+/// calling the filter. The handlers of this executable do not count: they
+/// are the C++ runtime's and pass a fault on.
+pub fn windows_finds_handler(regs: Regs) -> bool {
+    use windows::Win32::System::Diagnostics::Debug::{
+        RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_EHANDLER,
+    };
+    /// More than any real chain; a longer one is a damaged stack.
+    const LIMIT: usize = 1024;
+    let own = image_base(windows_finds_handler as *const () as u64);
+    let mut regs = regs;
+    for i in 0..LIMIT {
+        let at = if i == 0 {
+            regs.pc
+        } else {
+            regs.pc.wrapping_sub(1)
+        };
+        let mut base = 0usize as _;
+        // SAFETY: looks up loaded images and registered tables.
+        let f = unsafe { RtlLookupFunctionEntry(at as _, &mut base, None) };
+        if f.is_null() {
+            // Only the innermost function can be a leaf.
+            match host_step(&regs, at, i == 0) {
+                Some(n) => regs = n,
+                None => return false,
+            }
+            continue;
+        }
+        let mut probe = [0u8; 64];
+        if !read(regs.r[SP], &mut probe) {
+            return false;
+        }
+        let mut c = Aligned(CONTEXT::default());
+        regs.write(&mut c.0);
+        let (mut data, mut frame) = (core::ptr::null_mut(), 0);
+        // SAFETY: as in `host_step`.
+        let handler = unsafe {
+            RtlVirtualUnwind(
+                UNW_FLAG_EHANDLER,
+                base,
+                at as _,
+                f,
+                &mut c.0,
+                &mut data,
+                &mut frame,
+                None,
+            )
+        };
+        let image = image_base(at);
+        if handler.is_some() && image.is_some() && image != own {
+            return true;
+        }
+        let next = Regs::of(&c.0);
+        if next.pc == 0 || (next.pc == regs.pc && next.r[SP] == regs.r[SP]) {
+            return false;
+        }
+        regs = next;
+    }
+    false
+}
+
+/// The base of the Windows image `addr` lies in.
+fn image_base(addr: u64) -> Option<u64> {
+    use windows::Win32::System::Memory::{MEM_IMAGE, MEMORY_BASIC_INFORMATION, VirtualQuery};
+    let mut m = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: queries the address space only.
+    let n = unsafe { VirtualQuery(Some(addr as *const _), &mut m, size_of_val(&m)) };
+    (n != 0 && m.Type == MEM_IMAGE).then_some(m.AllocationBase as u64)
+}
+
 /// The interpreter of DWARF call frame information.
 pub(crate) mod cfi {
     use super::*;

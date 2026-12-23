@@ -310,7 +310,6 @@ public final class SystemServer {
             }
         });
         s.put(SensorService.NAME, sensors);
-        control.addPackageListener(am.intentSenders()::forgetPackage);
         location.setIntentSenders(am.intentSenders());
         control.addPackageListener(am.broadcasts()::forgetPackage);
         NotificationManagerService nms =
@@ -351,8 +350,16 @@ public final class SystemServer {
         control.addPackageListener(nms::forgetPackage);
         control.addRemovalListener(nms::packageRemoved);
         s.put(NotificationManagerService.NAME, nms);
-        AlarmManagerService alarms = new AlarmManagerService(control, packages);
+        // Kept across runs in the system server's data (ADR 0234).
+        AlarmManagerService alarms = new AlarmManagerService(control, packages,
+                am.intentSenders(), new AlarmStore(new java.io.File(
+                        android.os.Environment.getDataSystemDirectory(), "alarms.bin")));
         control.addPackageListener(alarms::forgetPackage);
+        // After the services that hold pending intents: a cancelled one
+        // takes its alarm along, which would then not be counted as dropped.
+        control.addPackageListener(am.intentSenders()::forgetPackage);
+        // A due alarm is delivered at once, which needs the other services.
+        whenRegistered.add(alarms::start);
         s.put(AlarmManagerService.NAME, alarms);
         return s;
     }

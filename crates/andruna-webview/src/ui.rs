@@ -158,6 +158,8 @@ struct Ui {
     shared: Arc<Shared>,
     env: Option<ICoreWebView2Environment>,
     env_state: EnvState,
+    /// Counts the environments made.
+    env_generation: u64,
     language: Option<String>,
     /// Commands waiting for the environment.
     waiting: Vec<(Command, Vec<u8>)>,
@@ -277,6 +279,31 @@ fn failed_kind_name(kind: i32) -> &'static str {
         8 => "pluginBrokerExited",
         _ => "unknown",
     }
+}
+
+/// What a failed process (`COREWEBVIEW2_PROCESS_FAILED_KIND`) means for the
+/// view: its page is `gone` (its renderer, or the browser with it), its
+/// renderer is `unresponsive`, or `none`: WebView2 starts a GPU, utility or
+/// other helper process again by itself, and a frame of another site shows
+/// an error where it was.
+fn failure_effect(kind: i32) -> &'static str {
+    match kind {
+        0 | 1 => "gone",
+        2 => "unresponsive",
+        _ => "none",
+    }
+}
+
+/// The browser of environment `generation` exited: the next view gets a new
+/// environment, as this one's is of no use any more. Its other views report
+/// the same exit, perhaps after that.
+fn browser_exited(generation: u64) {
+    with_ui(|ui| {
+        if ui.env_generation == generation && ui.env_state == EnvState::Ready {
+            ui.env = None;
+            ui.env_state = EnvState::None;
+        }
+    });
 }
 
 /// The name of a `COREWEBVIEW2_PROCESS_FAILED_REASON`.
@@ -429,6 +456,7 @@ pub(crate) fn run(shared: Arc<Shared>, started: Arc<(Mutex<bool>, Condvar)>) {
             shared: shared.clone(),
             env: None,
             env_state: EnvState::None,
+            env_generation: 0,
             language: None,
             waiting: Vec::new(),
             views: HashMap::new(),
@@ -632,6 +660,7 @@ fn ensure_environment() {
 fn environment_ready(env: Option<ICoreWebView2Environment>, error: String) {
     let waiting = with_ui(|ui| {
         ui.env_state = if env.is_some() {
+            ui.env_generation += 1;
             EnvState::Ready
         } else {
             log(format_args!("environment: {error}"));
@@ -1470,6 +1499,16 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
             })),
             &mut token,
         )?;
+        // The document changes here, before any script of the new one runs;
+        // a navigation that is refused or becomes a download never gets
+        // here, and the old document stays.
+        wv.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(move |_, _| {
+                emit("document", json!({"id": id}));
+                Ok(())
+            })),
+            &mut token,
+        )?;
         wv.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |s, a| {
                 if let (Some(s), Some(a)) = (s, a) {
@@ -1568,6 +1607,7 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
             })),
             &mut token,
         )?;
+        let generation = with_ui(|ui| ui.env_generation).unwrap_or(0);
         wv.add_ProcessFailed(
             &ProcessFailedEventHandler::create(Box::new(move |_, a| {
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
@@ -1578,6 +1618,10 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
                 }
                 detail["kind"] = json!(kind.0);
                 detail["what"] = json!(failed_kind_name(kind.0));
+                detail["effect"] = json!(failure_effect(kind.0));
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED {
+                    browser_exited(generation);
+                }
                 log(format_args!("browser process failed: {detail}"));
                 emit("processFailed", detail);
                 Ok(())
@@ -2540,6 +2584,13 @@ fn history_list(id: u32, answer: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_pages_own_process_takes_the_page_with_it() {
+        let effects: Vec<_> = (0..=9).map(failure_effect).collect();
+        assert_eq!(effects[..3], ["gone", "gone", "unresponsive"]);
+        assert!(effects[3..].iter().all(|e| *e == "none"));
+    }
 
     #[test]
     fn the_history_list_has_the_apps_urls_and_its_current_entry() {

@@ -7,6 +7,8 @@
 //! ADR 0151; nearby
 //! devices for Bluetooth, ADR 0135; location, ADR 0135 and ADR 0136;
 //! contacts, ADR 0231).
+//! A `dangerous` permission that another package declares is asked for too,
+//! each on its own ([`Registry::declared_dangerous`], ADR 0196).
 //! Every other permission an app requests is granted at install when its
 //! protection level allows it ([`crate::protection`], ADR 0196), except
 //! the special app accesses ([`SPECIAL`]: all files access, drawing over
@@ -304,13 +306,15 @@ pub fn asks_at_runtime(rec: &PackageRecord) -> bool {
 
 /// Whether the package holds `name`: it requests it, its protection level
 /// allows it ([`Registry::allows`]; a special app access only for `pre23`,
-/// see [`SpecialAccess`]), and for a runtime permission of an app targeting
-/// API 23 or later, the user allowed it.
+/// see [`SpecialAccess`]), and for a runtime permission (Andruna's
+/// [`RUNTIME`] or a package's `dangerous` one) of an app targeting API 23 or
+/// later, the user allowed it.
 pub fn holds(rec: &PackageRecord, declared: &Registry, name: &str) -> bool {
     if !rec.permissions.iter().any(|p| p == name) || !declared.allows(rec, name) {
         return false;
     }
-    if runtime(name).is_none() || !asks_at_runtime(rec) {
+    let asked = runtime(name).is_some() || declared.declared_dangerous(name);
+    if !asked || !asks_at_runtime(rec) {
         return true;
     }
     rec.runtime.is_granted(name)

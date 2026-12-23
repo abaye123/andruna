@@ -616,14 +616,16 @@ Section "Uninstall"
     nsExec::ExecToLog '"$INSTDIR\andruna-sysd.exe" --remove-registrations "$INSTDIR"'
     Pop $0
   ${EndIf}
+  ; An app's alarm may have started sysd again until its task went with the
+  ; registrations (ADR 0234).
+  !insertmacro StopAndruna "$INSTDIR\andruna-sysd.exe"
   ; With the data go the keys the keystore holds for the apps in the TPM
   ; and in the software key storage provider (ADR 0091); kept data keeps
   ; them, so the keystore opens again after a reinstall. sysd of this
   ; folder was stopped above (it would make a new wrapping key when it
-  ; opens the keystore); stopping again covers one started meanwhile.
+  ; opens the keystore).
   ${If} $RemoveData == 1
   ${AndIf} ${FileExists} "$INSTDIR\andruna-sysd.exe"
-    !insertmacro StopAndruna "$INSTDIR\andruna-sysd.exe"
     nsExec::ExecToLog '"$INSTDIR\andruna-sysd.exe" --remove-keystore-keys'
     Pop $0
     ; The AppContainer profiles of the apps live in the registry and in

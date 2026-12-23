@@ -22,6 +22,7 @@ pub mod nr {
     pub const WRITE: i64 = 1;
     pub const READV: i64 = 19;
     pub const WRITEV: i64 = 20;
+    pub const MPROTECT: i64 = 10;
     pub const MADVISE: i64 = 28;
     pub const CLONE: i64 = 56;
     pub const FORK: i64 = 57;
@@ -182,6 +183,15 @@ unsafe fn dispatch_inner(n: i64, a: [i64; 6]) -> i64 {
         nr::GETUID | nr::GETEUID => i64::from(andruna_lx::process::uid()),
         nr::GETGID | nr::GETEGID => i64::from(andruna_lx::process::gid()),
         nr::GETRANDOM => getrandom(a[0] as *mut u8, a[1] as usize, a[2]),
+        #[cfg(target_arch = "x86_64")]
+        nr::MPROTECT if a[2] as u32 & andruna_lx::linux::mman::PROT_EXEC != 0 => {
+            // SAFETY: forwarded from this function's contract.
+            let r = unsafe { forward(n, a) };
+            if r == 0 {
+                crate::rawsys::code_became_executable(a[0] as u64, a[1] as u64, a[2] as u32);
+            }
+            r
+        }
         nr::MADVISE if matches!(a[2], 4 | 8) => {
             // SAFETY: forwarded from this function's contract.
             unsafe { discard_below_sp(a) }

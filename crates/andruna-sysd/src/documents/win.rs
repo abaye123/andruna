@@ -50,6 +50,26 @@ pub fn known_folder(f: Folder) -> Option<PathBuf> {
     }
 }
 
+/// Renames `from` to `to` on the same volume; `AlreadyExists` when
+/// something has that name (`std::fs::rename` replaces a file).
+pub fn rename_new(from: &std::path::Path, to: &std::path::Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+    use windows::core::PCWSTR;
+    let wide =
+        |p: &std::path::Path| -> Vec<u16> { p.as_os_str().encode_wide().chain([0]).collect() };
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: two NUL-terminated paths that outlive the call.
+    unsafe {
+        MoveFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            MOVE_FILE_FLAGS(0),
+        )
+    }
+    .map_err(|_| io::Error::last_os_error())
+}
+
 /// The path Windows resolves an open file or folder to (junctions and
 /// symbolic links followed), as a DOS path without the `\\?\` prefix.
 pub fn final_path(f: &File) -> io::Result<PathBuf> {

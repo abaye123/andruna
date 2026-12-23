@@ -23,6 +23,7 @@
 //!   and is no longer started.
 
 pub mod activity;
+pub mod alarms;
 pub mod app_installs;
 pub mod appcontainer;
 pub mod apps;
@@ -86,6 +87,7 @@ pub mod supervisor;
 mod sys;
 pub mod uninstall;
 pub mod uri;
+pub mod user_folders;
 pub mod wifi;
 pub mod winrt;
 pub mod wm;
@@ -441,7 +443,17 @@ fn remove_registrations(dir: &std::path::Path) -> i32 {
             return EXIT_STARTUP_FAILED;
         }
     };
-    let removed = uninstall::remove_registrations(dir, &r);
+    let mut removed = uninstall::remove_registrations(dir, &r);
+    // The task that starts sysd for alarms (ADR 0234).
+    let task = Endpoint::for_current_user(DEFAULT_INSTANCE)
+        .and_then(|e| alarms::remove_task(dir, &e.user().to_string_sid()));
+    match task {
+        Ok(true) => {
+            let _ = writeln!(out, "removed: the alarm task");
+        }
+        Ok(false) => {}
+        Err(e) => removed.failed.push(format!("the alarm task: {e}")),
+    }
     let _ = writeln!(
         out,
         "removed: {} uninstall entries, {} link schemes, {} shortcuts, {} notification keys",
@@ -820,6 +832,32 @@ fn manager_opener(cfg: &ServerConfig, exe_dir: &std::path::Path) -> ManagerOpene
     })
 }
 
+/// What a due alarm needs of sysd (ADR 0234).
+struct AlarmHost {
+    supervisor: Arc<Supervisor>,
+    activity: Arc<Activity>,
+}
+
+impl alarms::Host for AlarmHost {
+    fn system_server_runs(&self) -> bool {
+        self.supervisor.system_server().is_some()
+    }
+
+    fn start_system_server(&self) -> Result<(), String> {
+        self.supervisor
+            .start_system_server_for_alarm()
+            .map_err(|e| e.message)
+    }
+
+    fn hold(&self, on: bool) {
+        if on {
+            self.activity.connection_opened();
+        } else {
+            self.activity.connection_closed();
+        }
+    }
+}
+
 /// Ends sysd's startup ([`Supervisor::begin_startup`]): as done with
 /// [`StartupGuard::done`], as failed when `serve` returns early.
 struct StartupGuard<'a>(&'a Supervisor);
@@ -913,6 +951,17 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         ),
     ));
     supervisor.set_app_links(app_links.clone());
+    // Only the installed product writes to the user's own folders (ADR
+    // 0236).
+    if cfg.root.is_none() && cfg.instance == DEFAULT_INSTANCE {
+        supervisor.set_user_folders(user_folders::UserFolders::new(
+            user_folders::Base::Windows,
+            &layout.root.join("system"),
+        ));
+    }
+    // Apps' alarms while Andruna is stopped (ADR 0234).
+    let alarms = Arc::new(alarms::Alarms::load(&layout.root));
+    supervisor.set_alarms(alarms.clone());
     // Installs and uninstalls apps ask for (ADR 0211).
     supervisor.set_app_installs(Arc::new(app_installs::AppInstalls::new(
         layout.root.join("system").join("app-installs"),
@@ -1091,6 +1140,23 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         (_, Err(missing)) => info!("framework_unavailable", reason = missing),
     }
     startup.done();
+    // Only the product has Windows start it: a development or test root is
+    // not what a task would find again.
+    let timer: Box<dyn alarms::Timer> = if cfg.root.is_none() && cfg.instance == DEFAULT_INSTANCE {
+        Box::new(alarms::TaskTimer::new(
+            std::env::current_exe()?,
+            endpoint.user().to_string_sid(),
+        ))
+    } else {
+        Box::new(alarms::NoTimer)
+    };
+    alarms.watch(
+        Box::new(AlarmHost {
+            supervisor: supervisor.clone(),
+            activity: activity.clone(),
+        }),
+        timer,
+    )?;
     if let Err(e) = memory::watch(&supervisor) {
         warn!("memory_not_watched", error = e);
     }
@@ -1120,6 +1186,8 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
     // servicemanager. All of them are also in kill-on-close jobs, so none
     // outlives sysd even when it ends abruptly.
     supervisor.shutdown();
+    // The system server has said its last: Windows gets the next alarm.
+    alarms.finish();
     supervisor.windows().set_input_services(None);
     // Nobody changes the stores any more.
     for f in file_writer::writer().flush(FILES_LIMIT) {

@@ -1075,8 +1075,23 @@ public class MainActivity extends Activity {
                 out.write(7);
             }
             boolean wrote = f.length() == 1 && f.delete();
+            // A file finished elsewhere on the volume moves into place, by
+            // any of the names the directory has.
+            File part = new File(getExternalFilesDir(null), "part");
+            try (FileOutputStream out = new FileOutputStream(part)) {
+                out.write(new byte[] {'k', 'e', 'p', 't'});
+            }
+            File kept = new File(down, "andruna-kept.txt");
+            boolean moved = part.renameTo(kept);
+            boolean names = new File("/storage/emulated/0/Download/andruna-kept.txt").length() == 4
+                    && new File("/sdcard/download/andruna-kept.txt").length() == 4;
+            boolean listed = java.util.Arrays.asList(
+                    Environment.getExternalStorageDirectory().list()).contains("Download")
+                    && java.util.Arrays.asList(down.list()).contains("andruna-kept.txt");
             return "state=" + Environment.getExternalStorageState() + " download="
-                    + down.isDirectory() + " wrote=" + wrote;
+                    + down.isDirectory() + " wrote=" + wrote + " moved=" + moved
+                    + " names=" + names + " listed=" + listed
+                    + " path=" + kept.getCanonicalPath();
         });
         // Declared, not allowed by the user yet: no access (ADR 0146).
         call("all_files", () -> {

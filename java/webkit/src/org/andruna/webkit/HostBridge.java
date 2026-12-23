@@ -197,6 +197,11 @@ final class HostBridge {
             case "jsCall":
                 sJavaBridge.post(() -> view.callInterface(e));
                 break;
+            case "document":
+                // In order with the page's calls, which the new document may
+                // make while the main thread is still busy.
+                sJavaBridge.post(view::documentChanged);
+                break;
             default:
                 sMain.post(() -> view.onEvent(e));
                 break;

@@ -16,11 +16,15 @@ use std::path::{Path, PathBuf};
 
 use super::{BACKUP_SEMANTICS, DocError, Mode, READ_ATTRIBUTES, SHARE_ALL};
 use super::{starts_with_ci, win};
+use crate::user_folders::InUse;
 use crate::warn;
 
 /// The shared storage directory in an app's data directory (the guest's
 /// `/sdcard`, andruna-app's `framework::SHARED_STORAGE`).
 pub const DIR: &str = "sdcard";
+
+/// `FILE_FLAG_OPEN_REPARSE_POINT`.
+const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 /// The deepest relative path accepted.
 const MAX_DEPTH: usize = 16;
@@ -33,7 +37,7 @@ const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
 
 /// Checks one name of a relative path: no separators, no names Windows
 /// would change or treat as a device.
-fn name_ok(n: &str) -> bool {
+pub(crate) fn name_ok(n: &str) -> bool {
     if n.is_empty() || n == "." || n == ".." || n.len() > 255 {
         return false;
     }
@@ -66,6 +70,77 @@ pub fn names(path: &str) -> Result<Vec<&str>, DocError> {
     Ok(names)
 }
 
+/// Where a file of an app's shared storage is: below a directory of the
+/// app's data, or below the app's folder in one of the user's folders
+/// (ADR 0236).
+pub struct Place {
+    /// The directory; the file must resolve inside it.
+    pub root: PathBuf,
+    /// What the path has before the part below `root` (`Download/`).
+    pub prefix: String,
+    /// The file, relative to `root`.
+    pub path: String,
+    /// Keeps the user's folder there while it is used.
+    _in_use: Option<InUse>,
+}
+
+impl Place {
+    pub fn new(root: PathBuf, path: &str) -> Self {
+        Self {
+            root,
+            prefix: String::new(),
+            path: path.to_string(),
+            _in_use: None,
+        }
+    }
+
+    /// The file `path` below `root`, which is the storage's directory
+    /// `dir`.
+    pub(crate) fn mapped(root: PathBuf, dir: &str, path: &str, in_use: InUse) -> Self {
+        Self {
+            root,
+            prefix: format!("{dir}/"),
+            path: path.to_string(),
+            _in_use: Some(in_use),
+        }
+    }
+
+    /// [`open`] at this place.
+    pub fn open(&self, mode: &str) -> Result<(File, u64), DocError> {
+        open(&self.root, &self.path, mode)
+    }
+
+    /// Makes a new file at this place and opens it for writing: an
+    /// `AlreadyExists` error when something has that name.
+    pub fn create(&self) -> Result<File, DocError> {
+        open_as(&self.root, &self.path, "w", true).map(|(f, _)| f)
+    }
+
+    /// [`delete`] at this place.
+    pub fn delete(&self) -> Result<(), DocError> {
+        delete(&self.root, &self.path)
+    }
+}
+
+/// The place of a package's file in its shared storage.
+pub type SharedStorage = Box<dyn Fn(&str, &str) -> Result<Place, DocError> + Send + Sync>;
+
+/// The final path of `root`. The app may change its own directory: a link
+/// in its place would make any other directory the root.
+pub(crate) fn root_path(root: &Path) -> Result<PathBuf, DocError> {
+    // One handle for the check and the path: nothing can change in between.
+    let f = File::options()
+        .access_mode(READ_ATTRIBUTES)
+        .share_mode(SHARE_ALL)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+        .open(root)?;
+    if f.metadata()?.file_type().is_symlink() {
+        warn!("shared_storage_link_refused", path = root.display());
+        return Err(DocError::Denied);
+    }
+    Ok(win::final_path(&f)?)
+}
+
 fn open_dir(path: &Path) -> io::Result<File> {
     File::options()
         .access_mode(READ_ATTRIBUTES)
@@ -89,12 +164,17 @@ fn inside(f: &File, root: &Path) -> Result<(), DocError> {
 /// mode; a write creates it and its folders. Returns the file and its
 /// size.
 pub fn open(root: &Path, path: &str, mode: &str) -> Result<(File, u64), DocError> {
+    open_as(root, path, mode, false)
+}
+
+/// [`open`]; with `new`, only a file that is not there yet.
+fn open_as(root: &Path, path: &str, mode: &str, new: bool) -> Result<(File, u64), DocError> {
     let m = Mode::parse(mode).ok_or_else(|| DocError::Invalid(format!("bad mode `{mode}`")))?;
     let names = names(path)?;
     if m.write {
         fs::create_dir_all(root)?;
     }
-    let root_final = win::final_path(&open_dir(root)?)?;
+    let root_final = root_path(root)?;
     let mut at = PathBuf::from(root);
     for n in &names[..names.len() - 1] {
         at.push(n);
@@ -115,7 +195,7 @@ pub fn open(root: &Path, path: &str, mode: &str) -> Result<(File, u64), DocError
         o.read(m.read).write(m.write);
     }
     if m.write {
-        o.create(true);
+        o.create(true).create_new(new);
     }
     let f = o.open(&at)?;
     inside(&f, &root_final)?;
@@ -148,7 +228,7 @@ pub fn mkdirs(root: &Path, package: &str, path: &str) -> Result<(), DocError> {
         )));
     }
     fs::create_dir_all(root)?;
-    let root_final = win::final_path(&open_dir(root)?)?;
+    let root_final = root_path(root)?;
     let mut at = PathBuf::from(root);
     for n in &names {
         at.push(n);
@@ -168,10 +248,9 @@ pub fn mkdirs(root: &Path, package: &str, path: &str) -> Result<(), DocError> {
 /// Deletes the file at `path` below `root`; no file is not an error.
 pub fn delete(root: &Path, path: &str) -> Result<(), DocError> {
     let names = names(path)?;
-    let root_final = match open_dir(root) {
-        Ok(d) => win::final_path(&d)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
+    let root_final = match root_path(root) {
+        Err(DocError::NotFound) => return Ok(()),
+        r => r?,
     };
     let at = names.iter().fold(PathBuf::from(root), |p, n| p.join(n));
     let f = match File::options()
@@ -334,6 +413,11 @@ mod tests {
             .output()
             .is_ok_and(|o| o.status.success());
         if made {
+            // A root that is itself a link: any directory would do.
+            let r = open(&root.join("DCIM"), "secret.txt", "r");
+            assert!(matches!(r, Err(DocError::Denied)));
+            let r = delete(&root.join("DCIM"), "secret.txt");
+            assert!(matches!(r, Err(DocError::Denied)));
             assert!(matches!(
                 open(&root, "DCIM/secret.txt", "r"),
                 Err(DocError::Denied)

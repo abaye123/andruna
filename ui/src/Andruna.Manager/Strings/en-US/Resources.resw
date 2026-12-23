@@ -1638,7 +1638,7 @@
     <value>Include the log</value>
   </data>
   <data name="SendRedactionNote" xml:space="preserve">
-    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses and Wi-Fi network names were replaced. App data is never included. Andruna connects to the report service only now, when you choose Send.</value>
+    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Andruna connects to the report service only now, when you choose Send.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>Send</value>
@@ -1864,6 +1864,12 @@
   </data>
   <data name="PermissionAskInstallApps" xml:space="preserve">
     <value>Allow &#x2068;{0}&#x2069; to install other apps?</value>
+  </data>
+  <data name="PermissionAskDeclared" xml:space="preserve">
+    <value>Allow &#x2068;{0}&#x2069; to use something another app protects?</value>
+  </data>
+  <data name="PermDeclared" xml:space="preserve">
+    <value>Something another app protects: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="PermissionInstallAppsDetail" xml:space="preserve">
     <value>You still confirm each app it installs, updates or removes, and &#x2066;Andruna&#x2069; checks each one as it checks an app you install yourself.</value>

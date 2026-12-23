@@ -83,6 +83,8 @@
 //! @andruna missing <package> <name> <calls>           unimplemented service methods called
 //! @andruna drawn <package>                            a window of the package finished drawing
 //! @andruna awake <none|system|display>              the strongest wake lock apps hold (ADR 0123)
+//! @andruna alarms <ms|-> <ms|->                       when the first alarms that start Andruna are due
+//!                                                     (ADR 0234)
 //! @andruna input-channel <token> <package>            the package's window wants its InputChannel
 //! @andruna activity <package> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|->
 //!                                                     the launched activity's window attributes
@@ -234,6 +236,8 @@ pub enum Reply {
     },
     /// The strongest wake lock apps hold (ADR 0123).
     Awake(crate::power::Wake),
+    /// When the first alarms that start Andruna are due (ADR 0234).
+    Alarms(crate::alarms::Next),
     /// A request about another window's surface (ADR 0108).
     Window(Request),
     InputChannel {
@@ -612,6 +616,10 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         "drawn" => Reply::Drawn {
             package: w.next()?.to_string(),
         },
+        "alarms" => {
+            let rest: Vec<&str> = w.collect();
+            return crate::alarms::Next::parse(&rest.join(" ")).map(Reply::Alarms);
+        }
         "awake" => Reply::Awake(crate::power::Wake::parse(w.next()?)?),
         "package-reset" => {
             let package = w.next()?.to_string();
@@ -1251,6 +1259,9 @@ pub type NotificationHandler = Box<dyn Fn(crate::notifications::Change) + Send +
 /// Takes what the packages' media sessions show (ADR 0133).
 pub type MediaHandler = Box<dyn Fn(MediaUpdate) + Send + Sync>;
 
+/// Receives when the first alarms that start Andruna are due (ADR 0234).
+pub type AlarmsHandler = Box<dyn Fn(crate::alarms::Next) + Send + Sync>;
+
 /// Receives the system server's text toasts (package, text, duration in
 /// ms): shown as Android's toast bubble over the app's window (ADR 0096).
 /// Without a text, the package's toast goes at once.
@@ -1425,6 +1436,7 @@ pub struct SystemServer {
     /// Notifications go here (the event stream).
     on_notification: Mutex<Option<NotificationHandler>>,
     on_media: Mutex<Option<MediaHandler>>,
+    on_alarms: Mutex<Option<AlarmsHandler>>,
     /// Text toasts go here (the window manager's toast bubble).
     on_toast: Mutex<Option<ToastHandler>>,
     /// Activity starts go here (the supervisor).
@@ -1459,6 +1471,7 @@ impl SystemServer {
             on_activity: Mutex::new(None),
             on_notification: Mutex::new(None),
             on_media: Mutex::new(None),
+            on_alarms: Mutex::new(None),
             on_toast: Mutex::new(None),
             on_start: Mutex::new(None),
             on_process: Mutex::new(None),
@@ -1629,6 +1642,17 @@ impl SystemServer {
         match r {
             Reply::InputChannel { .. } | Reply::Window(_) => unreachable!("handled above"),
             Reply::Awake(w) => self.awake.set(w),
+            Reply::Alarms(next) => {
+                drop(s);
+                if let Some(h) = self
+                    .on_alarms
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                {
+                    h(next);
+                }
+            }
             Reply::Views {
                 seq,
                 index,
@@ -1989,6 +2013,10 @@ impl SystemServer {
     }
 
     /// Where the packages' media sessions go (Windows' media controls).
+    pub fn set_alarms_handler(&self, h: AlarmsHandler) {
+        *self.on_alarms.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+    }
+
     pub fn set_media_handler(&self, h: MediaHandler) {
         *self.on_media.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
     }

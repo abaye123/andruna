@@ -19,7 +19,8 @@ public sealed record PromptButton(string Text, ushort Choice);
 /// privacy settings turn them off, <see cref="WindowsNote"/> says so (ADR 0231).
 /// A special app access (all files, ADR 0146; drawing over other apps and
 /// changing system settings, ADR 0203; installing other apps, ADR 0211) comes with the permission itself as
-/// its group: one question and what the access covers in Andruna.
+/// its group: one question and what the access covers in Andruna. So does a
+/// permission another app declares (ADR 0196): the dialog names it.
 /// </summary>
 public sealed record PermissionPrompt(
     string WindowTitle,
@@ -62,6 +63,12 @@ public sealed record PermissionPrompt(
         var p = (DialogBody.Permission)dialog.Body;
         var label = Isolate(string.IsNullOrWhiteSpace(dialog.Label) ? dialog.Package : dialog.Label);
         var group = p.Group.StartsWith(GroupPrefix, StringComparison.Ordinal) ? p.Group[GroupPrefix.Length..] : p.Group;
+        if (IsDeclaredByApp(p))
+        {
+            // Never read as one of Android's groups, whatever its name.
+            group = string.Empty;
+        }
+
         var question = group switch
         {
             "CALENDAR" => strings.Format("PermissionAskCalendar", label),
@@ -83,6 +90,7 @@ public sealed record PermissionPrompt(
             Overlay => strings.Format("PermissionAskOverlay", label),
             WriteSettings => strings.Format("PermissionAskWriteSettings", label),
             InstallApps => strings.Format("PermissionAskInstallApps", label),
+            _ when IsDeclaredByApp(p) => strings.Format("PermissionAskDeclared", label),
             _ => null,
         };
 
@@ -93,6 +101,7 @@ public sealed record PermissionPrompt(
             Overlay => [strings.Format("PermissionOverlayDetail", label)],
             WriteSettings => [strings.Get("PermissionWriteSettingsDetail")],
             InstallApps => [strings.Get("PermissionInstallAppsDetail")],
+            _ when IsDeclaredByApp(p) => [Isolate(p.Group)],
             _ when question is null => Permissions.Describe(p.Permissions, strings).Select(i => i.Description).Distinct(StringComparer.Ordinal).ToList(),
             _ => [],
         };
@@ -133,6 +142,10 @@ public sealed record PermissionPrompt(
             note,
             windows);
     }
+
+    /// <summary>Whether sysd asks for one permission that an app, not Android, declares.</summary>
+    private static bool IsDeclaredByApp(DialogBody.Permission p) =>
+        !Permissions.IsAndroid(p.Group) && p.Permissions.Count == 1 && p.Permissions[0] == p.Group;
 
     /// <summary>
     /// The camera source question (ADR 0175), shown as a permission request

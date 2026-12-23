@@ -21,7 +21,7 @@ public sealed class PermissionSettingTests : IDisposable
             ["android.permission-group.MICROPHONE"] = PermissionState.Once,
             [Location] = PermissionState.Off,
             [Overlay] = PermissionState.On,
-            ["org.example.group.LATER"] = PermissionState.On,
+            ["android.permission-group.LATER"] = PermissionState.On,
         };
         return TestServices.PackageSysd([TestServices.Info(Package)], (id, req) =>
         {
@@ -80,6 +80,18 @@ public sealed class PermissionSettingTests : IDisposable
         Assert.True(Permissions.IsToggled("android.permission.WRITE_CONTACTS", off));
         var on = Permissions.Toggles([new PermissionSetting(Contacts, PermissionState.On)], Strings);
         Assert.Equal(string.Empty, Assert.Single(on).Note);
+    }
+
+    /// <summary>A permission another app declares is shown by its name (ADR 0196); an unknown one of Android's is not.</summary>
+    [Fact]
+    public void APermissionAnotherAppDeclares_HasASwitch()
+    {
+        const string Read = "org.example.owner.permission.READ";
+        var toggles = Permissions.Toggles(
+            [new PermissionSetting(Read, PermissionState.On), new PermissionSetting("android.permission-group.NEWER", PermissionState.On)],
+            Strings);
+        Assert.Equal([new PermissionToggle(Read, "PermDeclared:\u2068" + Read + "\u2069", string.Empty, true)], toggles);
+        Assert.True(Permissions.IsToggled(Read, toggles));
     }
 
     [Fact]

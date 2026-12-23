@@ -194,6 +194,9 @@ pub struct RuntimeInfo {
     pub requested: Vec<String>,
     /// The requested ones its signature does not give it (ADR 0196).
     pub refused: Vec<String>,
+    /// The requested ones a package declares as `dangerous`: the user is
+    /// asked for each (ADR 0196).
+    pub declared: Vec<String>,
     /// Whether it gets runtime permissions only from the user (API 23+).
     pub asks_at_runtime: bool,
     /// The API level it targets.
@@ -543,6 +546,7 @@ impl PackageStore for DatabaseStore {
             target_sdk: r.target_sdk,
             requested: r.permissions,
             refused: self.db.refused(package),
+            declared: self.db.declared_dangerous(package),
             state: r.runtime,
         })
     }

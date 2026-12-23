@@ -1624,7 +1624,7 @@
     <value>לצרף את היומן</value>
   </data>
   <data name="SendRedactionNote" xml:space="preserve">
-    <value>שם המשתמש שלכם, שם המחשב, כתובות דוא"ל, התיקיות של פרופיל המשתמש, מזהי חשבון, כתובות &#x2066;IP&#x2069; ו-&#x2066;MAC&#x2069; ושמות רשתות &#x2066;Wi-Fi&#x2069; הוחלפו. נתוני אפליקציות לעולם לא נכללים. &#x2066;Andruna&#x2069; מתחברת לשירות הדיווחים רק עכשיו, כשאתם בוחרים לשלוח.</value>
+    <value>שם המשתמש שלכם, שם המחשב, כתובות דוא"ל, התיקיות של פרופיל המשתמש, מזהי חשבון, כתובות &#x2066;IP&#x2069; ו-&#x2066;MAC&#x2069;, שמות רשתות &#x2066;Wi-Fi&#x2069;, וסיסמאות וקודי כניסה ש-&#x2066;Andruna&#x2069; מזהה הוחלפו. נתוני אפליקציות לעולם לא נכללים. &#x2066;Andruna&#x2069; מתחברת לשירות הדיווחים רק עכשיו, כשאתם בוחרים לשלוח.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>שליחה</value>
@@ -1850,6 +1850,12 @@
   </data>
   <data name="PermissionAskInstallApps" xml:space="preserve">
     <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; להתקין אפליקציות אחרות?</value>
+  </data>
+  <data name="PermissionAskDeclared" xml:space="preserve">
+    <value>לאפשר לאפליקציה &#x2068;{0}&#x2069; להשתמש במשהו שאפליקציה אחרת מגינה עליו?</value>
+  </data>
+  <data name="PermDeclared" xml:space="preserve">
+    <value>משהו שאפליקציה אחרת מגינה עליו: &#x2068;{0}&#x2069;</value>
   </data>
   <data name="PermissionInstallAppsDetail" xml:space="preserve">
     <value>עדיין תאשרו כל אפליקציה שהיא מתקינה, מעדכנת או מסירה, ו-&#x2066;Andruna&#x2069; בודקת כל אחת מהן כמו אפליקציה שאתם מתקינים בעצמכם.</value>

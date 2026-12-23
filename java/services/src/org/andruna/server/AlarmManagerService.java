@@ -6,6 +6,7 @@ import android.app.IAlarmCompleteListener;
 import android.app.IAlarmListener;
 import android.app.IAlarmManager;
 import android.app.PendingIntent;
+import android.content.IIntentSender;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
@@ -21,9 +22,18 @@ import android.util.Slog;
 
 import org.andruna.server.gen.UnsupportedIAlarmManager;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+
 /**
- * {@code alarm} (ADR 0105): AlarmManager's alarms, kept and delivered by
- * the system server while it runs.
+ * {@code alarm} (ADR 0105): AlarmManager's alarms, delivered by the system
+ * server while it runs. PendingIntent alarms are kept in the
+ * {@link AlarmStore} across its runs, and sysd is told when the next one
+ * that starts Andruna is due ({@code @andruna alarms}, ADR 0234): sysd or
+ * Windows then starts the system server, which delivers it.
  *
  * <p>Implemented: set (every type; exact, windowed, inexact and repeating
  * alarms; alarm clocks; PendingIntent and listener alarms), remove,
@@ -44,8 +54,11 @@ import org.andruna.server.gen.UnsupportedIAlarmManager;
  *       system server runs again (a repeating one once, with the missed
  *       count), as Android delivers non-wakeup alarms after the device
  *       wakes.</li>
- *   <li>Alarms live as long as the system server (Android keeps them
- *       until reboot too, and drops them when the package is stopped).</li>
+ *   <li>PendingIntent alarms stay when Andruna stops and when the PC
+ *       restarts (Android drops them at a reboot, after which apps set
+ *       them again). While Andruna is stopped, a {@code _WAKEUP} alarm
+ *       starts it and others wait until it runs. An alarm whose intent
+ *       holds a Binder or a file cannot be kept.</li>
  *   <li>No idle (doze) restrictions or quotas: allow-while-idle alarms are
  *       ordinary ones.</li>
  *   <li>setTime and setTimeZone are refused (they need SET_TIME and
@@ -71,25 +84,45 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
         }
     });
     private final Object mWake = new Object();
+    private final IntentSenders mSenders;
+    private final AlarmStore mStore;
+    /** Open once the kept alarms are back in the queue. */
+    private final CountDownLatch mRestored = new CountDownLatch(1);
+    /** Packages forgotten before that; guarded by itself. */
+    private final Set<String> mForgotten = new HashSet<>();
+    /** The last {@code alarms} line; the delivery thread's. */
+    private String mTold = "";
 
     /** What delivery needs. */
     private static final class Payload {
-        final PendingIntent operation;
+        /** The pending intent's token. */
+        final IIntentSender operation;
         final IAlarmListener listener;
         final String tag;
 
-        Payload(PendingIntent operation, IAlarmListener listener, String tag) {
+        Payload(IIntentSender operation, IAlarmListener listener, String tag) {
             this.operation = operation;
             this.listener = listener;
             this.tag = tag;
         }
     }
 
-    public AlarmManagerService(Control control, Packages packages) {
+    AlarmManagerService(Control control, Packages packages, IntentSenders senders,
+            AlarmStore store) {
         super(Permissions.Enforcer.INSTANCE);
         mControl = control;
         mPackages = packages;
+        mSenders = senders;
+        mStore = store;
+        senders.setChangeListener(this::senderChanged);
         mCoverage = new Coverage(NAME, getClass(), IAlarmManager.Stub.class);
+    }
+
+    /**
+     * Restores the kept alarms and starts delivering. Once every service is
+     * registered: a due alarm is sent at once.
+     */
+    void start() {
         Thread t = new Thread(this::run, "alarms");
         t.setDaemon(true);
         t.start();
@@ -167,8 +200,20 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
                     + android.Manifest.permission.USE_EXACT_ALARM + " to set exact alarms.");
         }
         IBinder key = operation != null ? operation.getTarget().asBinder() : listener.asBinder();
-        AlarmQueue.Alarm<IBinder> a = mQueue.set(key, callingPackage, uid, type, triggerAtTime,
-                interval, system, new Payload(operation, listener, listenerTag), alarmClock);
+        // One that cannot be kept does not start Andruna either.
+        boolean kept = operation != null && sent(operation.getTarget()) != null;
+        awaitRestored();
+        AlarmQueue.Alarm<IBinder> a;
+        synchronized (mQueue) {
+            a = mQueue.set(key, callingPackage, uid, type, triggerAtTime, interval, system,
+                    new Payload(operation != null ? operation.getTarget() : null, listener,
+                            listenerTag), alarmClock);
+            if (kept && a.wakeup()) {
+                boolean onTime = exact || (flags & (AlarmManager.FLAG_ALLOW_WHILE_IDLE
+                        | AlarmManager.FLAG_ALLOW_WHILE_IDLE_COMPAT)) != 0;
+                a.start = onTime ? AlarmQueue.Start.ON_TIME : AlarmQueue.Start.LATER;
+            }
+        }
         if (listener != null) {
             try {
                 key.linkToDeath(() -> mQueue.remove(key), 0);
@@ -182,8 +227,42 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
                         : a.when - SystemClock.elapsedRealtime()) + " ms"
                 + (interval > 0 ? ", every " + a.interval + " ms" : "")
                 + (exact ? ", exact" : "") + (listener != null ? ", listener" : ""));
+        changed();
+    }
+
+    /**
+     * A pending intent was cancelled, and its alarm with it (Android's
+     * rule), or has other extras, which are kept.
+     */
+    private void senderChanged(IntentSenders.Sender s) {
+        boolean ours = false;
+        for (AlarmQueue.Alarm<IBinder> a : mQueue.all()) {
+            ours |= a.key == s;
+        }
+        if (!ours) {
+            return;
+        }
+        if (s.canceled()) {
+            mQueue.remove(s);
+        }
+        changed();
+    }
+
+    /** The alarms changed: they are kept, and the delivery thread looks again. */
+    private void changed() {
+        if (mRestored.getCount() == 0) {
+            mStore.save(this::records);
+        }
         synchronized (mWake) {
             mWake.notifyAll();
+        }
+    }
+
+    private void awaitRestored() {
+        try {
+            mRestored.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -195,24 +274,39 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
         if (key == null) {
             return;
         }
-        mQueue.removeIf(a -> a.key.equals(key)
-                && (uid < Process.FIRST_APPLICATION_UID || a.uid == uid));
+        awaitRestored();
+        if (mQueue.removeIf(a -> a.key.equals(key)
+                && (uid < Process.FIRST_APPLICATION_UID || a.uid == uid)) > 0) {
+            changed();
+        }
     }
 
     /** {@code package-reset}: the package's alarms go. */
     public java.util.Map<String, Integer> forgetPackage(String packageName) {
-        return java.util.Map.of("alarms", mQueue.removeIf(a -> a.packageName.equals(packageName)));
+        // The control thread, which also tells the packages that the kept
+        // alarms wait for: it does not wait for those.
+        synchronized (mForgotten) {
+            if (mRestored.getCount() > 0) {
+                mForgotten.add(packageName);
+            }
+        }
+        int n = mQueue.removeIf(a -> a.packageName.equals(packageName));
+        changed();
+        return java.util.Map.of("alarms", n);
     }
 
     @Override
     public void removeAll(String packageName) {
         int uid = Binder.getCallingUid();
         Callers.checkPackage(mControl, uid, packageName);
+        awaitRestored();
         mQueue.removeIf(a -> a.packageName.equals(packageName));
+        changed();
     }
 
     @Override
     public AlarmManager.AlarmClockInfo getNextAlarmClock(int userId) {
+        awaitRestored();
         AlarmQueue.Alarm<IBinder> a = mQueue.nextAlarmClock();
         return a != null ? (AlarmManager.AlarmClockInfo) a.alarmClock : null;
     }
@@ -245,13 +339,156 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
         return 9 * 60 * 1000;
     }
 
+    // --- kept alarms (ADR 0234) ----------------------------------------------------
+
+    /** What the file gets now: the PendingIntent alarms that can still be sent. */
+    private List<AlarmStore.Record> records() {
+        List<AlarmStore.Record> out = new ArrayList<>();
+        for (AlarmQueue.Alarm<IBinder> a : mQueue.all()) {
+            IIntentSender token = ((Payload) a.payload).operation;
+            AlarmStore.Sent operation = sent(token);
+            if (operation == null) {
+                continue;
+            }
+            AlarmManager.AlarmClockInfo clock = (AlarmManager.AlarmClockInfo) a.alarmClock;
+            PendingIntent show = clock != null ? clock.getShowIntent() : null;
+            out.add(new AlarmStore.Record(a.packageName, a.uid, a.type, mQueue.wallTime(a),
+                    a.interval, a.start.ordinal(), operation,
+                    clock != null ? clock.getTriggerTime() : -1,
+                    show != null ? sent(show.getTarget()) : null));
+        }
+        return out;
+    }
+
+    /** What {@code token} sends, or null when it is cancelled or cannot be kept. */
+    private static AlarmStore.Sent sent(IIntentSender token) {
+        IntentSenders.Sender s = token != null ? IntentSenders.of(token) : null;
+        if (s == null || s.canceled()) {
+            return null;
+        }
+        Parcel p = Parcel.obtain();
+        try {
+            p.writeTypedArray(s.intents(), 0);
+            AlarmStore.Sent r = new AlarmStore.Sent(s.packageName, s.uid, s.type,
+                    s.requestCode, s.flags, p.marshall());
+            return AlarmStore.fits(r) ? r : null;
+        } catch (RuntimeException e) {
+            // Parcel.marshall refuses Binders and file descriptors.
+            Slog.w(TAG, "an alarm of " + s.packageName + " is not kept when Andruna stops: "
+                    + e.getMessage());
+            return null;
+        } finally {
+            p.recycle();
+        }
+    }
+
+    /** Whether the package is still the one with {@code uid}; with {@link #mForgotten} held. */
+    private boolean still(String packageName, int uid) {
+        return !mForgotten.contains(packageName) && mPackages.uid(packageName) == uid;
+    }
+
+    /**
+     * The pending intent {@code r} of a kept alarm, as the apps get it
+     * again: its creator's, whoever set the alarm. Null when that is gone.
+     */
+    private IntentSenders.Sender sender(AlarmStore.Sent r) {
+        if (!still(r.packageName, r.uid)) {
+            return null;
+        }
+        Parcel p = Parcel.obtain();
+        try {
+            p.unmarshall(r.intents, 0, r.intents.length);
+            p.setDataPosition(0);
+            Intent[] intents = p.createTypedArray(Intent.CREATOR);
+            // What the flags asked of an existing one is done.
+            int flags = r.flags & ~(PendingIntent.FLAG_NO_CREATE
+                    | PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_UPDATE_CURRENT);
+            return mSenders.get(r.type, r.packageName, r.uid, r.requestCode, intents, flags);
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "a kept alarm of " + r.packageName + " is unreadable", e);
+            return null;
+        } finally {
+            p.recycle();
+        }
+    }
+
+    /** Puts the kept alarms of packages still installed with the same uid into the queue. */
+    private void restore() {
+        mPackages.awaitKnown();
+        List<AlarmStore.Record> kept = mStore.load();
+        int n = 0;
+        synchronized (mForgotten) {
+            for (AlarmStore.Record r : kept) {
+                if (!still(r.packageName, r.uid) || r.start < 0 || r.start >= AlarmQueue.Start.values().length) {
+                    continue;
+                }
+                IntentSenders.Sender s = sender(r.operation);
+                if (s == null) {
+                    continue;
+                }
+                AlarmManager.AlarmClockInfo clock = null;
+                if (r.clockMs >= 0) {
+                    IntentSenders.Sender show = r.show != null ? sender(r.show) : null;
+                    clock = new AlarmManager.AlarmClockInfo(r.clockMs,
+                            show != null ? new PendingIntent((IIntentSender) show) : null);
+                }
+                if (mQueue.restore(s, r.packageName, r.uid, r.type, r.wallMs, r.interval,
+                        AlarmQueue.Start.values()[r.start], new Payload(s, null, null), clock)
+                        != null) {
+                    n++;
+                }
+            }
+            mRestored.countDown();
+        }
+        if (n != kept.size()) {
+            // What was left out does not come back at the next start.
+            changed();
+        }
+        if (!kept.isEmpty()) {
+            Slog.i(TAG, n + " of " + kept.size() + " kept alarm(s) restored");
+        }
+    }
+
+    /**
+     * Tells sysd when the first alarms that start Andruna are due, on the
+     * wall clock: one at its time, and one that may come later. Also when
+     * there are none, once: sysd waits for this line after it started the
+     * system server for an alarm.
+     */
+    private void tell() {
+        long onTime = mQueue.firstWall(AlarmQueue.Start.ON_TIME);
+        long later = mQueue.firstWall(AlarmQueue.Start.LATER);
+        String line = "alarms " + (onTime < 0 ? "-" : onTime) + " " + (later < 0 ? "-" : later);
+        if (!line.equals(mTold)) {
+            mTold = line;
+            Control.reply(line);
+        }
+    }
+
     // --- delivery ----------------------------------------------------------------
 
     private void run() {
+        try {
+            restore();
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "the kept alarms are not restored", e);
+        } finally {
+            mRestored.countDown();
+        }
         while (true) {
-            for (AlarmQueue.Alarm<IBinder> a : mQueue.takeDue()) {
+            if (mQueue.clockChanged()) {
+                // The file has wall-clock times.
+                changed();
+            }
+            List<AlarmQueue.Alarm<IBinder>> due = mQueue.takeDue();
+            for (AlarmQueue.Alarm<IBinder> a : due) {
                 deliver(a);
             }
+            if (!due.isEmpty()) {
+                // After the delivery: an end in between repeats it.
+                changed();
+            }
+            tell();
             long delay = mQueue.delay();
             synchronized (mWake) {
                 try {
@@ -275,7 +512,7 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
                     }
                 });
             } else {
-                IntentSenders.Sender s = IntentSenders.of(p.operation.getTarget());
+                IntentSenders.Sender s = IntentSenders.of(p.operation);
                 if (s == null) {
                     Slog.w(TAG, "alarm of " + a.packageName + ": not a pending intent of"
                             + " this system");
@@ -293,6 +530,11 @@ public final class AlarmManagerService extends UnsupportedIAlarmManager {
                     + (a.count > 1 ? " (" + a.count + " due)" : ""));
         } catch (RemoteException e) {
             Slog.w(TAG, "alarm listener of " + a.packageName + " is gone");
+            mQueue.remove(a.key);
+        } catch (RuntimeException e) {
+            // One alarm must not end the system server, and with it be due
+            // again at every start.
+            Slog.e(TAG, "alarm of " + a.packageName + " not delivered", e);
             mQueue.remove(a.key);
         }
     }

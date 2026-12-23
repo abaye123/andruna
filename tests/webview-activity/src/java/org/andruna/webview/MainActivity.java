@@ -384,6 +384,9 @@ public class MainActivity extends Activity {
             mBackKey = false;
             report("back-key-done");
             mWeb.loadUrl("file:///android_asset/features.html");
+            // The page asks for the location while this thread is busy: the
+            // request is the new document's, and still gets its prompt.
+            android.os.SystemClock.sleep(1500);
         } else if (url.equals("file:///android_asset/features.html")) {
             // A file input, a download link, a popup.
             mWeb.evaluateJavascript("document.getElementById('file').click(); 1", v ->

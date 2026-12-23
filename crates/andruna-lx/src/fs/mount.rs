@@ -70,6 +70,19 @@ fn join(components: &[Vec<u8>]) -> Vec<u8> {
     p
 }
 
+/// Whether the mount point `m` holds `path`. Names on shared storage have
+/// no case on Android (`/sdcard/download` is `/sdcard/Download`): below its
+/// roots, mount points are found without it too.
+fn holds(m: &[Vec<u8>], path: &[Vec<u8>]) -> bool {
+    path.len() >= m.len()
+        && match m.first() {
+            Some(root) if root == b"sdcard" || root == b"storage" => {
+                path[0] == *root && m.iter().zip(path).all(|(a, b)| a.eq_ignore_ascii_case(b))
+            }
+            _ => path.starts_with(m),
+        }
+}
+
 /// Converts an absolute Windows path to the `\\?\` form with backslashes.
 fn verbatim(windows_dir: &Path) -> SysResult<Vec<u16>> {
     let s: Vec<u16> = windows_dir
@@ -261,7 +274,7 @@ impl MountTable {
     pub fn mount_point_of(&self, path: &LinuxPath) -> Option<Vec<u8>> {
         self.mounts
             .iter()
-            .find(|m| path.components.starts_with(&m.linux))
+            .find(|m| holds(&m.linux, &path.components))
             .map(|m| join(&m.linux))
     }
 
@@ -271,7 +284,7 @@ impl MountTable {
         let m = self
             .mounts
             .iter()
-            .find(|m| path.components.starts_with(&m.linux))
+            .find(|m| holds(&m.linux, &path.components))
             .ok_or(Errno::ENOENT)?;
         let rest = &path.components[m.linux.len()..];
         let mut out = match rest.first() {
@@ -314,6 +327,27 @@ mod tests {
         let lp = normalize(b"/", p.as_bytes())?;
         let w = t.resolve(&lp)?;
         Ok(String::from_utf16(&w[..w.len() - 1]).unwrap())
+    }
+
+    #[test]
+    fn mounts_on_shared_storage_have_no_case() {
+        let mut t = MountTable::new();
+        t.add("/", Path::new(r"C:\d")).unwrap();
+        t.add("/sdcard/Download", Path::new(r"C:\u\App")).unwrap();
+        t.add("/system/lib64", Path::new(r"C:\s")).unwrap();
+        for p in [
+            "/sdcard/Download/A",
+            "/sdcard/download/A",
+            "/sdcard/DOWNLOAD/A",
+        ] {
+            assert_eq!(resolve(&t, p).unwrap(), r"\\?\C:\u\App\A", "{p}");
+        }
+        for (p, w) in [
+            ("/sdcard/Downloads/A", r"\\?\C:\d\sdcard\Downloads\A"),
+            ("/system/LIB64/a", r"\\?\C:\d\system\LIB64\a"),
+        ] {
+            assert_eq!(resolve(&t, p).unwrap(), w);
+        }
     }
 
     #[test]

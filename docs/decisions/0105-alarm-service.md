@@ -26,7 +26,7 @@ apps check with `canScheduleExactAlarms`.
 - **No wakeups.** A `_WAKEUP` alarm does not wake a sleeping PC; alarms
   that came due while it slept are delivered when it resumes (a repeating
   one once, with the missed count). Alarms do not survive the system
-  server.
+  server (they do since ADR 0234, which also starts Andruna for them).
 
 ## Consequences
 - Apps that schedule alarms work while Andruna runs; the limits are

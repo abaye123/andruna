@@ -21,31 +21,37 @@
 //! audio engine converts the microphone's rate) and the requested values
 //! are rounded to those ([`params`]). AMR-NB is 8 kHz mono, 12.2 kbit/s.
 //!
-//! The file is written to memory and handed to guest code at `stop`,
-//! which writes it to the app's file descriptor.
+//! The encoder's output is an elementary stream, from which
+//! [`crate::recfile`] builds the file while it is recorded. Guest code takes
+//! the writes ([`Recorder::take`]) and does them on the app's file
+//! descriptor (ADR 0235).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::{E_NOTIMPL, S_OK, STG_E_INVALIDFUNCTION, STG_E_INVALIDPOINTER};
 use windows::Win32::Media::MediaFoundation::{
-    IMFByteStream, IMFSinkWriter, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, MF_MT_AAC_PAYLOAD_TYPE,
+    IMFSinkWriter, MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, MF_MT_AAC_PAYLOAD_TYPE,
     MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT,
     MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_SINK_WRITER_DISABLE_THROTTLING,
     MF_TRANSCODE_CONTAINERTYPE, MFAudioFormat_AAC, MFAudioFormat_AMR_NB, MFAudioFormat_PCM,
     MFCreateAttributes, MFCreateMFByteStreamOnStream, MFCreateMemoryBuffer, MFCreateSample,
-    MFCreateSinkWriterFromURL, MFMediaType_Audio, MFTranscodeContainerType_3GP,
-    MFTranscodeContainerType_ADTS, MFTranscodeContainerType_AMR, MFTranscodeContainerType_MPEG4,
+    MFCreateSinkWriterFromURL, MFMediaType_Audio, MFTranscodeContainerType_ADTS,
+    MFTranscodeContainerType_AMR,
 };
-use windows::Win32::System::Com::{IStream, STREAM_SEEK_SET};
-use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::core::{GUID, PCWSTR};
+use windows::Win32::System::Com::{
+    ISequentialStream_Impl, IStream, IStream_Impl, LOCKTYPE, STATFLAG, STATSTG, STGC, STGM_WRITE,
+    STGTY_STREAM, STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END, STREAM_SEEK_SET,
+};
+use windows::core::{GUID, HRESULT, PCWSTR, Ref, implement};
 
 use crate::errno;
 use crate::format::Encoding;
 use crate::mtype::new_type;
+use crate::recfile::{AMR_MAGIC, FileBuilder, FileWrite};
 use crate::remote::RemoteStream;
 use crate::stream::{Config, Direction};
 
@@ -157,21 +163,189 @@ pub fn params(codec: Codec, rate: u32, channels: u32, bit_rate: u32) -> Params {
     }
 }
 
-fn container_type(c: Container) -> GUID {
+/// The elementary stream [`crate::recfile`] takes.
+fn stream_type(c: Codec) -> GUID {
     match c {
-        Container::Mpeg4 => MFTranscodeContainerType_MPEG4,
-        Container::ThreeGpp => MFTranscodeContainerType_3GP,
-        Container::Adts => MFTranscodeContainerType_ADTS,
-        Container::Amr => MFTranscodeContainerType_AMR,
+        Codec::Aac => MFTranscodeContainerType_ADTS,
+        Codec::AmrNb => MFTranscodeContainerType_AMR,
     }
 }
 
-/// A sink writer encoding PCM into a file in memory. Media Foundation must
-/// be started on the thread that makes and uses it.
+/// What the sink wrote and the encoder has not taken yet. The sinks write
+/// a frame before its header, and AMR's magic number last of all.
+#[derive(Default)]
+struct Tail {
+    /// The bytes up to `next` that were not taken.
+    ready: Vec<u8>,
+    next: u64,
+    /// What was written further on, by offset.
+    ahead: BTreeMap<u64, Vec<u8>>,
+    /// The first bytes, when they are known before the sink writes them.
+    start: &'static [u8],
+    /// Where the furthest write ended.
+    len: u64,
+    /// The sink changed bytes that may have been taken: no good file comes
+    /// of it. The sink is not told, as a sink writer whose stream fails
+    /// never ends its `Finalize`.
+    broken: bool,
+}
+
+impl Tail {
+    fn new(start: &'static [u8]) -> Tail {
+        Tail {
+            ready: start.to_vec(),
+            next: start.len() as u64,
+            start,
+            ..Default::default()
+        }
+    }
+
+    /// False for a write over bytes that may have been taken.
+    fn write(&mut self, at: u64, b: &[u8]) -> bool {
+        let end = at + b.len() as u64;
+        if at < self.next {
+            return self
+                .start
+                .get(at as usize..end as usize)
+                .is_some_and(|s| s == b);
+        }
+        if self.ahead.insert(at, b.to_vec()).is_some() {
+            return false;
+        }
+        self.len = self.len.max(end);
+        while let Some(e) = self.ahead.first_entry()
+            && *e.key() <= self.next
+        {
+            if *e.key() < self.next {
+                return false;
+            }
+            let piece = e.remove();
+            self.next += piece.len() as u64;
+            self.ready.extend(piece);
+        }
+        true
+    }
+}
+
+type SharedTail = Arc<Mutex<Tail>>;
+
+fn tail(t: &SharedTail) -> std::sync::MutexGuard<'_, Tail> {
+    t.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The stream the sink writes to: it keeps only what was not taken. A sink
+/// that goes back to change something ends the recording with an error.
+#[implement(IStream)]
+struct TailStream {
+    tail: SharedTail,
+    at: Mutex<u64>,
+}
+
+impl TailStream_Impl {
+    fn at(&self) -> std::sync::MutexGuard<'_, u64> {
+        self.at.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl ISequentialStream_Impl for TailStream_Impl {
+    fn Read(&self, _: *mut core::ffi::c_void, _: u32, read: *mut u32) -> HRESULT {
+        if !read.is_null() {
+            // SAFETY: the caller passes a valid out pointer or null.
+            unsafe { *read = 0 };
+        }
+        STG_E_INVALIDFUNCTION
+    }
+
+    fn Write(&self, data: *const core::ffi::c_void, n: u32, written: *mut u32) -> HRESULT {
+        let mut at = self.at();
+        if n != 0 {
+            if data.is_null() {
+                return STG_E_INVALIDPOINTER;
+            }
+            // SAFETY: the caller passes `n` readable bytes.
+            let b = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), n as usize) };
+            let mut t = tail(&self.tail);
+            if !t.write(*at, b) {
+                t.broken = true;
+            }
+            *at += u64::from(n);
+        }
+        if !written.is_null() {
+            // SAFETY: the caller passes a valid out pointer or null.
+            unsafe { *written = n };
+        }
+        S_OK
+    }
+}
+
+impl IStream_Impl for TailStream_Impl {
+    fn Seek(&self, by: i64, from: STREAM_SEEK, new: *mut u64) -> windows::core::Result<()> {
+        let mut at = self.at();
+        let base = match from {
+            STREAM_SEEK_SET => 0,
+            STREAM_SEEK_CUR => *at,
+            STREAM_SEEK_END => tail(&self.tail).len,
+            _ => return Err(STG_E_INVALIDFUNCTION.into()),
+        };
+        *at = base
+            .checked_add_signed(by)
+            .ok_or(windows::core::Error::from(STG_E_INVALIDFUNCTION))?;
+        if !new.is_null() {
+            // SAFETY: the caller passes a valid out pointer or null.
+            unsafe { *new = *at };
+        }
+        Ok(())
+    }
+    fn SetSize(&self, _: u64) -> windows::core::Result<()> {
+        // The sink's hint of the size to come.
+        Ok(())
+    }
+    fn CopyTo(
+        &self,
+        _: Ref<IStream>,
+        _: u64,
+        _: *mut u64,
+        _: *mut u64,
+    ) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Commit(&self, _: &STGC) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn Revert(&self) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn LockRegion(&self, _: u64, _: u64, _: &LOCKTYPE) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn UnlockRegion(&self, _: u64, _: u64, _: u32) -> windows::core::Result<()> {
+        Err(E_NOTIMPL.into())
+    }
+    fn Stat(&self, st: *mut STATSTG, _: &STATFLAG) -> windows::core::Result<()> {
+        if st.is_null() {
+            return Err(STG_E_INVALIDPOINTER.into());
+        }
+        let s = STATSTG {
+            r#type: STGTY_STREAM.0 as u32,
+            cbSize: tail(&self.tail).len,
+            grfMode: STGM_WRITE,
+            ..Default::default()
+        };
+        // SAFETY: the caller passes room for a STATSTG.
+        unsafe { st.write(s) };
+        Ok(())
+    }
+    fn Clone(&self) -> windows::core::Result<IStream> {
+        Err(E_NOTIMPL.into())
+    }
+}
+
+/// A sink writer encoding PCM, and the file built from its output. Media
+/// Foundation must be started on the thread that makes and uses it.
 pub struct Encoder {
     writer: IMFSinkWriter,
-    memory: IStream,
-    bytes: IMFByteStream,
+    tail: SharedTail,
+    file: FileBuilder,
     index: u32,
     params: Params,
     frames: u64,
@@ -191,13 +365,21 @@ impl Encoder {
         // SAFETY: Media Foundation calls with valid arguments on a thread
         // where it is started; the objects are owned by the Encoder.
         unsafe {
-            let memory = SHCreateMemStream(None).ok_or(errno::ENOMEM)?;
-            let bytes = MFCreateMFByteStreamOnStream(&memory).map_err(fail)?;
+            let tail = Arc::new(Mutex::new(Tail::new(match codec {
+                Codec::Aac => b"",
+                Codec::AmrNb => AMR_MAGIC,
+            })));
+            let stream: IStream = TailStream {
+                tail: tail.clone(),
+                at: Mutex::new(0),
+            }
+            .into();
+            let bytes = MFCreateMFByteStreamOnStream(&stream).map_err(fail)?;
             let mut attrs = None;
             MFCreateAttributes(&mut attrs, 2).map_err(fail)?;
             let attrs = attrs.ok_or(errno::ENOMEM)?;
             attrs
-                .SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &container_type(container))
+                .SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &stream_type(codec))
                 .map_err(fail)?;
             attrs
                 .SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1)
@@ -244,8 +426,8 @@ impl Encoder {
             writer.BeginWriting().map_err(fail)?;
             Ok(Encoder {
                 writer,
-                memory,
-                bytes,
+                tail,
+                file: FileBuilder::new(container, codec, p),
                 index,
                 params: p,
                 frames: 0,
@@ -292,6 +474,31 @@ impl Encoder {
             self.writer.WriteSample(self.index, &s).map_err(io)?;
         }
         self.frames += frames as u64;
+        self.collect()
+    }
+
+    /// Gives the file what the encoder has ready.
+    fn collect(&mut self) -> Result<(), i32> {
+        let b = {
+            let mut t = tail(&self.tail);
+            if t.broken {
+                return Err(errno::EIO);
+            }
+            std::mem::take(&mut t.ready)
+        };
+        self.file.push(&b)
+    }
+
+    /// The writes the file needs now, in their order.
+    pub fn take(&mut self) -> Vec<FileWrite> {
+        self.file.take()
+    }
+
+    /// Puts all that is encoded into the file, for a pause of unknown
+    /// length.
+    pub fn flush(&mut self) -> Result<(), i32> {
+        self.collect()?;
+        self.file.flush();
         Ok(())
     }
 
@@ -305,16 +512,14 @@ impl Encoder {
         self.frames * 1000 / u64::from(self.params.rate.max(1))
     }
 
-    /// The bytes the file has so far (the container's index, written at
-    /// the end, not counted).
-    pub fn written_bytes(&self) -> u64 {
-        // SAFETY: a query of the byte stream the sink writes.
-        unsafe { self.bytes.GetLength() }.unwrap_or(0)
+    /// The bytes the file has when it ends now, its index included.
+    pub fn file_bytes(&self) -> u64 {
+        self.file.size_if_ended() + self.file.bytes_to_come(self.frames)
     }
 
-    /// Ends the file and returns it. `ENODATA` when nothing was encoded
-    /// (Android's `stop` then fails too).
-    pub fn finish(self) -> Result<Vec<u8>, i32> {
+    /// Ends the file; returns its last writes and its length. `ENODATA`
+    /// when nothing was encoded (Android's `stop` then fails too).
+    pub fn finish(mut self) -> Result<(Vec<FileWrite>, u64), i32> {
         if self.frames == 0 {
             return Err(errno::ENODATA);
         }
@@ -322,26 +527,18 @@ impl Encoder {
             crate::log(true, format_args!("recorder: finish: {e}"));
             errno::EIO
         };
-        // SAFETY: Media Foundation and stream calls on objects of this
-        // thread; reads go into `buf` within its length.
-        unsafe {
-            self.writer.Finalize().map_err(io)?;
-            self.memory.Seek(0, STREAM_SEEK_SET, None).map_err(io)?;
-            let mut out = Vec::new();
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                let mut n = 0u32;
-                self.memory
-                    .Read(buf.as_mut_ptr().cast(), buf.len() as u32, Some(&mut n))
-                    .ok()
-                    .map_err(io)?;
-                if n == 0 {
-                    break;
-                }
-                out.extend_from_slice(&buf[..n as usize]);
-            }
-            Ok(out)
+        // SAFETY: a Media Foundation call on an object of this thread.
+        unsafe { self.writer.Finalize() }.map_err(io)?;
+        self.collect()?;
+        if !tail(&self.tail).ahead.is_empty() {
+            crate::log(true, format_args!("recorder: the encoder left a hole"));
+            return Err(errno::EIO);
         }
+        self.file.finish();
+        if self.file.is_empty() {
+            return Err(errno::ENODATA);
+        }
+        Ok((self.file.take(), self.file.len()))
     }
 }
 
@@ -383,13 +580,15 @@ pub struct RecorderConfig {
 enum Cmd {
     Start(Sender<i32>),
     Pause(Sender<i32>),
-    Stop(Sender<Result<Vec<u8>, i32>>),
+    Stop(Sender<Result<u64, i32>>),
 }
 
 #[derive(Default)]
 struct State {
     peak: i32,
     events: VecDeque<i32>,
+    /// The file's writes guest code has not taken yet.
+    writes: VecDeque<FileWrite>,
     closed: bool,
 }
 
@@ -403,6 +602,10 @@ impl Shared {
         self.m.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn write(&self, w: Vec<FileWrite>) {
+        self.lock().writes.extend(w);
+    }
+
     fn event(&self, e: i32) {
         self.lock().events.push_back(e);
         self.cv.notify_all();
@@ -414,7 +617,6 @@ pub struct Recorder {
     tx: Mutex<Option<Sender<Cmd>>>,
     sh: Arc<Shared>,
     thread: Mutex<Option<JoinHandle<()>>>,
-    output: Mutex<Option<Vec<u8>>>,
     params: Params,
 }
 
@@ -462,7 +664,6 @@ impl Recorder {
                 tx: Mutex::new(Some(tx)),
                 sh,
                 thread: Mutex::new(Some(thread)),
-                output: Mutex::new(None),
                 params: p,
             }),
             Ok(Err(e)) => {
@@ -499,28 +700,33 @@ impl Recorder {
     }
 
     /// Ends the recording; returns the file's length (`ENODATA`: nothing
-    /// was recorded).
+    /// was recorded). The file is whole once the writes left are done
+    /// ([`Self::take`]).
     pub fn stop(&self) -> Result<u64, i32> {
         let r = self.send(Cmd::Stop).unwrap_or(Err(errno::EINVAL));
         *self.tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.join();
-        let v = r?;
-        let n = v.len() as u64;
-        *self.output.lock().unwrap_or_else(|e| e.into_inner()) = Some(v);
-        Ok(n)
+        r
     }
 
-    /// Copies the finished file from `offset` into `dst`; returns the
-    /// bytes copied.
-    pub fn read_output(&self, offset: u64, dst: &mut [u8]) -> usize {
-        let o = self.output.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(v) = o.as_ref() else {
-            return 0;
+    /// The next bytes for the app's file: copies them into `dst` and
+    /// returns how many and their offset. `(0, 0)`: none now. The writes
+    /// must be done in the order they are taken.
+    pub fn take(&self, dst: &mut [u8]) -> (usize, u64) {
+        let mut s = self.sh.lock();
+        let Some(w) = s.writes.front_mut() else {
+            return (0, 0);
         };
-        let start = (offset as usize).min(v.len());
-        let n = dst.len().min(v.len() - start);
-        dst[..n].copy_from_slice(&v[start..start + n]);
-        n
+        let n = dst.len().min(w.data.len());
+        dst[..n].copy_from_slice(&w.data[..n]);
+        let offset = w.offset;
+        if n == w.data.len() {
+            s.writes.pop_front();
+        } else {
+            w.data.drain(..n);
+            w.offset += n as u64;
+        }
+        (n, offset)
     }
 
     /// The largest sample magnitude since the last call (0 to 32767).
@@ -626,13 +832,17 @@ fn run(
             Some(Cmd::Pause(r)) => {
                 src.stop();
                 running = false;
+                flush(enc.as_mut(), &sh);
                 let _ = r.send(0);
                 continue;
             }
             Some(Cmd::Stop(r)) => {
                 src.stop();
                 let out = enc.take().map_or(Err(errno::EINVAL), Encoder::finish);
-                let _ = r.send(out);
+                let _ = r.send(out.map(|(w, len)| {
+                    sh.write(w);
+                    len
+                }));
                 break;
             }
             None => {}
@@ -647,6 +857,7 @@ fn run(
                 src.stop();
                 running = false;
                 ended = true;
+                flush(Some(e), &sh);
                 sh.event(err);
                 continue;
             }
@@ -674,9 +885,10 @@ fn run(
             sh.event(err);
             continue;
         }
+        sh.write(e.take());
         let info = if max_ms > 0 && e.duration_ms() >= max_ms as u64 {
             INFO_MAX_DURATION_REACHED
-        } else if max_bytes > 0 && e.written_bytes() >= max_bytes as u64 {
+        } else if max_bytes > 0 && e.file_bytes() >= max_bytes as u64 {
             INFO_MAX_FILESIZE_REACHED
         } else {
             0
@@ -685,11 +897,21 @@ fn run(
             src.stop();
             running = false;
             ended = true;
+            flush(Some(e), &sh);
             sh.event(info);
         }
     }
     drop(enc);
     drop(mf);
+}
+
+/// Puts what is encoded so far into the file while nothing is recorded.
+/// An error comes back from the next write or the end.
+fn flush(e: Option<&mut Encoder>, sh: &Shared) {
+    if let Some(e) = e {
+        let _ = e.flush();
+        sh.write(e.take());
+    }
 }
 
 #[cfg(test)]
@@ -757,10 +979,28 @@ mod tests {
         assert_eq!(r.start(), 0);
         std::thread::sleep(Duration::from_millis(ms / 4));
         let n = r.stop()?;
-        let mut v = vec![0u8; n as usize + 10];
-        assert_eq!(r.read_output(0, &mut v), n as usize);
-        v.truncate(n as usize);
+        let mut v = vec![];
+        write_out(&r, &mut v);
+        assert_eq!(v.len() as u64, n);
         Ok(v)
+    }
+
+    /// Does the writes there are on `file`, as the guest does.
+    fn write_out(r: &Recorder, file: &mut Vec<u8>) {
+        // Smaller than a write, so that they are taken in parts.
+        let mut buf = [0u8; 1000];
+        loop {
+            let (n, offset) = r.take(&mut buf);
+            if n == 0 {
+                return;
+            }
+            let end = offset as usize + n;
+            assert!(offset as usize <= file.len(), "no hole");
+            if file.len() < end {
+                file.resize(end, 0);
+            }
+            file[offset as usize..end].copy_from_slice(&buf[..n]);
+        }
     }
 
     fn decoded_tone(file: Vec<u8>) -> (u32, u32, f64) {
@@ -773,6 +1013,22 @@ mod tests {
             .collect();
         let hz = crate::analysis::frequency(&mono, pcm.rate).unwrap_or(0.0);
         (pcm.rate, pcm.channels, hz)
+    }
+
+    #[test]
+    fn the_sinks_writes_come_out_in_order() {
+        let mut t = Tail::new(b"#!");
+        // A frame before its header, then the start, which is known.
+        assert!(t.write(4, b"ef"));
+        assert_eq!((t.ready.as_slice(), t.len), (&b"#!"[..], 6));
+        assert!(t.write(2, b"cd"));
+        assert!(t.write(0, b"#!"));
+        assert_eq!(t.ready, b"#!cdef");
+        assert!(t.ahead.is_empty());
+        // Changing what may have been taken is refused.
+        assert!(!t.write(0, b"??"));
+        assert!(!t.write(3, b"x"));
+        assert!(!t.write(5, b"xyz"));
     }
 
     #[test]
@@ -834,6 +1090,55 @@ mod tests {
         let (rate, channels, hz) = decoded_tone(f);
         assert_eq!((rate, channels), (44_100, 1));
         assert!((hz - 1000.0).abs() < 10.0, "{hz} Hz");
+    }
+
+    /// The process ends without `stop`: what was written until then plays.
+    #[test]
+    fn a_recording_never_stopped_is_playable() {
+        for container in [Container::Mpeg4, Container::ThreeGpp, Container::Adts] {
+            let p = params(Codec::Aac, 44_100, 1, 128_000);
+            let cfg = RecorderConfig::default();
+            let src = Tone::new(p, 1000.0);
+            let r = Recorder::with_source(src, container, Codec::Aac, p, &cfg).unwrap();
+            assert_eq!(r.start(), 0);
+            let mut file = vec![];
+            let began = Instant::now();
+            // Over two seconds of sound, so more than one fragment.
+            while file.len() < 40_000 {
+                assert!(began.elapsed() < Duration::from_secs(30), "{container:?}");
+                std::thread::sleep(Duration::from_millis(50));
+                write_out(&r, &mut file);
+            }
+            r.close();
+            let pcm = crate::decode::decode(file.clone(), 0).unwrap();
+            let seconds = pcm.samples.len() as f64 / 44_100.0;
+            let written = file.len() as f64 / 16_000.0;
+            assert!(
+                (seconds - written).abs() < 0.3 * written,
+                "{container:?}: {seconds} s of sound in {written} s of bytes"
+            );
+            let (rate, channels, hz) = decoded_tone(file);
+            assert_eq!((rate, channels), (44_100, 1));
+            assert!((hz - 1000.0).abs() < 10.0, "{container:?}: {hz} Hz");
+        }
+    }
+
+    #[test]
+    fn a_file_size_limit_holds_for_the_whole_file() {
+        let p = params(Codec::Aac, 48_000, 1, 96_000);
+        let cfg = RecorderConfig {
+            max_file_bytes: 20_000,
+            ..Default::default()
+        };
+        let src = Tone::new(p, 440.0);
+        let r = Recorder::with_source(src, Container::Mpeg4, Codec::Aac, p, &cfg).unwrap();
+        assert_eq!(r.start(), 0);
+        assert_eq!(
+            r.next_event(Duration::from_secs(20)),
+            INFO_MAX_FILESIZE_REACHED
+        );
+        let n = r.stop().unwrap();
+        assert!((15_000..24_000).contains(&n), "{n} bytes");
     }
 
     #[test]

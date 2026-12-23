@@ -269,6 +269,8 @@ fn record_audio_is_asked_for_and_capture_goes_through_sysd() {
     let recorder = find(&seen, "recorder bytes=");
     assert!(recorder.contains("box=ftyp"), "{recorder}");
     assert!(num(recorder, "bytes") > 4_000, "{recorder}");
+    // Written while it is recorded, not at the end (ADR 0235).
+    assert!(num(recorder, "during") > 1_000, "{recorder}");
     let log = std::fs::read_to_string(&log_file).unwrap();
     assert!(log.contains("event=microphone_in_use package=org.andruna.capture active=true"));
     assert!(log.contains("event=microphone_in_use package=org.andruna.capture active=false"));

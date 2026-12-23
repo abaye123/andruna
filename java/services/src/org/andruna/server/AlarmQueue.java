@@ -30,6 +30,20 @@ final class AlarmQueue<K> {
     static final long MIN_FUTURITY_MS = 5_000;
     /** AlarmManagerService's {@code MIN_INTERVAL} default. */
     static final long MIN_INTERVAL_MS = 60_000;
+    /** Differences of the wall clock that are no change of it. */
+    static final long CLOCK_SLACK_MS = 1_000;
+    /** An alarm further away does not start Andruna: "never", as apps say it. */
+    static final long FAR_MS = 10L * 365 * 24 * 60 * 60 * 1000;
+
+    /** Whether an alarm starts Andruna while it is stopped (ADR 0234). */
+    enum Start {
+        /** Not: it is delivered when Andruna runs again. */
+        NO,
+        /** At its time: exact, an alarm clock, or allowed while idle. */
+        ON_TIME,
+        /** Soon after it, together with others: an inexact wakeup alarm. */
+        LATER
+    }
 
     /** The two clocks, injected by the tests. */
     interface Clock {
@@ -53,6 +67,7 @@ final class AlarmQueue<K> {
         final Object payload;
         /** For setAlarmClock: what getNextAlarmClock reports. */
         final Object alarmClock;
+        Start start = Start.NO;
         /** Deliveries this alarm stands for (a repeating alarm that missed some). */
         int count;
 
@@ -79,9 +94,26 @@ final class AlarmQueue<K> {
 
     private final Clock mClock;
     private final List<Alarm<K>> mAlarms = new ArrayList<>();
+    /** The wall clock less the elapsed one, as of the last change of the wall clock. */
+    private long mOffset;
 
     AlarmQueue(Clock clock) {
         mClock = clock;
+        mOffset = clock.wall() - clock.elapsed();
+    }
+
+    /**
+     * Whether the wall clock was changed since the last call: elapsed
+     * alarms have another wall-clock time then. Small differences are the
+     * two clocks being read one after the other.
+     */
+    synchronized boolean clockChanged() {
+        long offset = mClock.wall() - mClock.elapsed();
+        if (Math.abs(offset - mOffset) <= CLOCK_SLACK_MS) {
+            return false;
+        }
+        mOffset = offset;
+        return true;
     }
 
     /**
@@ -111,6 +143,48 @@ final class AlarmQueue<K> {
                 payload, alarmClock);
         mAlarms.add(a);
         return a;
+    }
+
+    /**
+     * Puts back an alarm that was kept while Andruna was stopped, due at
+     * {@code wall} on the wall clock (at once when that has passed). One
+     * set since then with the same key stays.
+     */
+    synchronized Alarm<K> restore(K key, String packageName, int uid, int type, long wall,
+            long interval, Start start, Object payload, Object alarmClock) {
+        if (type < RTC_WAKEUP || type > ELAPSED_REALTIME) {
+            return null;
+        }
+        for (Alarm<K> a : mAlarms) {
+            if (a.key.equals(key)) {
+                return null;
+            }
+        }
+        boolean rtc = type == RTC_WAKEUP || type == RTC;
+        Alarm<K> a = new Alarm<>(key, packageName, uid, type,
+                rtc ? wall : wall - mOffset, Math.max(0, interval),
+                payload, alarmClock);
+        a.start = start;
+        mAlarms.add(a);
+        return a;
+    }
+
+    /** The alarms now, in no order. */
+    synchronized List<Alarm<K>> all() {
+        return new ArrayList<>(mAlarms);
+    }
+
+    /** The wall-clock time of the first alarm with {@code start} that is not {@link #FAR_MS} away, or -1. */
+    synchronized long firstWall(Start start) {
+        long best = -1;
+        long far = mClock.wall() + FAR_MS;
+        for (Alarm<K> a : mAlarms) {
+            if (a.start == start && wallTime(a) < far) {
+                long w = Math.max(0, wallTime(a));
+                best = best < 0 ? w : Math.min(best, w);
+            }
+        }
+        return best;
     }
 
     /** Removes the alarm with {@code key}; true when there was one. */
@@ -216,9 +290,13 @@ final class AlarmQueue<K> {
         return best;
     }
 
-    /** The wall-clock time the alarm is due at. */
-    long wallTime(Alarm<K> a) {
-        return a.rtc() ? a.when : mClock.wall() + (a.when - mClock.elapsed());
+    /** The wall-clock time the alarm is due at (the last there is for one near the end of time). */
+    synchronized long wallTime(Alarm<K> a) {
+        if (a.rtc()) {
+            return a.when;
+        }
+        return mOffset > 0 && a.when > Long.MAX_VALUE - mOffset ? Long.MAX_VALUE
+                : a.when + mOffset;
     }
 
     private long now(int type) {

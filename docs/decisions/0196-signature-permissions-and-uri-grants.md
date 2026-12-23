@@ -27,6 +27,10 @@ stored, so install order, updates and removal need no repair:
   the genuine microG (its package name, signed by its certificate alone, as
   in ADR 0179), as to a privileged app on Android: it starts app ops for the
   apps it serves.
+- A `dangerous` permission that a package declares is asked for as the
+  platform's runtime permissions are (ADR 0134), each on its own, and is on
+  the app's page (amendment of 2026-12-22; until then it was granted at
+  install). An app below API 23 holds it from install.
 - An undeclared permission is nobody's until its declarer is installed;
   sysd then announces the packages it changed.
 - A package that declares another signer's permission is refused

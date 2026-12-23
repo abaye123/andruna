@@ -601,6 +601,16 @@ public class PermissionPromptTests
     }
 
     [Fact]
+    public void APermissionAnotherAppDeclares_IsNamed()
+    {
+        const string Read = "org.example.owner.permission.READ";
+        var p = PermissionPrompt.For(Dialog(Read, false, Read), Strings);
+        Assert.Equal("PermissionAskDeclared:\u2068Example\u2069", p.Question);
+        Assert.Equal(["\u2068" + Read + "\u2069"], p.Details);
+        Assert.Equal([new PromptButton("PermissionAllow", DialogChoice.Allow), new PromptButton("PermissionDeny", DialogChoice.Deny)], p.Buttons);
+    }
+
+    [Fact]
     public void AllFilesAccess_AsksForTheAppsFolders_WithAllowAndDeny()
     {
         var p = PermissionPrompt.For(Dialog(PermissionPrompt.AllFilesAccess, false, PermissionPrompt.AllFilesAccess), Strings);

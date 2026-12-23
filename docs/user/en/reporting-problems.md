@@ -19,9 +19,9 @@ You do not need a GitHub account.
    of Andruna and Windows, the processor, the app's language, the app,
    your description, the crash when there is one, and the end of
    Andruna's logs. Your user name, your PC's name, e-mail addresses, the
-   folders of your user profile, account IDs, IP and MAC addresses and
-   Wi-Fi network names are already replaced. You can untick **Include the
-   log**.
+   folders of your user profile, account IDs, IP and MAC addresses,
+   Wi-Fi network names, and passwords and sign-in codes it recognizes are
+   already replaced. You can untick **Include the log**.
 4. Choose **Send**. The report is published on GitHub as a **public**
    issue, and Andruna shows you its number with a link. If the same crash
    was already reported, your report is added to that issue.
@@ -76,7 +76,7 @@ ui/src/Andruna.Manager/Pages/DiagnosticsPage.Send.cs, services/report-worker
 (deduplication, rate limits, labels);
 ui/README.md "Diagnostics" and "Crash dialog";
 ui/src/Andruna.Manager.Core/Diagnostics/IssueReport.cs (Redactor: profile
-paths, e-mail addresses, SIDs, user and machine names);
+paths, e-mail addresses, SIDs, user and machine names, secrets);
 ui/src/Andruna.Manager.Core/ViewModels/DiagnosticsViewModel.cs
 SaveReportAsync (logs redacted line by line);
 ui/src/Andruna.Manager/Pages/DiagnosticsPage.xaml.cs SaveReportFileAsync

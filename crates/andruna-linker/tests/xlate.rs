@@ -253,6 +253,20 @@ fn unhandled_arm64_stack_overflow_is_reported() {
     assert!(e.contains("terminated by signal 11"), "{e}");
 }
 
+/// arm64 code that reads a bad address without a handler: the process ends
+/// at once by SIGSEGV, with the guest's registers in the report (issue 149:
+/// it ended with 0xC0000005, seconds later).
+#[test]
+fn unhandled_arm64_fault_ends_by_its_signal() {
+    let Some(b) = build() else { return };
+    let (c, o, e) = run(&b, &b.arm64, &["fault"], &[]);
+    let want = andruna_lx::signal::signal_exit_code(11) as i32;
+    assert_eq!(c, want, "{o}\n{e}");
+    assert!(!o.contains("not reached"), "{o}");
+    assert!(e.contains("SIGSEGV: guest read at 0x10"), "{e}");
+    assert!(e.contains("terminated by signal 11"), "{e}");
+}
+
 #[test]
 fn arm64_library_runs_with_precise_faults() {
     let Some(b) = build() else { return };

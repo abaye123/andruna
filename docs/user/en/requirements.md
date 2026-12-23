@@ -19,8 +19,8 @@ Nothing of Andruna runs until you open Andruna or an app. After you close
 the last Android app and the Andruna app, and no app works in the background
 (for example playing music), Andruna's service and Android's
 system services keep running for 45 seconds, so an app you open again
-starts fast, and then stop by themselves. While they are stopped, alarms
-that apps set do not go off.
+starts fast, and then stop by themselves. For an app's alarm or reminder
+Windows starts them again, for as long as the app needs.
 
 <!-- Windows 11 check: installer/andruna.nsi (${AtLeastBuild} 22000,
 NeedsWindows11). Processor: installer/README.md ("Refuses to run ... when it

@@ -210,7 +210,9 @@ final class Geolocation {
 
     /**
      * A new document: its grants, prompts and watches end, as Chromium's
-     * do with the document (the app's prompt is told to hide).
+     * do with the document (the app's prompt is told to hide). On the
+     * JavaBridge thread, in order with the documents' calls: later, it
+     * would refuse what the new document has asked already.
      */
     void documentChanged() {
         boolean asking;
@@ -219,8 +221,10 @@ final class Geolocation {
             asking = !mAsking.isEmpty();
         }
         if (asking) {
-            WebChromeClient chrome = mChrome.get();
-            if (chrome != null) chrome.onGeolocationPermissionsHidePrompt();
+            HostBridge.main().post(() -> {
+                WebChromeClient chrome = mChrome.get();
+                if (chrome != null) chrome.onGeolocationPermissionsHidePrompt();
+            });
             List<String> origins;
             synchronized (this) {
                 origins = new ArrayList<>(mAsking.keySet());

@@ -193,9 +193,11 @@ pub struct Output {
     open: Option<Option<String>>,
     /// The linker's last fault or abort report, without its prefix.
     fault: Vec<String>,
-    /// Its reports of allocations that failed.
+    /// The arm64 translator's last report of a fault, without its prefix.
+    translated: Vec<String>,
+    /// The linker's reports of allocations that failed.
     memory: Vec<String>,
-    /// Which of the two its next indented lines belong to.
+    /// Which of the linker's two its next indented lines belong to.
     in_memory: bool,
     /// The runtime's abort lines ([`is_fatal`]): the first ones of the last
     /// abort, which say why (`JNI FatalError called: ...`, a failed
@@ -264,6 +266,10 @@ fn is_fatal(line: &str) -> bool {
 
 const LINKER: &str = "[andruna-linker] ";
 
+/// The arm64 translator's report of a fault no guest handler takes: a
+/// `SIGSEGV: ...` line, then the guest's registers.
+const TRANSLATOR: &str = "[andruna-xlate] ";
+
 /// The first words of the linker's reports of an end.
 const FAULTS: [&str; 4] = ["guest fault", "host fault", "guest abort", "host abort"];
 
@@ -308,6 +314,19 @@ impl Output {
                     // Two spaces are the prefix's; what is more says that a
                     // line belongs to the one before it.
                     block.push(l.strip_prefix("  ").unwrap_or(l).to_string());
+                }
+                return true;
+            }
+            return false;
+        }
+        if let Some(l) = line.strip_prefix(TRANSLATOR) {
+            if l.starts_with("SIG") {
+                self.translated = vec![l.to_string()];
+                return true;
+            }
+            if l.starts_with(' ') && !self.translated.is_empty() {
+                if self.translated.len() < REPORT_LINES {
+                    self.translated.push(l.trim_start().to_string());
                 }
                 return true;
             }
@@ -421,7 +440,7 @@ impl Output {
                 };
                 if abort && !fatal.is_empty() {
                     crashed(kind, fatal)
-                } else if !self.fault.is_empty() {
+                } else if self.has_fault() {
                     crashed(kind, self.fault_summary())
                 } else {
                     crashed(kind, describe_code(code.into()))
@@ -430,7 +449,7 @@ impl Output {
             // A Windows exception in the host, or a panic of it (Rust's
             // report).
             ExitStatus::Other(c) if (0xC000_0000..0xFFFF_FFFF).contains(&c) => {
-                if self.fault.is_empty() {
+                if !self.has_fault() {
                     let mut s = describe_code(code.into());
                     if let Some(m) = self.memory.first() {
                         s = format!("{s}\n{m}");
@@ -458,7 +477,17 @@ impl Output {
             .flatten()
     }
 
+    fn has_fault(&self) -> bool {
+        !self.fault.is_empty() || !self.translated.is_empty()
+    }
+
+    /// Where the process faulted. For translated arm64 code that is the
+    /// guest's `pc` and `lr`; the linker's report of the same end shows the
+    /// translator repeating the fault.
     fn fault_summary(&self) -> String {
+        if !self.translated.is_empty() {
+            return self.translated[..self.translated.len().min(3)].join("\n");
+        }
         self.fault[..self.fault.len().min(STACK_LINES + 1)].join("\n")
     }
 
@@ -482,6 +511,7 @@ impl Output {
         }
         for p in [
             self.fatal_lines(),
+            self.translated.join("\n"),
             self.fault.join("\n"),
             self.memory.join("\n"),
         ] {
@@ -809,6 +839,33 @@ mod tests {
             crash(o.ending(0xC000_0409, None, None)).summary,
             "the process ended with status 0xc0000409\nout of memory: 64 bytes asked for on thread 8"
         );
+    }
+
+    /// The translator's report, as in issue 149, is the reason and is part
+    /// of the report, whichever way the process ended.
+    #[test]
+    fn a_fault_of_translated_code_names_the_guest_code() {
+        let o = output(
+            "[andruna-xlate] SIGSEGV: guest read at 0x1000 (host: free) (translated arm64 code)\n\
+             [andruna-xlate]   pc 0x10 (libapp.so+0x367e4)\n\
+             [andruna-xlate]   lr 0x20 (libapp.so+0x35c24)\n\
+             [andruna-xlate]   sp 0x30\n\
+             [andruna-xlate] exit(1) from translated arm64 code\n\
+             [andruna-linker] host fault 0xc0000005 at 0x40 on thread 7\n\
+             [andruna-linker]   #0 0x40 host andruna-app.exe+0x40\n",
+        );
+        for code in [0xE0A0_008B, 0xC000_0005] {
+            let c = crash(o.ending(code, None, None));
+            assert_eq!(c.kind, CrashKind::NativeFault);
+            assert_eq!(
+                c.summary,
+                "SIGSEGV: guest read at 0x1000 (host: free) (translated arm64 code)\n\
+                 pc 0x10 (libapp.so+0x367e4)\nlr 0x20 (libapp.so+0x35c24)"
+            );
+        }
+        let r = o.report();
+        assert!(r.contains("sp 0x30\n\nhost fault 0xc0000005"), "{r}");
+        assert!(!r.contains("exit(1)"), "{r}");
     }
 
     /// An abort through JNI's FatalError as reported on 2026-12-15: the

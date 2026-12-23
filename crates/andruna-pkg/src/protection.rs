@@ -172,6 +172,16 @@ impl Registry {
         }
     }
 
+    /// Whether `name` is a `dangerous` permission that a package declares:
+    /// the user is asked for it, as for the platform's
+    /// ([`crate::permissions::RUNTIME`]). The platform's own names are not
+    /// answered here.
+    pub fn declared_dangerous(&self, name: &str) -> bool {
+        self.owners
+            .get(name)
+            .is_some_and(|o| o.permission.is_dangerous())
+    }
+
     /// The first permission of `declared` that another signer's package
     /// owns, with that package: Android refuses such an install
     /// (`INSTALL_FAILED_DUPLICATE_PERMISSION`), since the package's
@@ -190,6 +200,19 @@ impl Registry {
             (!same).then(|| (p.name.clone(), o.package.clone()))
         })
     }
+}
+
+/// Whether the user can be asked about a declared permission by its name: a
+/// qualified name of plain characters (no line breaks or direction marks
+/// that change the question's text), and none that looks like one of the
+/// platform's groups.
+pub fn can_be_shown(name: &str) -> bool {
+    name.len() <= 255
+        && name.contains('.')
+        && !name.starts_with("android.permission-group.")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 /// Keeps the level of a permission an update turns from another level into
@@ -288,6 +311,58 @@ mod tests {
             let owner = declares(rec("org.example.owner", "aa", &[]), PERM, level);
             assert!(held(&[&owner, &stranger], &stranger), "{level:#x}");
         }
+    }
+
+    #[test]
+    fn a_declared_dangerous_permission_waits_for_the_user() {
+        // dangerous, and dangerous|instant.
+        for level in [DANGEROUS, 0x1001] {
+            let owner = declares(rec("org.example.owner", "aa", &[PERM]), PERM, level);
+            let mut app = rec("org.example.app", "bb", &[PERM]);
+            app.target_sdk = 34;
+            assert!(!held(&[&owner, &app], &app), "{level:#x}");
+            // Neither the declarer nor its certificate gets it unasked.
+            let mut own = owner.clone();
+            own.target_sdk = 34;
+            assert!(!held(&[&own], &own), "{level:#x}");
+            app.runtime.grant(PERM, false);
+            assert!(held(&[&owner, &app], &app), "{level:#x}");
+            // The declarer is gone: nobody holds it.
+            assert!(!held(&[&app], &app), "{level:#x}");
+            // Below API 23 it is held from install.
+            let mut old = rec("org.example.old", "bb", &[PERM]);
+            old.target_sdk = 22;
+            assert!(held(&[&owner, &old], &old), "{level:#x}");
+        }
+        // A platform name that a package declares is not the package's.
+        let taker = declares(
+            rec("org.example.taker", "aa", &[]),
+            "android.permission.INTERNET",
+            DANGEROUS,
+        );
+        let r = Registry::new([&taker].into_iter());
+        assert!(!r.declared_dangerous("android.permission.INTERNET"));
+    }
+
+    #[test]
+    fn misleading_names_are_not_asked_for() {
+        for ok in [
+            "org.example.owner.READ",
+            "android.vendor.SECRET",
+            "a.b-c_D9",
+        ] {
+            assert!(can_be_shown(ok), "{ok}");
+        }
+        for bad in [
+            "CAMERA",
+            "",
+            "android.permission-group.CAMERA",
+            "a.b\nall your files",
+            "a.b\u{2069} c",
+        ] {
+            assert!(!can_be_shown(bad), "{bad:?}");
+        }
+        assert!(!can_be_shown(&"a.".repeat(200)));
     }
 
     #[test]

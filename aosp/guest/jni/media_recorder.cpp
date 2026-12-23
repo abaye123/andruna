@@ -11,18 +11,25 @@
 //                       the encoder
 //   setParameter        audio-param-sampling-rate, -number-of-channels,
 //                       -encoding-bitrate, max-duration, max-filesize
-//   _setOutputFile      the file descriptor the file is written to at stop
+//   _setOutputFile      the file descriptor the file is written to while it
+//                       is recorded: up to its last second it is playable
+//                       when the process ends without stop (ADR 0235). A
+//                       pipe takes the formats that are only appended to
+//                       (AAC_ADTS, raw AMR_NB)
 //   _prepare            opens the capture through sysd and the encoder:
 //                       IOException without a microphone or an encoder,
 //                       RuntimeException without RECORD_AUDIO (or with
 //                       Windows' microphone setting off)
 //   start, pause,       pause leaves the paused time out of the file
-//   resume, stop        stop writes the file; RuntimeException when nothing
-//                       was recorded, as Android's stop
+//   resume, stop        stop ends the file; RuntimeException when nothing
+//                       was recorded, as Android's stop, or when the file
+//                       could not be written
+//   reset, release      end the file of a recording not stopped
 //   getMaxAmplitude     the largest sample magnitude since the last call
 //   events              MEDIA_RECORDER_INFO_MAX_DURATION_REACHED and
 //                       _MAX_FILESIZE_REACHED; MEDIA_RECORDER_ERROR_UNKNOWN
-//                       when the microphone goes away while recording
+//                       when the microphone goes away while recording or
+//                       the file cannot be written
 // A video source fails in prepare with IOException (no video recording
 // yet, quality debt).
 
@@ -63,6 +70,10 @@ struct Recorder {
     bool video = false;
     andruna_recorder_config cfg{};
     int fd = -1;
+    // The file's writes: by the event thread while it runs, else by the
+    // thread that ends the recording.
+    uint64_t appended = 0;  // where the bytes written so far end
+    int writeError = 0;
     uint64_t handle = 0;
     jobject weakRef = nullptr;  // global: the WeakReference<MediaRecorder>
     pthread_t events{};
@@ -93,19 +104,57 @@ void resetConfig(Recorder* r) {
     r->cfg.size = sizeof(r->cfg);
 }
 
+// Writes all of `data` at `offset`; 0 or an errno value.
+int writeAt(Recorder* r, uint64_t offset, const uint8_t* data, size_t len) {
+    while (len > 0) {
+        ssize_t w = pwrite(r->fd, data, len, off_t(offset));
+        // A pipe has no offsets, but takes what comes next.
+        if (w < 0 && errno == ESPIPE && offset == r->appended) w = write(r->fd, data, len);
+        if (w < 0 && errno == EINTR) continue;
+        if (w <= 0) return w < 0 ? errno : EIO;
+        data += w;
+        len -= size_t(w);
+        offset += uint64_t(w);
+        if (offset > r->appended) r->appended = offset;
+    }
+    return 0;
+}
+
+// Does the writes the file has now. After an error the rest is dropped.
+void writeOut(Recorder* r) {
+    std::vector<uint8_t> buf(64 * 1024);
+    for (;;) {
+        uint64_t offset = 0;
+        int64_t n = andruna_recorder_take(r->handle, &offset, buf.data(), uint32_t(buf.size()));
+        if (n <= 0) return;
+        if (r->writeError != 0) continue;
+        r->writeError = writeAt(r, offset, buf.data(), size_t(n));
+        if (r->writeError != 0) {
+            __android_log_print(ANDROID_LOG_WARN, kTag, "cannot write the output file (%d)",
+                                r->writeError);
+        }
+    }
+}
+
 void* eventMain(void* p) {
     auto* r = static_cast<Recorder*>(p);
     ScopedAttach attach("MediaRecorder events");
     JNIEnv* env = attach.env();
+    bool failed = false;
     while (!r->stopEvents.load()) {
         int32_t e = andruna_recorder_event(r->handle, 200ll * 1000000);
+        writeOut(r);
+        if (e == 0 && r->writeError != 0 && !failed) {
+            failed = true;
+            e = -r->writeError;
+        }
         if (e == 0) continue;
         if (!env || !r->weakRef) continue;
         if (e > 0) {
             env->CallStaticVoidMethod(gClass, gPost, r->weakRef, MEDIA_RECORDER_EVENT_INFO, e, 0,
                                       nullptr);
         } else {
-            __android_log_print(ANDROID_LOG_WARN, kTag, "the capture failed (error %d)", e);
+            __android_log_print(ANDROID_LOG_WARN, kTag, "the recording failed (error %d)", e);
             env->CallStaticVoidMethod(gClass, gPost, r->weakRef, MEDIA_RECORDER_EVENT_ERROR,
                                       MEDIA_RECORDER_ERROR_UNKNOWN, 0, nullptr);
         }
@@ -122,10 +171,15 @@ void stopEventThread(Recorder* r) {
     r->stopEvents = false;
 }
 
-// Closes the host recorder (a recording not stopped is dropped).
+// Closes the host recorder. The file of a recording not stopped ends, as
+// Android's reset and release do.
 void closeHost(Recorder* r) {
     if (r->handle == 0) return;
     stopEventThread(r);
+    if (r->state == State::Recording || r->state == State::Paused) {
+        andruna_recorder_stop(r->handle, nullptr);
+        writeOut(r);
+    }
     andruna_recorder_close(r->handle);
     r->handle = 0;
 }
@@ -134,6 +188,8 @@ void resetAll(Recorder* r) {
     closeHost(r);
     if (r->fd >= 0) close(r->fd);
     r->fd = -1;
+    r->appended = 0;
+    r->writeError = 0;
     r->audio = r->video = false;
     r->state = State::Initial;
     resetConfig(r);
@@ -352,6 +408,11 @@ void start(JNIEnv* env, jobject thiz) {
     if (!r) return;
     std::lock_guard<std::mutex> l(r->m);
     if (r->state != State::Prepared) return illegalState(env, "start called in an invalid state");
+    // Nothing of a longer file that was there before stays (a pipe has no
+    // length).
+    if (ftruncate(r->fd, 0) != 0 && errno != EINVAL && errno != ESPIPE) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "cannot truncate the output file (%d)", errno);
+    }
     if (andruna_recorder_start(r->handle) != 0) return illegalState(env, "start failed.");
     r->stopEvents = false;
     r->eventsRunning = pthread_create(&r->events, nullptr, eventMain, r) == 0;
@@ -378,29 +439,6 @@ void resumeRec(JNIEnv* env, jobject thiz) {
     r->state = State::Recording;
 }
 
-// Writes the finished file to the app's descriptor from its start.
-bool writeFile(Recorder* r, uint64_t bytes) {
-    std::vector<uint8_t> buf(64 * 1024);
-    uint64_t done = 0;
-    while (done < bytes) {
-        int64_t n = andruna_recorder_read(r->handle, done, buf.data(), uint32_t(buf.size()));
-        if (n <= 0) return false;
-        size_t off = 0;
-        while (off < size_t(n)) {
-            ssize_t w = pwrite(r->fd, buf.data() + off, size_t(n) - off, off_t(done + off));
-            if (w < 0 && errno == EINTR) continue;
-            if (w <= 0) return false;
-            off += size_t(w);
-        }
-        done += uint64_t(n);
-    }
-    // A longer file that was there before ends where this one does.
-    if (ftruncate(r->fd, off_t(bytes)) != 0) {
-        __android_log_print(ANDROID_LOG_WARN, kTag, "cannot truncate the output file (%d)", errno);
-    }
-    return true;
-}
-
 void stop(JNIEnv* env, jobject thiz) {
     Recorder* r = need(env, thiz);
     if (!r) return;
@@ -409,12 +447,12 @@ void stop(JNIEnv* env, jobject thiz) {
         return illegalState(env, "stop called in an invalid state");
     }
     stopEventThread(r);
-    uint64_t bytes = 0;
-    int32_t e = andruna_recorder_stop(r->handle, &bytes);
-    bool ok = e == 0 && writeFile(r, bytes);
-    if (e != 0 || !ok) {
-        __android_log_print(ANDROID_LOG_WARN, kTag, "stop failed (error %d)", e);
-    }
+    int32_t e = andruna_recorder_stop(r->handle, nullptr);
+    writeOut(r);
+    if (e == 0) e = -r->writeError;
+    bool ok = e == 0;
+    if (!ok) __android_log_print(ANDROID_LOG_WARN, kTag, "stop failed (error %d)", e);
+    r->state = State::Initial;
     // As Android: after stop the recorder is back in its initial state.
     resetAll(r);
     if (!ok) jniThrowException(env, "java/lang/RuntimeException", "stop failed.");

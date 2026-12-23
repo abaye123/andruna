@@ -6,7 +6,15 @@ process beyond the app" under 60 MB: private working set after the first
 frame, minus the app's Java heap and native allocations) reachable, and
 why are we far from it today?
 
-Short answer: today each app costs about 150 MiB of private working set,
+**Status of the fixes** (the numbers up to "Ranked fixes" are from before
+them): fixes 1 and 4 are in place ([ADR 0171](../decisions/0171-shared-views-for-elf-segments.md)),
+fix 3 is in place ([ADR 0173](../decisions/0173-boot-image-shared-pages.md)),
+fix 5 is in place except for not reading `.symtab` at load. Fix 2
+(graphics) is open. After fixes 1, 4 and 5 Editor was at 87.3 MiB of private
+working set and Notally at 81.6; see the measurements at the end.
+
+Short answer on 2026-12-04, before the fixes: each app costs about 150 MiB
+of private working set,
 of which about 14 MiB is the app's own heaps, so about **136 to 141 MiB
 beyond the app**. Four items explain about 105 MiB of it, and each has a
 known fix. With all four, the estimate is 55 to 65 MiB: the target is

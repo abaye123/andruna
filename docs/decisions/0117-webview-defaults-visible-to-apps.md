@@ -51,7 +51,9 @@ behavior an app sees where the two differ.
   preferences) answers at once; otherwise the app's
   `WebChromeClient.onGeolocationPermissionsShowPrompt` decides, and
   without a client that overrides it the page gets `PERMISSION_DENIED`
-  ("User denied Geolocation"). A grant lasts for the document. The
+  ("User denied Geolocation"). A grant lasts for the document: it ends
+  when WebView2 announces the next one (`ContentLoading`), in order with the
+  pages' calls, not when a navigation starts. The
   positions come from the app's own `LocationManager` (fused provider,
   high accuracy when asked), so the app's location permission, approximate
   location, a location chosen for the app and the location indicator
@@ -68,6 +70,13 @@ behavior an app sees where the two differ.
   `onReceivedClientCertRequest`; the defaults cancel, as on Android.
   WebView2's own dialogs, error page and Windows' certificate picker are
   never shown. A client certificate the app holds cannot be presented.
+- **A page's process that is gone (amended 2026-12-23)** reaches
+  `onRenderProcessGone` when it is the page's renderer or the whole
+  browser; WebView2's GPU and utility processes, which it starts again
+  itself, do not. An app that does not handle it ends on Android; here the
+  page is loaded again first, and the app ends when that happens twice in a
+  minute or the browser is gone. An unresponsive renderer reaches
+  `WebViewRenderProcessClient`, not `onRenderProcessGone`.
 - **No browser keys or status bar**: WebView2's accelerator keys (find,
   print, reload) and status bar are off; developer tools only with
   `WebView.setWebContentsDebuggingEnabled(true)`.

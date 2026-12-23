@@ -50,7 +50,7 @@ Windows' audio engine happens to report them:
   one up (the defaults an app sees when it reads the file back).
   `prepare` without `RECORD_AUDIO` or with Windows' setting off throws
   `RuntimeException` (Android's "setAudioSource failed."), without a
-  microphone `IOException`.
+  microphone `IOException`. How the file is written: ADR 0235.
 
 ## Consequences
 - An app on a PC whose microphone is off in Windows gets the same answer

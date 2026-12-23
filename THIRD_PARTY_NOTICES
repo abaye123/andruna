@@ -1052,10 +1052,10 @@ OpenStreetMap map tiles (shown, not shipped)
   OpenStreetMap is stored in or shipped with Andruna.
 
 microG (GmsCore and its Companion; Google services tier 1, ADR 0178)
-  Version: 0.3.18.252432 (com.google.android.gms 252432036,
-  com.android.vending 84022636), the release's APKs unmodified and signed
+  Version: 0.3.19.252432 (com.google.android.gms 252432038,
+  com.android.vending 85222538), the release's APKs unmodified and signed
   by microG's own key, pinned by SHA-256 in microg.json
-  Source: https://github.com/microg/GmsCore/releases/tag/v0.3.18.252432
+  Source: https://github.com/microg/GmsCore/releases/tag/v0.3.19.252432
   (code: https://github.com/microg/GmsCore)
   License: Apache-2.0 (full text below, under "License texts of the
   runtime"); the APKs carry the notices of the libraries microG includes.

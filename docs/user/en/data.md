@@ -16,6 +16,12 @@ for other users of the PC.
 | `%LOCALAPPDATA%\Andruna\documents` | The record of which of your files you gave to which app. |
 | `%LOCALAPPDATA%\Andruna\cache` | Temporary files Andruna can recreate. |
 
+Files an app saves to shared storage (downloads, pictures, photos, videos,
+music, recordings and documents) are in your own Windows folders, in a folder
+with the app's name: for example `Downloads\Andruna\<app name>`. Each app sees
+only its own folders. A file you put there opens to the app the next time it
+starts. These files stay when you uninstall the app or Andruna.
+
 To open the folder, paste `%LOCALAPPDATA%\Andruna` into File Explorer's
 address bar.
 

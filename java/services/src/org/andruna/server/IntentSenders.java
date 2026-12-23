@@ -37,6 +37,7 @@ public final class IntentSenders {
 
     private final List<Sender> mSenders = new ArrayList<>();
     private volatile Targets mTargets;
+    private volatile java.util.function.Consumer<Sender> mChanged = s -> { };
 
     /** Where sent pending intents go (the activity manager). */
     public interface Targets {
@@ -56,6 +57,14 @@ public final class IntentSenders {
 
     public void setTargets(Targets t) {
         mTargets = t;
+    }
+
+    /**
+     * {@code c} gets a pending intent that is gone (cancelled, or sent once)
+     * or whose extras changed; it must not wait.
+     */
+    public void setChangeListener(java.util.function.Consumer<Sender> c) {
+        mChanged = c;
     }
 
     /** Who sends a pending intent, and what it wants of the activity. */
@@ -101,7 +110,7 @@ public final class IntentSenders {
             return mIntents.length > 0 ? new Intent(mIntents[mIntents.length - 1]) : null;
         }
 
-        private synchronized Intent[] intents() {
+        synchronized Intent[] intents() {
             Intent[] out = new Intent[mIntents.length];
             for (int i = 0; i < out.length; i++) {
                 out[i] = new Intent(mIntents[i]);
@@ -217,6 +226,7 @@ public final class IntentSenders {
 
     private synchronized void remove(Sender s) {
         mSenders.remove(s);
+        mChanged.accept(s);
     }
 
     /**
@@ -235,6 +245,7 @@ public final class IntentSenders {
         }
         for (Sender s : gone) {
             s.cancel();
+            mChanged.accept(s);
         }
         return java.util.Map.of("pending_intents", gone.size());
     }
@@ -266,10 +277,11 @@ public final class IntentSenders {
         if (existing != null) {
             if ((flags & PendingIntent.FLAG_CANCEL_CURRENT) != 0) {
                 existing.cancel();
-                mSenders.remove(existing);
+                remove(existing);
             } else {
                 if ((flags & PendingIntent.FLAG_UPDATE_CURRENT) != 0) {
                     existing.updateExtras(copies);
+                    mChanged.accept(existing);
                 }
                 return existing;
             }
@@ -294,7 +306,7 @@ public final class IntentSenders {
                     + s.packageName);
         }
         s.cancel();
-        mSenders.remove(s);
+        remove(s);
     }
 
     /** {@code getInfoForIntentSender}. */

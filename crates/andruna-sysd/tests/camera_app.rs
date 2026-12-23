@@ -297,6 +297,8 @@ fn camera_is_asked_for_and_captured_through_sysd() {
         // times still rise.
         assert!(num(back, "frames") >= 2, "frames arrive: {back}");
         assert!(back.contains("increasing=true"), "{back}");
+        // A SurfaceHolder without a surface yet (issue 156).
+        assert!(back.contains("holder=ok"), "{back}");
         assert!(
             back.contains("format=17 focus=fixed"),
             "NV21, fixed focus: {back}"
@@ -344,8 +346,11 @@ fn camera_is_asked_for_and_captured_through_sysd() {
         }
         assert_eq!(num(saved, "size"), num(back, "jpeg"), "{saved}");
         assert!(num(saved, "listed") >= 1, "{saved}");
-        let file = andruna_sysd::appcontainer::data_dir(&layout, PACKAGE)
-            .join("sdcard/DCIM/Camera/IMG_andruna.jpg");
+        let file = sup
+            .user_folders()
+            .folder_of(PACKAGE, "DCIM")
+            .unwrap()
+            .join("Camera/IMG_andruna.jpg");
         let bytes = std::fs::read(&file).expect("the picture is in the app's shared storage");
         assert_eq!(bytes.len() as i64, num(back, "jpeg"));
         assert_eq!(bytes[..2], [0xff, 0xd8]);
@@ -405,7 +410,11 @@ fn camera_is_asked_for_and_captured_through_sysd() {
         "the preview shows the image: {back}"
     );
     assert!(back.contains("soi=true"), "a JPEG picture: {back}");
-    let dir = andruna_sysd::appcontainer::data_dir(&layout, PACKAGE).join("sdcard/DCIM/Camera");
+    let dir = sup
+        .user_folders()
+        .folder_of(PACKAGE, "DCIM")
+        .unwrap()
+        .join("Camera");
     let picture = common::camera_image::newest_file_of_size(&dir, num(back, "jpeg") as u64)
         .expect("the picture is in the app's shared storage");
     common::camera_image::assert_picture_shows(&std::fs::read(&picture).unwrap(), &image);

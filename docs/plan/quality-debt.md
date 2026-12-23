@@ -93,7 +93,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   it places in the view) and, on x86_64, the oat file's
   quick-to-interpreter bridge trampoline in place of the nterp
   trampoline; the nterp entry point itself cannot be written ahead,
-  because libart has no fixed address (ADR 0171 not in place). On arm64
+  because libart has no fixed address (ADR 0171's file views do not give
+  it one). On arm64
   the oat file's nterp trampoline stays as the entry point, so the
   nterp-to-nterp fast call is lost; its cost is not measured. sysd finds
   that libart accepts a fixed-up view by a text in libart
@@ -104,7 +105,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   from the image file (its ArtMethods section, once per image) and write
   every `data_`. lx knows that an unmapped copy-on-write run was never
   written only from Windows still reporting its pages as copy-on-write,
-  and only for runs it did not re-protect. Proper: libart at a fixed address (ADR 0171)
+  and only for runs it did not re-protect. Proper: libart at a fixed address
   and the nterp entry point in the view; the ART build's checksum in the
   view file's name. (crates/andruna-sysd/src/apps/artfix.rs,
   patches/art/0007-boot-image-fixup-writes-only-changes.patch,
@@ -285,12 +286,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   store and the conditional UI on Windows' WebAuthn API version 7+.
   (java/services CredentialManagerService, hello/passkeys, ADR 0177)
 
-- **Commit charge of the managed heap** - RESOLVED (p6-lx-lazy-commit,
-  ADR 0143): lx reserves large and `MAP_NORESERVE` private anonymous
-  mappings and commits them on first touch; peak commit of the Notes app 1164 -> 339 to 344 MB and
-  of the system server 1133 -> 248 MB, working sets unchanged. Raising the heap
-  limits to a current phone's (ADR 0140) is a separate decision.
-  (crates/andruna-lx/src/mem/lazy.rs, ADR 0140, ADR 0143)
 - **Thread stacks and I/O on lazily committed memory** - Windows writes
   a fault's exception record onto the faulting thread's stack and cannot
   commit a page for it, so the mapping a thread's stack or a signal stack
@@ -317,13 +312,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   is armed again. Proper: arm the guard of the stack a thread is found on
   at its system calls, and a larger guard where the processor has AMX.
   (crates/andruna-lx/src/stack.rs, ADR 0232)
-- **Unhandled faults of translated arm64 code end with a Windows status** -
-  the fault is reported and repeated in host code, which lx leaves to
-  Windows, so the exit code is `STATUS_ACCESS_VIOLATION` and not that of
-  `SIGSEGV`. Only a stack overflow ends by the signal. Proper: end every
-  such fault through `SignalHost::terminate`.
-  (crates/andruna-xlate/src/signal.rs, ADR 0232)
-
 - **Public API classes not built** - the framework build fails when a
   public SDK class is missing from the boot class path
   (`aosp/framework/api_check.py`), except the classes listed in
@@ -632,21 +620,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   libunwindstack, and read the frames of compiled code from the oat
   file's method headers and those of translated code from the translator's
   guest state.
-- **System call instructions in app libraries** - bionic's system calls go
-  through the loader (ADR 0016), but an x86_64 library of an app that
-  executes `syscall` itself enters the Windows kernel, which takes the
-  Linux number for one of its own. Measured on Windows 26300: number 9
-  (Linux `mmap`) answers 0xC0000005, sign-extended, which is not in
-  Linux's error range, so the caller takes 0xffffffffc0000005 for the
-  address and faults there. Reports #51, #59 and #69 have that address;
-  that their libraries do this is inferred, no APK was examined. Crash
-  reports now name the cause. Windows has no way to see such an
-  instruction before the kernel does. Proper, for the maintainer to
-  decide: make the instruction reach andruna-lx by replacing it when a
-  library is loaded or a mapping becomes executable. That changes app code
-  in memory, which libraries that check themselves will notice, can hit
-  bytes that are no instruction, and costs a scan of every library.
-  (crates/andruna-linker/src/debug.rs `is_windows_status`)
 - **Descriptor history without stacks** - crash reports after an fdsan
   error list the last operations on the descriptor; only descriptors 0 to
   2 have the stack of each, because taking one on every open and close
@@ -661,14 +634,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   message, a failed allocation with the memory state). Proper: sysd, or a
   Windows Error Reporting runtime module, reads the stack from outside.
   (crates/andruna-linker/src/debug.rs)
-- **Framework build stubs** - compile-only stubs (InlineMe, LoggingOnly,
-  NoLogging, ChecksSdkIntAtLeast) and reproduced annotation processors in
+- **Framework build stubs** - compile-only stubs in
+  `aosp/framework/stubs/` (among them InlineMe, LoggingOnly, NoLogging and
+  ChecksSdkIntAtLeast) and reproduced annotation processors in
   `aosp/framework/build.py`. Proper: build the real annotation libraries
   or keep the reproductions under test. (ADR 0075)
-- **Missing classes** - BluetoothDevice and MediaStore are not on the boot
-  class path (reached only by specific intents). (startup-blockers.md)
-- **HardwareBuffer parcel natives** - not registered until gralloc exists
-  in app processes.
+- **HardwareBuffer natives** - the natives of
+  `android.hardware.HardwareBuffer` are not built, so no Java
+  HardwareBuffer can hold a buffer or cross a parcel, and the NDK's
+  conversions answer null. Gralloc exists now (ADR 0072). Proper: build
+  them on it. (aosp/guest/jni/libandroid_window.cpp)
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
@@ -696,15 +671,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Windows processes it (no unprocessed source, no echo cancellation of
   Andruna's own output). Each capture is a sysd stream plus one copy and
   a pipe hop per period. Proper: each as an app needs it. (ADR 0134)
-- **MediaRecorder: audio only, file in memory** - MediaRecorder records
+- **MediaRecorder: audio only** - MediaRecorder records
   AAC (MPEG-4, 3GPP, ADTS) and AMR-NB (3GPP, raw) from the default
-  microphone (ADR 0176). The file is built in host memory and written to
-  the app's descriptor at `stop`, so a crash loses the recording and a
-  long one holds its whole size in memory; `setNextOutputFile`, video
+  microphone (ADR 0176, ADR 0235). `setNextOutputFile`, video
   sources, AMR-WB, HE-AAC, Opus and Vorbis fail (IllegalStateException
   or `prepare`'s IOException); rates and bit rates are rounded to what
   Windows' AAC encoder takes; routing (`setPreferredDevice`) keeps the
-  default input. Proper: a byte stream over the app's descriptor, the
+  default input. Proper: the
   missing encoders in the process, video through the camera broker.
   (`crates/andruna-media/src/recorder.rs`, `aosp/guest/jni/media_recorder.cpp`)
 - **Runtime permissions only for some groups** - `RUNTIME` lists the
@@ -893,12 +866,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stops its process and starts a new one, so what ran in it ends. Proper:
   the merged policy in BroadcastQueues; the sysd-owned window path goes
   away. (Broadcasts, crates/andruna-sysd/src/supervisor.rs)
-- **Alarms only while the system server runs** - no wakeup of a sleeping
-  PC, no persistence across a sysd restart (sysd also stops 45 s after
-  the last app, ADR 0132), no doze quotas; an alarm is delivered at the
-  start of its window. Proper: a Windows waitable timer or scheduled task
-  that starts sysd and wakes the PC for `_WAKEUP` alarms where the user
-  allows it, and alarms kept with the package database. (ADR 0105, 0132)
+- **Generated code in a shared file mapping is trapped in place** - a raw
+  system call in executable `MAP_SHARED` memory is replaced there, so in the
+  app's file too, and a page's protection is put back as this `mprotect`
+  asked, over a change by another thread in between. Not seen with an app.
+  Proper: a private copy for such mappings, and the protection read under
+  lx's mapping lock. (ADR 0213, `rawsys::replace`)
+- **Alarms do not wake the PC and have no quota** - an alarm starts a
+  stopped Andruna (ADR 0234), but not a sleeping PC: the setting that lets
+  the task wake it is missing. Android limits how often an app's alarms
+  allowed while idle go off; here an app that sets one exact alarm after
+  another starts Andruna each time. An alarm is delivered at the start of
+  its window. Persisted jobs do not start Andruna. Proper: the setting in
+  the manager (`WakeToRun` of the task), Android's quotas, and jobs whose
+  deadline comes. (ADR 0105, 0234)
 - **Exact alarm permission without a setting** - SCHEDULE_EXACT_ALARM for
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app
@@ -1224,13 +1205,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process is ranked TOP instead of one step lower; neither is ever ended.
   Proper: the focused window from sysd's `window-state`.
   (ActivityManagerService.processFacts)
-- **Shared storage in the app's own data** - the primary volume is
-  mounted, but each app's `/sdcard` (with the standard directories) is a
-  directory of its own data: other apps, Windows and the media store do
-  not see what it saves, and it is removed with the app. Proper: D-19,
-  shared storage mapped to the user's Downloads, Pictures, Music, Videos
-  and Documents through sysd, indexed for the media store.
-  (andruna-app `framework::prepare`, StorageManagerService, ADR 0146)
+- **Shared storage holds the app's own files only** - its folders are in the
+  user's (ADR 0236), but no permission opens other apps' files yet, and the
+  media store does not list what the user put there. A file the user puts
+  there while the app runs is opened to it at its next start, and only the
+  first 4000 entries are looked at. When Windows has a folder on another
+  volume than Andruna's data, files of earlier versions stay in the app's
+  data (and with them that directory), and a rename between the two fails
+  with `EXDEV`. The manager has no button that opens the folders. Proper: an
+  index over the folders with access by permission; sysd copies what cannot
+  be renamed, with a check before the source goes; the button.
+  (andruna-sysd `user_folders`, MediaStoreProvider)
 - **The media store has only simple queries and no renames** - an app's
   media store items (ADR 0128, amendments of 2026-12-03 and 2026-12-11)
   are kept across restarts, but: `update` does not rename or move an
@@ -1317,16 +1302,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   change. (crates/andruna-app/src/display.rs,
   crates/andruna-compositor/src/vsync.rs, fix/triage-small, ADR 0087
   amendment of 2026-12-06)
-- **Raw `syscall` instructions only in code present at load** - the
-  loader scans and traps each x86_64 object's code once, after
-  relocation; code an app generates or decrypts at run time is not
-  scanned, so its raw system calls still reach the NT kernel (reports
-  #106 and #108 end on an illegal instruction in such code; the crash
-  report now shows its bytes, the memory it lies in, its `0f 05` pairs and
-  the calls trapped last, to tell this from a failed check). Each trapped
-  call also costs an exception instead of a call. Proper: scan a range
-  when lx makes it executable (`mprotect`/`mmap` with `PROT_EXEC`), with
-  the same rules; and for hot sites, a jump to a per-site stub instead of
+- **Raw `syscall` instructions in code written after it is executable** -
+  the loader traps those of an object at load, and of other memory when
+  the app's `mprotect` makes it executable. Code written into memory that
+  is executable already (mapped or kept `PROT_WRITE | PROT_EXEC`), and a
+  call whose number is loaded in a way `is_call_context` does not know,
+  still reach the NT kernel. Each trapped call also costs an exception
+  instead of a call. Proper: keep writable and executable memory apart (a
+  page is one or the other, and is looked at when it is first executed
+  after a write); and for hot sites, a jump to a per-site stub instead of
   the trap where the instruction's neighbours allow it. The scan is
   repeated at every load (up to tens of milliseconds for a large library
   whose `0f 05` pairs lie outside its `.eh_frame` functions); proper: keep
@@ -1397,21 +1381,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Binder without spinning** - p50 about 21 us against the 20 us target;
   adaptive spinning is the default to meet it. Proper: fewer cross-process
   wake-ups (shared-memory futex-like wait, priority hints). (ADR 0102)
-- **Memory per app** - about 170 to 200 MiB private working set for an
-  app with its window (Notally, 2048), 173 MiB headless; target is 60 MB
-  beyond the app's own use. (docs/plan/phase4/memory.md) Measured
-  breakdown and ranked fixes in docs/plan/memory-baseline.md (about 136
-  MiB beyond the app on 2026-12-04).
-- **Guest libraries copied into every process** - the linker maps ELF
-  segments read-write at a fixed address and lx makes a shared view only
-  when address and file offset agree modulo 64 KiB, so every guest `.so`
-  page (48 MiB per framework process: libhwui 14.6, libart 12.0) is
-  private memory filled from the file; executable mappings of a
-  non-executable view (app odex, 1 to 8 MiB) are converted to copies too.
-  Proper: shared section views for text and read-only segments (64 KiB
-  placement or alignment, sections with execute access), copies only for
-  data and RELRO. (crates/andruna-linker/src/image.rs,
-  crates/andruna-lx/src/mem/file.rs, docs/plan/memory-baseline.md)
+- **Memory per app** - 87.3 MiB private working set for Editor with its
+  window, 81.6 for Notally and 39.7 for the system server, one run on
+  2026-12-04 after the shared library views (ADR 0171) and the compact
+  symbol table; the clean boot image pages (ADR 0173) came after that.
+  The target is 60 MB beyond the app's own use. Open: the graphics memory
+  of a window, and not reading `.symtab` at load.
+  (docs/plan/memory-baseline.md)
 - **App start** - 1.4 to 3 s to onResume or first frame in development
   runs; no optimisation done yet.
 - **arm64 translation speed** - JIT only (dynarmic): about 3.8x native x64
@@ -1489,12 +1465,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Android has it. (java/services InstallRequests, PackageInstallerService;
   crates/andruna-sysd `app_installs`)
 
-- **Installer of record: the guest test runs only locally** - no PR job
-  compiles `java/services` against the framework or runs
-  `crates/andruna-sysd/tests/installer_source_app.rs`, which skips
-  without it. Proper: a job with the farm's framework that builds the
-  services (`python java/services/build.py`) and runs the test.
-  (tests/installer-app, installer-of-record/code)
+- **Installer of record: the guest test does not run on PRs** -
+  `installer_source_app` runs nightly and on demand on x64
+  (`framework.yml`, with `java/services` built against the farm's
+  framework); a PR runs only the host tests of `java/services`. Proper: a
+  PR job with the farm's framework. (.github/workflows/framework.yml,
+  crates/andruna-sysd/tests/guest-tests.toml)
 
 - **Starting window** (ADR 0165) - the launcher reads ADR 0109's window
   settings by compiling sysd's `wm/settings.rs` as its own module
@@ -1583,8 +1559,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Remembered placement** - the maximized state and Snap arrangement are
   not remembered (the snapped size is); a "Reset saved size" while the app
   runs is overwritten by the next move of its window. (ADR 0109)
-- **Letterbox input** - pointer input over the backdrop of a letterboxed
-  window (ADR 0110) is not filtered out; not tested.
 - **Absent device features** (ADR 0125) - `appwidget` has no widget host; `search` indexes no searchable
   activities; `launcherapps` keeps change listeners but never calls them.
   (`power` and `thermalservice` are ADR 0123's.)
@@ -1773,8 +1747,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 - **Timing test tolerance** - `display_events` uses the slow-adapter bound
   on CI runners. Proper: a hardware runner for timing tests.
-- **Local-only end-to-end tests** - headless, window, clipboard and
-  notification tests run locally, not in CI; ARM64 not run.
+- **End-to-end tests not on PRs** - the headless, window, clipboard and
+  notification tests run nightly and on demand on x64 (`framework.yml`),
+  not on PRs. On arm64 only the framework tests and the installer's
+  end-to-end test run, not the sysd guest tests. `audio_app` and
+  `audio_giant_stopwatch` run only locally, because the runners have no
+  sound device. (crates/andruna-sysd/tests/guest-tests.toml)
 - **Manager end to end in CI** - `tests/manager-e2e/run.ps1` runs in CI
   without the guest, so Open and uninstalling a running app are checked
   only locally (`-Launch`); it uses the committed test app, not a real
@@ -1792,12 +1770,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   removed by `cargo xtask clean-profiles --apply` or `s7 cleanup`. The
   proper fix: one shared test-directory helper (a small dev-only crate)
   used by every crate's tests. (p6-profile-ledger, ADR 0162)
-- **Google wire goldens copied into the manager's tests** - the Rust
-  goldens `crates/andruna-ipc/tests/golden/v1-google.txt` come with the
-  account store (gms/account-store); until that lands,
-  `ui/tests/Andruna.Manager.Tests/GoogleWireTests.cs` holds the same lines
-  and checks them against the file only when it exists. Proper: read the
-  file, as `GoldenWireTests` does, once it is on main. (gms/manager-page)
+- **Google wire goldens copied into the manager's tests** -
+  `ui/tests/Andruna.Manager.Tests/GoogleWireTests.cs` holds the lines of
+  `crates/andruna-ipc/tests/golden/v1-google.txt` a second time and
+  checks them against the file only when it exists. Proper: read the
+  file, as `GoldenWireTests` does.
 - **Google page not in the manager end-to-end run** - the page is checked
   by view model tests against a test sysd and by screenshots; the CI
   manager end-to-end run uses a sysd without the Google account requests.
@@ -1851,12 +1828,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   wait without an end, and uses microG's common WebView profile. Proper: sysd treats every start of microG's sign-in
   activity as a sign-in (its own profile, the limits, the message in a
   dialog). (crates/andruna-sysd/src/gms/signin.rs)
-- **An app's own dangerous permissions are granted without asking** - a
-  permission that another package declares as `dangerous` is granted at
-  install to every app that requests it, as the platform's dangerous
-  permissions without a dialog of ours are. Proper: the user is asked in
-  sysd's dialog with the declared label and group. (ADR 0196)
-  (crates/andruna-pkg/src/protection.rs)
+- **Dangerous permissions of apps are asked for by name** - the question
+  about a permission that another package declares as `dangerous` shows the
+  permission's name, not its declared label, description or declaring app,
+  and each is asked for on its own, also when their declarations share a
+  group. A grant is kept when the declaring package is removed, and counts
+  again when a package declares the name again. Proper: the declared label
+  and group in sysd's dialog, and the grant dropped with the declarer.
+  (ADR 0196) (crates/andruna-sysd/src/permissions.rs)
 - **A job does not keep the addresses of its clip data** -
   `JobInfo.Builder.setClipData` with grant flags gives nothing of its own:
   the job reads such an address only while the app still holds the grant it
