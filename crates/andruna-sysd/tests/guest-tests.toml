@@ -11,6 +11,7 @@
 [shards]
 # Starting, ending and sharing: processes, tasks, packages, the runtime.
 apps = [
+    "accounts_app",
     "app_data",
     "app_installs",
     "app_installs_old",

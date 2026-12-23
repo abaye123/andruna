@@ -22,6 +22,7 @@
 //!   `--host` mode of sysd itself ([`host`]) is the earlier placeholder
 //!   and is no longer started.
 
+pub mod accounts;
 pub mod activity;
 pub mod alarms;
 pub mod app_installs;
@@ -83,6 +84,7 @@ pub mod proxy;
 pub mod regwatch;
 pub mod running;
 pub mod runtime;
+pub mod secret_file;
 pub mod serial;
 pub mod server;
 pub mod share;
@@ -999,6 +1001,8 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
                     // app no longer holds.
                     sup.announce_changed_grants();
                 }
+                // For an uninstall that was cut off.
+                sup.accounts().forget_uninstalled();
                 app_links.reconcile();
             });
     }

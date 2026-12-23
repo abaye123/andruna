@@ -131,6 +131,12 @@ pub trait PackageStore: Send + Sync {
         Vec::new()
     }
 
+    /// The records of the package database at this moment. The default:
+    /// none.
+    fn records(&self) -> std::sync::Arc<andruna_pkg::db::Packages> {
+        Default::default()
+    }
+
     /// What is installed, in a few lines for a report about a crash of
     /// it: version, ABI, splits. The default: nothing.
     fn install_facts(&self, package: &str) -> String {
@@ -531,6 +537,10 @@ impl PackageStore for DatabaseStore {
             .filter(|r| shown || !r.system)
             .map(|r| r.package)
             .collect()
+    }
+
+    fn records(&self) -> std::sync::Arc<andruna_pkg::db::Packages> {
+        self.db.packages()
     }
 
     fn wait_settled(&self, package: &str) {
