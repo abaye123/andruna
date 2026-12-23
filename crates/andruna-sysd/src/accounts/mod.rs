@@ -30,7 +30,7 @@ use andruna_ipc::account::{
     visibility,
 };
 use andruna_ipc::broker::{Caller, ErrorCode, Reply};
-use andruna_pkg::accounts::{GOOGLE, Owner, Owners};
+use andruna_pkg::accounts::{GOOGLE, Owner, Owners, SyncAdapter};
 use andruna_pkg::db::{PackageRecord, Packages};
 
 use crate::gms::GoogleServices;
@@ -164,6 +164,37 @@ impl<'a> View<'a> {
             Some(o) if self.is_manager(&o) => Ok(o),
             _ => denied(),
         }
+    }
+
+    /// The installed sync adapters. For an account type and authority first
+    /// those of Andruna's own packages, then of the apps that manage the
+    /// type's accounts, then the others by the time of their install: the
+    /// first whose app sees an account syncs it.
+    fn sync_adapters(&self) -> Vec<SyncAdapterInfo> {
+        let mut all: Vec<_> = self
+            .packages
+            .iter()
+            .flat_map(|r| r.accounts.iter().map(move |o| (r, o)))
+            .flat_map(|(r, o)| o.sync_adapters.iter().map(move |a| (r, a)))
+            .collect();
+        all.sort_by_key(|(r, a)| {
+            let owner = self.owners.get(&a.account_type);
+            let manages = owner.is_some_and(|o| Self::manages_as(&o, r));
+            (!r.system, !manages, r.uid)
+        });
+        let info = |(r, a): (&PackageRecord, &SyncAdapter)| SyncAdapterInfo {
+            package: r.package.clone(),
+            uid: r.uid,
+            service: a.service.clone(),
+            account_type: a.account_type.clone(),
+            authority: a.authority.clone(),
+            user_visible: a.user_visible,
+            supports_uploading: a.supports_uploading,
+            allow_parallel: a.allow_parallel,
+            always_syncable: a.always_syncable,
+            settings_activity: a.settings_activity.clone(),
+        };
+        all.into_iter().map(info).collect()
     }
 
     fn is_manager(&self, owner: &Owner<'_>) -> bool {
@@ -366,6 +397,12 @@ impl Accounts {
         let system = matches!(view.who, Who::System);
         match req {
             Request::List => {
+                if system {
+                    // It forgets what belongs to an account that is gone:
+                    // "not known" must not look like it.
+                    self.google.accounts_ready().map_err(io_error)?;
+                    self.entries.ready().map_err(io_error)?;
+                }
                 let Response::Accounts(mut out) = self.of_google(caller, &req)? else {
                     return denied();
                 };
@@ -629,6 +666,7 @@ impl Accounts {
                 Ok(Response::Removed(std::mem::take(&mut *r)))
             }
             Request::SyncState if system => {
+                self.sync.ready().map_err(io_error)?;
                 Ok(Response::State(self.sync.read(|b| Secret::new(b.clone()))))
             }
             Request::SetSyncState { state } if system => {
@@ -640,7 +678,7 @@ impl Accounts {
                 });
                 kept.map(|()| Response::Done).map_err(io_error)
             }
-            Request::SyncAdapters if system => Ok(Response::SyncAdapters(sync_adapters(&packages))),
+            Request::SyncAdapters if system => Ok(Response::SyncAdapters(view.sync_adapters())),
             Request::TakeRemoved
             | Request::SyncState
             | Request::SetSyncState { .. }
@@ -1053,37 +1091,6 @@ fn message(r: &Reply) -> String {
         Reply::Error { message, .. } => message.clone(),
         _ => "unexpected answer".into(),
     }
-}
-
-/// The installed sync adapters: for an account type and authority the one
-/// of Andruna's own packages, then of the package installed first.
-fn sync_adapters(packages: &Packages) -> Vec<SyncAdapterInfo> {
-    let mut all: Vec<&PackageRecord> = packages.iter().collect();
-    all.sort_by_key(|r| (!r.system, r.uid));
-    let mut out: Vec<SyncAdapterInfo> = Vec::new();
-    for r in all {
-        for a in r.accounts.iter().flat_map(|o| &o.sync_adapters) {
-            let taken = |b: &SyncAdapterInfo| {
-                b.account_type == a.account_type && b.authority == a.authority
-            };
-            if out.iter().any(taken) {
-                continue;
-            }
-            out.push(SyncAdapterInfo {
-                package: r.package.clone(),
-                uid: r.uid,
-                service: a.service.clone(),
-                account_type: a.account_type.clone(),
-                authority: a.authority.clone(),
-                user_visible: a.user_visible,
-                supports_uploading: a.supports_uploading,
-                allow_parallel: a.allow_parallel,
-                always_syncable: a.always_syncable,
-                settings_activity: a.settings_activity.clone(),
-            });
-        }
-    }
-    out
 }
 
 #[cfg(test)]

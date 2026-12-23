@@ -21,6 +21,7 @@ import android.os.RemoteException;
 import android.util.Slog;
 
 import java.util.List;
+import java.util.NoSuchElementException;
 
 /**
  * One request to an app's authenticator (ADR 0245): binds its service, asks
@@ -146,6 +147,14 @@ final class AccountSession extends IAccountAuthenticatorResponse.Stub {
                     AccountManager.ACTION_AUTHENTICATOR_INTENT, mConnection)) {
                 onEnd("bind failure");
             }
+            boolean closed;
+            synchronized (this) {
+                closed = mClosed;
+            }
+            if (closed) {
+                // Closed before there was a binding to undo.
+                mEnv.services.unbind(mConnection);
+            }
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -184,6 +193,15 @@ final class AccountSession extends IAccountAuthenticatorResponse.Stub {
         }
     }
 
+    /** Also for one whose process was gone before it could be linked. */
+    static void unlink(IBinder binder, IBinder.DeathRecipient death) {
+        try {
+            binder.unlinkToDeath(death, 0);
+        } catch (NoSuchElementException e) {
+            // Never linked.
+        }
+    }
+
     /** Ends the session; the client that has no answer yet, or null. */
     private Client close() {
         Client c;
@@ -200,10 +218,10 @@ final class AccountSession extends IAccountAuthenticatorResponse.Stub {
         mEnv.handler.removeCallbacks(mTimeout);
         mEnv.handler.removeCallbacks(mBindTimeout);
         if (c != null && c.binder() != null) {
-            c.binder().unlinkToDeath(mClientDeath, 0);
+            unlink(c.binder(), mClientDeath);
         }
         if (authenticator != null) {
-            authenticator.unlinkToDeath(mAuthenticatorDeath, 0);
+            unlink(authenticator, mAuthenticatorDeath);
         }
         long ident = Binder.clearCallingIdentity();
         try {
@@ -367,8 +385,8 @@ final class AccountSession extends IAccountAuthenticatorResponse.Stub {
             public void onResult(Bundle result) {
                 try {
                     r.onResult(result);
-                } catch (RemoteException e) {
-                    // The app is gone.
+                } catch (RemoteException | RuntimeException e) {
+                    // The app is gone, or gave a binder that is no response.
                 }
             }
 
@@ -376,8 +394,8 @@ final class AccountSession extends IAccountAuthenticatorResponse.Stub {
             public void onError(int code, String message) {
                 try {
                     r.onError(code, message);
-                } catch (RemoteException e) {
-                    // The app is gone.
+                } catch (RemoteException | RuntimeException e) {
+                    // As above.
                 }
             }
 

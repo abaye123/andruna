@@ -5,10 +5,12 @@ import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -46,8 +48,12 @@ final class SyncEngine {
     static final int MAX_QUEUED = 20;
     /** Accounts with an authority, of one account type. */
     static final int MAX_TARGETS = 200;
-    /** The characters of all extras kept for one account type. */
-    static final int MAX_EXTRAS = 64 * 1024;
+    /** The bytes kept for the syncs of one app's adapters. */
+    static final int MAX_APP_BYTES = 128 * 1024;
+    /** The bytes kept for all; sysd takes a state of 1 MiB. */
+    static final int MAX_BYTES = 900 * 1024;
+    /** More than what is kept of settings, a periodic sync or a request beside their strings. */
+    private static final int FIXED_BYTES = 200;
     /** How soon to look again at a sync that waits for power. */
     private static final long POWER_POLL_MS = 60_000;
 
@@ -258,6 +264,8 @@ final class SyncEngine {
     /** The adapters that got the chance of a first sync since the start. */
     private final Set<Key> mIntroduced = new HashSet<>();
     private boolean mMaster = true;
+    /** {@link #app}, as the world is now. */
+    private final Map<Key, Integer> mApps = new HashMap<>();
     private int mIds;
 
     SyncEngine(Host host) {
@@ -277,6 +285,7 @@ final class SyncEngine {
      */
     void setWorld(World world, long now, long wallMs) {
         mWorld = world;
+        mApps.clear();
         boolean gone = mTargets.keySet().removeIf(
                 k -> !world.accounts.contains(k.account) || !declared(k));
         mQueue.removeIf(o -> adapter(o.key) == null);
@@ -336,20 +345,47 @@ final class SyncEngine {
         return mWorld.adapters;
     }
 
-    /** Whether {@code extras} may be kept too, for the type of {@code k}. */
-    private boolean fits(Key k, Map<String, Object> extras) {
-        int n = size(extras);
-        for (Map.Entry<Key, Target> e : mTargets.entrySet()) {
-            if (e.getKey().account.type.equals(k.account.type)) {
-                for (Periodic p : e.getValue().periodic) {
-                    n += size(p.extras);
+    /** The app whose adapter syncs {@code k}: what is kept for it counts as its. */
+    private int app(Key k) {
+        return mApps.computeIfAbsent(k, x -> {
+            AccountWire.SyncAdapter a = adapter(x);
+            for (AccountWire.SyncAdapter b : a != null ? List.of(a) : mWorld.adapters) {
+                if (b.type.equals(x.account.type) && b.authority.equals(x.authority)) {
+                    return b.uid;
                 }
+            }
+            return -1;
+        });
+    }
+
+    /**
+     * Whether {@code extras} may be kept too for {@code k}: one app cannot
+     * take the others' place, and sysd takes the whole state.
+     */
+    private boolean fits(Key k, Map<String, Object> extras) {
+        long[] n = new long[2];
+        int app = app(k);
+        count(n, app, k, size(extras));
+        for (Map.Entry<Key, Target> e : mTargets.entrySet()) {
+            count(n, app, e.getKey(), 0);
+            for (Periodic p : e.getValue().periodic) {
+                count(n, app, e.getKey(), size(p.extras));
             }
         }
         for (Op o : mQueue) {
-            n += o.key.account.type.equals(k.account.type) ? size(o.extras) : 0;
+            count(n, app, o.key, size(o.extras));
         }
-        return n <= MAX_EXTRAS;
+        for (Run r : mRunning) {
+            count(n, app, r.op.key, size(r.op.extras));
+        }
+        return n[0] <= MAX_APP_BYTES && n[1] <= MAX_BYTES;
+    }
+
+    private void count(long[] n, int app, Key k, int extras) {
+        int bytes = FIXED_BYTES + size(k.account.name) + size(k.account.type)
+                + size(k.authority) + extras;
+        n[0] += app(k) == app ? bytes : 0;
+        n[1] += bytes;
     }
 
     /** The settings of {@code k}, made when it is new; null when there are too many. */
@@ -360,7 +396,7 @@ final class SyncEngine {
             for (Key o : mTargets.keySet()) {
                 n += o.account.type.equals(k.account.type) ? 1 : 0;
             }
-            if (n < MAX_TARGETS) {
+            if (n < MAX_TARGETS && fits(k, Map.of())) {
                 t = new Target(++mIds);
                 mTargets.put(k, t);
             }
@@ -811,15 +847,25 @@ final class SyncEngine {
 
     // --- what is kept ----------------------------------------------------------------
 
-    /** The characters of {@code extras}, as their limit counts them. */
+    /** At least the bytes {@code s} is kept in. */
+    private static int size(String s) {
+        int n = 4;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            n += c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
+        }
+        return n;
+    }
+
+    /** At least the bytes {@code extras} are kept in. */
     static int size(Map<String, Object> extras) {
         int n = 0;
         for (Map.Entry<String, Object> e : extras.entrySet()) {
-            n += e.getKey().length() + 8;
+            n += size(e.getKey()) + 9;
             if (e.getValue() instanceof String s) {
-                n += s.length();
+                n += size(s);
             } else if (e.getValue() instanceof AccountWire.Account a) {
-                n += a.name.length() + a.type.length();
+                n += size(a.name) + size(a.type);
             }
         }
         return n;
@@ -897,7 +943,7 @@ final class SyncEngine {
                 s.successSource = in.readInt();
                 s.failureMs = in.readLong();
                 s.failureSource = in.readInt();
-                s.failure = in.readBoolean() ? in.readUTF() : null;
+                s.failure = in.readBoolean() ? readString(in) : null;
                 s.firstFailureMs = in.readLong();
                 s.syncs = in.readInt();
                 s.failures = in.readInt();
@@ -926,23 +972,38 @@ final class SyncEngine {
         mQueue.addAll(queue);
     }
 
+    /** Its length in bytes and UTF-8: writeUTF has a limit an app can pass. */
+    private static void writeString(DataOutputStream out, String s) throws IOException {
+        byte[] b = s.getBytes(StandardCharsets.UTF_8);
+        out.writeInt(b.length);
+        out.write(b);
+    }
+
+    private static String readString(DataInputStream in) throws IOException {
+        int n = in.readInt();
+        if (n < 0 || n > in.available()) {
+            throw new IOException("a string of " + n + " bytes");
+        }
+        return new String(in.readNBytes(n), StandardCharsets.UTF_8);
+    }
+
     private static void writeOpt(DataOutputStream out, String s) throws IOException {
         out.writeBoolean(s != null);
         if (s != null) {
-            out.writeUTF(s);
+            writeString(out, s);
         }
     }
 
     private static void write(DataOutputStream out, Key k) throws IOException {
-        out.writeUTF(k.account.name);
-        out.writeUTF(k.account.type);
-        out.writeUTF(k.authority);
+        writeString(out, k.account.name);
+        writeString(out, k.account.type);
+        writeString(out, k.authority);
     }
 
     private static Key readKey(DataInputStream in) throws IOException {
-        String name = in.readUTF();
-        String type = in.readUTF();
-        return new Key(new AccountWire.Account(name, type), in.readUTF());
+        String name = readString(in);
+        String type = readString(in);
+        return new Key(new AccountWire.Account(name, type), readString(in));
     }
 
     /** The types ContentResolver.validateSyncExtrasBundle allows. */
@@ -956,7 +1017,7 @@ final class SyncEngine {
             throws IOException {
         out.writeInt(extras.size());
         for (Map.Entry<String, Object> e : extras.entrySet()) {
-            out.writeUTF(e.getKey());
+            writeString(out, e.getKey());
             Object v = e.getValue();
             if (v == null) {
                 out.writeByte(0);
@@ -977,11 +1038,11 @@ final class SyncEngine {
                 out.writeDouble(d);
             } else if (v instanceof String s) {
                 out.writeByte(6);
-                out.writeUTF(s);
+                writeString(out, s);
             } else if (v instanceof AccountWire.Account a) {
                 out.writeByte(7);
-                out.writeUTF(a.name);
-                out.writeUTF(a.type);
+                writeString(out, a.name);
+                writeString(out, a.type);
             } else {
                 throw new IOException("an extra of type " + v.getClass());
             }
@@ -991,7 +1052,7 @@ final class SyncEngine {
     private static TreeMap<String, Object> readExtras(DataInputStream in) throws IOException {
         TreeMap<String, Object> out = new TreeMap<>();
         for (int n = in.readInt(); n > 0; n--) {
-            String k = in.readUTF();
+            String k = readString(in);
             Object v;
             switch (in.readByte()) {
                 case 0 -> v = null;
@@ -1000,10 +1061,10 @@ final class SyncEngine {
                 case 3 -> v = in.readLong();
                 case 4 -> v = in.readFloat();
                 case 5 -> v = in.readDouble();
-                case 6 -> v = in.readUTF();
+                case 6 -> v = readString(in);
                 case 7 -> {
-                    String name = in.readUTF();
-                    v = new AccountWire.Account(name, in.readUTF());
+                    String name = readString(in);
+                    v = new AccountWire.Account(name, readString(in));
                 }
                 default -> throw new IOException("an extra of an unknown type");
             }

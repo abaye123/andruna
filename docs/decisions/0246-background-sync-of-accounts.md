@@ -21,18 +21,21 @@ itself fetched them.
   last results are kept by sysd, encrypted with the accounts.
 - **Only for an account the adapter's app sees** (ADR 0245). This is checked
   again just before the adapter is bound. An account, app or access that
-  goes takes its syncs with it.
+  goes takes its syncs with it. When several apps declare an adapter for the
+  same type and authority, those that manage the type's accounts come first.
 - **Android's rules** decide the rest: an adapter gets a first sync with
   `SYNC_EXTRAS_INITIALIZE`; nothing runs automatically before the app or
   the master switch allows it; `SyncResult` decides about a retry.
 - **Limits:** one sync at a time for an adapter, 4 in all; a periodic sync
   at most every 15 minutes; a retry after 30 seconds, doubled each time up
   to an hour; a sync is stopped after 30 minutes; 20 periodic and 20 waiting
-  syncs for an account and authority.
+  syncs for an account and authority; 128 KiB kept for one app's adapters
+  and 900 KiB for all.
 - **Network:** a sync waits for a connection. On a metered one it runs
   unless the request says `SYNC_EXTRAS_DISALLOW_METERED`, as on Android.
 - **State that cannot be read** is not written over, and the calls fail
-  instead of answering with defaults.
+  instead of answering with defaults. Accounts that cannot be read are not
+  taken for removed ones.
 - `cancelSync` and the settings are limited to accounts the caller sees.
   `getCurrentSyncs` and the statuses need `READ_SYNC_STATS`, as on Android.
 

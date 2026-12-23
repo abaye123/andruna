@@ -12,7 +12,9 @@ import android.util.Slog;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -106,11 +108,38 @@ final class AccountPicker {
         return ri;
     }
 
+    /** The questions of an app that wait for the user, each with a thread. */
+    private static final int MAX_WAITING = 8;
+    private static final Map<Integer, Integer> sWaiting = new HashMap<>();
+
+    /** Counts a question of {@code uid}; false when too many wait. */
+    static boolean entered(int uid) {
+        synchronized (sWaiting) {
+            int n = sWaiting.getOrDefault(uid, 0);
+            if (n >= MAX_WAITING) {
+                return false;
+            }
+            sWaiting.put(uid, n + 1);
+            return true;
+        }
+    }
+
+    static void left(int uid) {
+        synchronized (sWaiting) {
+            sWaiting.computeIfPresent(uid, (u, n) -> n > 1 ? n - 1 : null);
+        }
+    }
+
     /**
      * Asks the user of {@code caller} on a thread of its own and gives
      * {@code answer} the result's data, or null when no account was chosen.
      */
     static void ask(BrokerCodec.Caller caller, Intent intent, Consumer<Intent> answer) {
+        if (!entered(caller.uid)) {
+            Slog.w(TAG, caller.packageName + " asks too much at once");
+            answer.accept(null);
+            return;
+        }
         if (grants(intent)) {
             askForGrant(caller, intent, answer);
             return;
@@ -147,6 +176,7 @@ final class AccountPicker {
             // Never the account's name.
             Slog.i(TAG, "account choice of " + caller.packageName + ": "
                     + (data != null ? "chosen" : "none"));
+            left(caller.uid);
             answer.accept(data);
         }, "andruna-account-picker-" + caller.packageName);
         t.setDaemon(true);
@@ -182,11 +212,17 @@ final class AccountPicker {
                 Slog.w(TAG, "token request of " + caller.packageName + ": " + e.getMessage());
             }
             Intent data = yes ? new Intent().putExtra("retry", true) : null;
-            if (to != null && yes) {
-                to.onResult(data.getExtras());
-            } else if (to != null) {
-                to.onError(AccountManager.ERROR_CODE_CANCELED, "canceled");
+            try {
+                if (to != null && yes) {
+                    to.onResult(data.getExtras());
+                } else if (to != null) {
+                    to.onError(AccountManager.ERROR_CODE_CANCELED, "canceled");
+                }
+            } catch (RuntimeException e) {
+                // The app gave a binder that is no response.
+                Slog.w(TAG, "token request of " + caller.packageName + ": " + e.getMessage());
             }
+            left(caller.uid);
             answer.accept(data);
         }, "andruna-account-grant-" + caller.packageName);
         t.setDaemon(true);

@@ -71,6 +71,8 @@ final class SyncService implements SyncEngine.Host {
     private final Handler mHandler;
     private final RemoteCallbackList<ISyncStatusObserver> mObservers =
             new RemoteCallbackList<>();
+    /** Held while the world is read and applied; taken before this one's lock. */
+    private final Object mRefreshing = new Object();
     /** Guarded by this. */
     private final SyncEngine mEngine = new SyncEngine(this);
     private final Map<SyncEngine.Run, Active> mActive = new HashMap<>();
@@ -124,8 +126,17 @@ final class SyncService implements SyncEngine.Host {
         return new LinkedHashSet<>(r.accounts);
     }
 
-    /** Reads the kept state (once), the accounts and the adapters from sysd. */
+    /**
+     * Reads the kept state (once), the accounts and the adapters from sysd.
+     * One after another: an older list is never applied after a newer one.
+     */
     private void refresh() {
+        synchronized (mRefreshing) {
+            refreshNow();
+        }
+    }
+
+    private void refreshNow() {
         byte[] state = null;
         boolean load;
         synchronized (this) {
@@ -139,6 +150,9 @@ final class SyncService implements SyncEngine.Host {
             }
             state = r.value;
         }
+        // First, and only when both account files can be read: an app that
+        // sees none after it really sees none.
+        Set<AccountWire.Account> all = seenBy(AccountManagerService.SYSTEM);
         AccountWire.Response r = mAccounts.ask(AccountManagerService.SYSTEM,
                 AccountWire.plain(AccountWire.SYNC_ADAPTERS));
         if (r == null || r.syncAdapters == null) {
@@ -157,15 +171,16 @@ final class SyncService implements SyncEngine.Host {
                 seen.put(a.uid, of);
             }
         }
-        SyncEngine.World world = new SyncEngine.World(seenBy(AccountManagerService.SYSTEM),
-                r.syncAdapters, seen);
+        SyncEngine.World world = new SyncEngine.World(all, r.syncAdapters, seen);
         synchronized (this) {
             if (!mLoaded) {
                 if (state.length > 0) {
                     try {
                         mEngine.decode(state, now(), System.currentTimeMillis());
                     } catch (IOException e) {
-                        Slog.w(TAG, "the kept syncs cannot be read: " + e.getMessage());
+                        // Not written over: the calls fail, as ADR 0246 says.
+                        throw new IllegalStateException("the kept syncs cannot be read: "
+                                + e.getMessage());
                     }
                 }
                 mLoaded = true;
@@ -238,7 +253,12 @@ final class SyncService implements SyncEngine.Host {
             if (!mLoaded) {
                 return;
             }
-            state = mEngine.encode(now(), System.currentTimeMillis());
+            try {
+                state = mEngine.encode(now(), System.currentTimeMillis());
+            } catch (RuntimeException e) {
+                Slog.e(TAG, "the syncs cannot be kept", e);
+                return;
+            }
         }
         try {
             mAccounts.ask(AccountManagerService.SYSTEM, AccountWire.setSyncState(state));
@@ -274,8 +294,9 @@ final class SyncService implements SyncEngine.Host {
                 if ((which & mask & kind) != 0) {
                     try {
                         mObservers.getBroadcastItem(i).onStatusChanged(kind);
-                    } catch (RemoteException e) {
-                        // The list forgets it.
+                    } catch (RemoteException | RuntimeException e) {
+                        // The list forgets one that is gone; what is no
+                        // observer at all is the app's mistake.
                     }
                 }
             }
@@ -324,8 +345,12 @@ final class SyncService implements SyncEngine.Host {
             try {
                 sees = seenBy(new BrokerCodec.Caller(run.adapter.uid, run.adapter.packageName))
                         .contains(run.op.key.account);
-            } catch (RuntimeException e) {
+            } catch (SecurityException e) {
                 sees = false;
+            } catch (RuntimeException e) {
+                // Not known is not "no": it is tried again.
+                fail("the accounts are not known");
+                return;
             }
             if (!sees) {
                 end(null);
@@ -334,8 +359,15 @@ final class SyncService implements SyncEngine.Host {
             }
             Slog.i(TAG, "sync of " + run.op.key.authority + " by " + run.adapter.packageName);
             mHandler.postDelayed(mBindTimeout, BIND_TIMEOUT_MS);
-            if (!mBindings.bind(new ComponentName(run.adapter.packageName, run.adapter.service),
-                    ACTION, mConnection)) {
+            boolean bound = false;
+            try {
+                bound = mBindings.bind(
+                        new ComponentName(run.adapter.packageName, run.adapter.service), ACTION,
+                        mConnection);
+            } catch (RuntimeException e) {
+                Slog.w(TAG, "bind: " + e.getMessage());
+            }
+            if (!bound) {
                 fail("bind failure");
             }
         }
@@ -369,8 +401,9 @@ final class SyncService implements SyncEngine.Host {
                 } else {
                     sync(run.op.extras);
                 }
-            } catch (RemoteException e) {
-                fail("its process ended");
+            } catch (RemoteException | RuntimeException e) {
+                // Also what is no adapter: an app can give any binder.
+                fail("its adapter does not answer");
             }
         }
 
@@ -401,7 +434,7 @@ final class SyncService implements SyncEngine.Host {
             }
             try {
                 sync(extras);
-            } catch (RemoteException e) {
+            } catch (RemoteException | RuntimeException e) {
                 fail("its process ended");
             }
         }
@@ -449,7 +482,7 @@ final class SyncService implements SyncEngine.Host {
         private void tellCancelled() {
             try {
                 adapter().cancelSync(this);
-            } catch (RemoteException e) {
+            } catch (RemoteException | RuntimeException e) {
                 // Its process is gone.
             }
         }
@@ -466,7 +499,7 @@ final class SyncService implements SyncEngine.Host {
                 if (cancelled && mSyncing) {
                     tellCancelled();
                 }
-                mService.unlinkToDeath(mDeath, 0);
+                AccountSession.unlink(mService, mDeath);
             }
             mBindings.unbind(mConnection);
             look();

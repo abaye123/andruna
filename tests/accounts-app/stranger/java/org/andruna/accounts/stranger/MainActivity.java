@@ -1,16 +1,20 @@
 package org.andruna.accounts.stranger;
 
 import android.accounts.Account;
+import android.accounts.AccountAuthenticatorResponse;
 import android.accounts.AccountManager;
 import android.app.Activity;
 import android.content.Context;
 import android.os.Bundle;
+import android.os.IBinder;
+import android.os.Parcel;
 import android.util.Log;
 import android.content.ContentResolver;
 import android.content.Intent;
 
 import java.util.Arrays;
 import java.util.TreeSet;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -88,6 +92,7 @@ public class MainActivity extends Activity {
             check("later accounts", names(am), "[]");
             check("later password", result(() -> am.getPassword(account("noa"))),
                     "null");
+            wrongBinders(app, am);
             Log.w("Accounts", "accounts-stranger: later done");
             return;
         }
@@ -115,6 +120,41 @@ public class MainActivity extends Activity {
         check("a token the user refuses", ask(am, "write"), "OperationCanceledException");
         check("of an account it does not see", token(am, "dana", "read"),
                 "AuthenticatorException");
+    }
+
+    /**
+     * Gives the system one of its own binders where it expects one of this
+     * app's: the calls fail, and the system goes on.
+     */
+    private static void wrongBinders(Context app, AccountManager am) throws Exception {
+        IBinder own = systemBinder();
+        check("a binder of the system", own != null, true);
+        Parcel p = Parcel.obtain();
+        p.writeStrongBinder(own);
+        p.setDataPosition(0);
+        AccountAuthenticatorResponse response =
+                AccountAuthenticatorResponse.CREATOR.createFromParcel(p);
+        p.recycle();
+        MainActivity a = sMe.poll(30, TimeUnit.SECONDS);
+        sMe.add(a);
+        a.startActivity(new Intent().setClassName("android",
+                "android.accounts.GrantCredentialsPermissionActivity")
+                .putExtra("response", response));
+
+        // Its sync adapter is such a binder too (SyncService).
+        SyncService.sBound = new CountDownLatch(1);
+        check("an account of its own", am.addAccountExplicitly(account("eve"), "pw", null), true);
+        check("its adapter is bound", SyncService.sBound.await(60, TimeUnit.SECONDS), true);
+        Thread.sleep(3000);
+        check("the system goes on", names(am), "[eve]");
+        check("the same system", systemBinder() == own && own.pingBinder(), true);
+        check("removing its own", am.removeAccountExplicitly(account("eve")), true);
+    }
+
+    /** The account manager's binder, as any app can get it. */
+    static IBinder systemBinder() throws Exception {
+        return (IBinder) Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String.class).invoke(null, "account");
     }
 
     /** getAuthToken with a screen, which AccountManager starts. */

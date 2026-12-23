@@ -112,7 +112,7 @@ public class MainActivity extends Activity {
             check("later automatic sync",
                     ContentResolver.getSyncAutomatically(account("dana"), DATA), true);
             check("later periodic sync",
-                    ContentResolver.getPeriodicSyncs(account("dana"), DATA).size(), 1);
+                    ContentResolver.getPeriodicSyncs(account("dana"), DATA).size(), 2);
             Log.w("Accounts", "accounts-owner: later done");
             return;
         }
@@ -231,5 +231,11 @@ public class MainActivity extends Activity {
         check("its period", ContentResolver.getPeriodicSyncs(dana, DATA).get(0).period, 3600L);
         check("its extras",
                 ContentResolver.getPeriodicSyncs(dana, DATA).get(0).extras.getInt("n"), 9);
+        // More bytes than a short string of Java's streams has; kept all the same.
+        Bundle big = new Bundle();
+        big.putString("s", "\u20ac".repeat(22_000));
+        ContentResolver.addPeriodicSync(dana, DATA, big, 3600);
+        check("a periodic sync with long extras",
+                ContentResolver.getPeriodicSyncs(dana, DATA).size(), 2);
     }
 }

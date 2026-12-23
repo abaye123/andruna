@@ -71,6 +71,12 @@ impl<T: Clone + Default + PartialEq> SecretFile<T> {
         Ok(loaded)
     }
 
+    /// Fails while the file cannot be read; after it answered, [`Self::read`]
+    /// has the file's value.
+    pub fn ready(&self) -> io::Result<()> {
+        self.value().map(drop)
+    }
+
     /// Runs `f` on the value as the file has it; on the default value while
     /// the file cannot be read.
     pub fn read<R>(&self, f: impl FnOnce(&T) -> R) -> R {

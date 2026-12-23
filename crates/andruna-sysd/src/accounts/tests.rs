@@ -790,3 +790,75 @@ fn the_sync_state_is_kept_for_the_system_server() {
     let raw = std::fs::read(f.accounts.sync.path()).unwrap();
     assert!(!raw.windows(4).any(|w| w == b"dana"));
 }
+
+/// Holds `path` so that nobody reads it.
+fn hold(path: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut open = std::fs::OpenOptions::new();
+    open.read(true).share_mode(0).open(path).unwrap()
+}
+
+#[test]
+fn files_that_cannot_be_read_are_not_taken_for_empty_ones() {
+    let f = fixture("held");
+    f.add(AUTH, "dana").unwrap();
+    let state = Secret::from("the syncs");
+    let set = Request::SetSyncState {
+        state: state.clone(),
+    };
+    assert_eq!(f.ask(SYSTEM_PACKAGE, set), Ok(Response::Done));
+
+    // A new sysd, while another program holds each file.
+    let system = f.caller(SYSTEM_PACKAGE);
+    let ask_of = |of: &Accounts, r: Request| match of.answer(&system, &Secret::default(), r) {
+        Ok(r) => Ok(r),
+        Err(Reply::Error { code, .. }) => Err(code),
+        Err(other) => panic!("unexpected {other:?}"),
+    };
+    let again = service(&f.store, &f.dir, &f.user);
+    let ask = |r: Request| ask_of(&again, r);
+    let held = hold(again.sync.path());
+    assert_eq!(ask(Request::SyncState), Err(ErrorCode::Io));
+    drop(held);
+    assert_eq!(ask(Request::SyncState), Ok(Response::State(state)));
+
+    let held = hold(again.entries.path());
+    assert_eq!(ask(Request::List), Err(ErrorCode::Io));
+    drop(held);
+    assert_eq!(ask(Request::List), Ok(Response::Accounts(vec![dana()])));
+
+    let third = service(&f.store, &f.dir, &f.user);
+    let google = f.dir.join("system").join("accounts.dat");
+    std::fs::write(&google, b"held").unwrap();
+    let held = hold(&google);
+    assert_eq!(ask_of(&third, Request::List), Err(ErrorCode::Io));
+    drop(held);
+}
+
+#[test]
+fn a_stranger_does_not_take_the_place_of_the_owners_sync_adapter() {
+    let f = fixture("adapters");
+    let install = |package: &str, by: usize, version: u32| {
+        let mut spec = ApkSpec::new(package);
+        spec.version_code = version;
+        spec.services = vec![ServiceSpec::sync_adapter(".Sync", TYPE, "org.example.data")];
+        if package == AUTH {
+            spec.services
+                .push(ServiceSpec::authenticator(".Auth", TYPE));
+        }
+        let path = f.dir.join(format!("{package}-sync.apk"));
+        std::fs::write(&path, spec.build(key(by))).unwrap();
+        f.store.install(&[path]).unwrap();
+    };
+    let adapters = || match f.ask(SYSTEM_PACKAGE, Request::SyncAdapters) {
+        Ok(Response::SyncAdapters(all)) => all.into_iter().map(|a| a.package).collect::<Vec<_>>(),
+        other => panic!("unexpected {other:?}"),
+    };
+    // The stranger has the lower uid: the sister is installed again after it.
+    f.uninstall(SISTER);
+    install(STRANGER, 1, 2);
+    install(SISTER, 0, 2);
+    assert_eq!(adapters(), [SISTER, STRANGER]);
+    install(AUTH, 0, 2);
+    assert_eq!(adapters(), [AUTH, SISTER, STRANGER]);
+}

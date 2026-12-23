@@ -235,6 +235,11 @@ impl GoogleServices {
         let _ = self.chooser.set(f);
     }
 
+    /// Fails while the account's file cannot be read.
+    pub fn accounts_ready(&self) -> std::io::Result<()> {
+        self.store.ready()
+    }
+
     /// [`store::AccountStore::forget_package`].
     pub fn forget_package(&self, package: &str) -> std::io::Result<()> {
         self.store.forget_package(package)

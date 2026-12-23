@@ -441,7 +441,7 @@ public final class SyncEngineTest {
             r.e.addPeriodic(k, extras("i", i), 3600, 0, 0);
         }
         check(r.e.periodic(k).size() == SyncEngine.MAX_PERIODIC, "bounded");
-        r.e.addPeriodic(key(NOA, "notes"), extras("s", "x".repeat(SyncEngine.MAX_EXTRAS)), 3600,
+        r.e.addPeriodic(key(NOA, "notes"), extras("s", "x".repeat(SyncEngine.MAX_APP_BYTES)), 3600,
                 0, 0);
         check(r.e.periodic(key(NOA, "notes")).isEmpty(), "bounded in size");
         for (int i = 0; i < 100; i++) {
@@ -532,7 +532,59 @@ public final class SyncEngineTest {
         }
     }
 
+    /** What apps can leave: bytes, not characters, for an app and for all. */
+    private static void bounds() throws Exception {
+        Rig r = new Rig().ready();
+        SyncEngine.Key k = key(DANA, "notes");
+        String euros = "\u20ac".repeat(22_000);
+        r.e.addPeriodic(k, extras("s", euros, "\u05d0", "\ud83d\ude00"), 3600, 0, 0);
+        r.request(DANA, "notes", "force", true, "s", euros.substring(20_000));
+        check(r.restarted().of(k).periodic.get(0).extras.equals(r.e.of(k).periodic.get(0).extras),
+                "a string longer than writeUTF takes");
+        check(r.restarted().pending(DANA, "notes"), "and a request beside it");
+
+        // One app with many types and accounts, after it another one.
+        List<AccountWire.Account> accounts = new ArrayList<>();
+        List<AccountWire.SyncAdapter> adapters = new ArrayList<>();
+        List<Object> seen = new ArrayList<>();
+        for (int app = 10; app < 30; app++) {
+            List<AccountWire.Account> own = new ArrayList<>();
+            for (int i = 0; i < 20; i++) {
+                AccountWire.Account a = new AccountWire.Account("dana", "type" + app + "." + i);
+                own.add(a);
+                adapters.add(adapter("app" + app, app, a.type, "x"));
+            }
+            accounts.addAll(own);
+            seen.add(app);
+            seen.add(own);
+        }
+        Rig many = new Rig();
+        many.world(accounts, adapters, seen.toArray());
+        for (int round = 0; round < 10; round++) {
+            for (AccountWire.Account a : accounts.subList(0, 20)) {
+                many.e.setSyncable(key(a, "x"), 1, 0, WALL);
+                many.e.addPeriodic(key(a, "x"), extras("s", round + "\u20ac".repeat(3000)), 3600,
+                        0, 0);
+            }
+        }
+        check(many.e.encode(0, WALL).length <= 2 * SyncEngine.MAX_APP_BYTES,
+                "an app has its share, over all its types");
+        SyncEngine.Key other = key(accounts.get(20), "x");
+        many.e.addPeriodic(other, extras("s", "y"), 3600, 0, 0);
+        check(many.e.periodic(other).size() == 1, "another app has its own");
+        for (int round = 0; round < 10; round++) {
+            for (AccountWire.Account a : accounts) {
+                many.e.addPeriodic(key(a, "x"), extras("s", round + "\u20ac".repeat(3000)), 3600,
+                        0, 0);
+            }
+        }
+        int all = many.e.encode(0, WALL).length;
+        check(all > SyncEngine.MAX_BYTES / 2 && all <= SyncEngine.MAX_BYTES,
+                "all fit what sysd takes: " + all);
+    }
+
     public static void main(String[] args) throws Exception {
+        bounds();
         requests();
         settings();
         strangers();

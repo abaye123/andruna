@@ -130,6 +130,11 @@ impl AccountStore {
         self.0.path()
     }
 
+    /// [`SecretFile::ready`].
+    pub fn ready(&self) -> std::io::Result<()> {
+        self.0.ready()
+    }
+
     /// [`SecretFile::read`].
     pub fn read<T>(&self, f: impl FnOnce(&BTreeMap<Account, Entry>) -> T) -> T {
         self.0.read(f)

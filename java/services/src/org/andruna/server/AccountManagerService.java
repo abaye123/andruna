@@ -82,6 +82,8 @@ public final class AccountManagerService extends UnsupportedIAccountManager {
         /** Null: every type. */
         final Set<String> types;
         Set<AccountWire.Account> seen;
+        /** How often it is registered: told once, gone after as many ends. */
+        int count = 1;
 
         Listener(BrokerCodec.Caller app, String[] types) {
             this.app = app;
@@ -519,12 +521,12 @@ public final class AccountManagerService extends UnsupportedIAccountManager {
         }
         AccountSession.start(mEnv, s, activity, client,
                 (a, to) -> a.getAuthToken(to, account, tokenType, options),
-                result -> keepToken(s, caller, tokenType, result));
+                result -> keepToken(s, caller, account.type, tokenType, result));
     }
 
     /** Keeps the token an authenticator gave; null when it is not one. */
-    private Bundle keepToken(AccountWire.Session s, BrokerCodec.Caller caller, String tokenType,
-            Bundle result) {
+    private Bundle keepToken(AccountWire.Session s, BrokerCodec.Caller caller, String asked,
+            String tokenType, Bundle result) {
         String token = result.getString(AccountManager.KEY_AUTHTOKEN);
         if (token == null) {
             // "retry", or what the authenticator says instead.
@@ -532,7 +534,8 @@ public final class AccountManagerService extends UnsupportedIAccountManager {
         }
         String name = result.getString(AccountManager.KEY_ACCOUNT_NAME);
         String type = result.getString(AccountManager.KEY_ACCOUNT_TYPE);
-        if (name == null || name.isEmpty() || type == null || GOOGLE.equals(type)) {
+        if (name == null || name.isEmpty() || !asked.equals(type)) {
+            // Never for a type it was not asked about.
             return null;
         }
         AccountWire.Account account = new AccountWire.Account(name, type);
@@ -764,6 +767,10 @@ public final class AccountManagerService extends UnsupportedIAccountManager {
                     for (Account a : found) {
                         of.add(wire(a));
                     }
+                    if (!AccountPicker.entered(caller.uid)) {
+                        reply(response, new Bundle(), 0, null);
+                        return;
+                    }
                     Thread t = new Thread(() -> choose(response, caller, of, accountType),
                             "andruna-account-choice");
                     t.setDaemon(true);
@@ -784,6 +791,8 @@ public final class AccountManagerService extends UnsupportedIAccountManager {
             }
         } catch (RuntimeException e) {
             Slog.w(TAG, "account choice of " + caller.packageName + ": " + e.getMessage());
+        } finally {
+            AccountPicker.left(caller.uid);
         }
         reply(response, new Bundle(), 0, null);
     }
@@ -879,8 +888,8 @@ public final class AccountManagerService extends UnsupportedIAccountManager {
             } else {
                 r.onError(code, msg);
             }
-        } catch (RemoteException e) {
-            // The app is gone.
+        } catch (RemoteException | RuntimeException e) {
+            // The app is gone, or gave a binder that is no response.
         }
     }
 
@@ -892,6 +901,12 @@ public final class AccountManagerService extends UnsupportedIAccountManager {
         Listener l = new Listener(caller, accountTypes);
         l.seen = seenBy(l);
         mEnv.handler.post(() -> {
+            for (Listener o : mListeners) {
+                if (o.is(caller, accountTypes)) {
+                    o.count++;
+                    return;
+                }
+            }
             if (mListeners.stream().filter(o -> o.app.uid == caller.uid).count()
                     < MAX_LISTENERS) {
                 mListeners.add(l);
@@ -905,7 +920,9 @@ public final class AccountManagerService extends UnsupportedIAccountManager {
         mEnv.handler.post(() -> {
             for (int i = 0; i < mListeners.size(); i++) {
                 if (mListeners.get(i).is(caller, accountTypes)) {
-                    mListeners.remove(i);
+                    if (--mListeners.get(i).count == 0) {
+                        mListeners.remove(i);
+                    }
                     return;
                 }
             }
