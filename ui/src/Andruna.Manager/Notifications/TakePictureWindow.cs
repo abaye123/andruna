@@ -314,12 +314,12 @@ internal sealed class TakePictureWindow : Window
         var stream = same ? MediaStreamType.VideoPreview : MediaStreamType.Photo;
         var all = capture.VideoDeviceController.GetAvailableMediaStreamProperties(stream);
         var best = TakePicturePrompt.Best(
-            [.. all.Select(p => p switch
+            all.Select(p => p switch
             {
                 VideoEncodingProperties v => new CameraFormat(v.Width, v.Height, v.FrameRate.Denominator == 0 ? 0 : (double)v.FrameRate.Numerator / v.FrameRate.Denominator),
                 ImageEncodingProperties i => new CameraFormat(i.Width, i.Height, 0),
                 _ => default,
-            })],
+            }).ToArray(),
             live: same);
         if (best >= 0)
         {
@@ -393,7 +393,7 @@ internal sealed class TakePictureWindow : Window
         }
 
         NativeWindow.PassForeground();
-        _session.FinishPicked([path]);
+        _session.FinishPicked(new[] { path });
         Close();
     }
 
