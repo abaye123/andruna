@@ -206,6 +206,8 @@ pub enum Sysno {
     Sync,
     Syncfs,
     SyncFileRange,
+    Mknodat,
+    Mknod,
 }
 
 /// One architecture's numbering.
@@ -413,6 +415,8 @@ pub const X86_64: Table = Table(&[
     (162, Sysno::Sync),
     (306, Sysno::Syncfs),
     (277, Sysno::SyncFileRange),
+    (259, Sysno::Mknodat),
+    (133, Sysno::Mknod),
 ]);
 
 pub const AARCH64: Table = Table(&[
@@ -582,6 +586,7 @@ pub const AARCH64: Table = Table(&[
     (81, Sysno::Sync),
     (267, Sysno::Syncfs),
     (84, Sysno::SyncFileRange),
+    (33, Sysno::Mknodat),
 ]);
 
 #[cfg(target_arch = "x86_64")]

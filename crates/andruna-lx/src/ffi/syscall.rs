@@ -130,6 +130,8 @@ pub(crate) unsafe fn dispatch_plain(sysno: Sysno, a: [i64; 6]) -> SysResult<i64>
             Sysno::Rmdir => fs::unlinkat(AT_FDCWD, path(ptr(0))?, fs::AT_REMOVEDIR).map(|()| 0),
             Sysno::Mkdirat => fs::mkdirat(int(0), path(ptr(1))?, uint(2)).map(|()| 0),
             Sysno::Mkdir => fs::mkdirat(AT_FDCWD, path(ptr(0))?, uint(1)).map(|()| 0),
+            Sysno::Mknodat => fs::mknodat(int(0), path(ptr(1))?, uint(2)).map(|()| 0),
+            Sysno::Mknod => fs::mknodat(AT_FDCWD, path(ptr(0))?, uint(1)).map(|()| 0),
             Sysno::Renameat => {
                 fs::renameat2(int(0), path(ptr(1))?, int(2), path(ptr(3))?, 0).map(|()| 0)
             }
@@ -614,6 +616,12 @@ mod tests {
         assert_eq!(call(Sysno::SyncFileRange, [b, 0, 10, 2, 0, 0]), Ok(0));
         assert_eq!(call(Sysno::Syncfs, [b, 0, 0, 0, 0, 0]), Ok(0));
         assert_eq!(call(Sysno::Sync, [0; 6]), Ok(0));
+
+        let p = std::ffi::CString::new(format!("{d}/fifo")).unwrap();
+        let (at, p) = (i64::from(AT_FDCWD), p.as_ptr() as i64);
+        assert_eq!(call(Sysno::Mknodat, [at, p, 0o010600, 0, 0, 0]), Ok(0));
+        let mode = fs::fstatat(AT_FDCWD, format!("{d}/fifo").as_bytes(), 0);
+        assert_eq!(mode.unwrap().mode, 0o010600);
         for fd in [fa, fb, r, w] {
             fs::close(fd).unwrap();
         }

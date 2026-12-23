@@ -1,8 +1,8 @@
 // File data through bionic: space for a file (posix_fallocate), data moved
 // from one descriptor to another (sendfile, copy_file_range, splice), many
-// buffers at an offset (preadv, pwritev) and the hints. Databases, media
-// and network libraries of apps call these; each is a system call of its
-// own that the loader passes to lx.
+// buffers at an offset (preadv, pwritev), pipes with a name (mkfifo) and
+// the hints. Databases, media and network libraries of apps call these;
+// each is a system call of its own that the loader passes to lx.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -79,6 +79,22 @@ int main(void) {
   char all[32] = {0};
   CHECK(pread(b, all, sizeof all, 0) == 23);
   CHECK(memcmp(all, "abcdefgh\0\0abcdefghdefgh", 23) == 0);
+
+  // A pipe with a name: how a database wakes its other instances.
+  struct stat st;
+  CHECK(mkfifo("note", 0600) == 0);
+  CHECK(mkfifo("note", 0600) == -1 && errno == EEXIST);
+  CHECK(stat("note", &st) == 0 && S_ISFIFO(st.st_mode));
+  int n1 = open("note", O_RDWR | O_CLOEXEC);
+  int n2 = open("note", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+  CHECK(n1 >= 0 && n2 >= 0);
+  CHECK(write(n1, "x", 1) == 1);
+  CHECK(read(n2, all, sizeof all) == 1 && all[0] == 'x');
+  CHECK(read(n2, all, sizeof all) == -1 && errno == EAGAIN);
+  close(n1);
+  close(n2);
+  unlink("note");
+  CHECK(mknod("null", S_IFCHR | 0600, 0) == -1 && errno == EPERM);
 
   CHECK(posix_fadvise(b, 0, 0, POSIX_FADV_SEQUENTIAL) == 0);
   CHECK(posix_fadvise(b, 0, 0, 99) == EINVAL);

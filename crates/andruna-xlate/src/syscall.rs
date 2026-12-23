@@ -54,6 +54,7 @@ const MAP: &[(u32, u32)] = &[
     (28, 255),  // inotify_rm_watch
     (29, 16),   // ioctl
     (32, 73),   // flock
+    (33, 259),  // mknodat
     (34, 258),  // mkdirat
     (35, 263),  // unlinkat
     (36, 266),  // symlinkat
