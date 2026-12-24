@@ -731,6 +731,12 @@ fn with_inputd(r: &[String]) {
         "grammar own=0",
         "dropbox enabled=false entry=null",
         "fs_verity supported=false",
+        // What an app sets for a call (CallAudio.java, ADR 0263); a phone
+        // call's mode is not an app's to set.
+        "call_mode modes=0,1,3,3,0 heard=[1, 3, 0]",
+        "call_microphone muted=false,true,false heard=[true, false]",
+        "call_device listed=true accepted=true speakerphone=true off=true",
+        "call_bluetooth states=[2, 0] on=false",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }

@@ -264,6 +264,12 @@ fn record_audio_is_asked_for_and_capture_goes_through_sysd() {
     assert!(num(float, "frames") >= 30_000, "{float}");
     assert_eq!(num(float, "channels"), 2, "{float}");
     assert!(num(float, "rms_ppm") > 0, "{float}");
+    // Muted by the app (ADR 0263): every frame comes, and none has sound.
+    let muted = find(&seen, "muted frames=");
+    assert!(num(muted, "frames") >= 14_000, "{muted}");
+    assert_eq!(num(muted, "rms_ppm"), 0, "{muted}");
+    let unmuted = find(&seen, "unmuted frames=");
+    assert!(num(unmuted, "rms_ppm") > 0, "{unmuted}");
     // 2 s with MediaRecorder: an MPEG-4 file of AAC (about 32 KB at
     // 128 kbit/s; the floor leaves room for a quiet room's smaller frames).
     let recorder = find(&seen, "recorder bytes=");

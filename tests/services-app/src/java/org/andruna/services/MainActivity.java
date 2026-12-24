@@ -1246,5 +1246,6 @@ public class MainActivity extends Activity {
         });
         AnsweredCalls.run(this);
         EmptyManagers.run(this);
+        CallAudio.run(this);
     }
 }

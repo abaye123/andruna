@@ -45,6 +45,11 @@ impl Encoding {
         }
     }
 
+    /// Fills `b` with silence.
+    pub fn silence(self, b: &mut [u8]) {
+        b.fill(if self == Encoding::Pcm8 { 0x80 } else { 0 });
+    }
+
     fn get(self, b: &[u8], i: usize) -> f32 {
         match self {
             Encoding::Pcm16 => {
@@ -225,6 +230,23 @@ mod tests {
             for (a, w) in f.iter().zip([0.5, -0.25, 0.0]) {
                 assert!((a - w).abs() < 0.01, "{e:?}: {a} != {w}");
             }
+        }
+    }
+
+    #[test]
+    fn silence_has_no_sound() {
+        for e in [
+            Encoding::Pcm8,
+            Encoding::Pcm16,
+            Encoding::Pcm24,
+            Encoding::Pcm32,
+            Encoding::Float,
+        ] {
+            let mut b = vec![0x55u8; e.bytes() * 2];
+            e.silence(&mut b);
+            let mut f = [1f32; 2];
+            render(e, &b, 1, &mut f, 1, 2, [1.0, 1.0], [1.0, 1.0]);
+            assert_eq!(f, [0.0, 0.0], "{e:?}");
         }
     }
 
