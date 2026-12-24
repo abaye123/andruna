@@ -862,7 +862,10 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
     let art = ArtRoot::locate(Some(Path::new(&a.art_root)), None).map_err(unavailable)?;
     let layout = Layout::new(art, Some(Path::new(&a.data_dir)));
     let p = framework::plan(&start, &layout, system.as_ref()).map_err(unavailable)?;
-    framework::prepare(&start, &layout.data)?;
+    // An isolated service's process has neither the app's data nor its other
+    // processes (ADR 0262).
+    let isolated = (99_000..=99_999).contains(&a.uid);
+    framework::prepare(&start, &layout.data, isolated)?;
     layout.install_with(&[], &mounts)?;
     framework::mount_system_libs(&p.search)?;
     // The system server's standard input is sysd's control pipe.
@@ -873,7 +876,7 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
         // The app's processes may signal each other and see each other in
         // /proc (ADR 0262). Without it the app runs, alone as far as it
         // can tell.
-        if let Err(e) = andruna_lx::sibling::join(&a.package) {
+        if !isolated && let Err(e) = andruna_lx::sibling::join(&a.package) {
             eprintln!(
                 "andruna-app: the app's other processes are not reachable: errno {}",
                 e.0

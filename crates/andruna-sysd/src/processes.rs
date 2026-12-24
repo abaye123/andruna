@@ -34,19 +34,16 @@ pub struct ProcessKey {
     pub package: String,
     /// The resolved name of the process: `ApplicationInfo.processName` for
     /// the main one, `package:name` for a private one.
+    /// That of an isolated service names the service and its instance too.
     pub process: String,
-    /// Which instance of an isolated service it is; `None` for every other
-    /// process. Nothing starts an isolated one yet.
-    pub instance: Option<u32>,
 }
 
 impl ProcessKey {
-    /// The process `process` of `package`, not an isolated one.
+    /// The process `process` of `package`.
     pub fn new(package: &str, process: &str) -> Self {
         Self {
             package: package.to_string(),
             process: process.to_string(),
-            instance: None,
         }
     }
 }
@@ -54,13 +51,9 @@ impl ProcessKey {
 impl fmt::Display for ProcessKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.process == self.package {
-            f.write_str(&self.package)?;
+            f.write_str(&self.package)
         } else {
-            write!(f, "{}/{}", self.package, self.process)?;
-        }
-        match self.instance {
-            Some(i) => write!(f, "#{i}"),
-            None => Ok(()),
+            write!(f, "{}/{}", self.package, self.process)
         }
     }
 }
@@ -798,7 +791,6 @@ mod tests {
         let mut k = ProcessKey::new("a.b", "a.b");
         assert_eq!(k.to_string(), "a.b");
         k = ProcessKey::new("a.b", "a.b:c");
-        k.instance = Some(2);
-        assert_eq!(k.to_string(), "a.b/a.b:c#2");
+        assert_eq!(k.to_string(), "a.b/a.b:c");
     }
 }

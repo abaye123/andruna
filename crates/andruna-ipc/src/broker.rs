@@ -113,6 +113,7 @@ mod kind {
     pub const SENSOR: u16 = 0x0378;
     pub const NSD: u16 = 0x037E;
     pub const NFC: u16 = 0x0341;
+    pub const WIFI: u16 = 0x0342;
     pub const URI_HANDOFF: u16 = 0x0360;
     pub const PRINT_OPEN: u16 = 0x0361;
     pub const PRINT_PAGE: u16 = 0x0362;
@@ -145,6 +146,7 @@ mod kind {
     pub const SENSOR_REPLY: u16 = 0x038F;
     pub const NSD_REPLY: u16 = 0x039E;
     pub const NFC_REPLY: u16 = 0x0399;
+    pub const WIFI_REPLY: u16 = 0x03A6;
     pub const PASSKEY_REPLY: u16 = 0x0393;
     pub const ACCOUNT_REPLY: u16 = 0x0394;
     pub const CHOSEN: u16 = 0x0395;
@@ -163,6 +165,7 @@ mod kind {
     pub const BLUETOOTH_EVENT: u16 = 0x03C1;
     pub const NSD_EVENT: u16 = 0x03CE;
     pub const NFC_EVENT: u16 = 0x03D0;
+    pub const WIFI_EVENT: u16 = 0x03D1;
     pub const DOWNLOAD_EVENT: u16 = 0x03CF;
     pub const LOCATION_CHANGED: u16 = 0x03C2;
     pub const ACCOUNTS_CHANGED: u16 = 0x03C4;
@@ -788,6 +791,11 @@ pub enum Call {
     /// may not do it. The request may carry a token: it is a [`Secret`],
     /// never shown by `Debug`.
     Account { caller: Caller, request: Secret },
+    /// A request of the `wifi` and `connectivity` services for the caller
+    /// (ADR 0267): `request` is an `andruna_wifi::wire::Request`; answered
+    /// with [`Reply::Wifi`]. It may carry a network's password: it is a
+    /// [`Secret`], never shown by `Debug`.
+    Wifi { caller: Caller, request: Secret },
     /// What the `autofill` service asks about the caller's sign-in form
     /// (ADR 0208): `request` is a [`crate::passwords::Request`]; answered
     /// with [`Reply::Passwords`], an offer once the user chose.
@@ -1188,6 +1196,9 @@ pub enum Reply {
     },
     /// An [`crate::account::Response`].
     Account(Secret),
+    /// An `andruna_wifi::wire::Response`; names the networks around the
+    /// user, so it is a [`Secret`].
+    Wifi(Secret),
     /// A [`crate::passwords::Response`].
     Passwords(Secret),
     /// A [`crate::contacts::Response`].
@@ -1238,6 +1249,8 @@ pub enum Notice {
     Nsd(Vec<u8>),
     /// An `andruna_nfc::wire::Event` (ADR 0230).
     Nfc(Vec<u8>),
+    /// An `andruna_wifi::wire::Event` (ADR 0267).
+    Wifi(Vec<u8>),
     /// A download changed (ADR 0220).
     Download(DownloadEvent),
     /// The location sysd serves `package` changed without a new position
@@ -1794,6 +1807,11 @@ impl Message {
                     w.bytes(request.expose());
                     kind::ACCOUNT
                 }
+                Call::Wifi { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request.expose());
+                    kind::WIFI
+                }
                 Call::Passwords { caller, request } => {
                     w.caller(caller);
                     w.bytes(request.expose());
@@ -2173,6 +2191,10 @@ impl Message {
                     w.bytes(b.expose());
                     kind::ACCOUNT_REPLY
                 }
+                Reply::Wifi(b) => {
+                    w.bytes(b.expose());
+                    kind::WIFI_REPLY
+                }
                 Reply::Passwords(b) => {
                     w.bytes(b.expose());
                     kind::PASSWORDS_REPLY
@@ -2228,6 +2250,10 @@ impl Message {
             Message::Notice(Notice::Nsd(b)) => {
                 w.bytes(b);
                 kind::NSD_EVENT
+            }
+            Message::Notice(Notice::Wifi(b)) => {
+                w.bytes(b);
+                kind::WIFI_EVENT
             }
             Message::Notice(Notice::Nfc(b)) => {
                 w.bytes(b);
@@ -2485,6 +2511,12 @@ impl Message {
             }),
             kind::ACCOUNT_REPLY => Message::Reply(Reply::Account(Secret::new(r.bytes()?))),
             kind::ACCOUNTS_CHANGED => Message::Notice(Notice::AccountsChanged),
+            kind::WIFI => Message::Call(Call::Wifi {
+                caller: r.caller()?,
+                request: Secret::new(r.bytes()?),
+            }),
+            kind::WIFI_REPLY => Message::Reply(Reply::Wifi(Secret::new(r.bytes()?))),
+            kind::WIFI_EVENT => Message::Notice(Notice::Wifi(r.bytes()?)),
             kind::PASSWORDS => Message::Call(Call::Passwords {
                 caller: r.caller()?,
                 request: Secret::new(r.bytes()?),
@@ -3107,6 +3139,12 @@ mod tests {
             }),
             Message::Reply(Reply::Nsd(vec![0, 0, 0, 0])),
             Message::Notice(Notice::Nsd(vec![2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+            Message::Call(Call::Wifi {
+                caller: c.clone(),
+                request: Secret::new(vec![6, 7, 0, 0, 0]),
+            }),
+            Message::Reply(Reply::Wifi(Secret::new(vec![0, 0, 0, 0]))),
+            Message::Notice(Notice::Wifi(vec![5])),
             Message::Call(Call::Nfc {
                 caller: c.clone(),
                 request: vec![2, 1],

@@ -782,13 +782,13 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
     /**
      * The process of {@code r} ended before the job did: it runs again after
      * its back-off, as on Android (JobServiceContext.onServiceDisconnected),
-     * unless the app was stopped.
+     * unless the app was stopped or its data cleared.
      */
     private void died(Running r) {
         if (r == null || r.job.running != r) {
             return;
         }
-        boolean again = !mServices.wasStopped(r.binding.process);
+        boolean again = mServices.jobsGoOn(r.binding.process);
         Slog.i(TAG, "the process of job " + r.job.info.getId() + " of " + r.job.packageName
                 + " ended" + (again ? ": it is scheduled again" : ""));
         finish(r, again);

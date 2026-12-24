@@ -208,7 +208,9 @@ pub fn plan(start: &Start, layout: &Layout, system: Option<&SystemRoot>) -> Resu
     search.push(art.lib());
     // libhwui.so (in the system root, ADR 0076) links the guest GLES
     // libraries.
-    search.extend(crate::gles_guest_dir(crate::exe_dir().as_deref()));
+    let gles = crate::gles_guest_dir(crate::exe_dir().as_deref());
+    search.extend(crate::vulkan_guest_dir(gles.as_deref()));
+    search.extend(gles);
     Ok(Plan {
         exe: art.bin().join(APP_PROCESS),
         argv,
@@ -217,10 +219,11 @@ pub fn plan(start: &Start, layout: &Layout, system: Option<&SystemRoot>) -> Resu
     })
 }
 
-/// Creates the guest directories a framework process needs in its tree.
-pub fn prepare(start: &Start, data: &Path) -> Result<(), String> {
+/// Creates the guest directories a framework process needs in its tree; an
+/// `isolated` one has none of the app's.
+pub fn prepare(start: &Start, data: &Path, isolated: bool) -> Result<(), String> {
     let mut dirs = vec!["data/system".to_string(), "data/misc".to_string()];
-    if let Role::App { package, .. } = &start.role {
+    if let (Role::App { package, .. }, false) = (&start.role, isolated) {
         dirs.extend(data_dirs(package));
         dirs.extend(
             STANDARD_DIRECTORIES
@@ -357,7 +360,7 @@ mod tests {
             .unwrap();
         assert!(bcp.contains(":/system/framework/framework.jar"), "{bcp}");
         assert_eq!(p.search[..2], [sys.lib(), layout.art.lib()]);
-        prepare(&start, &layout.data).unwrap();
+        prepare(&start, &layout.data, false).unwrap();
         assert!(layout.data.join("data/user/0/com.example.app").is_dir());
         assert!(layout.data.join("data/user_de/0/com.example.app").is_dir());
         for d in STANDARD_DIRECTORIES {

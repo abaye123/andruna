@@ -495,6 +495,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             String callingFeatureId, Intent intent, String resolvedType, IBinder resultTo,
             String resultWho, int requestCode, int flags, ProfilerInfo profilerInfo,
             Bundle options) {
+        Callers.enforceNotIsolated("startActivity");
         Intent picker = Chooser.picker(intent);
         if (picker != null) {
             intent = picker;
@@ -566,6 +567,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     public int startActivities(IApplicationThread caller, String callingPackage,
             String callingFeatureId, Intent[] intents, String[] resolvedTypes, IBinder resultTo,
             Bundle options, int userId) {
+        Callers.enforceNotIsolated("startActivities");
         int uid = Binder.getCallingUid();
         if (intents == null || intents.length == 0) {
             throw new IllegalArgumentException("intents is empty");
@@ -589,6 +591,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     public int startActivityIntentSender(IApplicationThread caller, IIntentSender target,
             IBinder allowlistToken, Intent fillInIntent, String resolvedType, IBinder resultTo,
             String resultWho, int requestCode, int flagsMask, int flagsValues, Bundle options) {
+        Callers.enforceNotIsolated("startActivityIntentSender");
         IntentSenders.Sender sender = IntentSenders.of(target);
         if (sender == null) {
             throw new IllegalArgumentException("not a pending intent of this system");
@@ -648,8 +651,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * The one entry for what the user opens from outside of Android (a link
      * in a browser): {@code intent} for the activity {@code target}, which
      * the caller chose and checked. True when its process runs; false when
-     * the activity waits for sysd to start the process with it. Showing the
-     * window is the caller's.
+     * the activity waits for sysd to start the process with it.
      */
     boolean startByUser(ActivityInfo target, Intent intent) {
         Start s = new Start(Origin.USER, Process.SHELL_UID, null, Process.SHELL_UID, intent,
@@ -657,9 +659,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         s.info = target;
         s.shown = true;
         start(List.of(s));
+        ProcessRun run;
         synchronized (this) {
-            return processOf(mPackages.process(target)) != null;
+            AppProcess p = processOf(mPackages.process(target));
+            if (p == null) {
+                return false;
+            }
+            run = new ProcessRun(p.key, p.pid).inWindow(
+                    Math.max(AppWindows.FIRST, mTasks.frontWindow(p.pid)));
+            // The window it is in now, of the several an app can have.
+            focus(run);
         }
+        return true;
     }
 
     /**
@@ -2731,12 +2742,20 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
-     * Moves {@code r}'s task to the back: sysd minimizes its window, and
-     * the window's state stops the activities.
+     * Moves {@code r}'s task to the back: sysd minimizes each window that
+     * shows it, and the windows' states stop the activities.
      */
     void toBack(ActivityRecord r) {
         Slog.i(TAG, "task of " + r.component.flattenToShortString() + " to the back");
-        Control.reply("task-to-back " + r.run().words());
+        List<ProcessRun> runs = new ArrayList<>();
+        synchronized (this) {
+            for (ActivityRecord a : mTasks.shownBy(r)) {
+                runs.add(a.run());
+            }
+        }
+        for (ProcessRun run : runs) {
+            Control.reply("task-to-back " + run.words());
+        }
     }
 
     /**

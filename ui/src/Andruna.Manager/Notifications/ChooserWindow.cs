@@ -65,6 +65,16 @@ internal sealed class ChooserWindow : Window
             Margin = new Thickness(8, 0, 8, 0),
         });
 
+        if (prompt.Message.Length > 0)
+        {
+            root.Children.Add(new TextBlock
+            {
+                Text = prompt.Message,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(8, 0, 8, 0),
+            });
+        }
+
         var list = new StackPanel { Spacing = 2 };
         foreach (var entry in prompt.Entries)
         {

@@ -109,7 +109,7 @@ public final class TextToSpeechManagerService extends UnsupportedITextToSpeechMa
                     public void disconnect() {}
                 }, mVoices);
             } else {
-                String pkg = Broker.caller(mControl, null).packageName;
+                String pkg = Broker.callingPackage(mControl);
                 Engines engines = mEngines;
                 Session s = new Session(callback, uid, engines);
                 Intent i = new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)

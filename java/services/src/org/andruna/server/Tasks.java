@@ -641,6 +641,28 @@ final class Tasks<A> {
         return false;
     }
 
+    /**
+     * One activity of each window that shows {@code a}'s task, {@code a}
+     * for its own: a task has one in each process it is in (ADR 0262, ADR
+     * 0270), and one where another task is on top does not show this one.
+     */
+    List<A> shownBy(A a) {
+        List<A> out = new ArrayList<>();
+        out.add(a);
+        Task<A> t = taskOf(a);
+        if (t == null) {
+            return out;
+        }
+        Entry<A> own = t.entry(a);
+        for (Entry<A> e : t.mStack) {
+            if (!e.in(own.pid, own.window) && e.pid != NO_PROCESS
+                    && top(e.spec.packageName, e.pid, e.window) == e.activity) {
+                out.add(e.activity);
+            }
+        }
+        return out;
+    }
+
     /** The id of {@code a}'s task, from 1, or {@link #INVALID_TASK}. */
     int idOf(A a) {
         Task<A> t = taskOf(a);

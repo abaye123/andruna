@@ -409,7 +409,10 @@ function Resolve-AngleDir([string] $A) {
 # andruna-gles's guest stub libraries (ADR 0048), ELF for the guest.
 $GlesStubs = @('libEGL.so', 'libGLESv1_CM.so', 'libGLESv2.so', 'libGLESv3.so', 'libandruna_window.so',
     # HostBridge's natives of the WebView provider (ADR 0116).
-    'libandruna_webview.so')
+    'libandruna_webview.so',
+    # Vulkan's library (ADR 0265), which apps see only where the PC's driver
+    # is usable: in a directory of its own.
+    'vulkan\libvulkan.so')
 
 function Get-GlesProblem([string] $Dir, [string] $A) {
     foreach ($s in $GlesStubs) {
@@ -434,8 +437,10 @@ function Resolve-GlesDir([string] $A) {
         Write-Host "Building the GLES guest stubs for $A ($problem)"
         Push-Location $Repo
         try {
-            & python crates/andruna-gles/tools/build_guest.py --arch $A
-            if ($LASTEXITCODE -ne 0) { throw 'crates/andruna-gles/tools/build_guest.py failed' }
+            foreach ($c in 'andruna-gles', 'andruna-vulkan') {
+                & python crates/$c/tools/build_guest.py --arch $A
+                if ($LASTEXITCODE -ne 0) { throw "crates/$c/tools/build_guest.py failed" }
+            }
         }
         finally { Pop-Location }
         $problem = Get-GlesProblem $dir $A
@@ -779,7 +784,10 @@ foreach ($a in $Arch) {
         # The stubs and the other guest libraries built with them (the
         # gralloc HWUI allocates through); the test programs stay out.
         $stubs = foreach ($s in Get-ChildItem $glesDirs[$a] -File -Filter '*.so') { Copy-Item $s.FullName $glesStage; Join-Path $glesStage $s.Name }
-        Add-Symbols $symDir $stage @($stubs) -Strip
+        New-Item -ItemType Directory -Force (Join-Path $glesStage 'vulkan') | Out-Null
+        $vulkan = Join-Path $glesStage 'vulkan\libvulkan.so'
+        Copy-Item (Join-Path $glesDirs[$a] 'vulkan\libvulkan.so') $vulkan
+        Add-Symbols $symDir $stage (@($stubs) + $vulkan) -Strip
         Write-Host "  GLES guest stubs ($a): $($glesDirs[$a])"
         # The system root sysd starts servicemanager and andruna_inputd
         # from (ELF, not Authenticode-signed).

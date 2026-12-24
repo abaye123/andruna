@@ -150,10 +150,17 @@ public final class Broker {
             // As Android's services: a package the caller does not run as.
             throw new SecurityException("uid " + uid + " is not " + callingPackage);
         }
+        return new BrokerCodec.Caller(uid, callingPackage(control), Binder.getCallingPid());
+    }
+
+    /** The package of the current Binder call, also of a one-way one (which has no pid). */
+    static String callingPackage(Control control) {
+        int uid = Binder.getCallingUid();
+        List<Control.Pkg> pkgs = control.packagesForUid(uid);
         if (pkgs.isEmpty()) {
             throw new SecurityException("uid " + uid + " has no package");
         }
-        return new BrokerCodec.Caller(uid, pkgs.get(0).name, Binder.getCallingPid());
+        return pkgs.get(0).name;
     }
 
     /**

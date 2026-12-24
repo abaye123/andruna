@@ -29,6 +29,7 @@ mod artfix;
 pub mod bootimage;
 pub mod crash;
 pub mod in_use;
+pub mod isolated;
 pub mod store;
 mod win;
 
@@ -217,6 +218,8 @@ pub struct HostProcess {
     /// ([`StartContext::package_job`]).
     package_job: Option<Arc<crate::hardening::job::PackageJob>>,
     private_network: bool,
+    /// It runs an isolated service ([`isolated`]).
+    pub isolated: bool,
     /// Whether its token gives it the internet.
     internet: bool,
     /// [`StartContext::in_use`].
@@ -466,6 +469,8 @@ impl HostProcess {
 /// What the supervisor provides to a start.
 pub struct StartContext<'a> {
     pub layout: &'a Layout,
+    /// Whether the process has Vulkan ([`crate::vulkan::for_apps`]).
+    pub vulkan: bool,
     /// Which process of the package is started, and whether it is the main
     /// one.
     pub key: ProcessKey,
@@ -514,6 +519,9 @@ pub struct StartContext<'a> {
     /// `job` ([`crate::hardening::job::launch`]; app-owned windows, ADR
     /// 0172). Else it is directly in `job`.
     pub package_job: bool,
+    /// Set for the process of an isolated service, which has nothing of its
+    /// app's but the code.
+    pub isolated: Option<&'a isolated::IsolatedRun>,
 }
 
 /// Answers what a process asks about files of other apps; the second
@@ -722,10 +730,30 @@ pub struct FrameworkStart<'a> {
     pub google_sign_in: Option<SignInSink>,
 }
 
-/// The data directory's guest tree and temporary directory.
-fn data_dirs(layout: &Layout, package: &str) -> (PathBuf, PathBuf) {
-    let data = appcontainer::data_dir(layout, package);
-    (data.clone(), data.join("tmp"))
+/// The container and the data directory of the package itself, ready for a
+/// process.
+fn own_sandbox(
+    ctx: &StartContext<'_>,
+    pkg: &InstalledPackage,
+) -> Result<(appcontainer::Sandbox, PathBuf), StartError> {
+    let layout = ctx.layout;
+    let data = appcontainer::data_dir(layout, &pkg.name);
+    // The package's profile and directories: created at install; made here
+    // when missing (a hand-installed package), which is idempotent.
+    let sandbox = if data.is_dir() {
+        appcontainer::sandbox(&pkg.name, &pkg.salt).map_err(launch_error)?
+    } else {
+        appcontainer::install(layout, &pkg.name, &pkg.salt).map_err(launch_error)?
+    };
+    // The directories the guest needs, made by sysd with the package's
+    // access (and an older layout upgraded), not by the contained process.
+    let guest_dirs = if ctx.framework.is_some() {
+        framework_guest_dirs(&pkg.name, matches!(pkg.launch, Launchable::System))
+    } else {
+        vec![]
+    };
+    appcontainer::prepare_for_start(layout, &sandbox, &guest_dirs).map_err(launch_error)?;
+    Ok((sandbox, data))
 }
 
 fn launch_error(e: SandboxError) -> StartError {
@@ -737,6 +765,7 @@ fn launch_error(e: SandboxError) -> StartError {
 fn attach_for(
     pkg: &InstalledPackage,
     layout: &Layout,
+    data: &Path,
     cfg: &HostConfig,
     boot: Option<&BootImage>,
     activity: Option<&str>,
@@ -762,7 +791,7 @@ fn attach_for(
     };
     Attach {
         package: pkg.name.clone(),
-        data_dir: data_dirs(layout, &pkg.name).0.display().to_string(),
+        data_dir: data.display().to_string(),
         art_root: cfg.art_root.display().to_string(),
         entry,
         mode: pkg.mode.clone(),
@@ -824,28 +853,22 @@ pub fn start_host(
 ) -> Result<Arc<HostProcess>, StartError> {
     let t0 = Instant::now();
     let layout = ctx.layout;
-    let data = appcontainer::data_dir(layout, &pkg.name);
-    // The package's profile and directories: created at install; made here
-    // when missing (a hand-installed package), which is idempotent.
-    let sandbox = if data.is_dir() {
-        appcontainer::sandbox(&pkg.name, &pkg.salt).map_err(launch_error)?
-    } else {
-        appcontainer::install(layout, &pkg.name, &pkg.salt).map_err(launch_error)?
+    let (sandbox, data) = match ctx.isolated {
+        Some(run) => (run.sandbox.clone(), run.dir.clone()),
+        None => own_sandbox(ctx, pkg)?,
     };
-    // The directories the guest needs, made by sysd with the package's
-    // access (and an older layout upgraded), not by the contained process.
-    let guest_dirs = if ctx.framework.is_some() {
-        framework_guest_dirs(&pkg.name, matches!(pkg.launch, Launchable::System))
-    } else {
-        vec![]
-    };
-    appcontainer::prepare_for_start(layout, &sandbox, &guest_dirs).map_err(launch_error)?;
-    let (_, temp) = data_dirs(layout, &pkg.name);
+    let temp = data.join("tmp");
     std::fs::create_dir_all(&temp)
         .map_err(|e| StartError::Launch(format!("cannot create {}: {e}", temp.display())))?;
-    let caps = appcontainer::capabilities_for(&pkg.permissions);
+    let caps = match ctx.isolated {
+        Some(_) => vec![appcontainer::Capability::Runtime],
+        None => appcontainer::capabilities_for(&pkg.permissions),
+    };
     let mut env = appcontainer::container_environment(&temp);
     env.extend(ctx.config.environment.iter().cloned());
+    if ctx.vulkan {
+        env.push(crate::vulkan::ENV.into());
+    }
     env.push(format!(
         "{AUDIO_SESSION_NAME_ENV}={}",
         ctx.label.unwrap_or(&pkg.name)
@@ -1060,6 +1083,7 @@ pub fn start_host(
         process: p,
         package_job,
         private_network: caps.contains(&appcontainer::Capability::PrivateNetworkClientServer),
+        isolated: ctx.isolated.is_some(),
         internet: caps.contains(&appcontainer::Capability::InternetClient),
         in_use: ctx.in_use.clone(),
         asking_local: AtomicBool::new(false),
@@ -1093,6 +1117,7 @@ pub fn start_host(
     let mut attach = attach_for(
         pkg,
         layout,
+        &data,
         ctx.config,
         ctx.boot_image,
         activity,

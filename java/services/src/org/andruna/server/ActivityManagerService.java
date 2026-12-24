@@ -17,7 +17,6 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.ParceledListSlice;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfoList;
-import android.content.pm.SystemFeaturesCache;
 import android.content.res.CompatibilityInfo;
 import android.os.Binder;
 import android.os.Build;
@@ -79,6 +78,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final SettingsProvider mSettings;
     private final Map<String, SystemProvider> mBrokerProviders = new HashMap<>();
     private final Coverage mCoverage;
+    private final SharedFeatures mSharedFeatures;
     private final FileDescriptor mSharedMemoryFd;
     /** Bound applications by start sequence, until finishAttachApplication. */
     private final ArrayMap<Long, ProcessRecord> mBinding = new ArrayMap<>();
@@ -284,8 +284,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         ApplicationSharedMemory.setInstance(shm);
         // The SDK features the system declares (SystemFeatures, as
         // PackageManagerService.hasSystemFeature answers).
-        shm.writeSystemFeaturesCache(
-                new SystemFeaturesCache(SystemFeatures.declared()).getSdkFeatureVersions());
+        mSharedFeatures = new SharedFeatures(shm);
         try {
             mSharedMemoryFd = shm.getReadOnlyFileDescriptor();
         } catch (IOException e) {
@@ -316,6 +315,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public IIntentSender getIntentSenderWithFeature(int type, String packageName,
             String featureId, IBinder token, String resultWho, int requestCode, Intent[] intents,
             String[] resolvedTypes, int flags, Bundle options, int userId) {
+        Callers.enforceNotIsolated("getIntentSender");
         int uid = Binder.getCallingUid();
         Callers.checkPackage(mControl, uid, packageName);
         return mIntentSenders.get(type, packageName, uid, requestCode, intents, flags);
@@ -398,7 +398,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             if (mStarting.add(key)) {
                 Slog.i(TAG, "starting the process " + key.processName + " for a " + reason);
                 Control.reply("start-process " + key.packageName + " " + key.processName
-                        + " " + reason);
+                        + " " + reason + (mPackages.isIsolated(key) ? " isolated" : ""));
             }
             try {
                 while ((p = boundProcess(key)) == null) {
@@ -491,8 +491,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             procs = new java.util.ArrayList<>(mProcs.values());
             for (ProcessRecord p : procs) {
                 ProcessRanking.Facts f = new ProcessRanking.Facts();
-                f.app = p.uid;
+                f.app = p.appUid;
                 f.main = p.isMain();
+                // Unless its services say otherwise below.
+                f.over = p.isolated() && p.bound;
                 // Until it is bound, whoever asked for it waits.
                 f.working = p.receivers > 0 || !p.bound;
                 f.window = p.window;
@@ -629,6 +631,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                         "cached processes beside main ones have more than "
                                 + (mStates.limits().cachedMemory >> 20) + " MB");
                 break;
+            case OVER:
+                killProcess(p, "idle", ApplicationExitInfo.REASON_OTHER,
+                        ApplicationExitInfo.SUBREASON_ISOLATED_NOT_NEEDED,
+                        "isolated not needed");
+                break;
             default:
                 killProcess(p, "idle", ApplicationExitInfo.REASON_OTHER,
                         ExitRecords.SUBREASON_TRIM_EMPTY,
@@ -738,6 +745,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 android.os.Build.VERSION_CODES.M, null);
     }
 
+    /** As {@link #sendSystemBroadcast}; who registers later gets it too. */
+    void sendStickySystemBroadcast(Intent intent) {
+        mBroadcasts.addSticky(intent);
+        sendSystemBroadcast(intent);
+    }
+
     public void sendSystemBroadcast(Intent intent) {
         mBroadcasts.send(intent, null, null, 0, null, null, null, false,
                 android.os.Process.SYSTEM_UID, "android");
@@ -759,6 +772,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public Intent registerReceiverWithFeature(IApplicationThread caller, String callerPackage,
             String callingFeatureId, String receiverId, IIntentReceiver receiver,
             IntentFilter filter, String requiredPermission, int userId, int flags) {
+        Callers.enforceNotIsolated("registerReceiver");
         int uid = Binder.getCallingUid();
         Callers.checkPackage(mControl, uid, callerPackage);
         return mBroadcasts.register(procOf(caller, callerPackage, uid), receiver, filter,
@@ -784,6 +798,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             String resultData, Bundle map, String[] requiredPermissions,
             String[] excludedPermissions, String[] excludedPackages, int appOp, Bundle options,
             boolean serialized, boolean sticky, int userId) {
+        Callers.enforceNotIsolated("broadcastIntent");
         int uid = Binder.getCallingUid();
         ProcessRecord process = senderProcess(caller);
         String sender = process != null ? process.packageName
@@ -898,7 +913,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             // knowing where the activity runs: the launch below then starts
             // that one's process.
             boolean main = ai != null && l.key.processName.equals(ai.processName);
-            boolean known = main || (ai != null && mPackages.hasProcess(l.key));
+            boolean isolated = android.os.Process.isIsolatedUid(uid);
+            boolean known = isolated ? mPackages.isIsolated(l.key)
+                    : main || (ai != null && mPackages.hasProcess(l.key));
             if (!known || (target == null && !l.background)) {
                 String why = ai == null ? "the package cannot be read"
                         : !known ? "no component runs in the process " + l.key.processName
@@ -910,7 +927,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 startFailed(l.key, why);
                 return;
             }
-            ProcessRecord proc = new ProcessRecord(l.key, main, startSeq, uid, pid, app);
+            ProcessRecord proc = new ProcessRecord(l.key, main, startSeq, uid,
+                    isolated ? mPackages.uid(l.packageName) : uid, pid, app);
             Control.reply("attached " + proc.run().words() + " " + startSeq);
             synchronized (mBinding) {
                 mBinding.put(startSeq, proc);
@@ -928,11 +946,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 mExits.died(startSeq, pid);
                 processEnded(proc);
             }, 0);
+            mSharedFeatures.update();
             app.bindApplication(proc.processName, ai,
                     null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
                     false /* isSdkInSandbox */,
-                    ProviderInfoList.fromList(mPackages.processProviders(ai, proc.processName,
-                            PackageManager.GET_URI_PERMISSION_PATTERNS)),
+                    ProviderInfoList.fromList(isolated ? new java.util.ArrayList<>()
+                            : mPackages.processProviders(ai, proc.processName,
+                                    PackageManager.GET_URI_PERMISSION_PATTERNS)),
                     null /* testName */, null /* profilerInfo */, null /* testArguments */,
                     null /* testWatcher */, null /* uiAutomationConnection */,
                     0 /* debugMode */, false /* enableBinderTracking */,
@@ -942,7 +962,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     // configuration (ADR 0139).
                     LocaleManagerService.globalConfiguration(
                             mControl.displayFor(l.key), l.packageName),
-                    CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO, null /* services */,
+                    CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO,
+                    isolated ? servicesOfIsolated() : null,
                     mSettings.coreSettings(), Build.UNKNOWN /* buildSerial */,
                     null /* autofillOptions */, null /* contentCaptureOptions */,
                     Compat.disabledFor(ai.targetSdkVersion), new long[0], new long[0],
@@ -974,6 +995,15 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
+    }
+
+    /** What an isolated process gets with its start: it may not find these itself. */
+    private static java.util.Map<String, IBinder> servicesOfIsolated() {
+        ArrayMap<String, IBinder> services = new ArrayMap<>();
+        for (String name : new String[] {"package", "permissionmgr"}) {
+            services.put(name, android.os.ServiceManager.getService(name));
+        }
+        return services;
     }
 
     /**
@@ -1045,7 +1075,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         mUriGrants.processDied(proc.pid);
         if (!others) {
             // What is kept for the app ends with its last process.
-            mBrokerProviders.values().forEach(p -> p.appEnded(proc.uid));
+            mBrokerProviders.values().forEach(p -> p.appEnded(proc.appUid));
         }
         java.util.function.IntConsumer deaths = mProcessDeaths;
         if (deaths != null) {
@@ -1108,6 +1138,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             return;
         }
         for (ProcessRecord p : processes(packageName)) {
+            if (p.isolated()) {
+                // Not its app's, as on Android.
+                continue;
+            }
             if (!all && p.uid != uid) {
                 Slog.w(TAG, "uid " + uid + " may end only its own processes, not " + p);
                 return;
@@ -1159,6 +1193,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      */
     @Override
     public void getMyMemoryState(ActivityManager.RunningAppProcessInfo outState) {
+        Callers.enforceNotIsolated("getMyMemoryState");
         if (outState == null) {
             throw new IllegalArgumentException("outState is null");
         }
@@ -1196,12 +1231,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      */
     @Override
     public List<ActivityManager.RunningAppProcessInfo> getRunningAppProcesses() {
+        Callers.enforceNotIsolated("getRunningAppProcesses");
         ProcessRecord proc = procOf(Binder.getCallingPid());
         List<ActivityManager.RunningAppProcessInfo> list = new java.util.ArrayList<>();
         if (proc == null) {
             return list;
         }
         for (ProcessRecord p : processes(proc.packageName)) {
+            if (p.uid != proc.uid) {
+                continue;
+            }
             ActivityManager.RunningAppProcessInfo info =
                     new ActivityManager.RunningAppProcessInfo(
                             p.processName, p.pid, new String[] {p.packageName});
@@ -1218,6 +1257,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      */
     @Override
     public List<ActivityManager.RunningServiceInfo> getServices(int maxNum, int flags) {
+        Callers.enforceNotIsolated("getServices");
         return mAppServices.running(Binder.getCallingUid(), maxNum);
     }
 
@@ -1230,6 +1270,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      */
     @Override
     public android.os.Debug.MemoryInfo[] getProcessMemoryInfo(int[] pids) {
+        Callers.enforceNotIsolated("getProcessMemoryInfo");
         android.os.Debug.MemoryInfo[] infos = new android.os.Debug.MemoryInfo[pids.length];
         for (int i = 0; i < infos.length; i++) {
             infos[i] = new android.os.Debug.MemoryInfo();
@@ -1271,6 +1312,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     @Override
     public ParceledListSlice<ApplicationExitInfo> getHistoricalProcessExitReasons(
             String packageName, int pid, int maxNum, int userId) {
+        Callers.enforceNotIsolated("getHistoricalProcessExitReasons");
         if (userId == android.os.UserHandle.USER_ALL
                 || userId == android.os.UserHandle.USER_CURRENT) {
             throw new IllegalArgumentException("Unsupported userId");
@@ -1394,6 +1436,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public ComponentName startService(IApplicationThread caller, Intent service,
             String resolvedType, boolean requireForeground, String callingPackage,
             String callingFeatureId, int userId) throws RemoteException {
+        Callers.enforceNotIsolated("startService");
         int uid = Binder.getCallingUid();
         Callers.checkPackage(mControl, uid, callingPackage);
         if (service != null && service.hasFileDescriptors()) {
@@ -1581,13 +1624,15 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * An app binds a service ({@link AppServices#bindApp}): its own or, as
      * {@link ServiceRules} allows, another package's; the service's process
      * is started through sysd when it does not run. 0 (bindService returns
-     * false) when no enabled service matches, as Android answers. Isolated
-     * instances ({@code instanceName}) are not supported (0, counted).
+     * false) when no enabled service matches, as Android answers.
+     * {@code instanceName}: bindIsolatedService, each with a process of its
+     * own.
      */
     @Override
     public int bindServiceInstance(IApplicationThread caller, IBinder token, Intent service,
             String resolvedType, IServiceConnection connection, long flags, String instanceName,
             String callingPackage, int userId) {
+        Callers.enforceNotIsolated("bindService");
         int uid = Binder.getCallingUid();
         Callers.checkPackage(mControl, uid, callingPackage);
         if (service != null && service.hasFileDescriptors()) {
@@ -1596,9 +1641,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         if (service == null || connection == null) {
             throw new IllegalArgumentException("service or connection is null");
         }
-        if (instanceName != null) {
-            Missing.count(uid, NAME + ".bindServiceInstance.instanceName");
-            return 0;
+        ServiceNames.checkInstance(instanceName);
+        if (instanceName != null && service.getComponent() == null) {
+            throw new IllegalArgumentException("Can't use custom instance name '" + instanceName
+                    + "' without expicit component in Intent");
         }
         ComponentName cn = resolveService(service, resolvedType);
         if (cn == null || mAppServices == null) {
@@ -1612,10 +1658,15 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 return 0;
             }
             checkServiceAccess(info, uid);
-            int r = mAppServices.bindApp(cn, service, connection, flags, uid, pid,
+            if (instanceName != null && !Packages.isolated(info)) {
+                throw new IllegalArgumentException("Can't use instance name '" + instanceName
+                        + "' with non-isolated non-sdk sandbox service '"
+                        + cn.flattenToShortString() + "'");
+            }
+            int r = mAppServices.bindApp(cn, instanceName, service, connection, flags, uid, pid,
                     callingPackage);
             if (r != 0 && (flags & android.content.Context.BIND_AUTO_CREATE) != 0) {
-                ensureServiceProcess(mPackages.process(info), "service");
+                ensureServiceProcess(mPackages.process(info, instanceName), "service");
             }
             return r;
         } finally {
@@ -1626,7 +1677,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /**
      * Binds the text to speech engine {@code service} finds, for an app's
      * session with it (ADR 0239): the system binds it on Android too, so the
-     * app needs no access of its own to the service.
+     * app needs no access of its own to the service. The app's call is
+     * oneway and names no process, so the binding is its uid's until the
+     * session, which watches the app's callback, unbinds it.
      */
     boolean bindSpeechEngine(Intent service, IServiceConnection connection, int uid,
             String packageName) {
@@ -1636,16 +1689,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             return false;
         }
         ComponentName cn = found.get(0).getComponentInfo().getComponentName();
-        // The app's call is oneway, so it carries no process id: the binding
-        // counts as its main process's.
-        ProcessRecord client = process(packageName);
-        int pid = client != null && client.uid == uid ? client.pid : 0;
         long ident = Binder.clearCallingIdentity();
         try {
             if (mAppServices.bindApp(cn, service, connection,
                     android.content.Context.BIND_AUTO_CREATE
                             | android.content.Context.BIND_FOREGROUND_SERVICE,
-                    uid, pid, packageName) == 0) {
+                    uid, 0, packageName) == 0) {
                 return false;
             }
             ensureServiceProcess(mPackages.process(found.get(0).serviceInfo), "service");
@@ -1694,6 +1743,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     @Override
     public int stopService(IApplicationThread caller, Intent service, String resolvedType,
             int userId) {
+        Callers.enforceNotIsolated("stopService");
         ComponentName cn = service == null ? null : resolveService(service, resolvedType);
         if (cn == null || mAppServices == null) {
             return 0;
@@ -1828,6 +1878,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     @Override
     public ContentProviderHolder getContentProvider(IApplicationThread caller,
             String callingPackage, String name, int userId, boolean stable) {
+        Callers.enforceNotIsolated("getContentProvider");
         if (SettingsProvider.AUTHORITY.equals(name)) {
             return mSettings.holder();
         }
@@ -1889,7 +1940,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public void removeContentProvider(IBinder connection, boolean stable) {
         if (connection != null) {
             // One way: the calling process is not known (0).
-            mProviders.ref(Binder.getCallingPid(), connection, stable ? -1 : 0, stable ? 0 : -1);
+            mProviders.ref(0, connection, stable ? -1 : 0, stable ? 0 : -1);
         }
     }
 
@@ -1932,12 +1983,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     @Override
     public void grantUriPermission(IApplicationThread caller, String targetPkg,
             android.net.Uri uri, int mode, int userId) {
+        Callers.enforceNotIsolated("grantUriPermission");
         mUriGrants.grant(Binder.getCallingUid(), targetPkg, uri, mode);
     }
 
     @Override
     public void revokeUriPermission(IApplicationThread caller, String targetPkg,
             android.net.Uri uri, int mode, int userId) {
+        Callers.enforceNotIsolated("revokeUriPermission");
         mUriGrants.revoke(Binder.getCallingUid(), targetPkg, uri, mode);
     }
 

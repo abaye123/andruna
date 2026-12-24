@@ -1604,6 +1604,21 @@ impl WindowManager {
         }
     }
 
+    /// Closes the task windows that are open for the process `key` while it
+    /// starts, and no other one of the package.
+    pub fn close_starting(&self, key: &ProcessKey) {
+        let mine: Vec<WindowId> = self
+            .state()
+            .tasks
+            .iter()
+            .filter(|(_, t)| t.process == *key && t.pid.is_none())
+            .map(|(w, _)| *w)
+            .collect();
+        for w in mine {
+            self.close(w);
+        }
+    }
+
     /// Closes a task window. An app-owned one is asked to close and is
     /// gone for sysd at once (its window ends with the process).
     pub fn close(&self, window: WindowId) {
@@ -2969,6 +2984,42 @@ mod tests {
         assert_eq!(wm.window_of(package), Some(w));
         wm.close_package(package, Some(me));
         assert_eq!(wm.window_of(package), None);
+    }
+
+    /// The user closes the splash of a second process of the app: the
+    /// window of the first one stays.
+    #[test]
+    fn a_starting_process_loses_only_its_own_window() {
+        if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+            return;
+        }
+        let wm = WindowManager::new();
+        let package = "org.example.pages";
+        let open = |process: &str| {
+            wm.open_task(&TaskSpec {
+                package: package.into(),
+                process: Some(process.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .window
+        };
+        let page = ProcessKey::new(package, "org.example.pages:page");
+        let (main, other) = (open(package), open("org.example.pages:other"));
+        wm.connect(main, Arc::new(ScriptedLink::default())).unwrap();
+        wm.attach_app_process(main, std::process::id()).unwrap();
+        open(&page.process);
+        assert_eq!(wm.windows_of(package).len(), 3);
+        wm.close_starting(&page);
+        let mut left = wm.windows_of(package);
+        left.sort();
+        let mut want = vec![main, other];
+        want.sort();
+        assert_eq!(left, want);
+        // Not the window of a process that runs.
+        wm.close_starting(&ProcessKey::new(package, package));
+        assert_eq!(wm.windows_of(package).len(), 2);
+        wm.close_package(package, None);
     }
 
     /// An app is uninstalled while its window still closes: the placement

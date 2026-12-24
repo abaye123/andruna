@@ -79,6 +79,8 @@ public final class AppServices {
     static final class Instance {
         final IBinder token = new Binder();
         final ComponentName component;
+        /** Its key: the component, and the instance bindIsolatedService names. */
+        final String name;
         final ServiceInfo info;
         /** The process its manifest names. */
         final ProcessKey key;
@@ -113,9 +115,10 @@ public final class AppServices {
         /** The bound intents, by filter equality (IntentBindRecord). */
         final Map<Intent.FilterComparison, IntentBind> binds = new HashMap<>();
 
-        Instance(ComponentName component, ServiceInfo info, ProcessKey key,
+        Instance(ComponentName component, String name, ServiceInfo info, ProcessKey key,
                 ProcessRecord process) {
             this.component = component;
+            this.name = name;
             this.info = info;
             this.key = key;
             this.process = process;
@@ -236,7 +239,8 @@ public final class AppServices {
     private final UriGrants mUriGrants;
     private final ProcessTable<ProcessRecord> mProcesses = new ProcessTable<>();
     private final Map<IBinder, Binding> mBindings = new HashMap<>();
-    private final Map<ComponentName, Instance> mInstances = new HashMap<>();
+    /** By {@link Instance#name}. */
+    private final Map<String, Instance> mInstances = new HashMap<>();
     /** The app connections, by the connection's binder. */
     private final Map<IBinder, List<Connection>> mConnections = new HashMap<>();
     private final java.util.List<Consumer<ProcessRecord>> mAttachListeners =
@@ -379,12 +383,11 @@ public final class AppServices {
     }
 
     /**
-     * Whether someone stopped the app of {@code p}, which ended, or its
-     * package changed, as far as sysd said so by now.
+     * Whether the jobs that ran in {@code p}, which ended, run again, as far
+     * as sysd said why it ended by now.
      */
-    synchronized boolean wasStopped(ProcessRecord p) {
-        return p.cause != null
-                && ServiceRestart.Cause.of(p.cause) == ServiceRestart.Cause.STOPPED;
+    synchronized boolean jobsGoOn(ProcessRecord p) {
+        return p.cause == null || ServiceRestart.jobsGoOn(p.cause);
     }
 
     /** What sysd's {@code word} means for the services of {@code p}; counts crashes. Locked. */
@@ -435,7 +438,7 @@ public final class AppServices {
     /** {@code inst}'s restart after the end of {@code p} is due. */
     private void restart(Instance inst, ProcessRecord p) {
         synchronized (this) {
-            if (mInstances.get(inst.component) != inst || inst.process != null
+            if (mInstances.get(inst.name) != inst || inst.process != null
                     || inst.ended != p) {
                 return;
             }
@@ -494,7 +497,7 @@ public final class AppServices {
      * the binding died ({@code onBindingDied}). Locked.
      */
     private void dropLocked(Instance inst, List<Call> calls) {
-        mInstances.remove(inst.component, inst);
+        mInstances.remove(inst.name, inst);
         for (IntentBind b : inst.binds.values()) {
             for (Connection c : b.connections) {
                 forgetConnection(c);
@@ -578,20 +581,39 @@ public final class AppServices {
     // --- services apps start and bind ----------------------------------------------
 
     /**
-     * The instance of {@code component}, made when there is none: in its
-     * process {@code key}, or pending when that does not run. Locked.
+     * The instance of {@code component}, or the one {@code instance} names,
+     * made when there is none: in its process {@code key}, or pending when
+     * that does not run. Locked.
      */
-    private Instance instanceFor(ComponentName component, ServiceInfo info, ProcessKey key) {
-        Instance inst = mInstances.get(component);
+    private Instance instanceFor(ComponentName component, String instance, ServiceInfo info,
+            ProcessKey key) {
+        String name = ServiceNames.record(component.flattenToString(), instance);
+        Instance inst = mInstances.get(name);
         ProcessRecord p = mProcesses.get(key);
         // The process changes with an update of the package only.
         if (inst == null || !inst.key.equals(key)
                 || (inst.process != null && inst.process != p)) {
-            inst = new Instance(component, info, key, p);
-            mInstances.put(component, inst);
+            inst = new Instance(component, name, info, key, p);
+            mInstances.put(name, inst);
         }
         inst.lastActivity = SystemClock.uptimeMillis();
         return inst;
+    }
+
+    /** The instance of {@code component} that is started, or null. Locked. */
+    private Instance instance(ComponentName component) {
+        return mInstances.get(component.flattenToString());
+    }
+
+    /** The caller's own service {@code token}, or null. Locked. */
+    private Instance own(ComponentName component, IBinder token) {
+        for (Instance inst : mInstances.values()) {
+            if (inst.token == token && inst.component.equals(component)
+                    && inst.runsIn(Binder.getCallingUid())) {
+                return inst;
+            }
+        }
+        return null;
     }
 
     /** Runs the calls on the app's thread as the system, in order. */
@@ -722,8 +744,8 @@ public final class AppServices {
      */
     void setForeground(ComponentName component, IBinder token, int id, int type) {
         synchronized (this) {
-            Instance inst = mInstances.get(component);
-            if (inst == null || inst.token != token || !inst.runsIn(Binder.getCallingUid())) {
+            Instance inst = own(component, token);
+            if (inst == null) {
                 return;
             }
             inst.foreground = true;
@@ -742,9 +764,8 @@ public final class AppServices {
     int stopForeground(ComponentName component, IBinder token) {
         int id;
         synchronized (this) {
-            Instance inst = mInstances.get(component);
-            if (inst == null || inst.token != token || !inst.runsIn(Binder.getCallingUid())
-                    || !inst.foreground) {
+            Instance inst = own(component, token);
+            if (inst == null || !inst.foreground) {
                 return 0;
             }
             id = inst.foregroundId;
@@ -758,14 +779,13 @@ public final class AppServices {
 
     /** The type {@code token}'s service is in the foreground with, or 0. */
     synchronized int foregroundType(ComponentName component, IBinder token) {
-        Instance inst = mInstances.get(component);
-        return inst != null && inst.token == token && inst.runsIn(Binder.getCallingUid())
-                ? inst.foregroundType : 0;
+        Instance inst = own(component, token);
+        return inst != null ? inst.foregroundType : 0;
     }
 
     /** Whether {@code component} is started and not stopped since. */
     synchronized boolean started(ComponentName component) {
-        Instance inst = mInstances.get(component);
+        Instance inst = instance(component);
         return inst != null && inst.starts.started();
     }
 
@@ -774,8 +794,8 @@ public final class AppServices {
      * was in use; {@code now} says that the app is.
      */
     synchronized boolean startedInUse(ComponentName component, IBinder token, boolean now) {
-        Instance inst = mInstances.get(component);
-        if (inst == null || inst.token != token || !inst.runsIn(Binder.getCallingUid())) {
+        Instance inst = own(component, token);
+        if (inst == null) {
             return false;
         }
         inst.startedInUse |= now;
@@ -899,11 +919,30 @@ public final class AppServices {
         return out;
     }
 
+    /**
+     * The process that made {@code c}, of those that run ({@code pids}); all
+     * of its app when it is not known which.
+     */
+    private List<ProcessRecord> clientsOf(Connection c, java.util.Set<Integer> pids) {
+        List<ProcessRecord> out = new ArrayList<>();
+        for (int pid : c.clientPid != 0 ? java.util.Set.of(c.clientPid) : pids) {
+            ProcessRecord p = mProcesses.byPid(pid);
+            if (p != null && p.uid == c.clientUid) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+
     /** What the services say about the processes {@code facts}, by pid. */
     synchronized void addFacts(Map<Integer, ProcessRanking.Facts> facts) {
         for (Instance inst : mInstances.values()) {
             ProcessRanking.Facts f = inst.process != null ? facts.get(inst.process.pid) : null;
-            if (f == null || !inst.created) {
+            if (f == null) {
+                continue;
+            }
+            f.over = false;
+            if (!inst.created) {
                 continue;
             }
             f.service |= inst.starts.started();
@@ -914,8 +953,7 @@ public final class AppServices {
             }
             for (IntentBind b : inst.binds.values()) {
                 for (Connection c : b.connections) {
-                    ProcessRecord client = mProcesses.byPid(c.clientPid);
-                    if (client != null && client.uid == c.clientUid) {
+                    for (ProcessRecord client : clientsOf(c, facts.keySet())) {
                         // Up to API 29 a client passes on what it may use
                         // without asking for it.
                         ApplicationInfo ai = mPackages.applicationInfo(c.clientPackage, 0);
@@ -931,6 +969,7 @@ public final class AppServices {
         for (int pid : mStops.pids(SystemClock.uptimeMillis())) {
             ProcessRanking.Facts f = facts.get(pid);
             if (f != null) {
+                f.over = false;
                 f.service = true;
             }
         }
@@ -938,6 +977,7 @@ public final class AppServices {
         for (Binding b : mBindings.values()) {
             ProcessRanking.Facts f = facts.get(b.process.pid);
             if (f != null) {
+                f.over = false;
                 f.working = true;
             }
         }
@@ -950,10 +990,10 @@ public final class AppServices {
      * the service is stopped. Locked.
      */
     private void bringDownIfNeeded(Instance inst, List<Call> out) {
-        if (inst.wanted() || mInstances.get(inst.component) != inst) {
+        if (inst.wanted() || mInstances.get(inst.name) != inst) {
             return;
         }
-        mInstances.remove(inst.component);
+        mInstances.remove(inst.name);
         endGrants(inst, Integer.MAX_VALUE);
         ProcessRecord p = inst.process;
         if (inst.foregroundDue != 0 && inst.created) {
@@ -1012,7 +1052,7 @@ public final class AppServices {
         Start args = new Start(new Intent(intent).setComponent(component), grants);
         ProcessKey key = mPackages.process(info);
         synchronized (this) {
-            Instance inst = instanceFor(component, info, key);
+            Instance inst = instanceFor(component, null, info, key);
             inst.starts.start(args);
             inst.startedInUse |= inUse;
             if (foreground) {
@@ -1028,7 +1068,7 @@ public final class AppServices {
     public int stop(ComponentName component) {
         List<Call> calls = new ArrayList<>();
         synchronized (this) {
-            Instance inst = mInstances.get(component);
+            Instance inst = instance(component);
             if (inst == null || !inst.starts.stop()) {
                 return 0;
             }
@@ -1045,9 +1085,8 @@ public final class AppServices {
     public boolean stopToken(ComponentName component, IBinder token, int startId) {
         List<Call> calls = new ArrayList<>();
         synchronized (this) {
-            Instance inst = mInstances.get(component);
-            if (inst == null || inst.token != token || !inst.runsIn(Binder.getCallingUid())
-                    || !inst.starts.started()) {
+            Instance inst = own(component, token);
+            if (inst == null || !inst.starts.started()) {
                 return false;
             }
             // Done with the starts up to this one, also when a later one
@@ -1064,14 +1103,14 @@ public final class AppServices {
 
     /** The manifest's entry of the caller's service {@code token}, or null. */
     synchronized ServiceInfo infoOf(ComponentName component, IBinder token) {
-        Instance inst = mInstances.get(component);
-        return inst != null && inst.token == token && inst.runsIn(Binder.getCallingUid())
-                ? inst.info : null;
+        Instance inst = own(component, token);
+        return inst != null ? inst.info : null;
     }
 
     /**
      * Binds {@code component} for {@code conn} of the process
-     * {@code clientPid} of {@code clientPackage}
+     * {@code clientPid} of {@code clientPackage} (0: not known which of its
+     * processes; the caller then unbinds when that one ends)
      * (an app's bindService, the activity manager having checked the
      * caller may): 1 when the binding is made (the connection gets the
      * binder when the service publishes it, after its process attaches
@@ -1079,14 +1118,22 @@ public final class AppServices {
      */
     public int bindApp(ComponentName component, Intent intent, IServiceConnection conn,
             long flags, int clientUid, int clientPid, String clientPackage) {
+        return bindApp(component, null, intent, conn, flags, clientUid, clientPid,
+                clientPackage);
+    }
+
+    /** {@link #bindApp} of the {@code instance} of an isolated service, or null for its first. */
+    int bindApp(ComponentName component, String instance, Intent intent,
+            IServiceConnection conn, long flags, int clientUid, int clientPid,
+            String clientPackage) {
         ServiceInfo info = mPackages.serviceInfo(component, 0);
         if (info == null) {
             return 0;
         }
         List<Call> calls = new ArrayList<>();
-        ProcessKey key = mPackages.process(info);
+        ProcessKey key = mPackages.process(info, instance);
         synchronized (this) {
-            Instance inst = instanceFor(component, info, key);
+            Instance inst = instanceFor(component, instance, info, key);
             Intent bound = new Intent(intent).setComponent(component);
             IntentBind b = inst.binds.computeIfAbsent(new Intent.FilterComparison(bound),
                     k -> new IntentBind(bound));
@@ -1158,9 +1205,9 @@ public final class AppServices {
             if ((c.flags & Context.BIND_AUTO_CREATE) != 0) {
                 bringDownIfNeeded(inst, calls);
             } else if (!inst.created && !inst.starts.started() && !hasConnections(inst)
-                    && mInstances.get(inst.component) == inst) {
+                    && mInstances.get(inst.name) == inst) {
                 // Never created, and nothing waits for it any more.
-                mInstances.remove(inst.component);
+                mInstances.remove(inst.name);
             }
         }
     }

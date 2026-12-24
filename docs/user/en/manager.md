@@ -124,6 +124,8 @@ and the ones you follow, and a place to reply
 - **Language**: as Windows, Hebrew or English. A change asks you to restart
   Andruna; in Hebrew the whole window is laid out from right to left.
 - **Theme**: as Windows, light or dark.
+- **Vulkan for apps**: on. Turn it off if games show a wrong picture, freeze
+  or close; it applies the next time an app starts.
 - **About**: the version, the processor architecture, the service state,
   and **Third-party notices** (the licenses of the components Andruna
   includes).
