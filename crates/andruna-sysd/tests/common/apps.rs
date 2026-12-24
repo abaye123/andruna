@@ -36,6 +36,27 @@ impl Drop for KillOnDrop {
     }
 }
 
+/// The log `current` with what was rotated out of it before, the oldest
+/// first: the tests of one file share it. Its lines keep their numbers until
+/// the oldest file goes (`log::KEEP_FILES` MiB later).
+fn whole_log(current: &Path) -> String {
+    let old = |n| current.with_file_name(format!("sysd.{n}.log"));
+    let newest_old = || std::fs::read_to_string(old(1)).unwrap_or_default();
+    loop {
+        let before = newest_old();
+        let mut all: String = (2..=andruna_sysd::log::KEEP_FILES)
+            .rev()
+            .map(|n| std::fs::read_to_string(old(n)).unwrap_or_default())
+            .collect();
+        all += &before;
+        all += &std::fs::read_to_string(current).unwrap_or_default();
+        // Not while it is rotated.
+        if newest_old() == before {
+            return all;
+        }
+    }
+}
+
 /// sysd's log is set up once per process, in the data root of the first
 /// test; the tests run one at a time and skip the lines of earlier ones.
 static SYSD_LOG: OnceLock<PathBuf> = OnceLock::new();
@@ -156,10 +177,7 @@ impl Env {
         for apk in apks {
             store.install(std::slice::from_ref(apk)).expect("install");
         }
-        let base = std::fs::read_to_string(&log)
-            .unwrap_or_default()
-            .lines()
-            .count();
+        let base = whole_log(&log).lines().count();
         Some(Env {
             log,
             base,
@@ -175,8 +193,7 @@ impl Env {
     }
 
     pub fn log_lines(&self) -> Vec<String> {
-        std::fs::read_to_string(&self.log)
-            .unwrap_or_default()
+        whole_log(&self.log)
             .lines()
             .skip(self.base)
             .map(str::to_string)

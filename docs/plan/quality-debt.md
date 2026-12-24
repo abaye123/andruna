@@ -2640,10 +2640,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   its alarm comes 5 s later (Android's shortest time) and sysd waits 1 s.
   Proper: the system server says that an alarm of the app is due.
   (crates/andruna-sysd/src/supervisor.rs `tell_closed`)
-- **Tests miss reports once `sysd.log` is full** - it is rotated at 1 MiB, and
-  the tests' `Env` reads only the current file: a report before the rotation
-  is not found. Proper: read the rotated file too.
-  (crates/andruna-sysd/tests/common/apps.rs `log_lines`)
 
 ## Several windows per app (ADR 0270)
 
