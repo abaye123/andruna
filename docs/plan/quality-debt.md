@@ -2677,6 +2677,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `DestroyWindow` on a task window takes its picture away, and the system
   server goes on counting the window. Proper: sysd treats it as the user's
   close. (crates/andruna-sysd/src/wm/mod.rs `Event::Destroyed`)
+- **Touch mode reaches the open windows late** - `setInTouchMode` is recorded
+  and new windows start in it, but the other open windows are not told: each
+  changes with its own next key or touch, so a focus highlight may stay in a
+  window below a dialog until then. Proper: a control line from the window
+  service to the compositors (sysd's, and over the window channel those of
+  apps), which publish it with `publish_touch_mode`. (java/services
+  WindowManagerService.java, crates/andruna-compositor/src/input_channel.rs)
 - **`setLaunchBounds` is ignored** - a new window opens at the app's size, not
   at the bounds the app asked for. (java/services
   ActivityTaskManagerService.java)

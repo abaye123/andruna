@@ -4,7 +4,8 @@
 //! dialogs, popups, drop-down lists and menus at the window's edge go, and
 //! which configuration the process has while its windows are resized, move
 //! to another monitor, open and close. The window is the app's screen: it
-//! starts at 0, 0 wherever Windows shows it.
+//! starts at 0, 0 wherever Windows shows it. And windows are in touch mode
+//! until the user takes the keyboard.
 //!
 //! A second monitor or another scale cannot be made on one PC without
 //! changing the user's display settings: [`a_monitor_with_another_scale`]
@@ -607,4 +608,47 @@ fn processes_without_a_window() {
     t.after(from, "service runs");
     let first = t.after(from, "process ");
     assert_eq!(first, format!("process {monitor}"), "the new process");
+}
+
+/// Windows start in touch mode, so that no view has the focus or its
+/// highlight before the user takes the keyboard. Tab leaves touch mode and
+/// gives a view the focus, a touch goes back to it, and a window that opens
+/// is in the mode the last one was in.
+#[test]
+fn windows_start_in_touch_mode() {
+    let Some(t) = T::new("touch-mode", "app") else {
+        return;
+    };
+    t.after(0, "main root drawn in touch mode true");
+    std::thread::sleep(QUIET);
+    let all = t.env.reports();
+    assert!(
+        !all.iter().any(|l| l.starts_with("main focused ")),
+        "{all:?}"
+    );
+
+    let from = t.now();
+    t.env.key(t.main, keycode::TAB);
+    t.after(from, "main root now in touch mode false");
+    t.after(from, "main focused Spinner");
+    // A touch takes the focus away, and an arrow key brings it back.
+    let from = t.now();
+    t.tap(t.main, (120, 90));
+    t.after(from, "main root now in touch mode true");
+    t.after(from, "main focused none");
+    let from = t.now();
+    t.env.key(t.main, keycode::DPAD_DOWN);
+    t.after(from, "main root now in touch mode false");
+    t.after(from, "main focused ");
+    let from = t.now();
+    let other = t.open_other();
+    t.after(from, "other root drawn in touch mode false");
+
+    let from = t.now();
+    t.tap(other, (60, 60));
+    t.after(from, "other root now in touch mode true");
+    // A click opens the dialog: no key in between.
+    let b = t.bounds(other);
+    t.tap(other, (b.width() - 6, b.height() - 6));
+    t.after(from, "other dialog drawn in touch mode true");
 }

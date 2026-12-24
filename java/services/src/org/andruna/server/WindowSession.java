@@ -719,6 +719,9 @@ public final class WindowSession extends UnsupportedIWindowSession
         if (w != null) {
             res |= WindowManagerGlobal.ADD_FLAG_APP_VISIBLE;
         }
+        if (WindowManagerService.inTouchMode()) {
+            res |= WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE;
+        }
         return res;
     }
 
