@@ -72,6 +72,16 @@ final class ServiceRestart<I> {
         }
     }
 
+    /**
+     * Whether a job runs again whose process ended for sysd's {@code word}:
+     * not when the user stopped the app or cleared its data, which cancel
+     * jobs on Android too. A process that ends for a permission or for a
+     * component of it takes no job with it.
+     */
+    static boolean jobsGoOn(String word) {
+        return !word.equals("stopped") && !word.equals("data-cleared");
+    }
+
     /** One start (ServiceRecord.StartItem). */
     static final class Start<I> {
         /** Null for a sticky service that comes back without a start. */

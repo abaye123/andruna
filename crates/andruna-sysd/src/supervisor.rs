@@ -899,6 +899,14 @@ impl Supervisor {
         // whose output thread this is.
         let me = Arc::downgrade(self);
         server.set_start_handler(Box::new(move |key, activity| {
+            // In the order of the lines: a stop after this one is a stop of
+            // what is asked for here, however long the start waits.
+            let Some(asked) = me
+                .upgrade()
+                .map(|s: Arc<Self>| s.processes().asked(&key.package))
+            else {
+                return;
+            };
             let (me, key, activity) = (me.clone(), key.clone(), activity.to_string());
             let _ = std::thread::Builder::new()
                 .name("pending-start".into())
@@ -908,7 +916,7 @@ impl Supervisor {
                     };
                     let package = key.package.as_str();
                     sup.windows.take_foreground();
-                    let started = sup.show_in(&key, &activity);
+                    let started = sup.show_in(&key, &activity, asked);
                     if let Err(e) = started {
                         warn!(
                             "pending_intent_start_failed",
@@ -1303,7 +1311,12 @@ impl Supervisor {
             None => self.processes().host(key),
         };
         let Some(h) = host else {
-            self.windows.close_package(package, pid);
+            match pid {
+                Some(pid) => self.windows.close_package(package, Some(pid)),
+                // Its process is still starting: the splash goes, and the
+                // windows of the app's other processes stay.
+                None => self.windows.close_starting(key),
+            }
             return;
         };
         let at = Instant::now();
@@ -1330,7 +1343,10 @@ impl Supervisor {
             h.kill(StopCause::WindowClosed);
             return;
         }
-        self.windows.close_package(package, pid);
+        self.windows.close_package(package, Some(h.pid));
+        if pid.is_none() {
+            self.windows.close_starting(key);
+        }
         self.stop_host(&h, StopCause::WindowClosed);
     }
 
@@ -2159,11 +2175,8 @@ impl Supervisor {
             .open_link(packages, uri, LINK_TIMEOUT)
             .map_err(|e| Failure::new(ErrorCode::Internal, e))?;
         match &answer {
-            LinkAnswer::Delivered { package } => {
-                if let Err(e) = self.focus(package) {
-                    info!("link_not_focused", package = package, reason = e.message);
-                }
-            }
+            // The system server brings the window forward that shows it.
+            LinkAnswer::Delivered { .. } => {}
             LinkAnswer::Start { package, activity } => {
                 self.start_from(package, Some(activity), origin)?;
             }
@@ -3376,7 +3389,7 @@ impl Supervisor {
                 format!("`{a}` is not a valid activity name"),
             ));
         }
-        let (pid, already_running) = self.start_with(package, activity, None)?;
+        let (pid, already_running) = self.start_with(package, activity, false, None)?;
         if already_running
             && !origin.server_has_activity()
             && let Some(server) = self.system_server()
@@ -3531,7 +3544,7 @@ impl Supervisor {
             true,
         );
         let asked = self.processes().asked(package);
-        self.start_with(package, None, Some(asked))
+        self.start_with(package, None, true, Some(asked))
     }
 
     /// Starts the process `key` without a task window, for background work
@@ -3556,19 +3569,39 @@ impl Supervisor {
             background = true,
             process = key
         );
-        self.start_in(&key.package, || key.clone(), None, Some(asked), isolated)
+        self.start_in(
+            &key.package,
+            || key.clone(),
+            None,
+            true,
+            Some(asked),
+            isolated,
+        )
     }
 
     /// Starts `activity` in the process `key`, which the system server says
-    /// it runs in, with a window of that process (ADR 0262).
-    fn show_in(self: &Arc<Self>, key: &ProcessKey, activity: &str) -> Result<(u32, bool), Failure> {
+    /// it runs in, with a window of that process (ADR 0262); it `asked` for
+    /// that then.
+    fn show_in(
+        self: &Arc<Self>,
+        key: &ProcessKey,
+        activity: &str,
+        asked: Asked,
+    ) -> Result<(u32, bool), Failure> {
         log_start_request(
             &key.package,
             Some(activity),
             &StartOrigin::new(PENDING_INTENT),
             false,
         );
-        self.start_in(&key.package, || key.clone(), Some(activity), None, false)
+        self.start_in(
+            &key.package,
+            || key.clone(),
+            Some(activity),
+            false,
+            Some(asked),
+            false,
+        )
     }
 
     /// The process `activity` of `package` runs in (`None`: the activity a
@@ -3816,14 +3849,14 @@ impl Supervisor {
 
     /// Starts `package` with a window at `activity`, in the process that one
     /// runs in, or brings the app forward as it is; its main process without
-    /// a window when the system server `asked` for that.
+    /// a window for `background` work. `asked` as for [`Processes::begin`].
     fn start_with(
         self: &Arc<Self>,
         package: &str,
         activity: Option<&str>,
+        background: bool,
         asked: Option<Asked>,
     ) -> Result<(u32, bool), Failure> {
-        let background = asked.is_some();
         self.start_in(
             package,
             || {
@@ -3839,6 +3872,7 @@ impl Supervisor {
                     .unwrap_or_else(|| self.activity_key(package, activity))
             },
             activity,
+            background,
             asked,
             false,
         )
@@ -3866,19 +3900,19 @@ impl Supervisor {
     }
 
     /// Starts the process `key` of `package`: with a window for `activity`
-    /// (`None`: the launcher activity), or without one when the system
-    /// server `asked` for background work, `isolated` from its app or not.
-    /// One that runs is given a window when it has none, else brought
-    /// forward.
+    /// (`None`: the launcher activity), or without one for `background`
+    /// work, `isolated` from its app or not. One that runs is given a window
+    /// when it has none, else brought forward. `asked` as for
+    /// [`Processes::begin`].
     fn start_in(
         self: &Arc<Self>,
         package: &str,
         key: impl Fn() -> ProcessKey,
         activity: Option<&str>,
+        background: bool,
         asked: Option<Asked>,
         isolated: bool,
     ) -> Result<(u32, bool), Failure> {
-        let background = asked.is_some();
         let begun = self.begin_start(package, asked, key)?;
         let key = begun.key.clone();
         // After a restore that was cut off and could not be ended at sysd's
@@ -5023,7 +5057,8 @@ impl Supervisor {
         }
     }
 
-    /// Brings the package's window to the foreground.
+    /// Brings the package's window to the foreground: of several, the one
+    /// the user is in, else the one that opened last.
     pub fn focus(&self, package: &str) -> Result<(), Failure> {
         if !is_valid_package_name(package) {
             return Err(Failure::new(
@@ -5031,13 +5066,22 @@ impl Supervisor {
                 format!("`{package}` is not a valid package name"),
             ));
         }
-        let Some(pid) = self.host_pid(package) else {
+        if !self.is_running(package) {
             return Err(Failure::new(
                 ErrorCode::NotRunning,
                 format!("{package} is not running"),
             ));
-        };
-        if self.focus_window(package, pid) {
+        }
+        let focused = self.windows.focus_package(package);
+        if focused == Some(false) {
+            info!("focus_refused", package = package);
+        }
+        // Else a window of its own making.
+        if focused.is_some()
+            || self
+                .host_pid(package)
+                .is_some_and(sys::focus_process_window)
+        {
             Ok(())
         } else {
             Err(Failure::new(

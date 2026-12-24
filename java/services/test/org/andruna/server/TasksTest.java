@@ -208,6 +208,14 @@ public final class TasksTest {
         same(t.front(P), "mail", "the one on top is in front");
         same(t.front(Q), null, "no other package's");
         check(!t.isRoot("mail"), "one task");
+        same(t.shownBy("home"), List.of("home", "mail"), "both windows go to the back");
+        same(t.shownBy("mail"), List.of("mail", "home"), "from either");
+        Tasks.Spec doc = spec(P, "doc", "docs", false);
+        t.add(t.create(doc, null), "doc", doc, 9);
+        same(t.shownBy("home"), List.of("home"), "not a window that shows another task");
+        same(t.shownBy("doc"), List.of("doc"), "nor that task's other windows");
+        t.finish("doc");
+        t.remove("doc");
 
         // The first process shows one more, above the other window's.
         t.add(t.taskOf("home"), "home2", spec(P, "home2", P, false), 7);

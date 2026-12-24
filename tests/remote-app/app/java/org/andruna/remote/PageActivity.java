@@ -66,6 +66,9 @@ public class PageActivity extends Activity {
                 // On top of this one, in the main process.
                 startActivity(new Intent(this, TopActivity.class));
                 return true;
+            case KeyEvent.KEYCODE_M:
+                report("back " + moveTaskToBack(true));
+                return true;
             case KeyEvent.KEYCODE_X:
                 throw new IllegalStateException("the page crashes");
             case KeyEvent.KEYCODE_W:

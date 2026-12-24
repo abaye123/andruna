@@ -2476,10 +2476,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   ends with the last process of its app instead of the one that asked. Proper:
   take the process from the token the call carries. (java/services Broker.java
   `caller`, InstallRequests.java)
-- **Speech bindings count as the main process's** - `createSession` is oneway,
-  so the binding to a text to speech engine is held for the app's main
-  process. Proper: find the process by the callback the app sends.
-  (java/services ActivityManagerService.java `bindSpeechEngine`)
+- **Speech bindings count for all processes of the app** - `createSession` is
+  oneway, so the engine is as important as the app's most important process,
+  not as the one that speaks. Proper: find the process by the callback the
+  app sends. (java/services ActivityManagerService.java `bindSpeechEngine`)
 - **Isolated services, the rest** - `BIND_EXTERNAL_SERVICE` runs the service
   as its own package's, not the caller's; `BIND_SHARED_ISOLATED_PROCESS` and
   `allowSharedIsolatedProcess` give each service its own process; with

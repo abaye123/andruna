@@ -383,12 +383,11 @@ public final class AppServices {
     }
 
     /**
-     * Whether someone stopped the app of {@code p}, which ended, or its
-     * package changed, as far as sysd said so by now.
+     * Whether the jobs that ran in {@code p}, which ended, run again, as far
+     * as sysd said why it ended by now.
      */
-    synchronized boolean wasStopped(ProcessRecord p) {
-        return p.cause != null
-                && ServiceRestart.Cause.of(p.cause) == ServiceRestart.Cause.STOPPED;
+    synchronized boolean jobsGoOn(ProcessRecord p) {
+        return p.cause == null || ServiceRestart.jobsGoOn(p.cause);
     }
 
     /** What sysd's {@code word} means for the services of {@code p}; counts crashes. Locked. */
@@ -920,6 +919,21 @@ public final class AppServices {
         return out;
     }
 
+    /**
+     * The process that made {@code c}, of those that run ({@code pids}); all
+     * of its app when it is not known which.
+     */
+    private List<ProcessRecord> clientsOf(Connection c, java.util.Set<Integer> pids) {
+        List<ProcessRecord> out = new ArrayList<>();
+        for (int pid : c.clientPid != 0 ? java.util.Set.of(c.clientPid) : pids) {
+            ProcessRecord p = mProcesses.byPid(pid);
+            if (p != null && p.uid == c.clientUid) {
+                out.add(p);
+            }
+        }
+        return out;
+    }
+
     /** What the services say about the processes {@code facts}, by pid. */
     synchronized void addFacts(Map<Integer, ProcessRanking.Facts> facts) {
         for (Instance inst : mInstances.values()) {
@@ -939,8 +953,7 @@ public final class AppServices {
             }
             for (IntentBind b : inst.binds.values()) {
                 for (Connection c : b.connections) {
-                    ProcessRecord client = mProcesses.byPid(c.clientPid);
-                    if (client != null && client.uid == c.clientUid) {
+                    for (ProcessRecord client : clientsOf(c, facts.keySet())) {
                         // Up to API 29 a client passes on what it may use
                         // without asking for it.
                         ApplicationInfo ai = mPackages.applicationInfo(c.clientPackage, 0);
@@ -1096,7 +1109,8 @@ public final class AppServices {
 
     /**
      * Binds {@code component} for {@code conn} of the process
-     * {@code clientPid} of {@code clientPackage}
+     * {@code clientPid} of {@code clientPackage} (0: not known which of its
+     * processes; the caller then unbinds when that one ends)
      * (an app's bindService, the activity manager having checked the
      * caller may): 1 when the binding is made (the connection gets the
      * binder when the service publishes it, after its process attaches
