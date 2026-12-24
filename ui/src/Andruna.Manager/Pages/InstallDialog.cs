@@ -37,7 +37,12 @@ internal static class InstallDialog
         try
         {
             var vm = new InstallViewModel(paths, App.Service, Loc.Strings, App.Language) { Expected = expected };
-            var view = new View(vm);
+            ContentDialog? shownDialog = null;
+            var view = new View(vm, () =>
+            {
+                shownDialog?.Hide();
+                App.MainWindow?.Open(new LaunchRequest("google"));
+            });
             var dialog = new ContentDialog
             {
                 XamlRoot = xamlRoot,
@@ -49,6 +54,7 @@ internal static class InstallDialog
                 FlowDirection = App.FlowDirection,
                 RequestedTheme = theme,
             };
+            shownDialog = dialog;
             void Sync()
             {
                 view.Update();
@@ -185,6 +191,8 @@ internal static class InstallDialog
         private readonly ProgressRing _ring = new() { Width = 20, Height = 20, IsActive = true };
         private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         private readonly InfoBar _problem = new() { IsClosable = false, Severity = InfoBarSeverity.Error };
+        private readonly InfoBar _google = new() { IsClosable = false, Severity = InfoBarSeverity.Warning, Title = Loc.Get("GoogleOwnTitle") };
+        private readonly Button _openGoogle = new() { Content = Loc.Get("GoogleOwnButton") };
         private readonly TextBlock _signer = new() { Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         private readonly TextBlock _permissionsHeader = new() { Text = Loc.Get("InstallPermissionsHeader"), Style = Style("BodyStrongTextBlockStyle"), Margin = new Thickness(0, 8, 0, 0) };
         private readonly StackPanel _permissions = new() { Spacing = 6 };
@@ -205,9 +213,12 @@ internal static class InstallDialog
         private readonly StackPanel _installing = new() { Spacing = 6 };
         private readonly TextBlock _done = new() { TextWrapping = TextWrapping.Wrap };
 
-        public View(InstallViewModel vm)
+        /// <param name="openGooglePage">Leaves the dialog for the Google page, where microG is turned on and off.</param>
+        public View(InstallViewModel vm, Action openGooglePage)
         {
             _vm = vm;
+            _openGoogle.Click += (_, _) => openGooglePage();
+            _google.ActionButton = _openGoogle;
             var iconBox = new Grid { Width = 72, Height = 72, CornerRadius = new CornerRadius(16), Background = Brush("SubtleFillColorSecondaryBrush") };
             iconBox.Children.Add(_placeholder);
             iconBox.Children.Add(_icon);
@@ -237,6 +248,7 @@ internal static class InstallDialog
             top.Children.Add(_installing);
             top.Children.Add(_done);
             top.Children.Add(_problem);
+            top.Children.Add(_google);
             top.Children.Add(_signer);
             top.Children.Add(_permissionsHeader);
 
@@ -313,6 +325,11 @@ internal static class InstallDialog
             _problem.Severity = _vm.Stage == InstallStage.Unavailable ? InfoBarSeverity.Informational : InfoBarSeverity.Error;
             _problem.Title = _vm.Problem?.Title ?? string.Empty;
             _problem.Message = _vm.Problem?.Message ?? string.Empty;
+            _google.IsOpen = _vm.HasGoogleHint;
+            _google.Message = _vm.GoogleHint ?? string.Empty;
+            _openGoogle.IsEnabled = !installing;
+            // The hint takes lines of its own, not those of the permission list.
+            Root.MaxHeight = _vm.HasGoogleHint ? 600 : 480;
             var details = _vm.HasDetails && _vm.Stage is InstallStage.Confirm or InstallStage.Installing;
             _signer.Text = _vm.SignerText;
             _signer.Visibility = Show(details && _vm.SignerText.Length > 0);

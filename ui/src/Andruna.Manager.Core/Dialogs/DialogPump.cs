@@ -1,6 +1,7 @@
 using Andruna.Manager.Core.Events;
 using Andruna.Manager.Core.Localization;
 using Andruna.Manager.Core.Sysd;
+using Andruna.Manager.Core.ViewModels;
 
 namespace Andruna.Manager.Core.Dialogs;
 
@@ -124,6 +125,7 @@ public interface IDialogPresenter
 /// report never waits behind the poll. Both connections are passive: they
 /// do not keep sysd running.
 /// </summary>
+/// <param name="packages">When given, asked whether a stopped app is Google's own services (<see cref="GoogleServicesHint"/>).</param>
 public sealed class DialogPump(
     IDialogClient waiter,
     IDialogClient reporter,
@@ -131,7 +133,8 @@ public sealed class DialogPump(
     IStrings strings,
     string locale,
     TimeSpan? retryDelay = null,
-    uint waitMs = 25_000)
+    uint waitMs = 25_000,
+    ISysdClient? packages = null)
 {
     private readonly TimeSpan _retryDelay = retryDelay ?? TimeSpan.FromSeconds(3);
     private readonly Dictionary<ulong, DialogSession> _open = [];
@@ -183,7 +186,15 @@ public sealed class DialogPump(
 
             if (r.IsOk)
             {
-                Deliver(r.Value!);
+                try
+                {
+                    await DeliverAsync(r.Value!, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return EventPumpEnd.Cancelled;
+                }
+
                 continue;
             }
 
@@ -215,7 +226,7 @@ public sealed class DialogPump(
         return EventPumpEnd.Cancelled;
     }
 
-    private void Deliver(DialogBatch batch)
+    private async Task DeliverAsync(DialogBatch batch, CancellationToken ct)
     {
         foreach (var id in batch.Cancelled)
         {
@@ -249,8 +260,10 @@ public sealed class DialogPump(
                 break;
             case DialogBody.Crash c:
                 Track(session);
+                // Asks sysd only for a package with the name of Google's services.
+                var hint = packages is null ? null : await GoogleServicesHint.ForStoppedAppAsync(d.Package, packages, strings, ct).ConfigureAwait(false);
                 presenter.ShowCrash(session, NotificationBridge.Explain(
-                    d.Package, d.Label, c.Pid, c.ExitCode, c.Reason, DateTimeOffset.Now, strings, c.Closed, c.Details, c.NotOpened));
+                    d.Package, d.Label, c.Pid, c.ExitCode, c.Reason, DateTimeOffset.Now, strings, c.Closed, c.Details, c.NotOpened) with { GoogleHint = hint });
                 break;
             case DialogBody.FilePicker:
                 Track(session);
