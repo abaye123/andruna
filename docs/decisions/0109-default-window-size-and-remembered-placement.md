@@ -2,7 +2,7 @@
 
 **Status:** proposed, 2026-12-02 (maintainer decision of 2026-12-02;
 amends ADR 0031's initial window size; its fit to the work area is
-amended by ADR 0264)
+amended by ADR 0264, the portrait phone's height by ADR 0284)
 
 ## Context
 ADR 0031 opened every resizable app at 3/4 of the monitor's work area: a

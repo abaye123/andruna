@@ -151,6 +151,36 @@ fn a_new_window_opens_at_its_preset() {
     c.close(w).unwrap();
 }
 
+/// The activity's attributes arrive after the window opened: the size they
+/// give is the app's, and the bottom bar still comes on top of it.
+#[test]
+fn an_activitys_attributes_keep_the_room_of_the_bottom_bar() {
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let (w, h) = open(
+        &c,
+        WindowSpec {
+            title: "Andruna bottom bar size test".into(),
+            no_activate: true,
+            bottom_bar: true,
+            ..Default::default()
+        },
+    );
+    let _ = drain(&rx, w, Duration::from_millis(500));
+    let opened = win::client_size(h);
+    c.set_activity(
+        w,
+        ActivitySpec {
+            orientation: RequestedOrientation::Portrait,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let _ = drain(&rx, w, Duration::from_millis(500));
+    assert_eq!(win::client_size(h), opened, "a phone in portrait as before");
+    c.close(w).unwrap();
+}
+
 #[test]
 fn the_users_size_is_reported_and_apps_that_cannot_follow_are_letterboxed() {
     let _g = desktop();

@@ -1409,27 +1409,26 @@ fn command(c: Cmd) {
                 if win.spec.activity == activity {
                     return None;
                 }
+                // As in a new window: the bottom bar is not the app's.
+                let bar = chrome::bar_height(win.spec.bottom_bar, win.dpi);
                 let mon = win::monitor_of(win.hwnd);
+                let work = Size::new(mon.work.width(), mon.work.height() - bar);
                 win.fixed_dp = (!activity.resizeable).then(|| {
-                    config::fixed_content_dp(
-                        &activity,
-                        mon.work.size(),
-                        win.dpi,
-                        win.spec.size_preset,
-                    )
+                    config::fixed_content_dp(&activity, work, win.dpi, win.spec.size_preset)
                 });
                 win.spec.activity = activity;
                 Some((
                     win.hwnd,
                     win.fixed_dp,
                     win.dpi,
-                    mon.work.size(),
+                    work,
+                    bar,
                     win.sizing,
                     win.spec.size_preset,
                 ))
             })
             .flatten();
-            if let Some((h, fixed_dp, dpi, work, sizing, preset)) = changed {
+            if let Some((h, fixed_dp, dpi, work, bar, sizing, preset)) = changed {
                 // Every window stays resizable (ADR 0110).
                 let min = config::min_client_size(&activity, dpi);
                 MIN_SIZE.with(|m| m.borrow_mut().insert(h.0, min));
@@ -1440,7 +1439,7 @@ fn command(c: Cmd) {
                         // at its content size).
                         let size =
                             config::initial_client_size(&activity, fixed_dp, work, dpi, preset);
-                        win::set_client_size(h, size);
+                        win::set_client_size(h, Size::new(size.width, size.height + bar));
                         win::center_on_monitor(h);
                     } else {
                         let now = win::client_size(h);
@@ -2433,7 +2432,7 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
         Size::new(c.width, c.height + bar)
     });
     let saved =
-        saved.map(|p| config::widen_saved(p, &spec.activity, work, dpi, spec.size_preset, bar));
+        saved.map(|p| config::update_saved(p, &spec.activity, work, dpi, spec.size_preset, bar));
     let hwnd = probe;
     let night = with_state(|s| s.traits.night).unwrap_or(false);
     win::style_frame(
