@@ -1936,7 +1936,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public void removeContentProvider(IBinder connection, boolean stable) {
         if (connection != null) {
             // One way: the calling process is not known (0).
-            mProviders.ref(Binder.getCallingPid(), connection, stable ? -1 : 0, stable ? 0 : -1);
+            mProviders.ref(0, connection, stable ? -1 : 0, stable ? 0 : -1);
         }
     }
 
