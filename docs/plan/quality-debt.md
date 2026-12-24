@@ -1500,15 +1500,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the app's `mprotect` makes it executable. Code written into memory that
   is executable already (mapped or kept `PROT_WRITE | PROT_EXEC`), and a
   call whose number is loaded in a way `is_call_context` does not know,
-  still reach the NT kernel. Each trapped call also costs an exception
-  instead of a call. Proper: keep writable and executable memory apart (a
-  page is one or the other, and is looked at when it is first executed
-  after a write); and for hot sites, a jump to a per-site stub instead of
-  the trap where the instruction's neighbours allow it. The scan is
+  still reach the NT kernel. Proper: keep writable and executable memory
+  apart (a page is one or the other, and is looked at when it is first
+  executed after a write). The scan is
   repeated at every load (up to tens of milliseconds for a large library
   whose `0f 05` pairs lie outside its `.eh_frame` functions); proper: keep
   each library's sites by build id beside its other installed data.
   (crates/andruna-linker/src/rawsys.rs, fix/raw-syscall-anker, ADR 0213)
+- **Exceptions on a goroutine's stack** - in x86_64 libraries made with Go
+  the system calls, the memory they map and the pointer to the running
+  goroutine no longer raise one (ADR 0213, amendment of 2026-12-24), but two
+  things still do, and Windows writes the
+  record over what lies below the goroutine's few KiB: a fault in Go code
+  (the runtime turns a nil pointer into a panic, which programs may recover
+  from), and a call that stays a trap because the instructions after it
+  cannot move. Go code that spins without a system call is also not
+  interrupted by the runtime's preemption signal, as signals are delivered
+  at system calls. Proper: a stack of its own for exceptions, which Windows
+  does not offer; or running such a library in the translator, whose guest
+  stacks no exception touches. (crates/andruna-linker/src/rawsys/direct.rs,
+  fix/go-calls-without-exceptions)
 - **Touchpad gestures pulled by a timer, not tested on a touchpad** - the
   compositor pulls DirectManipulation's updates with a window timer
   (Windows' resolution, about 64 Hz) while a touchpad gesture runs, and

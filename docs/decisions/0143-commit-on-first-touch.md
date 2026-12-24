@@ -47,6 +47,19 @@ and commits their pages when they are first touched:
   `mremap` keeps grown or moved memory lazy and copies only committed
   pages. There is no `fork` (threads share the table).
 
+### Amendment, 2026-12-24: not after a library made with Go is loaded
+A first touch raises an exception on the stack of the thread that touches,
+and Windows writes its record below the stack pointer. Go's goroutines run on
+stacks of a few KiB in the runtime's heap, which lx cannot tell from other
+memory, and there the record overwrites what lies next to them
+([ADR 0213](0213-raw-syscall-instructions-in-x86-64-app-code.md)). So once an
+app loads an x86_64 library with a Go runtime, its new mappings are committed
+when they are made, with two exceptions that stay as decided above: those with
+`MAP_NORESERVE`, which Go does not make, and those Windows has too little
+memory for. Go maps its heap in steps of 4 MiB as it grows, so this costs
+little commit charge; reservations (`PROT_NONE`) still cost none. Mappings
+from before the library was loaded are not changed.
+
 ## Consequences
 - Commit charge follows use, as on Linux. Peak commit charge
   (`PeakPageFileUsage`) and peak working set of one process, window stage
@@ -76,6 +89,6 @@ and commits their pages when they are first touched:
   commit charge up front; raising them is a separate decision.
 - A guest that runs a thread on memory lx did not see become a stack
   (its own stack switching onto a lazy mapping) can end the process on its
-  first fault there; thread stacks stay committed in full. An I/O buffer
+  first fault there (not Go's, amendment above); thread stacks stay committed in full. An I/O buffer
   Windows cannot commit fails with `EFAULT` where Linux would kill the
   process for lack of memory. Recorded in `docs/plan/quality-debt.md`.
