@@ -128,7 +128,11 @@ public final class MediaRouterService extends UnsupportedIMediaRouterService {
         mRouters.unregister(router);
     }
 
-    private void volumeChanged() {
+    /**
+     * From the volume's watch and from calls that set it, which may overlap:
+     * a RemoteCallbackList throws when a broadcast starts during another.
+     */
+    private synchronized void volumeChanged() {
         List<MediaRoute2Info> routes = List.of(route());
         mRouters.broadcast(r -> {
             try {
