@@ -1408,6 +1408,23 @@ fn hold_without_delete_sharing(path: &Path) -> std::fs::File {
 }
 
 #[test]
+fn a_held_package_starts_when_every_change_of_it_ended() {
+    let env = Env::new("held-starts");
+    let p = "org.example.cleared";
+    let (one, two) = (env.store.hold_starts(p), env.store.hold_starts(p));
+    assert!(env.store.is_changing(p) && !env.store.is_changing("org.example.b"));
+    drop(one);
+    assert!(env.store.is_changing(p), "the other one still holds it");
+    std::thread::scope(|s| {
+        let waits = s.spawn(|| env.store.wait_settled(p));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!waits.is_finished());
+        drop(two);
+    });
+    assert!(!env.store.is_changing(p));
+}
+
+#[test]
 fn uninstall_succeeds_while_another_program_holds_the_apk() {
     let env = Env::new("heldapk");
     let p = "org.example.held";

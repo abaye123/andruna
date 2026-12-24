@@ -346,6 +346,56 @@ fn apps_load_the_maps_renderer_and_a_sign_in_without_a_network_ends() {
     an_app_reads_microgs_settings_and_shows_its_map(&env);
     a_sign_in_without_a_network_ends(&env);
     the_account_is_chosen_for_the_app_that_gets_it(&env);
+    microgs_push_and_attestation_have_processes_of_their_own(&env);
+}
+
+/// microG's services for push messages and for attestation run in the
+/// processes its manifest names (ADR 0262), and stay up there; the sign-in
+/// before this one ran in the main one.
+fn microgs_push_and_attestation_have_processes_of_their_own(env: &Setup) {
+    const WANT: [&str; 2] = [
+        "com.google.android.gms.unstable",
+        "com.google.android.gms:persistent",
+    ];
+    let running = || -> Vec<(String, u32)> {
+        let mut all = env.supervisor.process_ids(microg::GMS);
+        all.retain(|(n, _)| WANT.contains(&n.as_str()));
+        all.sort();
+        all
+    };
+    env.supervisor
+        .start_activity(PACKAGE, "org.andruna.gms.ProcessesActivity")
+        .expect("start");
+    let end = Instant::now() + Duration::from_secs(120);
+    while running().len() < WANT.len() {
+        assert!(
+            Instant::now() < end,
+            "microG runs {:?}; the app says {:?}; ends: {:?}",
+            env.supervisor.process_ids(microg::GMS),
+            env.reports_of(PACKAGE),
+            env.events("host_exited", microg::GMS)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let first = running();
+    let connected = || {
+        let r = env.reports_of(PACKAGE);
+        r.iter().any(|l| l.starts_with("processes connected "))
+    };
+    while !connected() {
+        assert!(Instant::now() < end, "{:?}", env.reports_of(PACKAGE));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(
+        running(),
+        first,
+        "one ended: {:?}",
+        env.events("host_exited", microg::GMS)
+    );
+    let crashes = env.events("app_crashed", microg::GMS);
+    assert!(crashes.is_empty(), "{crashes:?}");
+    let _ = env.supervisor.stop(PACKAGE);
 }
 
 /// An app that names microG's account activity is the one the user is asked

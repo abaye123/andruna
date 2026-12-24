@@ -308,6 +308,27 @@ pub fn set_arg_area(area: ArgArea) {
     crate::sibling::renamed();
 }
 
+/// What [`set_arg_area`] recorded.
+pub(crate) fn arg_area() -> Option<ArgArea> {
+    *crate::util::read(&ARG_AREA)
+}
+
+/// The longest command line read of another process.
+const MAX_AREA: u64 = 1 << 20;
+
+/// The command line of the app's other process `pid`, whose strings are at
+/// `area`; `None` when its memory cannot be read. The area comes from that
+/// process, so it is not trusted.
+pub(crate) fn cmdline_of(pid: u32, area: ArgArea) -> Option<Vec<u8>> {
+    let end = area.env_end.max(area.arg_end);
+    if area.start == 0 || end <= area.start || end - area.start > MAX_AREA {
+        return None;
+    }
+    let other = crate::sys::sibling::Memory::open(pid)?;
+    let line = area_cmdline(area, |at, buf| other.read(at, buf));
+    (!line.is_empty()).then_some(line)
+}
+
 /// `/proc/self/cmdline`: the argument strings as they are now in memory
 /// ([`set_arg_area`]), else `argv` as recorded ([`set_program`]), each
 /// argument followed by a NUL.

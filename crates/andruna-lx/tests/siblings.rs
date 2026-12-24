@@ -48,6 +48,18 @@ fn child() {
         &["org.example:remote".to_string()],
     );
     sibling::join(&scope).unwrap();
+    // As the runtime does: the name is written over the arguments, after
+    // the last call that could tell the others.
+    let args: &'static mut [u8] = Box::leak(b"<pre-initialized>\0\0\0".to_vec().into_boxed_slice());
+    let start = args.as_ptr() as u64;
+    let end = start + args.len() as u64;
+    process::set_arg_area(process::ArgArea {
+        start,
+        arg_end: end,
+        env_end: end,
+    });
+    args.fill(0);
+    args[..18].copy_from_slice(b"org.example:remote");
     println!("\n#joined");
     let handler = KernelSigaction {
         handler: on_signal as *const () as u64,
@@ -177,7 +189,7 @@ fn the_processes_of_an_app_reach_each_other() {
 
     // /proc.
     let of = |pid: i32, f: &str| read(&format!("/proc/{pid}/{f}"));
-    assert_eq!(of(a.pid(), "cmdline").unwrap(), b"org.example:remote\0");
+    assert_eq!(of(a.pid(), "cmdline").unwrap(), b"org.example:remote\0\0");
     let status = String::from_utf8(of(a.pid(), "status").unwrap()).unwrap();
     assert!(
         status.contains(&format!("\nPid:\t{}\n", a.pid())),

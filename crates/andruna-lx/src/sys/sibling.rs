@@ -14,7 +14,8 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, OpenProcess,
-    PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, ReleaseMutex, SetEvent, WaitForSingleObject,
+    PROCESS_SUSPEND_RESUME, PROCESS_TERMINATE, PROCESS_VM_READ, ReleaseMutex, SetEvent,
+    WaitForSingleObject,
 };
 use windows::core::{HSTRING, PCWSTR};
 
@@ -166,6 +167,34 @@ pub fn terminate(pid: u32, code: u32) -> SysResult<()> {
 /// Resumes the suspended process `pid`; `EPERM` when Windows refuses.
 pub fn resume(pid: u32) -> SysResult<()> {
     super::child::Process::open(pid, PROCESS_SUSPEND_RESUME)?.resume()
+}
+
+/// The memory of another process, to read.
+pub struct Memory(OwnedHandle);
+
+impl Memory {
+    pub fn open(pid: u32) -> Option<Self> {
+        // SAFETY: opens a new handle that the result owns.
+        let h = unsafe { OpenProcess(PROCESS_VM_READ, false, pid) }.ok()?;
+        Some(Self(OwnedHandle::from_raw(h)))
+    }
+
+    /// Fills `buf` from the address `at`; false when it cannot be read.
+    pub fn read(&self, at: u64, buf: &mut [u8]) -> bool {
+        use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+        // SAFETY: a process handle this value owns; at most `buf.len()`
+        // bytes are written into `buf`, and the kernel checks the source.
+        unsafe {
+            ReadProcessMemory(
+                self.0.raw(),
+                at as usize as *const c_void,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                None,
+            )
+        }
+        .is_ok()
+    }
 }
 
 impl super::child::Process {

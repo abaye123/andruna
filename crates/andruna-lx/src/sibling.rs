@@ -23,6 +23,7 @@ use std::sync::OnceLock;
 
 use crate::errno::{Errno, SysResult};
 use crate::linux::signal::{SIGCONT, SIGKILL, SIGRTMIN, SigInfo};
+use crate::process::ArgArea;
 use crate::sys::sibling::{Bell, Shared, resume, terminate};
 
 /// More than sysd lets run at once (`ProcessLimits::total`).
@@ -44,13 +45,17 @@ struct Slot {
     cmdline_len: u32,
     mail_len: u32,
     cmdline: [u8; CMDLINE],
+    /// Where the command line is in the process's memory
+    /// ([`ArgArea`]); zeros when it is not known.
+    args: [u64; 3],
     mail: [SigInfo; MAIL],
 }
 
 const _: () = {
-    assert!(size_of::<Slot>() == 40 + CMDLINE + MAIL * size_of::<SigInfo>());
+    assert!(size_of::<Slot>() == 64 + CMDLINE + MAIL * size_of::<SigInfo>());
     assert!(core::mem::offset_of!(Slot, cmdline) == 40);
-    assert!(core::mem::offset_of!(Slot, mail) == 40 + CMDLINE);
+    assert!(core::mem::offset_of!(Slot, args) == 40 + CMDLINE);
+    assert!(core::mem::offset_of!(Slot, mail) == 64 + CMDLINE);
 };
 
 /// All zeros is an empty table, and any bits are a valid one: lengths are
@@ -122,6 +127,8 @@ impl Siblings {
             s.comm[..s.comm_len as usize].copy_from_slice(&comm[..s.comm_len as usize]);
             s.cmdline_len = cmdline.len() as u32;
             s.cmdline[..cmdline.len()].copy_from_slice(&cmdline);
+            s.args = crate::process::arg_area()
+                .map_or([0; 3], |a| [a.start, a.arg_end, a.env_end]);
             Ok(())
         })?
     }
@@ -143,23 +150,42 @@ impl Siblings {
 
     fn views(&self) -> Vec<View> {
         let me = crate::process::getpid() as u32;
-        let slots: Vec<View> = self
+        let slots: Vec<(View, [u64; 3])> = self
             .table
             .with(|t| {
                 t.slots
                     .iter()
                     .filter(|s| s.pid != 0 && s.pid != me)
-                    .map(|s| View {
-                        pid: s.pid,
-                        uid: s.uid,
-                        gid: s.gid,
-                        comm: part(&s.comm, s.comm_len),
-                        cmdline: part(&s.cmdline, s.cmdline_len),
+                    .map(|s| {
+                        let v = View {
+                            pid: s.pid,
+                            uid: s.uid,
+                            gid: s.gid,
+                            comm: part(&s.comm, s.comm_len),
+                            cmdline: part(&s.cmdline, s.cmdline_len),
+                        };
+                        (v, s.args)
                     })
                     .collect()
             })
             .unwrap_or_default();
-        slots.into_iter().filter(|v| self.alive(v.pid)).collect()
+        slots
+            .into_iter()
+            .filter(|(v, _)| self.alive(v.pid))
+            .map(|(mut v, [start, arg_end, env_end])| {
+                // As it is now: `Process.setArgV0` writes over it after the
+                // last call that comes by here.
+                let area = ArgArea {
+                    start,
+                    arg_end,
+                    env_end,
+                };
+                if let Some(now) = crate::process::cmdline_of(v.pid, area) {
+                    v.cmdline = now;
+                }
+                v
+            })
+            .collect()
     }
 
     /// Leaves `info` for the process `pid` and wakes it.
@@ -214,7 +240,7 @@ pub fn join(scope: &str) -> SysResult<()> {
     let scope = scope.replace('\\', "_");
     // SAFETY: `Table` is integers and arrays of them, valid for any bits,
     // and the name says its layout's version.
-    let table = unsafe { Shared::open(&format!("andruna-processes-1-{scope}")) }?;
+    let table = unsafe { Shared::open(&format!("andruna-processes-2-{scope}")) }?;
     let s = Siblings { scope, table };
     // Before the entry, which says that the process lives.
     let bell = Bell::create(&s.bell(crate::process::getpid() as u32))?;
@@ -237,8 +263,7 @@ pub fn join(scope: &str) -> SysResult<()> {
         .map_err(|_| Errno::EAGAIN)
 }
 
-/// The command line or the main thread's name changed (`Process.setArgV0`
-/// writes the one and then the other).
+/// The main thread's name changed, or where the command line is.
 pub(crate) fn renamed() {
     if let Some(s) = SIBLINGS.get() {
         let _ = s.enter(false);

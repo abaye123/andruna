@@ -232,12 +232,17 @@ pub struct Store {
     framework: std::sync::OnceLock<Option<ResTable>>,
 }
 
-/// The end of [`Store::replace_files`].
-struct Replacing<'a>(&'a Store, String);
+/// The end of [`Store::replace_files`] or [`Store::hold_starts`].
+pub struct Replacing<'a>(&'a Store, String);
 
 impl Drop for Replacing<'_> {
     fn drop(&mut self) {
-        self.0.replacing().retain(|p| *p != self.1);
+        let mut all = self.0.replacing();
+        // One entry: another change of the package may go on.
+        if let Some(i) = all.iter().position(|p| *p == self.1) {
+            all.swap_remove(i);
+        }
+        drop(all);
         self.0.settled.notify_all();
     }
 }
@@ -630,13 +635,21 @@ impl Store {
     }
 
     /// Marks the files of `package` as being replaced until the answer is
-    /// dropped. Called with `files` held, once for a package.
+    /// dropped. A change of the files calls it with `files` held.
     fn replace_files(&self, package: &str) -> Replacing<'_> {
         self.replacing().push(package.to_string());
         Replacing(self, package.to_string())
     }
 
-    /// Whether an install, update or uninstall of `package` goes on.
+    /// Until the answer is dropped, no process of `package` starts, as
+    /// during an update: its data is being cleared. Other changes go on.
+    #[must_use]
+    pub fn hold_starts(&self, package: &str) -> Replacing<'_> {
+        self.replace_files(package)
+    }
+
+    /// Whether an install, update or uninstall of `package` goes on, or its
+    /// starts are held.
     pub fn is_changing(&self, package: &str) -> bool {
         self.replacing().iter().any(|p| p == package)
     }
