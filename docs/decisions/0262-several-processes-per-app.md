@@ -159,7 +159,9 @@ When a process of an app has ended, sysd ends what is left in its job
   gives it the 5 seconds to save. What another program holds then is tried
   again for 3 seconds and reported as not cleared; after an uninstall it is
   deleted at the next start of sysd, and before the package is installed
-  again (`data\.removed-<package>`). "Clear cache" leaves everything running.
+  again (`data\.removed-<package>`, which lists the files: when others came
+  or one was written since, nothing is deleted). An uninstall that cannot
+  write that file is refused and changes nothing. "Clear cache" leaves everything running.
 - **When sysd itself ends**, everything ends at once, browsers too.
 - **The pipes of its output** can be held by a process outside the job: sysd
   reads them for one more second, then stops.

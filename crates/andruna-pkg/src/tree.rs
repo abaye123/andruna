@@ -16,7 +16,9 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
 
 /// `ERROR_SHARING_VIOLATION`: another handle denies the access a rename
 /// needs. Short-lived (a scanner opening the file without
@@ -62,20 +64,30 @@ pub fn held(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Backoff for sharing violations: 10, 20, 40, ... ms, about 2.5 s in all.
-const RETRY_DELAYS_MS: [u64; 8] = [10, 20, 40, 80, 160, 320, 640, 1280];
+/// How long [`rename_file`] tries.
+const RENAME_WAIT: Duration = Duration::from_millis(2550);
 
 /// Renames file `from` to `to` (replacing `to`), trying again with backoff
-/// while Windows reports a sharing violation. Other errors are returned
-/// at once.
+/// while Windows reports a sharing violation, for about 2.5 s. Other errors
+/// are returned at once.
 pub fn rename_file(from: &Path, to: &Path) -> io::Result<()> {
-    let mut delays = RETRY_DELAYS_MS.iter();
+    rename_file_until(from, to, Instant::now() + RENAME_WAIT)
+}
+
+/// [`rename_file`] that tries until `until`, and once when that is past.
+/// The waits are 10, 20, 40, ... ms, 1.28 s at most.
+fn rename_file_until(from: &Path, to: &Path, until: Instant) -> io::Result<()> {
+    let mut wait = Duration::from_millis(10);
     loop {
         match std::fs::rename(from, to) {
-            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => match delays.next() {
-                Some(ms) => std::thread::sleep(Duration::from_millis(*ms)),
-                None => return Err(e),
-            },
+            Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return Err(e);
+                }
+                std::thread::sleep(wait.min(left));
+                wait = (wait * 2).min(Duration::from_millis(1280));
+            }
             r => return r,
         }
     }
@@ -107,6 +119,75 @@ pub fn files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     walk(dir, Path::new(""), &mut out)?;
     out.sort();
     Ok(out)
+}
+
+/// A file as it was when a [`Listing`] was made.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+struct Seen {
+    /// Relative to the listed directory; empty for that itself.
+    path: String,
+    size: u64,
+    created: u64,
+    written: u64,
+}
+
+/// The files below a directory with their sizes and times, to tell later
+/// whether anything was added or written since.
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listing(Vec<Seen>);
+
+impl Listing {
+    /// Of the files below `dir`; empty when there are none. A directory
+    /// that cannot be read is listed itself, and so is `dir` when it is a
+    /// link: nothing is looked at through one.
+    pub fn of(dir: &Path) -> Self {
+        let mut l = Self::default();
+        match std::fs::symlink_metadata(dir) {
+            Ok(m) if m.is_dir() => l.walk(dir, Path::new("")),
+            Ok(m) => l.add(Path::new(""), Some(&m)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => l.add(Path::new(""), None),
+        }
+        l
+    }
+
+    fn walk(&mut self, base: &Path, rel: &Path) {
+        // The entry's own metadata can be old for a file that is open.
+        let look = |rel: &Path| std::fs::symlink_metadata(base.join(rel));
+        let Ok(entries) = std::fs::read_dir(base.join(rel)).and_then(Iterator::collect) else {
+            return self.add(rel, look(rel).ok().as_ref());
+        };
+        let entries: Vec<std::fs::DirEntry> = entries;
+        for e in entries {
+            let path = rel.join(e.file_name());
+            match look(&path) {
+                Ok(m) if m.is_dir() => self.walk(base, &path),
+                Ok(m) => self.add(&path, Some(&m)),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => self.add(&path, None),
+            }
+        }
+    }
+
+    fn add(&mut self, rel: &Path, m: Option<&std::fs::Metadata>) {
+        use std::os::windows::fs::MetadataExt;
+        self.0.push(Seen {
+            path: rel.to_string_lossy().into_owned(),
+            size: m.map_or(0, |m| m.file_size()),
+            created: m.map_or(0, |m| m.creation_time()),
+            written: m.map_or(0, |m| m.last_write_time()),
+        });
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether each file of `later` is here and as it was.
+    pub fn covers(&self, later: &Self) -> bool {
+        let known: std::collections::HashSet<&Seen> = self.0.iter().collect();
+        later.0.iter().all(|f| known.contains(f))
+    }
 }
 
 /// Removes the empty directories below `dir` (deepest first), keeping
@@ -161,9 +242,15 @@ impl Moves {
     /// Moves every file below `src` that can be moved to the same relative
     /// path below `dst`, as [`Moves::move_tree`], except that a file another
     /// program holds ([`is_held`]) stays where it is and the moves go on.
-    /// Returns the files that stayed (relative to `src`); other errors end
-    /// the moves.
-    pub fn move_tree_around_held(&mut self, src: &Path, dst: &Path) -> io::Result<Vec<PathBuf>> {
+    /// All held files together are waited for until `until`; from then on
+    /// each is tried once. Returns the files that stayed (relative to
+    /// `src`); other errors end the moves.
+    pub fn move_tree_around_held(
+        &mut self,
+        src: &Path,
+        dst: &Path,
+        until: Instant,
+    ) -> io::Result<Vec<PathBuf>> {
         std::fs::create_dir_all(dst)?;
         let mut stayed = Vec::new();
         for rel in files(src)? {
@@ -172,7 +259,7 @@ impl Moves {
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            match rename_file(&from, &to) {
+            match rename_file_until(&from, &to, until) {
                 Ok(()) => self.done.push((from, to)),
                 Err(e) if is_held(&e) => stayed.push(rel),
                 Err(e) => {
@@ -269,6 +356,28 @@ mod tests {
     }
 
     #[test]
+    fn a_listing_knows_what_changed_since() {
+        let d = tmp("listing");
+        std::fs::create_dir_all(d.join("a").join("empty")).unwrap();
+        assert!(Listing::of(&d).is_empty() && Listing::of(&d.join("none")).is_empty());
+        std::fs::write(d.join("a").join("one"), b"1").unwrap();
+        std::fs::write(d.join("two"), b"2").unwrap();
+        let before = Listing::of(&d);
+        let text = serde_json::to_string(&before).unwrap();
+        let read: Listing = serde_json::from_str(&text).unwrap();
+        assert_eq!(read, before);
+        assert!(before.covers(&Listing::of(&d)));
+        std::fs::remove_file(d.join("two")).unwrap();
+        assert!(before.covers(&Listing::of(&d)), "less is no change");
+        // Another file of the same size under that name.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(d.join("a").join("one"), b"3").unwrap();
+        assert!(!before.covers(&Listing::of(&d)));
+        assert!(!Listing::default().covers(&before));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn a_held_file_stays_and_the_others_move() {
         use std::os::windows::fs::OpenOptionsExt;
         let d = tmp("held");
@@ -286,7 +395,7 @@ mod tests {
             .unwrap();
         assert_eq!(held(&src), [PathBuf::from("base.apk")]);
         let mut m = Moves::new();
-        let stayed = m.move_tree_around_held(&src, &dst).unwrap();
+        let stayed = m.move_tree_around_held(&src, &dst, Instant::now()).unwrap();
         assert_eq!(stayed, [PathBuf::from("base.apk")]);
         assert!(dst.join("lib").join("x.so").is_file());
         assert!(src.join("base.apk").is_file());

@@ -1546,6 +1546,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (crates/andruna-pkg/src/store.rs `uninstall`, `finish_removals`,
   `wait_for_held`; branch fix/gesher-items)
 
+- **Held data of an uninstalled app, and an older Andruna** - the marker
+  `data\.removed-<package>` lists the files that are to be deleted. An
+  Andruna from before it does not know it: an app installed again there
+  gets the held files. When this one runs again, it deletes only if no file
+  was added or written since; else all of it stays, as data the user may
+  have kept, and so do held files that the program holding them wrote
+  after the uninstall. Proper: the data of each install in a directory of
+  its own name, so that no later install can meet it.
+  (crates/andruna-pkg/src/store.rs `finish_data_removal`)
+
 ## Performance
 
 - **One ANGLE lock for every GL call** - ANGLE is built with
