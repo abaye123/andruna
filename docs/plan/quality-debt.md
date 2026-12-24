@@ -2267,6 +2267,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   can only be removed. Proper: a rectangle moved and sized with the arrow
   keys. (ui/src/Andruna.Manager/Pages/PictureEditor.cs)
 
+- **An upload ends with the program** - installation files go on when the
+  window is closed, but not after the manager ends or the PC restarts; the
+  report is there without them. Proper: keep the ticket and the file list on
+  the disk and go on at the next start.
+  (ui/src/Andruna.Manager.Core/Reports/ReportSendFlow.cs)
+- **The proofs of the user's reports are plain text** in
+  `diagnostics\my-reports.json`: a program of the same user could reply as
+  the reporter. Proper: DPAPI. (Reports/FollowStore.cs)
+- **News only inside the window** - a badge and a banner, no Windows
+  notification. (ViewModels/ReportCenterViewModel.cs `ReportNewsViewModel`)
+- **Reading limits are per data center** - the worker counts requests for
+  issues in the Cache API, as its older limits. The ledger counts exactly, but
+  would be asked for every page. (services/report-worker/src/center.js)
+- **An issue beyond the newest 500 changes** is not noticed when the program
+  did not run for long. Proper: ask for such an issue by itself.
+  (Reports/FollowWatcher.cs `MaxPages`)
+
 ## Several processes per app (ADR 0262)
 
 - **An asker without a process id** - a oneway Binder call carries none, and
