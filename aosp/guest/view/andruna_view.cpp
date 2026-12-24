@@ -112,6 +112,8 @@ extern "C" int __andruna_child_remove(uint64_t surface) __attribute__((weak));
 extern "C" void* __andruna_gles_resolve(const char* name) __attribute__((weak));
 // opengl_register.cpp
 int andruna_opengl_register(JNIEnv* env);
+// image_buffers.cpp
+void andruna_image_buffers_register(JNIEnv* env);
 // libgui under ANDRUNA (patches/frameworks/native/0006): called when any
 // transaction of the process is applied, merged or cleared.
 extern "C" void andruna_libgui_transaction_hooks(void (*applied)(void*),
@@ -856,6 +858,7 @@ struct ACanvas;
 using CanvasFromJavaFn = ACanvas* (*)(JNIEnv*, jobject);
 using CanvasSetBufferFn = bool (*)(ACanvas*, const ANativeWindow_Buffer*, int32_t);
 using CanvasClipRectFn = void (*)(ACanvas*, const ARect*, bool);
+using CanvasTakesFormatFn = bool (*)(int32_t);
 
 struct CpuDrawing {
     LockFn lock = nullptr;
@@ -863,6 +866,7 @@ struct CpuDrawing {
     CanvasFromJavaFn canvas = nullptr;
     CanvasSetBufferFn setBuffer = nullptr;
     CanvasClipRectFn clipRect = nullptr;
+    CanvasTakesFormatFn takesFormat = nullptr;
 };
 
 const CpuDrawing& cpuDrawing() {
@@ -879,6 +883,8 @@ const CpuDrawing& cpuDrawing() {
                     dlsym(hwui, "ACanvas_getNativeHandleFromJava"));
             c.setBuffer = reinterpret_cast<CanvasSetBufferFn>(dlsym(hwui, "ACanvas_setBuffer"));
             c.clipRect = reinterpret_cast<CanvasClipRectFn>(dlsym(hwui, "ACanvas_clipRect"));
+            c.takesFormat = reinterpret_cast<CanvasTakesFormatFn>(
+                    dlsym(hwui, "ACanvas_isSupportedPixelFormat"));
         }
         if (c.lock == nullptr || c.post == nullptr || c.canvas == nullptr ||
             c.setBuffer == nullptr || c.clipRect == nullptr) {
@@ -929,8 +935,13 @@ jlong Surface_lockCanvas(JNIEnv* env, jclass, jlong ptr, jobject canvasObj, jobj
     ANativeWindow_Buffer buffer{};
     int err = d.lock(w, &buffer, dirtyPtr);
     if (err == -ENODEV) {
-        // Not a compositor surface: a libgui Surface (a SurfaceTexture's),
-        // whose buffers are locked through its queue.
+        // Not a compositor surface: a libgui Surface (a SurfaceTexture's or
+        // an ImageReader's), whose buffers are locked through its queue. As
+        // on Android they are RGBA_8888 when the consumer has no format for
+        // a canvas.
+        if (d.takesFormat != nullptr && !d.takesFormat(ANativeWindow_getFormat(w))) {
+            native_window_set_buffers_format(w, HAL_PIXEL_FORMAT_RGBA_8888);
+        }
         err = ANativeWindow_lock(w, &buffer, dirtyPtr);
         if (err == 0) {
             std::lock_guard<std::mutex> l(gQueueLockedLock);
@@ -1688,6 +1699,10 @@ jclass globalClass(JNIEnv* env, const char* name) {
 
 }  // namespace
 
+Parcel* andruna_view_parcel(JNIEnv* env, jobject parcel) {
+    return parcelOf(env, parcel);
+}
+
 #define ANDRUNA_VIEW_EXPORT extern "C" __attribute__((visibility("default")))
 
 ANDRUNA_VIEW_EXPORT int andruna_view_register(JNIEnv* env) {
@@ -1762,6 +1777,7 @@ ANDRUNA_VIEW_EXPORT int andruna_view_register(JNIEnv* env) {
     // GL for Java code (GLSurfaceView, EGL14, GLES20): a class that cannot
     // be registered is logged and left out.
     andruna_opengl_register(env);
+    andruna_image_buffers_register(env);
     return 0;
 }
 

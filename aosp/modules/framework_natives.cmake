@@ -193,10 +193,10 @@ set(ANDRUNA_LOCAL_JNI
   # android.hardware.Camera on the PC's cameras through the host (ADR 0151).
   "camera_legacy.cpp"           register_andruna_camera_legacy
   # Camera2 on the same cameras (ADR 0156): CameraMetadataNative on
-  # libcamera_metadata, ImageReader on CPU image queues, SurfaceUtils and
-  # the in-process camera device's natives.
+  # libcamera_metadata, SurfaceUtils and the in-process camera device's
+  # natives; PublicFormatUtils.
   "camera2_metadata.cpp"        register_andruna_camera2_metadata
-  "image_reader.cpp"            register_andruna_image_reader
+  "public_format.cpp"           register_andruna_public_format
   "camera2_device.cpp"          register_andruna_camera2
   # SystemSensorManager on the PC's sensors through the system server's
   # sensorservice (ADR 0167).
@@ -312,7 +312,7 @@ set(_camera_window_headers
   "-idirafter;${AOSP}/frameworks/native/libs/arect/include"
   "-idirafter;${AOSP}/system/core/libsystem/include")
 set_source_files_properties("${_aj}/camera_common.cpp" "${_aj}/camera_legacy.cpp"
-  "${_aj}/camera2_device.cpp" "${_aj}/image_reader.cpp"
+  "${_aj}/camera2_device.cpp" "${_aj}/public_format.cpp"
   PROPERTIES COMPILE_OPTIONS "${_camera_window_headers}")
 
 # libcamera_metadata (system/media/camera): the metadata buffers and tag

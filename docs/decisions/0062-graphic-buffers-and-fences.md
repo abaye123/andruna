@@ -24,7 +24,8 @@ no gralloc HAL and no sync file driver.
   mapper front ends, in place of the Gralloc2 to Gralloc5 classes) that
   asks the host (andruna-gles) for a Direct3D 11 texture on ANGLE's
   device: format from the `PixelFormat` (RGBA_8888, RGBX_8888, BGRA_8888,
-  RGB_565, RGBA_FP16, RGBA_1010102, R_8; others fail with `BAD_VALUE`),
+  RGB_565, RGBA_FP16, RGBA_1010102, R_8; others fail with `BAD_VALUE`; ADR 0278:
+  YCbCr, BLOB, RAW and gray formats are kept in memory),
   bind flags from the usage bits (`GPU_SAMPLED_IMAGE` -> shader resource,
   `GPU_RENDER_TARGET` -> render target, `COMPOSER_OVERLAY` -> shared with
   an NT handle), CPU usage through a staging texture.

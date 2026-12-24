@@ -57,7 +57,7 @@ libandroid's `ANativeWindow_fromSurface`, which it requires at registration
   handles), merged transactions are applied (dropped).
 - **libandroid.so** (hwui stage) holds `ANativeWindow_fromSurface`,
   `ANativeWindow_toSurface` and the two `AHardwareBuffer` conversions
-  (null: HardwareBuffer's natives are not built).
+  (null: HardwareBuffer's natives are not built; ADR 0278 builds them).
 - Headless stays: a package without a `window` line, or an invisible
   window, gets no surface; a `Surface` whose compositor surface is not
   there is invalid, so the window lays out and does not draw.

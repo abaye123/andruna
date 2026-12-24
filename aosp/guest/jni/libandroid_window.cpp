@@ -1,12 +1,8 @@
 // libandroid.so's window and hardware buffer conversions (ADR 0085,
-// ADR 0113). The NDK functions ANativeWindow_fromSurface and
-// ANativeWindow_toSurface use Andruna's Surface natives in
-// libandruna_view.so (the hwui stage), which libandroid_runtime opens at
-// start; HWUI's graphics JNI looks these functions up too (HardwareRenderer).
-//
-// android.hardware.HardwareBuffer's natives are not built, so no Java
-// HardwareBuffer can hold a buffer: the conversions answer null, as for a
-// released HardwareBuffer.
+// ADR 0113). The NDK functions use the natives of Surface (Andruna's) and
+// HardwareBuffer (AOSP's, ADR 0278) in libandruna_view.so (the hwui stage),
+// which libandroid_runtime opens at start; HWUI's graphics JNI looks these
+// functions up too (HardwareRenderer, Bitmap).
 
 #include <android/hardware_buffer.h>
 #include <android/native_window.h>
@@ -44,18 +40,16 @@ jobject ANativeWindow_toSurface(JNIEnv* env, ANativeWindow* window) {
     return fn != nullptr ? fn(env, window) : nullptr;
 }
 
-AHardwareBuffer* AHardwareBuffer_fromHardwareBuffer(JNIEnv*, jobject hardwareBuffer) {
-    if (hardwareBuffer != nullptr) {
-        ALOGW("AHardwareBuffer_fromHardwareBuffer: HardwareBuffer's natives are not built");
-    }
-    return nullptr;
+AHardwareBuffer* AHardwareBuffer_fromHardwareBuffer(JNIEnv* env, jobject hardwareBuffer) {
+    using Fn = AHardwareBuffer* (*)(JNIEnv*, jobject);
+    static Fn fn = reinterpret_cast<Fn>(view_symbol("andruna_view_hardware_buffer"));
+    return fn != nullptr ? fn(env, hardwareBuffer) : nullptr;
 }
 
-jobject AHardwareBuffer_toHardwareBuffer(JNIEnv*, AHardwareBuffer* buffer) {
-    if (buffer != nullptr) {
-        ALOGW("AHardwareBuffer_toHardwareBuffer: HardwareBuffer's natives are not built");
-    }
-    return nullptr;
+jobject AHardwareBuffer_toHardwareBuffer(JNIEnv* env, AHardwareBuffer* buffer) {
+    using Fn = jobject (*)(JNIEnv*, AHardwareBuffer*);
+    static Fn fn = reinterpret_cast<Fn>(view_symbol("andruna_view_hardware_buffer_object"));
+    return fn != nullptr ? fn(env, buffer) : nullptr;
 }
 
 }  // extern "C"

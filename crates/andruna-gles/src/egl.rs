@@ -39,6 +39,8 @@ pub const EGL_BLUE_SIZE: i32 = 0x3022;
 pub const EGL_GREEN_SIZE: i32 = 0x3023;
 pub const EGL_RED_SIZE: i32 = 0x3024;
 pub const EGL_NATIVE_VISUAL_ID: i32 = 0x302E;
+pub const EGL_HEIGHT: i32 = 0x3056;
+pub const EGL_WIDTH: i32 = 0x3057;
 pub const EGL_DRAW: i32 = 0x3059;
 pub const EGL_READ: i32 = 0x305A;
 pub const EGL_RENDER_BUFFER: i32 = 0x3086;
@@ -254,6 +256,86 @@ pub fn pbuffer_from_texture(
         return Err(EglError::Angle(e));
     }
     Ok(s)
+}
+
+/// An ANGLE pbuffer of its own memory.
+pub fn pbuffer(
+    dpy: usize,
+    config: usize,
+    (width, height): (i32, i32),
+    extra: &[i32],
+) -> Result<usize, EglError> {
+    let f = angle_fn!(
+        "eglCreatePbufferSurface",
+        fn(usize, usize, *const i32) -> usize
+    )
+    .ok_or(EglError::BadDisplay)?;
+    let mut attrs = vec![EGL_WIDTH, width, EGL_HEIGHT, height];
+    attrs.extend(extra);
+    attrs.push(EGL_NONE);
+    // SAFETY: ANGLE's function with a terminated list.
+    let s = unsafe { f(dpy, config, attrs.as_ptr()) };
+    if s == 0 {
+        return Err(EglError::Angle(angle_error()));
+    }
+    Ok(s)
+}
+
+/// The context that [`copy_flipped`] draws in and its display.
+static COPIES: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+/// The context for copies on `dpy`, made at the first use: OpenGL ES 3, the
+/// first with `glBlitFramebuffer`.
+fn copy_context(held: &mut Option<(usize, usize)>, dpy: usize) -> Option<usize> {
+    if held.is_none_or(|(d, _)| d != dpy) {
+        *held = create_context(dpy, 3).map(|ctx| (dpy, ctx));
+    }
+    held.map(|(_, ctx)| ctx)
+}
+
+/// Whether [`copy_flipped`] works on `dpy`.
+pub fn can_copy_flipped(dpy: usize) -> bool {
+    let mut held = COPIES.lock().unwrap_or_else(|e| e.into_inner());
+    copy_context(&mut held, dpy).is_some()
+}
+
+/// Copies the pixels of a surface to another one, both with their sizes, the
+/// first row last, and leaves the calling thread's current context and
+/// surfaces as they were.
+pub fn copy_flipped(dpy: usize, from: (usize, (i32, i32)), to: (usize, (i32, i32))) -> bool {
+    const GL_COLOR_BUFFER_BIT: u32 = 0x4000;
+    const GL_NEAREST: u32 = 0x2600;
+    let blit = angle_fn!(
+        "glBlitFramebuffer",
+        fn(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32)
+    );
+    let error = angle_fn!("glGetError", fn() -> u32);
+    let (Some(blit), Some(error)) = (blit, error) else {
+        return false;
+    };
+    let mut held = COPIES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(ctx) = copy_context(&mut held, dpy) else {
+        return false;
+    };
+    let before = Current::get();
+    // What the guest drew comes first: ANGLE draws in the order its contexts
+    // are current in.
+    let copied = make_current_raw(dpy, to.0, from.0, ctx) && {
+        let ((w, h), (tw, th)) = (from.1, to.1);
+        // SAFETY: ANGLE's functions; the context is current on this thread
+        // and on no other (the lock).
+        let e = unsafe {
+            blit(0, 0, w, h, 0, th, tw, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            error()
+        };
+        flush();
+        if e != 0 && crate::tracing() {
+            crate::log(format_args!("copy to a buffer: GL error {e:#x}"));
+        }
+        e == 0
+    };
+    let back = if before.ctx == 0 { dpy } else { before.dpy };
+    make_current_raw(back, before.draw, before.read, before.ctx) && copied
 }
 
 /// `glFlush` on the current context.
@@ -704,12 +786,13 @@ gfn! {
 /// ANGLE's lock), the switch is seen.
 static SWITCH: Mutex<Option<(usize, usize)>> = Mutex::new(None);
 
-fn create_switch_context(dpy: usize) -> Option<usize> {
+/// A context of ANGLE's own for the client version `version`.
+fn create_context(dpy: usize, version: i32) -> Option<usize> {
     let create = angle_fn!(
         "eglCreateContext",
         fn(usize, usize, usize, *const i32) -> usize
     )?;
-    let attribs = [EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE];
+    let attribs = [EGL_CONTEXT_CLIENT_VERSION, version, EGL_NONE];
     // SAFETY: ANGLE's eglCreateContext without a configuration
     // (EGL_KHR_no_config_context) and a terminated list.
     let ctx = unsafe { create(dpy, 0, 0, attribs.as_ptr()) };
@@ -723,7 +806,7 @@ fn create_switch_context(dpy: usize) -> Option<usize> {
 fn through_switch_context<R>(dpy: usize, free: impl FnOnce() -> R) -> R {
     let mut g = SWITCH.lock().unwrap_or_else(|e| e.into_inner());
     if g.is_none_or(|(d, _)| d != dpy) {
-        *g = create_switch_context(dpy).map(|ctx| (dpy, ctx));
+        *g = create_context(dpy, 2).map(|ctx| (dpy, ctx));
     }
     let current = match *g {
         Some((_, ctx)) => make_current_raw(dpy, 0, 0, ctx),

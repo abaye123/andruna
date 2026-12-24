@@ -1,7 +1,7 @@
 /*
- * libui's allocator and mapper back end in Andruna (ADR 0062, ADR 0072):
- * graphic buffers are Direct3D 11 textures of the host's buffer table
- * (andruna/gralloc.h). GraphicBufferMapper and GraphicBufferAllocator
+ * libui's allocator and mapper back end in Andruna (ADR 0062, ADR 0072, ADR
+ * 0278): graphic buffers are Direct3D 11 textures or memory of the host's
+ * buffer table (andruna/gralloc.h). GraphicBufferMapper and GraphicBufferAllocator
  * select it under ANDRUNA (patches/frameworks/native) in place of the
  * HIDL and AIDL gralloc HAL clients (Gralloc2 to Gralloc5).
  */
