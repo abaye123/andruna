@@ -174,6 +174,7 @@ fn main() {
                 clip: None,
                 main: true,
                 holes: Vec::new(),
+                window: 0,
             },
             settings: Settings {
                 javascript: true,

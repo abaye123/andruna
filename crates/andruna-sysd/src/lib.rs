@@ -101,6 +101,7 @@ pub mod speech;
 pub mod state_file;
 pub mod supervisor;
 mod sys;
+pub mod task_windows;
 pub mod uninstall;
 pub mod uri;
 pub mod user_folders;

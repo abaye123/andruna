@@ -2174,6 +2174,22 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /**
+     * sysd closed the window {@code run} itself: its activities did not
+     * finish in time after the user closed it. They go on finishing; the
+     * process has the other windows.
+     */
+    void windowClosed(ProcessRun run) {
+        synchronized (this) {
+            if (!mWindows.closed(run.pid, run.window)) {
+                return;
+            }
+            mWindowAttributes.remove(run);
+            mTimer.execute(() -> mTitles.closed(run));
+        }
+        Slog.w(TAG, "window " + run + " closed before its activities finished");
+    }
+
     /** Whether the user closed the window of {@code r}. */
     private synchronized boolean closing(ActivityRecord r) {
         return mWindows.closing(r.pid, r.window);

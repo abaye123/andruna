@@ -214,6 +214,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         put(b, "height", h);
         put(b, "visible", visible);
         put(b, "main", inMainWindow());
+        put(b, "window", taskWindow());
         if (clip != null) {
             JSONArray a = new JSONArray();
             a.put(clip.left).put(clip.top).put(clip.right).put(clip.bottom);
@@ -236,6 +237,22 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         return !(lp instanceof android.view.WindowManager.LayoutParams)
                 || ((android.view.WindowManager.LayoutParams) lp).type
                         == android.view.WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+    }
+
+    /** The bits of a surface's id that are the task window's own (ADR 0270). */
+    private static final int SURFACE_BITS = 20;
+
+    /**
+     * The number of the app's task window that shows the view, which the id
+     * of its window's surface carries; 0 while it has no surface.
+     */
+    private int taskWindow() {
+        android.view.ViewRootImpl root = mWebView.getViewRootImpl();
+        if (root == null) return 0;
+        android.view.SurfaceControl surface = root.getSurfaceControl();
+        if (surface == null || !surface.isValid()) return 0;
+        int id = surface.getLayerId();
+        return id > 0 ? (id >> SURFACE_BITS) + 1 : 0;
     }
 
     /**
@@ -418,7 +435,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
             holes = coveringViews(w, h);
         }
         String key = mLocation[0] + "," + mLocation[1] + "," + w + "," + h + "," + visible + ","
-                + clip + "," + holes;
+                + clip + "," + holes + "," + (visible ? taskWindow() : 0);
         if (key.equals(mLastBounds)) return;
         mLastBounds = key;
         JSONObject c = command("bounds");

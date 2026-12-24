@@ -254,6 +254,11 @@ public final class SystemServer {
             }
 
             @Override
+            public void onWindowClosed(ProcessRun run) {
+                atm.inOrder(() -> atm.windowClosed(run));
+            }
+
+            @Override
             public void onTaskWindows(String packageName, boolean several) {
                 atm.setSeveralWindows(packageName, several);
             }

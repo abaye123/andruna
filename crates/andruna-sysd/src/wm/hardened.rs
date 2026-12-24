@@ -125,7 +125,7 @@ impl WindowManager {
         let Some(hwnd) = self.state().broker.hwnd(window, &Win32) else {
             return;
         };
-        if let Err(e) = h.window_created(pid, hwnd) {
+        if let Err(e) = h.window_created(pid, window.0, hwnd) {
             warn!("app_window_not_hardened", package = package, error = e);
         }
     }
@@ -137,10 +137,10 @@ impl WindowManager {
         }
     }
 
-    /// The app-owned task window of the process `pid` is gone.
-    pub(super) fn hardening_window_gone(&self, pid: u32) {
+    /// The app-owned task window `window` of the process `pid` is gone.
+    pub(super) fn hardening_window_gone(&self, window: WindowId, pid: u32) {
         if let Some(h) = self.running_hardening() {
-            h.window_destroyed(pid);
+            h.window_destroyed(pid, window.0);
         }
     }
 

@@ -7,10 +7,10 @@
 //! thread cannot stall the WebView2 thread (whose windows are children of
 //! the task window and share its input queue).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -28,7 +28,7 @@ pub enum Parent {
     /// without a window).
     None,
     /// The process has no task window now and may get one: they are hidden
-    /// top-level windows until then ([`set_parent`]).
+    /// top-level windows until then ([`window_opened`]).
     Hidden,
     /// sysd owns the task window (`window_owner = "sysd"`, ADR 0055): each
     /// host window starts as a hidden popup and another process makes it a
@@ -63,7 +63,8 @@ pub struct Config {
     /// Whether a data directory suffix (`WebView.setDataDirectorySuffix`)
     /// gives the process a folder beside `user_data`.
     pub suffixes: bool,
-    /// Where host windows go until [`set_parent`] changes it.
+    /// Where host windows go while the process has no window of its own
+    /// ([`window_opened`]).
     pub parent: Parent,
     pub proxy: Proxy,
 }
@@ -82,23 +83,106 @@ pub(crate) fn local_network() -> bool {
     LOCAL_NETWORK.get().is_none_or(|f| f())
 }
 
-/// Where host windows go now, with the number of the change.
-static PARENT: Mutex<(Parent, u64)> = Mutex::new((Parent::None, 0));
+/// One of the process's task windows, by its number (ADR 0270).
+#[derive(Clone, Debug, Default)]
+struct Layout {
+    /// The app's area, once the compositor sent it.
+    area: Option<ContentArea>,
+    /// The surfaces above the window's main surface, in client pixels
+    /// (the compositor's occluders, ADR 0116).
+    occluders: Vec<[i32; 4]>,
+}
+
+/// The task windows views go into.
+struct Windows {
+    /// Where views go while the process has no window of its own.
+    base: Parent,
+    /// The process's own windows, by number.
+    own: BTreeMap<u32, isize>,
+    layouts: BTreeMap<u32, Layout>,
+    /// Counts the changes of `base` and `own`.
+    change: u64,
+}
+
+/// The number of the window sysd gives a process itself.
+const FIRST_WINDOW: u32 = 1;
+
+/// Where a view is shown.
+#[derive(Clone)]
+pub(crate) struct Place {
+    pub parent: Parent,
+    pub area: Option<ContentArea>,
+    pub occluders: Vec<[i32; 4]>,
+}
+
+impl Windows {
+    const fn new() -> Self {
+        Self {
+            base: Parent::None,
+            own: BTreeMap::new(),
+            layouts: BTreeMap::new(),
+            change: 0,
+        }
+    }
+
+    /// The place of a view that says it is in `window`; 0 when it has not
+    /// said: a view that no window shows yet waits in the lowest one.
+    fn place(&self, window: u32) -> Place {
+        let number = match window {
+            0 => self.own.keys().next().copied().unwrap_or(FIRST_WINDOW),
+            n => n,
+        };
+        let parent = match self.own.get(&number) {
+            Some(h) => Parent::Window(*h),
+            None if self.own.is_empty() => self.base.clone(),
+            // Its window closed, or is not there yet.
+            None => Parent::Hidden,
+        };
+        let layout = self.layouts.get(&number).cloned().unwrap_or_default();
+        Place {
+            parent,
+            area: layout.area,
+            occluders: layout.occluders,
+        }
+    }
+}
+
+static WINDOWS: Mutex<Windows> = Mutex::new(Windows::new());
 /// The last change the UI thread carried out.
 static MOVED: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
 
-/// How long [`set_parent`] waits for the views to move.
+/// How long [`window_opened`] and [`window_closed`] wait for the views to
+/// move.
 const MOVE_WAIT: Duration = Duration::from_secs(2);
 
-/// The process's window changed: the views there are go to `parent`, and
-/// those created later too. Waits until they moved, because the window
-/// they leave takes its child windows with it when it is destroyed.
-pub fn set_parent(parent: Parent) {
+fn windows() -> MutexGuard<'static, Windows> {
+    WINDOWS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The process's window `number` is there, `hwnd`: the views that are in
+/// it, and with the first window all there are, go into it.
+pub fn window_opened(number: u32, hwnd: isize) {
+    change(|w| {
+        w.own.insert(number, hwnd);
+    });
+}
+
+/// The process's window `number` is about to be destroyed: its views are
+/// hidden top-level windows now, or wait in another window. Waits until
+/// they moved, because the window takes its child windows with it.
+pub fn window_closed(number: u32) {
+    change(|w| {
+        w.own.remove(&number);
+        w.layouts.remove(&number);
+    });
+}
+
+fn change(f: impl FnOnce(&mut Windows)) {
     let change = {
-        let mut g = PARENT.lock().unwrap_or_else(|e| e.into_inner());
-        g.0 = parent;
-        g.1 += 1;
-        g.1
+        let mut g = windows();
+        f(&mut g);
+        g.change += 1;
+        g.change
     };
     let Some(h) = HOST.get() else {
         // No view yet.
@@ -113,9 +197,16 @@ pub fn set_parent(parent: Parent) {
     );
 }
 
-/// Where host windows go now, with the number of the change.
-pub(crate) fn parent() -> (Parent, u64) {
-    PARENT.lock().unwrap_or_else(|e| e.into_inner()).clone()
+/// Where a view in `window` goes now ([`Bounds::window`]).
+///
+/// [`Bounds::window`]: crate::proto::Bounds::window
+pub(crate) fn place(window: u32) -> Place {
+    windows().place(window)
+}
+
+/// The number of the last change of the windows.
+pub(crate) fn last_change() -> u64 {
+    windows().change
 }
 
 /// The UI thread moved the views for change `n`.
@@ -125,23 +216,6 @@ pub(crate) fn moved(n: u64) {
     *g = (*g).max(n);
     drop(g);
     c.notify_all();
-}
-
-/// The task's surfaces above its main surface, in client pixels (the
-/// compositor's occluders, ADR 0116).
-static OCCLUDERS: Mutex<Vec<[i32; 4]>> = Mutex::new(Vec::new());
-
-/// Sets the occluder rectangles; views in the main window are clipped by
-/// them.
-pub fn set_occluders(rects: Vec<[i32; 4]>) {
-    *OCCLUDERS.lock().unwrap_or_else(|e| e.into_inner()) = rects;
-    if let Some(h) = HOST.get() {
-        h.send(Command::Reclip, Vec::new());
-    }
-}
-
-pub(crate) fn occluders() -> Vec<[i32; 4]> {
-    OCCLUDERS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Where the app's area is in the task window (the compositor's content
@@ -156,26 +230,32 @@ pub struct ContentArea {
     pub scale: f32,
 }
 
-/// The app's area, once the compositor sent it.
-static CONTENT: Mutex<Option<ContentArea>> = Mutex::new(None);
-
-/// Sets where the app's area is in the task window (`area`: left, top,
-/// right, bottom; empty while the window is not laid out) and the
-/// occluder rectangles, and places the views again.
-pub fn set_task_layout(area: [i32; 4], scale: f32, rects: Vec<[i32; 4]>) {
+/// Sets where the app's area is in the window `number` (`area`: left, top,
+/// right, bottom; empty while the window is not laid out) and the rectangles
+/// of the surfaces above its main surface, and places the views again; views
+/// in the main window are clipped by them.
+pub fn set_window_layout(number: u32, area: [i32; 4], scale: f32, rects: Vec<[i32; 4]>) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
         1.0
     };
     let known = area[2] > area[0] && area[3] > area[1];
-    *CONTENT.lock().unwrap_or_else(|e| e.into_inner()) =
-        known.then_some(ContentArea { rect: area, scale });
-    set_occluders(rects);
+    windows().layouts.insert(
+        number,
+        Layout {
+            area: known.then_some(ContentArea { rect: area, scale }),
+            occluders: rects,
+        },
+    );
+    if let Some(h) = HOST.get() {
+        h.send(Command::Reclip, Vec::new());
+    }
 }
 
-pub(crate) fn content() -> Option<ContentArea> {
-    *CONTENT.lock().unwrap_or_else(|e| e.into_inner())
+/// [`set_window_layout`] of the process's first window.
+pub fn set_task_layout(area: [i32; 4], scale: f32, rects: Vec<[i32; 4]>) {
+    set_window_layout(FIRST_WINDOW, area, scale, rects);
 }
 
 /// Sets the configuration (once; later calls are ignored).
@@ -184,7 +264,7 @@ pub fn configure(config: Config) -> bool {
     if CONFIG.set(config).is_err() {
         return false;
     }
-    PARENT.lock().unwrap_or_else(|e| e.into_inner()).0 = parent;
+    windows().base = parent;
     true
 }
 
@@ -339,6 +419,68 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_view_is_in_the_window_it_names() {
+        let area = |n: i32| ContentArea {
+            rect: [0, n, 10, 100],
+            scale: 1.0,
+        };
+        let hwnd = |p: Place| match p.parent {
+            Parent::Window(h) => Some(h),
+            _ => None,
+        };
+        let mut w = Windows::new();
+        w.base = Parent::Hidden;
+        // No window: hidden.
+        for n in 0..3 {
+            assert!(matches!(w.place(n).parent, Parent::Hidden));
+            assert_eq!(w.place(n).area, None);
+        }
+        // One: a view that has not said is in it.
+        w.own.insert(1, 0x10);
+        w.layouts.insert(
+            1,
+            Layout {
+                area: Some(area(1)),
+                occluders: vec![[1, 2, 3, 4]],
+            },
+        );
+        for n in 0..2 {
+            assert_eq!(hwnd(w.place(n)), Some(0x10));
+            assert_eq!(w.place(n).area, Some(area(1)));
+            assert_eq!(w.place(n).occluders, [[1, 2, 3, 4]]);
+        }
+        // Two, each with its own area and surfaces.
+        w.own.insert(5, 0x50);
+        w.layouts.insert(
+            5,
+            Layout {
+                area: Some(area(5)),
+                occluders: Vec::new(),
+            },
+        );
+        assert_eq!(hwnd(w.place(5)), Some(0x50));
+        assert_eq!(w.place(5).area, Some(area(5)));
+        assert!(w.place(5).occluders.is_empty());
+        assert_eq!(hwnd(w.place(1)), Some(0x10));
+        // The first closed: its views hide, the others stay.
+        w.own.remove(&1);
+        w.layouts.remove(&1);
+        assert!(matches!(w.place(1).parent, Parent::Hidden));
+        assert_eq!(w.place(1).area, None);
+        assert_eq!(hwnd(w.place(0)), Some(0x50));
+        assert_eq!(hwnd(w.place(5)), Some(0x50));
+    }
+
+    #[test]
+    fn without_windows_of_its_own_views_go_where_the_process_says() {
+        let mut w = Windows::new();
+        w.base = Parent::Window(0x77);
+        for n in 0..2 {
+            assert!(matches!(w.place(n).parent, Parent::Window(0x77)));
+        }
+    }
 
     #[test]
     fn each_suffix_has_a_folder_of_its_own() {

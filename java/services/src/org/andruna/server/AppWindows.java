@@ -124,6 +124,16 @@ final class AppWindows {
     }
 
     /**
+     * sysd closed the window {@code window}. False when it is gone already
+     * (it was given up), and when it is no window the user closed, or the
+     * last one: the process ends then, and its end is what counts.
+     */
+    boolean closed(int pid, int window) {
+        return closing(pid, window) && mProcesses.get(pid).windows.size() > 1
+                && giveUp(pid, window);
+    }
+
+    /**
      * The window for an activity that comes into the process {@code pid},
      * which has one that is usable.
      *

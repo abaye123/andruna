@@ -32,6 +32,7 @@ use crate::dialogs::{self, RequestError};
 use crate::documents::{self, DocError, Documents};
 use crate::keystore::KeystoreService;
 use crate::processes::ProcessKey;
+use crate::task_windows::WindowKey;
 use crate::{info, warn};
 
 /// The process handles are duplicated into: the system server.
@@ -928,6 +929,7 @@ impl Broker {
             Call::DragStart {
                 caller,
                 process,
+                window,
                 drag,
                 device,
                 pointer,
@@ -936,7 +938,10 @@ impl Broker {
                 per_mille,
             } => match &self.drags {
                 Some(d) => Reply::DragStarted(d.start(
-                    &ProcessKey::new(&caller.package, &process),
+                    &WindowKey {
+                        key: ProcessKey::new(&caller.package, &process),
+                        number: window,
+                    },
                     drag,
                     &crate::drag::OwnDrag {
                         device,

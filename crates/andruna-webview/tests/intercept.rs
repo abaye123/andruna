@@ -448,6 +448,7 @@ fn requests_are_offered_to_the_app_and_its_responses_served() {
                 clip: None,
                 main: true,
                 holes: Vec::new(),
+                window: 0,
             },
             settings: Settings {
                 javascript: true,

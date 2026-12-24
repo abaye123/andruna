@@ -58,7 +58,7 @@ impl<'a> Hand<'a> {
             .windows()
             .drop_targets()
             .into_iter()
-            .find(|t| t.process.package == package)
+            .find(|t| t.window.package == package)
             .expect("the app's window takes drags");
         assert_ne!(window.hwnd, 0);
         Self { env, window }
@@ -73,7 +73,7 @@ impl<'a> Hand<'a> {
     fn take_by(&self, data: Data, source: Source) -> Dragged {
         let target = target_for_test(
             self.env.supervisor.drags().clone(),
-            &self.window.process,
+            &self.window.window,
             (100, 200),
             self.window.scale,
             source,

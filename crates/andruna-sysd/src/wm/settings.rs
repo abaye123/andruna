@@ -20,6 +20,8 @@
 //!   joystick.<package>=arrows|arrows_wasd   the arrow keys (and W, A, S,
 //!                                 D) as a touch joystick (ADR 0228); off
 //!                                 without the line
+//!   windows.<package>=one         the app's documents share its window; without
+//!                                 the line each task has its own (ADR 0270)
 //!   joystick_radius.<package>=12  the stick's radius in percent of the
 //!                                 app window's shorter side (2 to 50)
 //!   ```
@@ -42,12 +44,15 @@
 //!   width=<dip>       the client size in Windows effective pixels
 //!   height=<dip>
 //!   ```
+//!
+//!   `<package>@2.txt` and on are the places of the app's further windows
+//!   (ADR 0270): the second one open at a time, the third.
 //! - `joystick\<package>.txt`, written by sysd when the user chooses the
 //!   app's stick center in its window ("Set stick position", ADR 0228),
 //!   deleted by the manager ("Reset stick position"): `x=` and `y=`,
 //!   fractions (0 to 1) of the app window's width and height.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -55,6 +60,8 @@ use std::path::{Path, PathBuf};
 use andruna_compositor::config::{Placement, SizePreset};
 use andruna_compositor::input::joystick::JoystickConfig;
 use andruna_ipc::is_valid_package_name;
+
+use crate::task_windows::MAX_FURTHER_WINDOWS;
 
 /// Who creates and owns a task window's Windows window (ADR 0172).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -106,6 +113,8 @@ pub struct WindowSizeChoices {
     /// The apps with the arrow keys as a touch joystick (ADR 0228), and
     /// whether W, A, S and D steer too.
     pub joysticks: HashMap<String, bool>,
+    /// The apps whose tasks share one window (ADR 0270).
+    pub one_window: HashSet<String>,
     /// The stick radius chosen for an app, percent of its window's
     /// shorter side.
     pub joystick_radii: HashMap<String, u32>,
@@ -120,6 +129,7 @@ impl Default for WindowSizeChoices {
             apps: HashMap::new(),
             window_owner: WindowOwner::App,
             joysticks: HashMap::new(),
+            one_window: HashSet::new(),
             joystick_radii: HashMap::new(),
         }
     }
@@ -168,6 +178,14 @@ impl WindowSizeChoices {
                             "arrows" => c.joysticks.insert(pkg.to_string(), false),
                             "arrows_wasd" => c.joysticks.insert(pkg.to_string(), true),
                             _ => None,
+                        };
+                    } else if let Some(pkg) = k.strip_prefix("windows.")
+                        && is_valid_package_name(pkg)
+                    {
+                        match v {
+                            "one" => c.one_window.insert(pkg.to_string()),
+                            "several" => c.one_window.remove(pkg),
+                            _ => false,
                         };
                     } else if let (Some(pkg), Ok(r)) =
                         (k.strip_prefix("joystick_radius."), v.parse::<u32>())
@@ -220,6 +238,21 @@ impl WindowSettings {
                 .join("window-sizes")
                 .join(format!("{package}.txt"))
         })
+    }
+
+    /// The saved placement file of `package`'s window in `slot`: 0 is the
+    /// first one, 1 the second one open at a time.
+    fn placement_file_at(&self, package: &str, slot: usize) -> Option<PathBuf> {
+        let first = self.placement_file(package)?;
+        Some(match slot {
+            0 => first,
+            _ => first.with_file_name(format!("{package}@{}.txt", slot + 1)),
+        })
+    }
+
+    /// Whether `package`'s tasks get windows of their own (ADR 0270).
+    pub fn several_windows(&self, package: &str) -> bool {
+        !self.choices().one_window.contains(package)
     }
 
     /// The saved stick center file of `package` (ADR 0228).
@@ -294,27 +327,41 @@ impl WindowSettings {
 
     /// How `package`'s next window opens.
     pub fn opening(&self, package: &str) -> WindowOpening {
+        self.opening_at(package, 0)
+    }
+
+    /// How the next one in `slot` opens.
+    pub fn opening_at(&self, package: &str, slot: usize) -> WindowOpening {
         let c = self.choices();
         WindowOpening {
             preset: c.preset_for(package),
-            placement: c.remember.then(|| self.saved(package)).flatten(),
+            placement: c.remember.then(|| self.saved_at(package, slot)).flatten(),
         }
     }
 
     /// The placement saved for `package`.
     pub fn saved(&self, package: &str) -> Option<Placement> {
-        let text = fs::read_to_string(self.placement_file(package)?).ok()?;
+        self.saved_at(package, 0)
+    }
+
+    fn saved_at(&self, package: &str, slot: usize) -> Option<Placement> {
+        let text = fs::read_to_string(self.placement_file_at(package, slot)?).ok()?;
         parse_placement(&text)
     }
 
     /// Saves where the user left `package`'s window, when remembering is
     /// on; `Ok(false)` when it is off.
     pub fn remember(&self, package: &str, p: &Placement) -> io::Result<bool> {
+        self.remember_at(package, 0, p)
+    }
+
+    /// [`WindowSettings::remember`] of the window in `slot`.
+    pub fn remember_at(&self, package: &str, slot: usize, p: &Placement) -> io::Result<bool> {
         if !self.choices().remember {
             return Ok(false);
         }
         let path = self
-            .placement_file(package)
+            .placement_file_at(package, slot)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "not a package name"))?;
         let text = format!(
             "left={}\ntop={}\nwidth={}\nheight={}\n",
@@ -324,18 +371,17 @@ impl WindowSettings {
         Ok(true)
     }
 
-    /// Forgets `package`'s window: its saved placement and its preset
+    /// Forgets `package`'s windows: their saved placements and its preset
     /// line in the manager's file (the other lines stay as they are).
     /// Called when the app is uninstalled with its data, so a later
     /// install opens at the default.
     pub fn forget(&self, package: &str) -> io::Result<()> {
-        let Some(placement) = self.placement_file(package) else {
+        if !is_valid_package_name(package) {
             return Ok(());
-        };
-        for f in [Some(placement), self.joystick_file(package)]
-            .into_iter()
-            .flatten()
-        {
+        }
+        let placements =
+            (0..=MAX_FURTHER_WINDOWS).map(|slot| self.placement_file_at(package, slot));
+        for f in placements.chain([self.joystick_file(package)]).flatten() {
             match fs::remove_file(&f) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -349,6 +395,7 @@ impl WindowSettings {
             format!("app.{package}"),
             format!("joystick.{package}"),
             format!("joystick_radius.{package}"),
+            format!("windows.{package}"),
         ];
         let kept: Vec<&str> = text
             .lines()
@@ -476,6 +523,48 @@ mod tests {
         assert_eq!(s.joystick("com.example.game", "Set"), None);
         assert!(!s.joystick_file("com.example.game").unwrap().exists());
         assert!(s.joystick("org.other", "Set").is_some());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_app_has_several_windows_until_the_user_says_one() {
+        let d = dir("several");
+        let s = WindowSettings::new(d.clone());
+        let app = "com.example.app";
+        assert!(s.several_windows(app));
+        fs::create_dir_all(&d).unwrap();
+        fs::write(
+            s.settings_file(),
+            "default=large\nwindows.com.example.app=one\nwindows.org.b=several\n\
+             windows.org.c=two\nwindows.no package=one\n",
+        )
+        .unwrap();
+        assert!(!s.several_windows(app));
+        assert!(s.several_windows("org.b") && s.several_windows("org.c"));
+
+        // Each window has its own place, and all go with the app.
+        let at = |left| Placement {
+            left,
+            top: 0,
+            width_dip: 400,
+            height_dip: 800,
+        };
+        for slot in 0..3 {
+            assert!(s.remember_at(app, slot, &at(slot as i32)).unwrap());
+        }
+        assert!(s.remember_at("com.example.app2", 1, &at(9)).unwrap());
+        for slot in 0..3 {
+            assert_eq!(s.opening_at(app, slot).placement, Some(at(slot as i32)));
+        }
+        assert_eq!(s.saved(app), Some(at(0)));
+        assert_eq!(s.opening_at(app, 3).placement, None);
+        assert!(s.remember_at("..\\evil", 1, &at(1)).is_err());
+        s.forget(app).unwrap();
+        for slot in 0..3 {
+            assert_eq!(s.saved_at(app, slot), None);
+        }
+        assert_eq!(s.saved_at("com.example.app2", 1), Some(at(9)));
+        assert!(s.several_windows(app));
         let _ = fs::remove_dir_all(&d);
     }
 

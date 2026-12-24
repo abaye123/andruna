@@ -368,7 +368,11 @@ impl HostProcess {
         let process = self.process().as_raw_handle();
         let read = crate::documents::duplicate_into(read.as_raw_handle(), process)?;
         let write = crate::documents::duplicate_into(write.as_raw_handle(), process)?;
-        self.send(&ToHost::Window { read, write })?;
+        self.send(&ToHost::Window {
+            number: task.number,
+            read,
+            write,
+        })?;
         task.hardened(self.pid, self.package_job.clone());
         task.set_app_uid(uid);
         task.app_started(self.pid);

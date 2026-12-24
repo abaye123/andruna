@@ -72,6 +72,25 @@ use std::io::{self, Read, Write};
 
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
+/// The number of the window sysd gives a process itself.
+pub const FIRST_WINDOW: u32 = 1;
+/// How many bits of a surface id are the window's own.
+pub const SURFACE_BITS: u32 = 20;
+
+/// The id of the surface `local` of the window `number`.
+pub fn surface_id(number: u32, local: u64) -> u64 {
+    (u64::from(number - FIRST_WINDOW) << SURFACE_BITS) | local
+}
+
+/// The window's number and its own surface in `id`.
+pub fn split_surface_id(id: u64) -> (u32, u64) {
+    let number = (id >> SURFACE_BITS) + u64::from(FIRST_WINDOW);
+    (
+        u32::try_from(number).unwrap_or(u32::MAX),
+        id & ((1 << SURFACE_BITS) - 1),
+    )
+}
+
 /// Version of the window channel protocol. 2: the report button's names in
 /// [`ChromeText`] (ADR 0261). 3: [`ToApp::SetIcon`] (ADR 0270).
 pub const WINDOW_PROTOCOL_VERSION: u16 = 3;

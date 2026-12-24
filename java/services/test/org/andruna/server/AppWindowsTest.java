@@ -197,6 +197,16 @@ public final class AppWindowsTest {
         w.first(1);
         c = w.choose(1, 0, true, true, 1, 1, n -> true);
         same(c.window, 3, "numbers go on after the process got a window again");
+        // sysd closes a window itself only after the user closed it.
+        w.first(3);
+        c = w.choose(3, 0, true, true, 1, 1, n -> true);
+        w.opened(3, c.window);
+        same(w.closed(3, 1), false, "nobody closed it");
+        w.close(3, 1);
+        same(w.closed(3, 1) + " " + w.has(3, 1), "true false", "it did not finish in time");
+        same(w.closed(3, 1), false, "once");
+        w.close(3, 2);
+        same(w.closed(3, 2) + " " + w.has(3, 2), "false true", "with the last the process ends");
         w.ended(1);
         same(w.any(1) + " " + w.any(2), "false true", "the end of one process");
         same(AppWindows.FIRST, ProcessRun.FIRST_WINDOW, "the first window");

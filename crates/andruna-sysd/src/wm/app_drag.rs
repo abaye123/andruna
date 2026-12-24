@@ -19,29 +19,29 @@ use andruna_ipc::window::{self as proto, FromApp, ToApp};
 
 use super::WindowManager;
 use crate::drag::{OwnDrag, Windows};
-use crate::processes::ProcessKey;
+use crate::task_windows::WindowKey;
 use crate::{info, warn};
 
 /// How long the start may take: the app's thread waits for it.
 const START_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Hears a drag's steps: its number and the process it is in.
-pub type DragHandler = dyn Fn(u64, &ProcessKey, DragStep) + Send + Sync;
+/// Hears a drag's steps: its number and the window it is in.
+pub type DragHandler = dyn Fn(u64, &WindowKey, DragStep) + Send + Sync;
 
 /// The drags under way.
 #[derive(Default)]
 pub(super) struct AppDrags {
-    /// By window, the drag and its process.
-    current: Mutex<HashMap<WindowId, (u64, ProcessKey)>>,
+    /// By window, the drag and its place.
+    current: Mutex<HashMap<WindowId, (u64, WindowKey)>>,
     handler: Mutex<Option<Arc<DragHandler>>>,
 }
 
 impl AppDrags {
-    fn current(&self) -> MutexGuard<'_, HashMap<WindowId, (u64, ProcessKey)>> {
+    fn current(&self) -> MutexGuard<'_, HashMap<WindowId, (u64, WindowKey)>> {
         self.current.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn tell(&self, drag: u64, process: &ProcessKey, step: DragStep) {
+    fn tell(&self, drag: u64, process: &WindowKey, step: DragStep) {
         let h = self
             .handler
             .lock()
@@ -154,11 +154,16 @@ impl WindowManager {
 }
 
 impl Windows for WindowManager {
-    fn start_drag(&self, process: &ProcessKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
+    fn start_drag(&self, process: &WindowKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
+        // The picture's surface is in the window the drag starts in.
+        let d = &OwnDrag {
+            shadow: process.local_surface(d.shadow)?,
+            ..*d
+        };
         let window = self
             .windows_of(&process.package)
             .into_iter()
-            .find(|w| self.process_of(*w).as_ref() == Some(process))?;
+            .find(|w| self.key_of(*w).as_ref() == Some(process))?;
         {
             // Before the compositor hears of it: its first steps may come
             // before its answer.
@@ -202,6 +207,7 @@ impl Windows for WindowManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::processes::ProcessKey;
     use crate::wm::broker::AppLink;
     use crate::wm::{TaskSpec, WindowOwner, WindowSettings};
     use std::io;
@@ -258,7 +264,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("window-settings.txt"), "window_owner=app\n").unwrap();
         // A window of a process that is not the app's main one (ADR 0262).
-        let app_key = ProcessKey::new(APP, &format!("{APP}:page"));
+        let app_key = WindowKey::first(ProcessKey::new(APP, &format!("{APP}:page")));
         let wm = WindowManager::new();
         wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
         let (tx, steps) = mpsc::channel();
@@ -303,8 +309,17 @@ mod tests {
             wm.start_drag(&app_key, 7, &OwnDrag { pointer: 9, ..d }),
             None
         );
-        let main = ProcessKey::new(APP, APP);
+        let main = WindowKey::first(ProcessKey::new(APP, APP));
         assert_eq!(wm.start_drag(&main, 8, &d), None, "it has no window");
+        let further = WindowKey {
+            number: 2,
+            ..app_key.clone()
+        };
+        assert_eq!(
+            wm.start_drag(&further, 8, &d),
+            None,
+            "it has no such window"
+        );
         assert_eq!(wm.start_drag(&app_key, 8, &d), Some((30, 40)));
         assert_eq!(step(), (8, DragStep::Move { x: 1, y: 2 }));
         assert_eq!(wm.start_drag(&app_key, 9, &d), None, "one at a time");

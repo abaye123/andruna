@@ -19,7 +19,7 @@ import java.util.Map;
  * standard output through {@link #reply}.
  *
  * <pre>
- * andruna-system 3
+ * andruna-system 4
  * display &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt; [&lt;rationale,...|-&gt; [&lt;app op,...&gt;]]
  * launch &lt;seq&gt; &lt;package&gt; &lt;process&gt; &lt;uid&gt; &lt;activity|-&gt; [background]
@@ -556,6 +556,9 @@ public final class Control {
 
         /** The further window {@code run}, which the system server asked for, does not come. */
         void onWindowRefused(ProcessRun run, String reason);
+
+        /** The window {@code run} is gone. */
+        void onWindowClosed(ProcessRun run);
 
         /** Whether tasks of {@code packageName} have windows of their own (ADR 0270). */
         void onTaskWindows(String packageName, boolean several);
@@ -1629,7 +1632,12 @@ public final class Control {
                         mTaskConfigs.remove(window);
                         mTaskConfigCount.remove(window);
                     }
-                    return TaskWindows.INSTANCE.apply(w);
+                    boolean taken = TaskWindows.INSTANCE.apply(w);
+                    ProcessListener l = mProcessListener;
+                    if (taken && l != null) {
+                        l.onWindowClosed(run);
+                    }
+                    return taken;
                 }
                 case "window":
                 case "input-channel":

@@ -47,6 +47,7 @@ use std::time::Duration;
 
 use andruna_ipc::host::{self, Attach, Entry, FromHost, LocalAccess, ToHost};
 use andruna_ipc::media::{FileReply, FileRequest};
+use andruna_ipc::window::FIRST_WINDOW;
 use andruna_lx::fs::shared;
 use andruna_lx::inet::local::{Access, Ask, Gate};
 
@@ -448,25 +449,28 @@ pub fn window_channels() -> Option<(File, File)> {
 /// How long the host waits for sysd's window spec and the window.
 const WINDOW_WAIT: Duration = Duration::from_secs(30);
 
-/// Held by the thread of the process's own window while it has it: the
-/// next window waits for the end of the one before.
-static WINDOW_TURN: Mutex<()> = Mutex::new(());
+/// Held by the thread of the process's first window while it has it: the
+/// next first one waits for the end of the one before. No other window has
+/// the number of one before it (ADR 0270).
+static FIRST_WINDOW_TURN: Mutex<()> = Mutex::new(());
 
-/// Opens the window this process owns from sysd's spec on the window
-/// channel and makes its surfaces the guest's windows; the channel keeps
+/// Opens the window `number` this process owns from sysd's spec on the
+/// window channel and makes its surfaces the guest's windows; the channel keeps
 /// running on a thread of its own. `opened` hears once, on that thread,
 /// when the window is the guest's or why there is none.
 fn own_window(
+    number: u32,
     from_sysd: File,
     to_sysd: File,
     opened: impl FnOnce(Result<(), String>) + Send + 'static,
 ) -> Result<(), String> {
     let run = move || {
-        let _turn = WINDOW_TURN.lock().unwrap_or_else(|e| e.into_inner());
+        let _turn = (number == FIRST_WINDOW)
+            .then(|| FIRST_WINDOW_TURN.lock().unwrap_or_else(|e| e.into_inner()));
         let mut opened = Some(opened);
         let mut connection = None;
         let r = crate::window_host::serve(from_sysd, to_sysd, |c, hwnd| {
-            let r = crate::attach_guest_window(c, hwnd).map(|c| connection = Some(c));
+            let r = crate::attach_guest_window(number, c, hwnd).map(|c| connection = Some(c));
             if let Some(f) = opened.take() {
                 f(r);
             }
@@ -475,7 +479,7 @@ fn own_window(
             eprintln!("andruna-app: window channel: {e}");
         }
         if let Some(c) = connection {
-            crate::detach_guest_window(&c);
+            crate::detach_guest_window(number, &c);
         }
         if let Some(f) = opened.take() {
             f(Err(r.err().map_or_else(
@@ -494,7 +498,7 @@ fn own_window(
 /// [`own_window`] at the start of the process: waits for it.
 fn open_own_window(from_sysd: File, to_sysd: File) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
-    own_window(from_sysd, to_sysd, move |r| {
+    own_window(FIRST_WINDOW, from_sysd, to_sysd, move |r| {
         let _ = tx.send(r);
     })?;
     rx.recv_timeout(WINDOW_WAIT)
@@ -503,9 +507,9 @@ fn open_own_window(from_sysd: File, to_sysd: File) -> Result<(), String> {
     Ok(())
 }
 
-/// sysd gives the running process a window ([`ToHost::Window`]): the ends
-/// of its channel. sysd sees on the channel whether the window opens.
-fn open_next_window(read: u64, write: u64) {
+/// sysd gives the running process the window `number` ([`ToHost::Window`]):
+/// the ends of its channel. sysd sees on the channel whether the window opens.
+fn open_next_window(number: u32, read: u64, write: u64) {
     // SAFETY: sysd duplicated these two handles into this process for this
     // message; nothing else in the process knows them, and they are taken
     // once, here.
@@ -515,14 +519,14 @@ fn open_next_window(read: u64, write: u64) {
             OwnedHandle::from_raw_handle(write as usize as RawHandle),
         )
     };
-    crate::task_window_opening();
-    let opened = |r: Result<(), String>| {
+    crate::task_windows::opening(number);
+    let opened = move |r: Result<(), String>| {
         if let Err(e) = r {
-            eprintln!("andruna-app: no window: {e}");
-            crate::task_window_failed();
+            eprintln!("andruna-app: no window {number}: {e}");
+            crate::task_windows::failed(number);
         }
     };
-    if let Err(e) = own_window(File::from(r), File::from(w), opened) {
+    if let Err(e) = own_window(number, File::from(r), File::from(w), opened) {
         opened(Err(e));
     }
 }
@@ -561,7 +565,7 @@ pub fn run_window_only(check_display_events: bool) -> i32 {
         return EXIT_REFUSED;
     };
     let opened = |c, hwnd| {
-        if let Err(e) = crate::attach_guest_window(c, hwnd) {
+        if let Err(e) = crate::attach_guest_window(FIRST_WINDOW, c, hwnd) {
             eprintln!("andruna-app: {e}");
             return;
         }
@@ -922,7 +926,11 @@ fn run_attached(p: crate::Plan, mut from_sysd: File) -> Result<std::convert::Inf
                     Ok(Some(ToHost::Attach(_))) => continue,
                     Ok(Some(ToHost::LocalProxies(v))) => set_local_proxies(&v),
                     Ok(Some(ToHost::Route(r))) => set_route(r),
-                    Ok(Some(ToHost::Window { read, write })) => open_next_window(read, write),
+                    Ok(Some(ToHost::Window {
+                        number,
+                        read,
+                        write,
+                    })) => open_next_window(number, read, write),
                     Ok(Some(ToHost::Connected { id, result })) => on_connected(id, result),
                     Ok(Some(ToHost::Stored { id, reply })) => on_stored(id, reply),
                     Ok(Some(ToHost::LocalNetwork(a))) => LOCAL_NETWORK.set(a),
