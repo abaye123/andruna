@@ -10,6 +10,7 @@ import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
 import android.os.Bundle;
 import android.os.IBinder;
+import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.system.Os;
@@ -54,16 +55,56 @@ public class MainActivity extends Activity {
             } catch (Throwable t) {
                 say("failed: " + t);
             }
+            // Not before: without an activity this process is one of three
+            // that nobody needs, and only two of an app are kept.
+            runOnUiThread(this::finish);
         }).start();
-        finish();
     }
 
-    private static LocalSocketAddress address(String name) {
+    static LocalSocketAddress address(String name) {
         return new LocalSocketAddress(name);
     }
 
+    /** Binds {@code service}, which has to answer. */
+    private static IBinder bind(Context app, Class<?> service, ServiceConnection[] kept)
+            throws Exception {
+        CountDownLatch bound = new CountDownLatch(1);
+        IBinder[] binder = new IBinder[1];
+        kept[0] = new ServiceConnection() {
+            @Override
+            public void onServiceConnected(ComponentName name, IBinder b) {
+                binder[0] = b;
+                bound.countDown();
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName name) {}
+        };
+        app.bindService(new Intent(app, service), kept[0], Context.BIND_AUTO_CREATE);
+        if (!bound.await(90, TimeUnit.SECONDS)) {
+            throw new Exception(service + " did not start");
+        }
+        return binder[0];
+    }
+
+    /** What an isolated service gets at the names, while the other process answers there. */
+    private void stranger(Context app) throws Exception {
+        ServiceConnection[] kept = new ServiceConnection[1];
+        IBinder b = bind(app, StrangerService.class, kept);
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        data.writeString(PeerService.path(getFilesDir(), "java"));
+        b.transact(StrangerService.TRY, data, reply, 0);
+        for (String line : reply.createStringArray()) {
+            say("stranger " + line);
+        }
+        // Nor does the app reach the stranger's.
+        say("to the stranger " + talk(address(StrangerService.NAME), "x", null));
+        app.unbindService(kept[0]);
+    }
+
     /** What a connection to {@code a} says to {@code text}. */
-    private static String talk(LocalSocketAddress a, String text, FileDescriptor fd) {
+    static String talk(LocalSocketAddress a, String text, FileDescriptor fd) {
         try (LocalSocket s = new LocalSocket()) {
             s.connect(a);
             if (fd != null) {
@@ -93,22 +134,10 @@ public class MainActivity extends Activity {
     private void run() throws Exception {
         say("before " + talk(address(JAVA), "x", null));
 
-        CountDownLatch bound = new CountDownLatch(1);
-        ServiceConnection connection = new ServiceConnection() {
-            @Override
-            public void onServiceConnected(ComponentName name, IBinder service) {
-                bound.countDown();
-            }
-
-            @Override
-            public void onServiceDisconnected(ComponentName name) {}
-        };
+        ServiceConnection[] kept = new ServiceConnection[1];
         // Not the activity's: that one is finished.
         Context app = getApplicationContext();
-        app.bindService(new Intent(this, PeerService.class), connection, Context.BIND_AUTO_CREATE);
-        if (!bound.await(90, TimeUnit.SECONDS)) {
-            throw new Exception("the service did not start");
-        }
+        bind(app, PeerService.class, kept);
 
         File file = new File(getFilesDir(), "sent");
         try (FileOutputStream out = new FileOutputStream(file)) {
@@ -142,9 +171,11 @@ public class MainActivity extends Activity {
             }
         }
 
+        stranger(app);
+
         // The other process ends, and its names with it. Nothing asks for
         // the service any more, so it does not come back.
-        app.unbindService(connection);
+        app.unbindService(kept[0]);
         say("dies " + talk(address(JAVA), "die", null));
         say("after " + talk(address(JAVA), "x", null));
         say("path after " + talk(path, "x", null));

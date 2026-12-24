@@ -4,7 +4,7 @@
     <application android:label="Local sockets" android:hasCode="true"
         android:extractNativeLibs="true">
         <activity android:name="org.andruna.sockets.MainActivity" android:exported="true"
-            android:theme="@android:style/Theme.NoDisplay">
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -12,5 +12,8 @@
         </activity>
         <!-- The other process, which has the names. -->
         <service android:name="org.andruna.sockets.PeerService" android:process=":peer" />
+        <!-- A stranger to the app: it must not reach those names. -->
+        <service android:name="org.andruna.sockets.StrangerService"
+            android:isolatedProcess="true" />
     </application>
 </manifest>

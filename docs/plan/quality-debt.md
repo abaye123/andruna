@@ -1709,8 +1709,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   or datagram pair (`ParcelFileDescriptor.createSocketPair`), and
   descriptors sent over a passed socket (`SCM_RIGHTS`) are dropped. Only
   sysd can be the other end of a stream, and pass descriptors on it
-  (ADR 0268). Proper: bridge them over the framed channel of named sockets (ADR 0272), which has
-  half-close and handles. (crates/andruna-lx/src/hostsock.rs,
+  (ADR 0268). Proper: bridge them over the framed channel of named sockets
+  (ADR 0272), which has half-close and handles. (crates/andruna-lx/src/hostsock.rs,
   crates/andruna-lx/src/socket/channel.rs, crates/andruna-binder-device)
 - **Kinds of descriptors between an app's processes** - over a named local
   socket (ADR 0272) internet, stream and datagram sockets, directories,
@@ -1723,6 +1723,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   handle stays open in that process until it ends, when the message came after
   the last look into the pipe. Proper: the receiver fetches a handle from the
   sender when it takes the message. (crates/andruna-lx/src/socket/channel.rs)
+- **A process killed while it sends a descriptor** (ADR 0272) - between the
+  duplicate in the receiver and the message that tells of it, the handle stays
+  open there until the receiver ends; when it is the write end of a pipe, its
+  reader never sees the end. Proper: the receiver fetches the handle, with a
+  fallback for a sender that is gone.
+  (crates/andruna-lx/src/socket/channel.rs)
 - **Threads of named local sockets** (ADR 0272) - each name has a thread that
   waits at its door, and each connection one per side. Proper: one completion
   port per process. (crates/andruna-lx/src/socket/names.rs, channel.rs)

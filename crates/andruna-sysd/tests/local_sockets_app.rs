@@ -1,8 +1,9 @@
 //! Named local sockets between the processes of an app (ADR 0272), end to
 //! end from an app (`tests/local-sockets-app`): `LocalServerSocket`, native
 //! abstract and path sockets, descriptors and credentials, a program that
-//! the app starts, and the end of the process that has the names. A second
-//! package with the same names runs after it, while the first still has one.
+//! the app starts, an isolated service that must not reach the names, and
+//! the end of the process that has them. A second package with the same
+//! names runs after it, while the first still has one.
 //!
 //! Needs what crates/andruna-sysd/tests/window_activity.rs needs; skipped
 //! without it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -29,6 +30,12 @@ fn want(package: &str) -> Vec<String> {
             w.push(format!("program {ty} {name} heard a program{end} exit 0"));
         }
     }
+    w.push("stranger isolated true".into());
+    w.push(format!("stranger abstract {refused}"));
+    // It has none of the app's files.
+    w.push("stranger path No such file or directory".into());
+    w.push("stranger own bound".into());
+    w.push(format!("to the stranger {refused}"));
     w.push("dies the end uid true".into());
     w.push(format!("after {refused}"));
     w.push(format!("path after {refused}"));
