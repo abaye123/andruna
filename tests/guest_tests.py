@@ -18,7 +18,7 @@ usage: python tests/guest_tests.py check
            out/guest-tests/<test>.txt, the logs and pictures of a failed one
            to out/guest-tests/<test>/; exits 1 when one failed
        python tests/guest_tests.py build [cargo options]
-           builds every test that framework.yml runs into out/guest-tests-bin
+           builds every test that framework.yml runs, for the next two
        python tests/guest_tests.py run <shard or tests> --built
            runs those instead of building
        python tests/guest_tests.py one --test <test> [arguments of the test]
@@ -43,10 +43,9 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CRATE = os.path.join(REPO, "crates", "andruna-sysd")
 LIST = os.path.join(CRATE, "tests", "guest-tests.toml")
 OUT = os.path.join(REPO, "out", "guest-tests")
-# The built tests, and what is known of them (`build`): a job of framework.yml
-# builds them once for all the jobs that run them.
-BIN = os.path.join(REPO, "out", "guest-tests-bin")
-INDEX = os.path.join(BIN, "index.json")
+# What is known of the built tests (`build`): a job of framework.yml builds
+# them once for all the jobs that run them.
+INDEX = os.path.join(REPO, "out", "guest-tests-built.json")
 WORKFLOWS = os.path.join(REPO, ".github", "workflows")
 # The workflows that bring a guest; `--test <name>` there is a step of its own.
 GUEST_WORKFLOWS = ["framework.yml", "gles.yml"]
@@ -176,12 +175,15 @@ def build(options):
     missing = [n for n in names if n not in built]
     if missing:
         sys.exit(f"guest tests: not built: {', '.join(missing)}")
-    shutil.rmtree(BIN, ignore_errors=True)
-    os.makedirs(BIN)
+    # Beside cargo's `deps`, as some tests look for programs from their own place.
+    to = os.path.join(os.path.dirname(os.path.dirname(built[names[0]])), "guest-tests")
+    shutil.rmtree(to, ignore_errors=True)
+    os.makedirs(to)
     for n in names:
-        shutil.copy(built[n], os.path.join(BIN, f"{n}.exe"))
+        shutil.copy(built[n], os.path.join(to, f"{n}.exe"))
+    os.makedirs(os.path.dirname(INDEX), exist_ok=True)
     with open(INDEX, "w", encoding="utf-8") as f:
-        json.dump({"options": options, "tests": names}, f)
+        json.dump({"options": options, "tests": names, "dir": os.path.relpath(to, REPO)}, f)
     print(f"guest tests: {len(names)} built")
     return 0
 
@@ -199,7 +201,7 @@ def built_index():
 def built_command(index, name, *more):
     if name not in index["tests"]:
         sys.exit(f"guest tests: {name} was not built")
-    return [os.path.join(BIN, f"{name}.exe"), *more]
+    return [os.path.join(REPO, index["dir"], f"{name}.exe"), *more]
 
 
 def one(args):

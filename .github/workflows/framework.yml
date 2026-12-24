@@ -275,7 +275,8 @@ jobs:
         with:
           name: guest-tests-built
           path: |
-            out/guest-tests-bin
+            out/guest-tests-built.json
+            target/${{ env.TARGET }}/release/guest-tests
             target/${{ env.TARGET }}/release/*.exe
             target/${{ env.TARGET }}/release/*.dll
             target/debug/xtask.exe
