@@ -211,7 +211,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
     private final JobStore mStore;
     /** Packages whose process was asked for a job and has not attached yet. */
     private final java.util.Set<ProcessKey> mStarting = new java.util.HashSet<>();
-    private volatile java.util.function.Predicate<ProcessKey> mProcessStarter;
+    private volatile java.util.function.BiPredicate<ProcessKey, Long> mProcessStarter;
     private int mWorkIds;
 
     /** How often waiting power and storage constraints are looked at again. */
@@ -292,9 +292,10 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
 
     /**
      * How a process is started for a job: blocks until the process
-     * attached (true) or did not come (false).
+     * attached (true) or did not come (false). It is also told the last
+     * stop before the job was looked at ({@link PackageStops#now}).
      */
-    void setProcessStarter(java.util.function.Predicate<ProcessKey> starter) {
+    void setProcessStarter(java.util.function.BiPredicate<ProcessKey, Long> starter) {
         mProcessStarter = starter;
     }
 
@@ -651,6 +652,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
 
     /** Starts the jobs that can run and plans the next look. */
     private void evaluate() {
+        long asked = mControl.stops().now();
         long now = SystemClock.elapsedRealtime();
         long next = Long.MAX_VALUE;
         List<Job> run = new ArrayList<>();
@@ -685,7 +687,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         for (Job j : run) {
             start(j, now >= j.deadline);
         }
-        java.util.function.Predicate<ProcessKey> starter = mProcessStarter;
+        java.util.function.BiPredicate<ProcessKey, Long> starter = mProcessStarter;
         for (ProcessKey key : processes) {
             if (starter == null) {
                 synchronized (this) {
@@ -696,7 +698,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             // Off the job thread: the start waits for the process to attach;
             // the attach listener evaluates again.
             Thread t = new Thread(() -> {
-                boolean ok = starter.test(key);
+                boolean ok = starter.test(key, asked);
                 synchronized (this) {
                     mStarting.remove(key);
                 }

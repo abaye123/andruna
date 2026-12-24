@@ -343,6 +343,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                 "org/andruna/server/ProcessKey.java", "org/andruna/server/ProcessRun.java"],
                None),
               ("org.andruna.server.LaunchesTest", ["org/andruna/server/Launches.java"], None),
+              ("org.andruna.server.PackageStopsTest",
+               ["org/andruna/server/PackageStops.java"], None),
               ("org.andruna.server.AppStoragePathsTest",
                ["org/andruna/server/AppStoragePaths.java"], None),
               ("org.andruna.server.ProviderConnectionsTest",

@@ -672,6 +672,81 @@ fn a_stop_reaches_every_process() {
     }
 }
 
+/// What was asked for before a stop comes to nothing, however late sysd hears
+/// of it; what is asked for after it starts.
+#[test]
+fn a_stop_is_final_for_what_was_asked_before_it() {
+    let Some(t) = T::new("remote-final") else {
+        return;
+    };
+    let s = t.env.supervisor.clone();
+    let server = s.system_server().expect("the system server");
+    let side = format!("{OTHER}:remote");
+    // OTHER starts its service; the system server asks sysd for the
+    // process, and sysd does not hear it yet.
+    let asks = || {
+        let (other, _) = t.env.open(OTHER);
+        t.env.focus(other);
+        let held = server.hold_line("@andruna start-process org.andruna.remoteother ");
+        t.env.key(other, keycode::S);
+        assert!(held.wait(STEP), "no process was asked for");
+        held
+    };
+    let nothing_comes = |want: &[&str]| {
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            assert_eq!(names(&t.env, OTHER), want);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(t.count("other service in "), 0);
+    };
+
+    let held = asks();
+    s.stop(OTHER).expect("stop");
+    until(&t.env, OTHER, &[], STEP);
+    drop(held);
+    nothing_comes(&[]);
+
+    // So with its data.
+    let held = asks();
+    let r = clear(&t.env, OTHER);
+    assert!(
+        matches!(r, andruna_ipc::Response::DataCleared { .. }),
+        "{r:?}"
+    );
+    drop(held);
+    nothing_comes(&[]);
+
+    // The user opens the app right after the stop.
+    let held = asks();
+    s.stop(OTHER).expect("stop");
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        t.env.open(OTHER);
+    });
+    nothing_comes(&[OTHER]);
+    s.stop(OTHER).expect("stop");
+
+    // Another app starts the same service after the stop, while the request
+    // from before it is still on its way.
+    let held = asks();
+    s.stop(OTHER).expect("stop");
+    std::thread::sleep(Duration::from_millis(500));
+    let from = t.now();
+    t.env.focus(t.window);
+    t.env.key(t.window, keycode::H);
+    t.after(from, "main starts the other's service");
+    std::thread::sleep(Duration::from_millis(500));
+    drop(held);
+    t.after(from, &format!("other service in {side} "));
+    assert_eq!(names(&t.env, OTHER), [side.as_str()]);
+    assert_eq!(t.count("other service in "), 1);
+    t.main_lives();
+}
+
 /// A process nobody needs ends, by the app's request and by the limits; the
 /// main one and its window stay.
 #[test]

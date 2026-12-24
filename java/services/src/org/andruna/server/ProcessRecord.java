@@ -26,6 +26,8 @@ public final class ProcessRecord implements ProcessTable.Process {
      * Guarded by the activity manager's process map.
      */
     boolean bound;
+    /** sysd stops its package: nothing new goes to it. Guarded by the activity manager's process map. */
+    boolean stopped;
     /** It has a task window, if only a minimized one. */
     volatile boolean window;
     /** How many receivers run in it. Guarded by the activity manager's process map. */

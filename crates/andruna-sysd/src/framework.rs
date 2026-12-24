@@ -12,7 +12,7 @@
 //! needs):
 //!
 //! ```text
-//! andruna-system 4                                    first line, protocol version
+//! andruna-system 5                                    first line, protocol version
 //! display <width> <height> <dpi> <refresh Hz>         the PC's primary monitor
 //! network <n> <network>...        (the networks apps have, crate::network::line)
 //! network-others <n> <network>... (the PC's other ones, ADR 0250)
@@ -28,8 +28,9 @@
 //! package-signers <name> <sha256,...|->               a package's signing certificate digests
 //! package-links <name> <on|off> <installed, ms> <host,...|->
 //!                                                     the hosts whose sites confirmed the package (ADR 0249)
-//! launch <seq> <package> <process> <uid> <activity|-> [background]
-//!                                                     before the app's process starts
+//! launch <seq> <package> <process> <uid> <stops> <activity|-> [background]
+//!                                                     before the app's process starts; `stops`: the
+//!                                                     last stop when this start began
 //! broker <handle>                                     the broker channel's end (ADR 0073, ADR 0089)
 //! window <run> <surface> <left> <top> <width> <height> <density>
 //!                                                     the app's task window: its surface and frame
@@ -59,8 +60,12 @@
 //! task-windows <package> <one|several>                whether the package's tasks get windows of
 //!                                                     their own (ADR 0270), before its launch
 //! window-refused <run> <reason>                       an `open-window` was refused (ADR 0270)
-//! start-failed <package> <process> <reason...>        a `start-process` or `start` was refused
-//!                                                     (ADR 0187)
+//! start-failed <package> <process> <asked> <reason...>
+//!                                                     the `start-process` or `start` with that
+//!                                                     `asked` was refused (ADR 0187)
+//! package-stopped <package|-> <number> <cause|->      sysd stops the package, before a process of it
+//!                                                     ends; `-`: the count at the server's start
+//!                                                     (ADR 0262)
 //! process-windows own|main                            whether each process has a window for its
 //!                                                     activities, or the main one for all (ADR 0262)
 //! process-limits <cached> <cached per app> <cached memory, bytes>
@@ -143,9 +148,10 @@
 //! @andruna child-input-bind <run> <id> <surface> <left> <top> <width> <height> <flags hex>
 //!                                                     that window's frame, surface and input flags
 //! @andruna child-input-remove <run> <id>              that window is gone
-//! @andruna start <package> <process> <activity>       an activity was started in a package without a
+//! @andruna start <package> <process> <activity> <asked>
+//!                                                     an activity was started in a package without a
 //!                                                     window: start its process (ADR 0104, ADR 0187)
-//! @andruna start-process <package> <process> <broadcast|service|job|provider>
+//! @andruna start-process <package> <process> <asked> <broadcast|service|job|provider> [isolated]
 //!                                                     background work needs that process, which
 //!                                                     does not run: start it without a window
 //! @andruna kill-process <run> <idle|memory|package-changed>
@@ -240,9 +246,14 @@
 //! Every component runs in the process its manifest names, each process
 //! once, and one with activities has a window of its own (ADR 0262). When
 //! sysd owns the windows a package has one window, so its activities all
-//! run in the main process (`process-windows main`). A `start-process` sysd
-//! got before the package was stopped, or while it is being stopped, is
-//! answered with `start-failed`: no process of it comes in between.
+//! run in the main process (`process-windows main`).
+//!
+//! A stop is final for what was asked for before it. sysd numbers the stops
+//! of all packages (`package-stopped`), and the system server gives a
+//! `start-process` or `start` the number of the last one it knew of when the
+//! work came up (`asked`), not when the line is written. One from before the
+//! last stop of its package is answered with `start-failed`, however late it
+//! comes; one from after it waits for the stopped processes to end.
 //!
 //! sysd answers `activity` with the task window's `task-config` once the
 //! compositor applied the attributes (a non-resizable activity's fixed
@@ -258,7 +269,8 @@ use std::time::{Duration, Instant};
 use andruna_compositor::config::{ActivitySpec, RequestedOrientation, WindowLayout};
 
 use crate::apps::in_use::Uses;
-use crate::processes::{ProcessKey, Run};
+use crate::exits::StopCause;
+use crate::processes::{Asked, ProcessKey, Run};
 use crate::task_windows::{WindowRun, parse_pid};
 use crate::wm::{TaskChange, TaskDisplay};
 
@@ -269,7 +281,7 @@ pub const SYSTEM_PROCESS: &str = "system";
 /// Its uid (`AID_SYSTEM`).
 pub const SYSTEM_UID: u32 = crate::binder::AID_SYSTEM;
 /// Version of the control protocol.
-pub const CONTROL_VERSION: u32 = 4;
+pub const CONTROL_VERSION: u32 = 5;
 /// Prefix of the system server's replies.
 pub const REPLY_PREFIX: &str = "@andruna ";
 /// How long the system server may take from `Running` to `ready`.
@@ -365,13 +377,15 @@ pub enum Reply {
     Start {
         key: ProcessKey,
         activity: String,
+        asked: Asked,
     },
     /// Background work (`reason`: a broadcast to a manifest receiver, a
     /// service, a job) needs the process `key`, which is not running:
-    /// `start-process <package> <process> <reason>`. The process starts
-    /// without a task window.
+    /// `start-process <package> <process> <asked> <reason>`. The process
+    /// starts without a task window.
     StartProcess {
         key: ProcessKey,
+        asked: Asked,
         reason: String,
         isolated: bool,
     },
@@ -1000,12 +1014,14 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         "start" => {
             let key = parse_key(&mut w)?;
             let activity = w.next()?;
+            let asked = Asked(w.next()?.parse().ok()?);
             if !andruna_ipc::is_valid_activity_name(activity) || w.next().is_some() {
                 return None;
             }
             Reply::Start {
                 key,
                 activity: activity.to_string(),
+                asked,
             }
         }
         "link" => Reply::Link {
@@ -1017,6 +1033,7 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         }),
         "start-process" => {
             let key = parse_key(&mut w)?;
+            let asked = Asked(w.next()?.parse().ok()?);
             let reason = w.next().filter(|r| BACKGROUND_REASONS.contains(r))?;
             let isolated = match w.next() {
                 None => false,
@@ -1025,6 +1042,7 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             };
             Reply::StartProcess {
                 key,
+                asked,
                 reason: reason.to_string(),
                 isolated,
             }
@@ -1226,13 +1244,15 @@ pub fn launch_line(
     uid: u32,
     activity: Option<&str>,
     background: bool,
+    begun: Asked,
 ) -> String {
     let (package, process) = (&key.package, &key.process);
+    let stops = begun.0;
     if background {
-        format!("launch {seq} {package} {process} {uid} - background\n")
+        format!("launch {seq} {package} {process} {uid} {stops} - background\n")
     } else {
         let activity = activity.unwrap_or("-");
-        format!("launch {seq} {package} {process} {uid} {activity}\n")
+        format!("launch {seq} {package} {process} {uid} {stops} {activity}\n")
     }
 }
 
@@ -1275,15 +1295,30 @@ pub fn process_memory_line(run: &Run, bytes: u64) -> String {
 }
 
 /// The control line answering a `start-process` or `start` that sysd
-/// refused: the process `key` does not come.
-pub fn start_failed_line(key: &ProcessKey, reason: &str) -> String {
+/// refused: the process `key`, which was `asked` for then, does not come.
+pub fn start_failed_line(key: &ProcessKey, asked: Asked, reason: &str) -> String {
     let words: Vec<&str> = reason.split_whitespace().collect();
     let reason = if words.is_empty() {
         "-".to_string()
     } else {
         words.join(" ")
     };
-    format!("start-failed {} {} {reason}\n", key.package, key.process)
+    format!(
+        "start-failed {} {} {} {reason}\n",
+        key.package, key.process, asked.0
+    )
+}
+
+/// The control line saying that `package` is stopped now, for `cause`, and
+/// the number of that stop.
+pub fn package_stopped_line(package: &str, number: u64, cause: StopCause) -> String {
+    format!("package-stopped {package} {number} {}\n", cause.word())
+}
+
+/// The control line with the number of the last stop before the system
+/// server started.
+pub fn stops_known_line(number: u64) -> String {
+    format!("package-stopped - {number} -\n")
 }
 
 /// The control line passing the broker channel: the value of the pipe end
@@ -1535,7 +1570,7 @@ pub type ToastHandler = Box<dyn Fn(&str, Option<String>, u32) + Send + Sync>;
 
 /// Starts an activity (its process, full class name) for the system server:
 /// a pending intent of a package whose process is not running (ADR 0104).
-pub type StartHandler = Box<dyn Fn(&ProcessKey, &str) + Send + Sync>;
+pub type StartHandler = Box<dyn Fn(&ProcessKey, &str, Asked) + Send + Sync>;
 
 /// A process the system server wants started for background work
 /// (broadcasts, services, jobs), or ended ([`KILL_REASONS`]).
@@ -1543,6 +1578,7 @@ pub type StartHandler = Box<dyn Fn(&ProcessKey, &str) + Send + Sync>;
 pub enum ProcessRequest {
     Start {
         key: ProcessKey,
+        asked: Asked,
         reason: String,
         /// For an isolated service ([`crate::apps::isolated`]).
         isolated: bool,
@@ -1761,9 +1797,62 @@ pub struct SystemServer {
     awake: crate::power::Awake,
     /// The apps' captures deliver silence while it is set (ADR 0273).
     microphone_muted: Arc<AtomicBool>,
+    gate: Arc<LineGate>,
+}
+
+/// Holds up the system server's lines, for tests: what comes between a line
+/// and its answer is then certain, not a matter of time.
+#[derive(Default)]
+struct LineGate {
+    /// The words of the lines that wait, and whether one does.
+    held: Mutex<(Option<String>, bool)>,
+    changed: Condvar,
+}
+
+impl LineGate {
+    fn lock(&self) -> std::sync::MutexGuard<'_, (Option<String>, bool)> {
+        self.held.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn pass(&self, line: &str) {
+        let mut g = self.lock();
+        while g.0.as_ref().is_some_and(|w| line.contains(w.as_str())) {
+            g.1 = true;
+            self.changed.notify_all();
+            g = self.changed.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+}
+
+/// Lets the lines go on when it is dropped ([`SystemServer::hold_line`]).
+#[doc(hidden)]
+pub struct HeldLine(Arc<LineGate>);
+
+impl HeldLine {
+    /// Whether a line waits, after `timeout` at most.
+    pub fn wait(&self, timeout: Duration) -> bool {
+        let g = self.0.lock();
+        let waits = self.0.changed.wait_timeout_while(g, timeout, |g| !g.1);
+        waits.unwrap_or_else(|e| e.into_inner()).0.1
+    }
+}
+
+impl Drop for HeldLine {
+    fn drop(&mut self) {
+        *self.0.lock() = (None, false);
+        self.0.changed.notify_all();
+    }
 }
 
 impl SystemServer {
+    /// For tests: the system server's next line with `words` waits, and
+    /// what follows it, until the answer is dropped.
+    #[doc(hidden)]
+    pub fn hold_line(&self, words: &str) -> HeldLine {
+        *self.gate.lock() = (Some(words.to_string()), false);
+        HeldLine(self.gate.clone())
+    }
+
     pub fn new(control: File, on_missing: crate::apps::MissingSink) -> io::Result<Self> {
         Self::with_image_camera(
             control,
@@ -1810,6 +1899,7 @@ impl SystemServer {
             on_process: Mutex::new(None),
             awake: crate::power::Awake::start(),
             microphone_muted: Arc::default(),
+            gate: Arc::default(),
         };
         s.send(&hello_line())?;
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
@@ -1952,6 +2042,7 @@ impl SystemServer {
 
     /// Handles one line of the system server's standard output.
     pub fn on_line(&self, line: &str) {
+        self.gate.pass(line);
         let Some(r) = parse_reply(line) else {
             return;
         };
@@ -2154,7 +2245,11 @@ impl SystemServer {
                 self.toast(&package, None, 0);
                 return;
             }
-            Reply::Start { key, activity } => {
+            Reply::Start {
+                key,
+                activity,
+                asked,
+            } => {
                 drop(s);
                 crate::info!(
                     "pending_intent_start",
@@ -2167,12 +2262,13 @@ impl SystemServer {
                     .unwrap_or_else(|e| e.into_inner())
                     .as_ref()
                 {
-                    h(&key, &activity);
+                    h(&key, &activity, asked);
                 }
                 return;
             }
             Reply::StartProcess {
                 key,
+                asked,
                 reason,
                 isolated,
             } => {
@@ -2185,6 +2281,7 @@ impl SystemServer {
                 );
                 self.process_request(ProcessRequest::Start {
                     key,
+                    asked,
                     reason,
                     isolated,
                 });
@@ -2294,10 +2391,20 @@ impl SystemServer {
         self.send(&crate::exits::process_exit_line(r))
     }
 
-    /// Tells the system server that the process `key` it asked for does not
-    /// come.
-    pub fn start_failed(&self, key: &ProcessKey, reason: &str) -> io::Result<()> {
-        self.send(&start_failed_line(key, reason))
+    /// Tells the system server that the process `key` it `asked` for then
+    /// does not come.
+    pub fn start_failed(&self, key: &ProcessKey, asked: Asked, reason: &str) -> io::Result<()> {
+        self.send(&start_failed_line(key, asked, reason))
+    }
+
+    /// Tells the system server that `package` is stopped now.
+    pub fn package_stopped(&self, package: &str, number: u64, cause: StopCause) -> io::Result<()> {
+        self.send(&package_stopped_line(package, number, cause))
+    }
+
+    /// Tells the system server the number of the last stop before it.
+    pub fn stops_known(&self, number: u64) -> io::Result<()> {
+        self.send(&stops_known_line(number))
     }
 
     /// The app process of launch `seq` ended. If that launch still waits
@@ -2639,9 +2746,10 @@ impl SystemServer {
         uid: u32,
         activity: Option<&str>,
         background: bool,
+        begun: Asked,
     ) -> io::Result<()> {
         self.begin_launch(key, Some(seq), !background);
-        self.send(&launch_line(seq, key, uid, activity, background))
+        self.send(&launch_line(seq, key, uid, activity, background, begun))
     }
 
     /// What the last launch of `key` came to is of no use any more.
@@ -3019,10 +3127,11 @@ mod tests {
     #[test]
     fn start_replies() {
         assert_eq!(
-            parse_reply("@andruna start org.example.app org.example.app org.example.app.Main"),
+            parse_reply("@andruna start org.example.app org.example.app org.example.app.Main 7"),
             Some(Reply::Start {
                 key: key("org.example.app"),
                 activity: "org.example.app.Main".into(),
+                asked: Asked(7),
             })
         );
         assert_eq!(
@@ -3030,7 +3139,9 @@ mod tests {
             None
         );
         assert_eq!(parse_reply("@andruna start ..\\x org.example.Main"), None);
+        assert_eq!(parse_reply("@andruna start a.b a.b a.b.Main"), None);
         assert_eq!(parse_reply("@andruna start a.b a.b a.b.Main extra"), None);
+        assert_eq!(parse_reply("@andruna start a.b a.b a.b.Main 7 extra"), None);
     }
 
     #[test]
@@ -3234,10 +3345,11 @@ mod tests {
         for reason in BACKGROUND_REASONS {
             assert_eq!(
                 parse_reply(&format!(
-                    "@andruna start-process org.example.app org.example.app {reason}"
+                    "@andruna start-process org.example.app org.example.app 3 {reason}"
                 )),
                 Some(Reply::StartProcess {
                     key: key("org.example.app"),
+                    asked: Asked(3),
                     reason: reason.into(),
                     isolated: false,
                 })
@@ -3245,16 +3357,17 @@ mod tests {
         }
         assert_eq!(
             parse_reply(
-                "@andruna start-process org.example.app org.example.app:org.example.S$I:1 service isolated"
+                "@andruna start-process org.example.app org.example.app:org.example.S$I:1 0 service isolated"
             ),
             Some(Reply::StartProcess {
                 key: ProcessKey::new("org.example.app", "org.example.app:org.example.S$I:1"),
+                asked: Asked(0),
                 reason: "service".into(),
                 isolated: true,
             })
         );
         assert_eq!(
-            parse_reply("@andruna start-process a.b a.b service else"),
+            parse_reply("@andruna start-process a.b a.b 0 service else"),
             None
         );
         assert_eq!(
@@ -3291,9 +3404,11 @@ mod tests {
         assert_eq!(memory_line(false), "memory normal\n");
         for bad in [
             "@andruna start-process org.example.app org.example.app",
-            "@andruna start-process org.example.app org.example.app activity",
-            "@andruna start-process ..\\x broadcast",
-            "@andruna start-process a.b a.b broadcast extra",
+            "@andruna start-process org.example.app org.example.app 0 activity",
+            "@andruna start-process org.example.app org.example.app service",
+            "@andruna start-process org.example.app org.example.app -1 service",
+            "@andruna start-process ..\\x 0 broadcast",
+            "@andruna start-process a.b a.b 0 broadcast extra",
             "@andruna kill-process org.example.app",
             "@andruna kill-process org.example.app org.example.app 7",
             "@andruna kill-process org.example.app org.example.app -1 idle",
@@ -3465,26 +3580,32 @@ mod tests {
         ] {
             assert_eq!(parse_reply(bad), None, "{bad}");
         }
-        assert_eq!(hello_line(), "andruna-system 4\n");
+        assert_eq!(hello_line(), "andruna-system 5\n");
         assert_eq!(
-            launch_line(3, &key("com.example.app"), 10_001, None, false),
-            "launch 3 com.example.app com.example.app 10001 -\n"
+            launch_line(3, &key("com.example.app"), 10_001, None, false, Asked(8)),
+            "launch 3 com.example.app com.example.app 10001 8 -\n"
         );
         assert_eq!(
-            launch_line(4, &key("com.example.app"), 10_001, None, true),
-            "launch 4 com.example.app com.example.app 10001 - background\n"
+            launch_line(4, &key("com.example.app"), 10_001, None, true, Asked(0)),
+            "launch 4 com.example.app com.example.app 10001 0 - background\n"
         );
         assert_eq!(
             start_failed_line(
                 &ProcessKey::new("com.example.app", "com.example.app:push"),
+                Asked(12),
                 "32 app processes\nare  already running"
             ),
-            "start-failed com.example.app com.example.app:push 32 app processes are already running\n"
+            "start-failed com.example.app com.example.app:push 12 32 app processes are already running\n"
         );
         assert_eq!(
-            start_failed_line(&key("a.b"), " "),
-            "start-failed a.b a.b -\n"
+            start_failed_line(&key("a.b"), Asked(0), " "),
+            "start-failed a.b a.b 0 -\n"
         );
+        assert_eq!(
+            package_stopped_line("a.b", 4, StopCause::DataCleared),
+            "package-stopped a.b 4 data-cleared\n"
+        );
+        assert_eq!(stops_known_line(4), "package-stopped - 4 -\n");
         assert_eq!(
             window_opened_line(&win("a.b", 42), Some("a.b.Main")),
             "window-opened a.b a.b 42 a.b.Main\n"
@@ -3723,7 +3844,7 @@ mod tests {
         );
         // One of a process that is not the last launch's says nothing.
         s.on_line("@andruna drawn com.example.app com.example.app 42");
-        s.launch(1, &key("com.example.app"), 10_001, None, false)
+        s.launch(1, &key("com.example.app"), 10_001, None, false, Asked(0))
             .unwrap();
         s.on_line("@andruna attached com.example.app com.example.app 42 1");
         s.on_line("@andruna drawn com.example.app com.example.app 41");
@@ -3741,7 +3862,7 @@ mod tests {
             Some(first)
         );
         // A new launch waits for a new first draw.
-        s.launch(2, &key("com.example.app"), 10_001, None, false)
+        s.launch(2, &key("com.example.app"), 10_001, None, false, Asked(0))
             .unwrap();
         assert!(
             s.wait_drawn("com.example.app", Duration::from_millis(10))
@@ -3943,7 +4064,7 @@ mod tests {
         drop(reader);
         let t = Instant::now();
         while s
-            .launch(1, &key("com.example.p0000"), 10_000, None, false)
+            .launch(1, &key("com.example.p0000"), 10_000, None, false, Asked(0))
             .is_ok()
         {
             assert!(
@@ -3969,20 +4090,27 @@ mod tests {
             .unwrap(),
         );
         s.network_now(&Default::default(), &[], &[]).unwrap();
-        s.launch(1, &key("com.example.app"), 10_001, Some(".Main"), false)
-            .unwrap();
+        s.launch(
+            1,
+            &key("com.example.app"),
+            10_001,
+            Some(".Main"),
+            false,
+            Asked(0),
+        )
+        .unwrap();
         let mut text = String::new();
         let mut reader = io::BufReader::new(r);
         for _ in 0..START_LINES + 4 {
             io::BufRead::read_line(&mut reader, &mut text).unwrap();
         }
-        assert!(text.starts_with("andruna-system 4\ndisplay "), "{text}");
+        assert!(text.starts_with("andruna-system 5\ndisplay "), "{text}");
         assert!(
             text.contains("\nwifi absent -\nnetwork-others 0\nnetwork 0\n"),
             "{text}"
         );
         assert!(
-            text.ends_with("\nlaunch 1 com.example.app com.example.app 10001 .Main\n"),
+            text.ends_with("\nlaunch 1 com.example.app com.example.app 10001 0 .Main\n"),
             "{text}"
         );
         assert!(!s.wait_ready(Duration::from_millis(10)));
@@ -4000,7 +4128,7 @@ mod tests {
         assert_eq!((r.component.as_str(), r.pid), ("com.example.app/.Main", 9));
         t.join().unwrap();
         assert_eq!(missing.lock().unwrap().len(), 1);
-        s.launch(6, &key("com.example.b"), 10_003, None, false)
+        s.launch(6, &key("com.example.b"), 10_003, None, false, Asked(0))
             .unwrap();
         s.on_line("@andruna failed com.example.b com.example.b 6 no launcher activity");
         assert!(
@@ -4009,7 +4137,7 @@ mod tests {
         );
         // An app process that ends before its activity resumed fails the
         // wait; one that resumed keeps its report.
-        s.launch(2, &key("com.example.d"), 10_002, None, false)
+        s.launch(2, &key("com.example.d"), 10_002, None, false, Asked(0))
             .unwrap();
         s.app_ended(&key("com.example.d"), 2, "UncaughtException");
         let e = s
@@ -4017,7 +4145,7 @@ mod tests {
             .unwrap_err();
         assert!(e.contains("UncaughtException"), "{e}");
         // The end of the process before it, told after the new launch.
-        s.launch(3, &key("com.example.d"), 10_002, None, false)
+        s.launch(3, &key("com.example.d"), 10_002, None, false, Asked(0))
             .unwrap();
         s.app_ended(&key("com.example.d"), 2, "stopped");
         let e = s
@@ -4029,7 +4157,7 @@ mod tests {
             s.wait_resumed("com.example.app", Duration::from_secs(1))
                 .is_ok()
         );
-        s.launch(4, &key("com.example.d"), 10_002, None, false)
+        s.launch(4, &key("com.example.d"), 10_002, None, false, Asked(0))
             .unwrap();
         s.closed();
         assert_eq!(
@@ -4040,7 +4168,10 @@ mod tests {
             s.wait_resumed("com.example.c", Duration::from_secs(5))
                 .is_err()
         );
-        assert!(s.launch(5, &key("com.example.c"), 1, None, false).is_err());
+        assert!(
+            s.launch(5, &key("com.example.c"), 1, None, false, Asked(0))
+                .is_err()
+        );
     }
 
     /// What becomes of a launch's process, and the refusals passed on:
@@ -4058,12 +4189,12 @@ mod tests {
         s.set_process_handler(Box::new(move |r| sink.lock().unwrap().push(r)));
         let app = &key("com.example.app");
         let soon = Duration::from_millis(10);
-        s.launch(1, app, 10_001, None, false).unwrap();
+        s.launch(1, app, 10_001, None, false, Asked(0)).unwrap();
         assert_eq!(s.wait_attached(app, 1, soon), Attach::TimedOut);
         s.on_line("@andruna failed com.example.app com.example.app 1 the package cannot be read");
         assert_eq!(s.wait_attached(app, 1, soon), Attach::Over);
         // The next one, for background work; it gets a window later.
-        s.launch(2, app, 10_001, None, true).unwrap();
+        s.launch(2, app, 10_001, None, true, Asked(0)).unwrap();
         assert_eq!(s.wait_attached(app, 1, soon), Attach::Over);
         assert_eq!(s.wait_attached(app, 2, soon), Attach::TimedOut);
         s.on_line("@andruna attached com.example.app com.example.app 9 2");
@@ -4075,7 +4206,7 @@ mod tests {
         s.on_line("@andruna failed com.example.app com.example.app 1 too late");
         s.on_line("@andruna failed com.example.app com.example.app:push 2 not launched");
         // One that ended has been dealt with.
-        s.launch(3, app, 10_001, None, false).unwrap();
+        s.launch(3, app, 10_001, None, false, Asked(0)).unwrap();
         s.app_ended(app, 3, "killed");
         assert_eq!(s.wait_attached(app, 3, soon), Attach::Over);
         let refusal = |seq, attached, reason: &str| ProcessRequest::Refused {
@@ -4110,14 +4241,14 @@ mod tests {
     #[test]
     fn a_line_names_a_process_of_its_package() {
         let ok = |line: &str| parse_reply(line).is_some();
-        assert!(ok("@andruna start-process a.b a.b:push service"));
-        assert!(ok("@andruna start-process a.b a.b.shared service"));
+        assert!(ok("@andruna start-process a.b a.b:push 0 service"));
+        assert!(ok("@andruna start-process a.b a.b.shared 0 service"));
         assert!(ok("@andruna kill-process a.b a.b:push 7 idle"));
         for bad in [
             // Another package's private process, and names that are none.
-            "@andruna start-process a.b c.d:push service",
-            "@andruna start-process a.b a.b: service",
-            "@andruna start-process a.b push service",
+            "@andruna start-process a.b c.d:push 0 service",
+            "@andruna start-process a.b a.b: 0 service",
+            "@andruna start-process a.b push 0 service",
             "@andruna kill-process a.b c.d:push 7 idle",
             "@andruna attached a.b c.d:push 7 1",
             "@andruna surface 3 a.b c.d:push 7 1 opaque 0 0 10 10",
@@ -4143,8 +4274,8 @@ mod tests {
         .unwrap();
         let soon = Duration::from_millis(10);
         let (main, push) = (&key("a.b"), &ProcessKey::new("a.b", "a.b:push"));
-        s.launch(1, main, 10_001, None, false).unwrap();
-        s.launch(2, push, 10_001, None, true).unwrap();
+        s.launch(1, main, 10_001, None, false, Asked(0)).unwrap();
+        s.launch(2, push, 10_001, None, true, Asked(0)).unwrap();
         s.on_line("@andruna attached a.b a.b:push 72 2");
         assert_eq!(s.wait_attached(main, 1, soon), Attach::TimedOut);
         assert_eq!(s.wait_attached(push, 2, soon), Attach::Attached);
@@ -4156,7 +4287,7 @@ mod tests {
         assert_eq!(s.wait_resumed("a.b", soon).unwrap().pid, 71);
         // The main one starts again: what its last run still says is not
         // about the new one.
-        s.launch(3, main, 10_001, None, false).unwrap();
+        s.launch(3, main, 10_001, None, false, Asked(0)).unwrap();
         s.on_line("@andruna resumed a.b a.b 71 a.b/.Late");
         s.on_line("@andruna attached a.b a.b 71 1");
         s.on_line("@andruna drawn a.b a.b 71");
@@ -4168,10 +4299,10 @@ mod tests {
         assert_eq!(s.wait_resumed("a.b", soon).unwrap().pid, 73);
         // Both end and the app opens again: the end of the one beside it is
         // not the new launch's.
-        s.launch(4, push, 10_001, None, true).unwrap();
+        s.launch(4, push, 10_001, None, true, Asked(0)).unwrap();
         s.app_ended(push, 4, "stopped");
         s.app_ended(main, 3, "stopped");
-        s.launch(5, main, 10_001, None, false).unwrap();
+        s.launch(5, main, 10_001, None, false, Asked(0)).unwrap();
         let e = s.wait_resumed("a.b", soon).unwrap_err();
         assert!(e.starts_with("no activity"), "{e}");
     }

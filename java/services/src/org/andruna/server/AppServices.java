@@ -112,6 +112,8 @@ public final class AppServices {
         /** When it was made, and when it was last started or bound (RunningServiceInfo). */
         final long since = SystemClock.elapsedRealtime();
         long lastActivity;
+        /** The last stop when it was last started or bound ({@link PackageStops#now}). */
+        long asked;
         /** The bound intents, by filter equality (IntentBindRecord). */
         final Map<Intent.FilterComparison, IntentBind> binds = new HashMap<>();
 
@@ -269,7 +271,9 @@ public final class AppServices {
     private final List<ProcessRecord> mUnexplained = new ArrayList<>();
     private static final int MAX_UNEXPLAINED = 16;
     /** Has a process started for its pending services. */
-    private volatile Consumer<ProcessKey> mStarter = key -> {};
+    private volatile java.util.function.BiConsumer<ProcessKey, Long> mStarter =
+            (key, asked) -> {};
+    private volatile PackageStops mPackageStops = new PackageStops();
     private final java.util.concurrent.ScheduledExecutorService mRestarts =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "service-restarts");
@@ -282,9 +286,14 @@ public final class AppServices {
         mUriGrants = uriGrants;
     }
 
-    /** {@code starter} asks for a process when it does not run. */
-    void setProcessStarter(Consumer<ProcessKey> starter) {
+    /**
+     * {@code starter} asks for a process when it does not run, for something
+     * that was asked for at that number of {@code stops}.
+     */
+    void setProcessStarter(java.util.function.BiConsumer<ProcessKey, Long> starter,
+            PackageStops stops) {
         mStarter = starter;
+        mPackageStops = stops;
     }
 
     void setHost(Host host) {
@@ -312,6 +321,10 @@ public final class AppServices {
             died(old);
         }
         synchronized (this) {
+            if (mPackageStops.fromStopped(p.pid)) {
+                // It ends: what is asked for since waits for the next one.
+                return;
+            }
             mProcesses.put(p);
             listeners = new java.util.ArrayList<>(mAttachListeners);
             for (Instance inst : mInstances.values()) {
@@ -437,7 +450,9 @@ public final class AppServices {
 
     /** {@code inst}'s restart after the end of {@code p} is due. */
     private void restart(Instance inst, ProcessRecord p) {
+        long asked;
         synchronized (this) {
+            asked = inst.asked;
             if (mInstances.get(inst.name) != inst || inst.process != null
                     || inst.ended != p) {
                 return;
@@ -448,7 +463,7 @@ public final class AppServices {
                     java.util.concurrent.TimeUnit.MILLISECONDS);
             return;
         }
-        mStarter.accept(inst.key);
+        mStarter.accept(inst.key, asked);
     }
 
     /**
@@ -490,6 +505,38 @@ public final class AppServices {
             }
         }
         call(null, calls);
+    }
+
+    /**
+     * sysd stops {@code packageName} for {@code word}: its processes count
+     * as ended for its services, and those that wait for a process or for
+     * their restart go, as in Android's force stop.
+     */
+    void packageStopped(String packageName, String word) {
+        List<ProcessRecord> procs;
+        synchronized (this) {
+            procs = mProcesses.of(packageName);
+            procs.removeIf(p -> !mPackageStops.fromStopped(p.pid));
+            for (ProcessRecord p : procs) {
+                if (p.cause == null) {
+                    p.cause = word;
+                }
+            }
+        }
+        procs.forEach(this::died);
+        List<Call> calls = new ArrayList<>();
+        synchronized (this) {
+            for (Instance inst : new ArrayList<>(mInstances.values())) {
+                if (inst.process == null && inst.key.packageName.equals(packageName)
+                        && mPackageStops.since(packageName, inst.asked)) {
+                    inst.starts.stop();
+                    dropLocked(inst, calls);
+                }
+            }
+        }
+        if (!calls.isEmpty()) {
+            call(null, calls);
+        }
     }
 
     /**
@@ -1051,10 +1098,12 @@ public final class AppServices {
      * component, or null when there is no such service.
      * {@code grants} are the addresses the start's intent gives it;
      * {@code foreground}: startForeground has to follow; {@code inUse}: the
-     * start came from an app that is in use.
+     * start came from an app that is in use; {@code asked}: the last stop
+     * before it ({@link PackageStops#now}). Null too when its app was
+     * stopped since.
      */
     ComponentName start(ComponentName component, Intent intent, UriGrants.Needed grants,
-            boolean foreground, boolean inUse) {
+            boolean foreground, boolean inUse, long asked) {
         ServiceInfo info = mPackages.serviceInfo(component, 0);
         if (info == null) {
             return null;
@@ -1065,8 +1114,14 @@ public final class AppServices {
         if (!mayRunIn(info, key)) {
             return null;
         }
+        // What a stop just before it ends takes no part of this start along.
+        packageStopped(key.packageName, "stopped");
         synchronized (this) {
+            if (mPackageStops.since(key.packageName, asked)) {
+                return null;
+            }
             Instance inst = instanceFor(component, null, info, key);
+            inst.asked = Math.max(inst.asked, asked);
             inst.starts.start(args);
             inst.startedInUse |= inUse;
             if (foreground) {
@@ -1131,15 +1186,15 @@ public final class AppServices {
      * when it is pending), 0 when there is no such enabled service.
      */
     public int bindApp(ComponentName component, Intent intent, IServiceConnection conn,
-            long flags, int clientUid, int clientPid, String clientPackage) {
+            long flags, int clientUid, int clientPid, String clientPackage, long asked) {
         return bindApp(component, null, intent, conn, flags, clientUid, clientPid,
-                clientPackage);
+                clientPackage, asked);
     }
 
     /** {@link #bindApp} of the {@code instance} of an isolated service, or null for its first. */
     int bindApp(ComponentName component, String instance, Intent intent,
             IServiceConnection conn, long flags, int clientUid, int clientPid,
-            String clientPackage) {
+            String clientPackage, long asked) {
         ServiceInfo info = mPackages.serviceInfo(component, 0);
         if (info == null) {
             return 0;
@@ -1149,8 +1204,13 @@ public final class AppServices {
         if (!mayRunIn(info, key)) {
             return 0;
         }
+        packageStopped(key.packageName, "stopped");
         synchronized (this) {
+            if (mPackageStops.since(key.packageName, asked)) {
+                return 0;
+            }
             Instance inst = instanceFor(component, instance, info, key);
+            inst.asked = Math.max(inst.asked, asked);
             Intent bound = new Intent(intent).setComponent(component);
             IntentBind b = inst.binds.computeIfAbsent(new Intent.FilterComparison(bound),
                     k -> new IntentBind(bound));
@@ -1241,14 +1301,14 @@ public final class AppServices {
     /**
      * The process {@code key} did not start: its pending services go, and
      * their clients are told. As Android drops a service whose process
-     * cannot be started.
+     * cannot be started. Not those {@code asked} for later.
      */
-    int dropPending(ProcessKey key) {
+    int dropPending(ProcessKey key, long asked) {
         int n = 0;
         List<Call> calls = new ArrayList<>();
         synchronized (this) {
             for (Instance inst : new ArrayList<>(mInstances.values())) {
-                if (inst.process == null && inst.key.equals(key)) {
+                if (inst.process == null && inst.key.equals(key) && inst.asked <= asked) {
                     dropLocked(inst, calls);
                     n++;
                 }

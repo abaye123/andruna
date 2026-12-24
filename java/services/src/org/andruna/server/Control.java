@@ -19,7 +19,7 @@ import java.util.Map;
  * standard output through {@link #reply}.
  *
  * <pre>
- * andruna-system 4
+ * andruna-system 5
  * display &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt; [&lt;rationale,...|-&gt; [&lt;app op,...&gt;]]
  * launch &lt;seq&gt; &lt;package&gt; &lt;process&gt; &lt;uid&gt; &lt;activity|-&gt; [background]
@@ -36,7 +36,8 @@ import java.util.Map;
  * shortcut-open &lt;package&gt; &lt;id in hex&gt;
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;run&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
- * start-failed &lt;package&gt; &lt;process&gt; &lt;reason...&gt;
+ * start-failed &lt;package&gt; &lt;process&gt; &lt;asked&gt; &lt;reason...&gt;
+ * package-stopped &lt;package|-&gt; &lt;number&gt; &lt;cause|-&gt;
  * process-limits &lt;cached&gt; &lt;cached per app&gt; &lt;cached memory&gt;
  * process-windows own|main (whether activities of another process than the
  *     main one run in it, in a window of its own, ADR 0262)
@@ -96,7 +97,7 @@ import java.util.Map;
  */
 public final class Control {
     private static final String TAG = "AndrunaControl";
-    public static final int VERSION = 4;
+    public static final int VERSION = 5;
     public static final String REPLY_PREFIX = "@andruna ";
 
     /** The networks apps have (sysd's {@code network} line); null before it. */
@@ -305,8 +306,12 @@ public final class Control {
          * no window and no activity, for a broadcast, a service or a job.
          */
         public final boolean background;
+        /** The last stop when sysd began this start ({@link PackageStops#now}). */
+        final long stops;
 
-        Launch(long seq, ProcessKey key, int uid, String activity, boolean background) {
+        Launch(long seq, ProcessKey key, int uid, String activity, boolean background,
+                long stops) {
+            this.stops = stops;
             this.seq = seq;
             this.packageName = key.packageName;
             this.key = key;
@@ -564,10 +569,14 @@ public final class Control {
 
     /** Hears about processes that ended or did not start (the activity manager). */
     interface ProcessListener {
-        /** {@code attached} is false for a process that ended before it attached. */
-        void onProcessExit(ProcessRun run, String cause, boolean attached);
+        /** {@code waiting} is the launch of a process that ended before it attached, else null. */
+        void onProcessExit(ProcessRun run, String cause, Launch waiting);
 
-        void onStartFailed(ProcessKey key, String reason);
+        /** {@code asked}: the last stop when it was asked for ({@link PackageStops}). */
+        void onStartFailed(ProcessKey key, long asked, String reason);
+
+        /** sysd stops {@code packageName} for {@code cause}, the stop {@code number}. */
+        void onPackageStopped(String packageName, long number, String cause);
 
         /** {@code activity} is null for the launcher activity. */
         void onWindowOpened(ProcessRun run, String activity);
@@ -599,6 +608,13 @@ public final class Control {
 
     ProcessRuns runs() {
         return mRuns;
+    }
+
+    private final PackageStops mStops = new PackageStops();
+
+    /** The stops of packages, and what is from before them. */
+    PackageStops stops() {
+        return mStops;
     }
 
     private volatile ProcessListener mProcessListener;
@@ -643,7 +659,7 @@ public final class Control {
             return false;
         }
         // It may have ended before it attached.
-        boolean attached = !mLaunches.drop(seq);
+        Launch waiting = mLaunches.drop(seq);
         Pkg p = pkg(w[1]);
         ExitRecords exits = mExits;
         if (p != null && exits != null) {
@@ -651,7 +667,7 @@ public final class Control {
         }
         ProcessListener l = mProcessListener;
         if (l != null) {
-            l.onProcessExit(run, w[6], attached);
+            l.onProcessExit(run, w[6], waiting);
         }
         mRuns.ended(run.pid, seq);
         java.util.function.IntConsumer ended = mExitListener;
@@ -1126,12 +1142,41 @@ public final class Control {
             return applyProcessExit(line.trim());
         }
         if (w.length > 0 && w[0].equals("start-failed")) {
-            String[] f = line.trim().split(" ", 4);
-            ProcessListener l = mProcessListener;
-            if (f.length == 4 && l != null) {
-                l.onStartFailed(new ProcessKey(f[1], f[2]), f[3]);
+            String[] f = line.trim().split(" ", 5);
+            if (f.length != 5) {
+                return false;
             }
-            return f.length == 4;
+            long asked;
+            try {
+                asked = Long.parseLong(f[3]);
+            } catch (NumberFormatException e) {
+                return false;
+            }
+            ProcessListener l = mProcessListener;
+            if (l != null) {
+                l.onStartFailed(new ProcessKey(f[1], f[2]), asked, f[4]);
+            }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("package-stopped")) {
+            if (w.length != 4) {
+                return false;
+            }
+            long number;
+            try {
+                number = Long.parseLong(w[2]);
+            } catch (NumberFormatException e) {
+                return false;
+            }
+            ProcessListener l = mProcessListener;
+            if (w[1].equals("-")) {
+                mStops.known(number);
+            } else if (l != null) {
+                l.onPackageStopped(w[1], number, w[3]);
+            } else {
+                mStops.stopped(w[1], number, List.of());
+            }
+            return true;
         }
         if (w.length > 0 && w[0].equals("memory")) {
             ProcessListener l = mProcessListener;
@@ -1597,19 +1642,21 @@ public final class Control {
                     return true;
                 }
                 case "launch": {
-                    boolean background = w.length == 7 && w[6].equals("background");
-                    if (w.length != 6 && !background) {
+                    boolean background = w.length == 8 && w[7].equals("background");
+                    if (w.length != 7 && !background) {
                         return false;
                     }
                     long seq = Long.parseLong(w[1]);
-                    String activity = w[5].equals("-") ? null : w[5];
+                    String activity = w[6].equals("-") ? null : w[6];
+                    long stops = Long.parseLong(w[5]);
                     int uid = Integer.parseInt(w[4]);
                     if (!mPackages.containsKey(w[2])
                             && !android.os.Process.isIsolatedUid(uid)) {
                         mPackages.put(w[2], new Pkg(w[2], uid, new ArrayList<>()));
                     }
                     mLaunches.add(seq, uid,
-                            new Launch(seq, new ProcessKey(w[2], w[3]), uid, activity, background));
+                            new Launch(seq, new ProcessKey(w[2], w[3]), uid, activity, background,
+                                    stops));
                     return true;
                 }
                 case "broker": {

@@ -232,15 +232,20 @@ public final class SystemServer {
         control.setExitRecords(exits);
         control.setProcessListener(new Control.ProcessListener() {
             @Override
-            public void onProcessExit(ProcessRun run, String cause, boolean attached) {
-                am.processExited(run, cause, attached);
+            public void onProcessExit(ProcessRun run, String cause, Control.Launch waiting) {
+                am.processExited(run, cause, waiting);
                 // After its window-opened line, if it had one.
                 atm.inOrder(() -> am.windowNotUsed(run.pid));
             }
 
             @Override
-            public void onStartFailed(ProcessKey key, String reason) {
-                am.startFailed(key, reason);
+            public void onStartFailed(ProcessKey key, long asked, String reason) {
+                am.startFailed(key, asked, reason);
+            }
+
+            @Override
+            public void onPackageStopped(String packageName, long number, String cause) {
+                am.packageStopped(packageName, number, cause);
             }
 
             @Override
@@ -340,8 +345,8 @@ public final class SystemServer {
         JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices,
                 new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "jobs.bin")));
-        jobs.setProcessStarter(key -> am.startProcess(key, "job",
-                Broadcasts.START_TIMEOUT_MS) != null);
+        jobs.setProcessStarter((key, asked) -> am.startProcess(key, "job",
+                Broadcasts.START_TIMEOUT_MS, asked) != null);
         control.addPackageListener(jobs::forgetPackage);
         s.put(JobSchedulerService.NAME, jobs);
         BrokerProvider documents = new BrokerProvider(BrokerCodec.DOCUMENTS_AUTHORITY, control);
