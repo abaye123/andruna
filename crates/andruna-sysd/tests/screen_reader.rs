@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use andruna_ipc::accessibility::Request;
 use andruna_ipc::broker::Secret;
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, RECT};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
@@ -28,6 +28,10 @@ use windows::Win32::System::Threading::{
     THREAD_SUSPEND_RESUME,
 };
 use windows::Win32::UI::Accessibility::*;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetWindowPos,
+};
 use windows::core::BSTR;
 
 #[allow(dead_code)]
@@ -70,6 +74,42 @@ impl Reader {
             client,
             window,
             pid,
+        })
+    }
+
+    /// Gives the window the height `dip`, where it is.
+    fn set_height(&self, dip: i32) {
+        // SAFETY: calls on the app's window by handle; `r` lives through its own.
+        unsafe {
+            let h = HWND(
+                self.window
+                    .CurrentNativeWindowHandle()
+                    .expect("its handle")
+                    .0,
+            );
+            let mut r = RECT::default();
+            GetWindowRect(h, &mut r).expect("its place");
+            let height = dip * GetDpiForWindow(h) as i32 / 96;
+            let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+            SetWindowPos(h, None, 0, 0, r.right - r.left, height, flags).expect("its size");
+        }
+    }
+
+    /// How far the page is scrolled, once it stands still.
+    fn scrolled(&self) -> i32 {
+        let at = || {
+            let reports = self.env.reports();
+            let last = reports
+                .iter()
+                .rev()
+                .find_map(|l| l.strip_prefix("scrolled "));
+            last.map_or(0, |y| y.parse::<i32>().expect("a place"))
+        };
+        let mut last = at();
+        until("the page standing still", || {
+            std::thread::sleep(Duration::from_millis(500));
+            let now = at();
+            (std::mem::replace(&mut last, now) == now).then_some(now)
         })
     }
 
@@ -412,7 +452,9 @@ fn a_reader_sets_texts_and_values() {
         r.does("volume 7", || p.SetValue(7.0).expect("set"));
 
         // Many views: they are there up to the limit of one parent, and
-        // the page scrolls.
+        // the page scrolls. In a low window, as on a small screen, the page
+        // moved already to show the view that has the focus.
+        r.set_height(600);
         r.press("Many", "many");
         r.find("Row 900");
         let at = Instant::now();
@@ -435,10 +477,20 @@ fn a_reader_sets_texts_and_values() {
             .expect("a view that scrolls");
         let p: IUIAutomationScrollPattern = pattern(&page, UIA_ScrollPatternId);
         assert!(p.CurrentVerticallyScrollable().unwrap().as_bool());
-        r.does("scrolled", || {
-            p.Scroll(ScrollAmount_NoAmount, ScrollAmount_LargeIncrement)
-                .expect("scrolled")
-        });
+        let mut at = r.scrolled();
+        assert!(at > 0, "the page did not move to the focused view");
+        for (amount, way) in [
+            (ScrollAmount_LargeIncrement, 1),
+            (ScrollAmount_LargeIncrement, 1),
+            (ScrollAmount_LargeDecrement, -1),
+        ] {
+            p.Scroll(ScrollAmount_NoAmount, amount).expect("scrolled");
+            // By about a window.
+            until("the page scrolled", || {
+                ((r.scrolled() - at) * way > 200).then_some(())
+            });
+            at = r.scrolled();
+        }
         assert!(
             p.Scroll(ScrollAmount_LargeIncrement, ScrollAmount_NoAmount)
                 .is_err(),
