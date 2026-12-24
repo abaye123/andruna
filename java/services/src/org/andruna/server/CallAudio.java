@@ -25,7 +25,7 @@ import java.util.NoSuchElementException;
 import java.util.function.Consumer;
 
 /**
- * What apps set for a call (ADR 0263): the audio mode, the microphone's mute
+ * What apps set for a call (ADR 0273): the audio mode, the microphone's mute
  * and the device the call plays to. One state across apps, as on a phone.
  */
 final class CallAudio {

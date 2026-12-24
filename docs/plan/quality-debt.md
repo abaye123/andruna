@@ -869,7 +869,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   neither plays nor records for a call stays until it ends (Android: 6 s).
   Proper: sysd tells the system server who records. A Bluetooth headset is
   offered with its music profile only, which is no device for calls. Proper:
-  its hands-free endpoint as a SCO device. (ADR 0263,
+  its hands-free endpoint as a SCO device. (ADR 0273,
   java/services/src/org/andruna/server/CallAudio.java)
 - **Audio latency on 10 ms engines** - the low-latency path keeps one
   engine period in the endpoint buffer; with a 10 ms engine period the

@@ -129,7 +129,7 @@ Dialogs: ADR 0108. Graphics: ADR 0120, 0121; GLUtils merge f06f524.
 Input: merge fe077da; app-sweep.md "Hebrew layout keys and Diary".
 Sound: ADR 0114, 0115, 0126 (Ogg Vorbis and Opus decoders, ducking);
 crates/andruna-sysd/tests/audio_app.rs. Microphone: ADR 0134 (runtime
-permission RECORD_AUDIO, capture brokered by sysd, loopback never), 0263.
+permission RECORD_AUDIO, capture brokered by sysd, loopback never), 0273.
 Media controls: ADR 0133. WebView: ADR 0116, 0117,
 docs/plan/phase6/webview.md (Diary in app-sweep.md). Native code: ADR
 0112, 0113, 0118, 0119, docs/plan/phase5/native-libraries.md.

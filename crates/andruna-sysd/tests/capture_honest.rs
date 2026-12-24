@@ -8,7 +8,7 @@
 //!   with `ENODEV`, never a stream of silence;
 //! - with a microphone: sysd reports that the app uses it from its first
 //!   start to its last stop or close, and while an app mutes it the
-//!   capture delivers silence (ADR 0263).
+//!   capture delivers silence (ADR 0273).
 //!
 //! Runs on every machine: which of the last two holds depends on whether
 //! Windows has a default capture endpoint, and the test says which ran.

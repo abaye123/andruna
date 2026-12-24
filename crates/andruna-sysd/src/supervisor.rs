@@ -4247,7 +4247,7 @@ impl Supervisor {
                 }
             }) as crate::apps::UseSink
         });
-        // An app muted the microphone, for every app (ADR 0263).
+        // An app muted the microphone, for every app (ADR 0273).
         let microphone_muted = self
             .system_server()
             .map(|s| s.microphone_muted())
@@ -4546,6 +4546,13 @@ impl Supervisor {
         }
         // Nobody says any more what the apps may use.
         if package == framework::SYSTEM_PACKAGE && !replaced {
+            // An app's mute of the microphone goes with it (ADR 0273).
+            if let Some(server) = self
+                .framework()
+                .and_then(|fw| fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            {
+                server.microphone_muted().store(false, Ordering::SeqCst);
+            }
             let processes = self.processes();
             for h in processes.all() {
                 h.in_use.set(Default::default());

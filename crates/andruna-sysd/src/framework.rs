@@ -99,7 +99,7 @@
 //!                                                     (ADR 0261): with its first window, then changes
 //! @andruna awake <none|system|display>              the strongest wake lock apps hold (ADR 0123)
 //! @andruna microphone <muted|open>                    an app muted the microphone, for every app,
-//!                                                     or turned it on again (ADR 0263)
+//!                                                     or turned it on again (ADR 0273)
 //! @andruna alarms <ms|-> <ms|->                       when the first alarms that start Andruna are due
 //!                                                     (ADR 0234)
 //! @andruna input-channel <token> <run>                the process's window wants its InputChannel
@@ -1584,7 +1584,7 @@ pub struct SystemServer {
     on_process: Mutex<Option<ProcessHandler>>,
     /// Keeps the PC awake for the apps' wake locks (ADR 0123).
     awake: crate::power::Awake,
-    /// The apps' captures deliver silence while it is set (ADR 0263).
+    /// The apps' captures deliver silence while it is set (ADR 0273).
     microphone_muted: Arc<AtomicBool>,
 }
 

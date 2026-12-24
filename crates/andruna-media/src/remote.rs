@@ -499,7 +499,7 @@ pub trait Hooks {
     }
 
     /// While it is set, the app's captures deliver silence
-    /// (`AudioManager.setMicrophoneMute`, ADR 0263).
+    /// (`AudioManager.setMicrophoneMute`, ADR 0273).
     fn muted(&self) -> Arc<AtomicBool> {
         Arc::default()
     }

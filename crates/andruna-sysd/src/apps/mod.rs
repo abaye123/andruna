@@ -490,7 +490,7 @@ pub struct StartContext<'a> {
     /// Told when the app starts using the microphone (`true`: its first
     /// capture started) and stops (`false`); sysd shows it (ADR 0176).
     pub microphone_use: Option<UseSink>,
-    /// While it is set, the app's captures deliver silence (ADR 0263).
+    /// While it is set, the app's captures deliver silence (ADR 0273).
     pub microphone_muted: Arc<AtomicBool>,
     /// Decides each camera the app opens (the package's `CAMERA` check,
     /// ADR 0151); `None`: the process gets no camera channel.
