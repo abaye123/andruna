@@ -11,6 +11,9 @@
 #                       com.google.android.gles_jni (the framework's JNI
 #                       sources, opengl_register.cpp), linking andruna-gles'
 #                       guest EGL and GLES libraries (docs/decisions/0120);
+#                       the natives of HardwareBuffer, GraphicBuffer,
+#                       ImageReader and ImageWriter (the framework's too,
+#                       image_buffers.cpp, docs/decisions/0278);
 #                       and the NDK's ASurfaceControl, ASurfaceTransaction
 #                       and AImageDecoder, which libandroid.so and
 #                       libjnigraphics.so forward here (docs/decisions/0121)
@@ -21,7 +24,7 @@
 
 add_library(andruna_view_so SHARED "${CMAKE_CURRENT_LIST_DIR}/andruna_view.cpp"
   "${CMAKE_CURRENT_LIST_DIR}/opengl_register.cpp" "${CMAKE_CURRENT_LIST_DIR}/opengl_es1.cpp"
-  "${CMAKE_CURRENT_LIST_DIR}/input_surface.cpp")
+  "${CMAKE_CURRENT_LIST_DIR}/input_surface.cpp" "${CMAKE_CURRENT_LIST_DIR}/image_buffers.cpp")
 aosp_sources(andruna_view_so "${AOSP}/frameworks/base/core/jni"
   android_opengl_EGL14.cpp android_opengl_EGL15.cpp android_opengl_EGLExt.cpp
   android_opengl_GLES10.cpp android_opengl_GLES10Ext.cpp android_opengl_GLES11.cpp
@@ -29,6 +32,8 @@ aosp_sources(andruna_view_so "${AOSP}/frameworks/base/core/jni"
   android_opengl_GLES31.cpp android_opengl_GLES31Ext.cpp android_opengl_GLES32.cpp
   com_google_android_gles_jni_EGLImpl.cpp com_google_android_gles_jni_GLImpl.cpp
   android_graphics_SurfaceTexture.cpp android_view_TextureView.cpp
+  android_graphics_GraphicBuffer.cpp android_hardware_HardwareBuffer.cpp
+  android_media_ImageReader.cpp android_media_ImageWriter.cpp android_media_Utils.cpp
   android/opengl/util.cpp android/opengl/poly_clip.cpp)
 # android.opengl.GLUtils' ETC1 functions (and the ETC1 class).
 target_sources(andruna_view_so PRIVATE "${AOSP}/frameworks/native/opengl/libs/ETC1/etc1.cpp")

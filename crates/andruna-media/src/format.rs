@@ -50,7 +50,8 @@ impl Encoding {
         b.fill(if self == Encoding::Pcm8 { 0x80 } else { 0 });
     }
 
-    fn get(self, b: &[u8], i: usize) -> f32 {
+    /// Sample `i` of `b`, full scale at 1.
+    pub(crate) fn get(self, b: &[u8], i: usize) -> f32 {
         match self {
             Encoding::Pcm16 => {
                 f32::from(i16::from_le_bytes([b[2 * i], b[2 * i + 1]])) * (1.0 / 32768.0)

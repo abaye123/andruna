@@ -147,6 +147,10 @@ ANDRUNA_AUDIO_WEAK int64_t andruna_audio_read(uint64_t handle, void* data, uint3
 ANDRUNA_AUDIO_WEAK int64_t andruna_audio_wait(uint64_t handle, uint32_t frames, int64_t timeout_ns);
 ANDRUNA_AUDIO_WEAK int32_t andruna_audio_status(uint64_t handle, struct andruna_audio_status* status);
 ANDRUNA_AUDIO_WEAK int32_t andruna_audio_set_volume(uint64_t handle, float left, float right);
+// An output plays from now on `speed` times as fast and `pitch` times as
+// high; its positions stay in the frames written. -EINVAL for what cannot be
+// played (speed / pitch outside 0.01 to 20, pitch outside 1/256 to 256).
+ANDRUNA_AUDIO_WEAK int32_t andruna_audio_set_rate(uint64_t handle, float speed, float pitch);
 // Returns the frames the writer may queue after the change.
 ANDRUNA_AUDIO_WEAK int32_t andruna_audio_set_buffer(uint64_t handle, uint32_t frames);
 // The active endpoints, outputs first; returns how many there are.

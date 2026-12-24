@@ -1,8 +1,9 @@
 /*
  * Andruna's gralloc host API (ADR 0062, ADR 0072).
  *
- * Graphic buffers are Direct3D 11 textures on ANGLE's device, kept in a
- * table of the host (crates/andruna-gles/src/buffer.rs). Guest code reaches
+ * Graphic buffers are Direct3D 11 textures on ANGLE's device, or memory for
+ * the formats that have no texture (ADR 0278), kept in a table of the host
+ * (crates/andruna-gles/src/buffer.rs). Guest code reaches
  * it through libandruna_gralloc.so, a stub library whose functions jump to
  * the host's. Only libui's back end (AndrunaGralloc.cpp) calls them.
  *
@@ -36,18 +37,26 @@ enum {
     ANDRUNA_GRALLOC_INT_USAGE_HI,
     ANDRUNA_GRALLOC_INT_STRIDE,
     ANDRUNA_GRALLOC_INT_LAYERS,
+    ANDRUNA_GRALLOC_INT_BYTES,
     ANDRUNA_GRALLOC_HANDLE_INTS
 };
+
+/*
+ * A usage bit of a consumer (GRALLOC_USAGE_PRIVATE_0): it shows its buffers
+ * with the first row on top, whatever transform they are queued with, so
+ * EGL gives it such buffers (ADR 0278).
+ */
+#define ANDRUNA_GRALLOC_USAGE_TOP_DOWN (UINT64_C(1) << 28)
 
 struct andruna_gralloc_info {
     uint64_t id;
     uint32_t width;
     uint32_t height;
-    uint32_t stride; /* in pixels */
+    uint32_t stride; /* in pixels; in bytes for RAW10 and RAW12 */
     int32_t format;  /* android.hardware.graphics.common.PixelFormat */
     uint64_t usage;  /* android.hardware.graphics.common.BufferUsage */
     uint32_t layers;
-    uint32_t reserved;
+    uint32_t bytes; /* the size of the pixels with the padding */
 };
 
 #ifdef __cplusplus
@@ -64,11 +73,12 @@ int andruna_gralloc_check(uint32_t width, uint32_t height, int32_t format, uint6
                           uint32_t layers);
 /* Adds a reference (an imported handle). */
 int andruna_gralloc_retain(uint64_t id);
-/* Drops a reference; the last one frees the texture. */
+/* Drops a reference; the last one frees the buffer. */
 void andruna_gralloc_release(uint64_t id);
 /*
  * Locks a rectangle (all of the buffer when it is empty) for CPU access;
- * *data is the buffer's first pixel, rows are `stride` pixels apart.
+ * *data is the buffer's first pixel, rows are `stride` pixels apart. Locks
+ * that only read can overlap; -EBUSY for any other two.
  */
 int andruna_gralloc_lock(uint64_t id, uint64_t usage, int32_t left, int32_t top, int32_t width,
                          int32_t height, void** data);

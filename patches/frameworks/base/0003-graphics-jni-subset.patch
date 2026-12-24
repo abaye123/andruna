@@ -11,11 +11,10 @@ ImageReader is libmediandk's), as it does off Android; Bitmap records no
 perfetto track events (the perfetto C SDK is not built, so no tracing
 session can enable the category); the EGL blob cache file is not set
 (Andruna's libEGL keeps no blob cache: ANGLE caches programs on the host);
-without libandroid.so (not built yet) Java HardwareBuffer objects cannot be
-wrapped or made: the helpers report it and answer null instead of aborting
-the process when the natives are registered, and a Java Surface has no
-native window (android.view.Surface's natives are not built either), and
-SurfaceControl.Transaction, whose class cannot be initialized without
+without libandroid.so (tests of the hwui stage alone) Java HardwareBuffer
+objects cannot be wrapped or made: the helpers report it and answer null
+instead of aborting the process when the natives are registered, and a Java
+Surface has no native window, and SurfaceControl.Transaction, whose class cannot be initialized without
 SurfaceControl's natives, is not looked up as a requirement.
 --- a/libs/hwui/apex/jni_runtime.cpp
 +++ b/libs/hwui/apex/jni_runtime.cpp
@@ -250,9 +249,9 @@ SurfaceControl's natives, is not looked up as a requirement.
  #ifdef __ANDROID__  // Layoutlib does not support graphic buffer or parcel
      void* handle_ = dlopen("libandroid.so", RTLD_NOW | RTLD_NODELETE);
 +#if defined(ANDRUNA)
-+    // Andruna: libandroid.so (and android.hardware.HardwareBuffer's natives)
-+    // are not built yet; without them no Java HardwareBuffer can be wrapped
-+    // or made, which the functions below report.
++    // Andruna: libandroid.so is built after libhwui.so, whose own tests run
++    // without it; no Java HardwareBuffer can be wrapped or made there, which
++    // the functions below report.
 +    if (handle_ == nullptr) {
 +        ALOGW("libandroid.so is not available: Java HardwareBuffer objects are not supported");
 +        return;

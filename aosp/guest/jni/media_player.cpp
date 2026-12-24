@@ -29,6 +29,9 @@
 //   setNextMediaPlayer the other player starts when this one has played to
 //                      its end (MEDIA_INFO_STARTED_AS_NEXT for that one,
 //                      then MEDIA_PLAYBACK_COMPLETE for this one)
+//   PlaybackParams     speed and pitch, of the sound in the host's stream,
+//                      of pictures alone in the wall clock; a speed other
+//                      than 0 starts the player, 0 pauses it
 //   invoke             the track list (empty), for prepare's subtitle scan
 //   position,          from the sound's presented frames or the wall clock
 //   duration, volume,
@@ -38,9 +41,9 @@
 // Android's player reports it, with MEDIA_ERROR (-38, 0), not thrown. A
 // player that prepares holds nobody up: the source is read without its lock,
 // and what a reset or released player has opened by then is closed.
-// DRM, timed text, playback rate and sync parameters fail as on a device
-// without them. Without the host's media functions every prepare fails as
-// on a device without media playback.
+// DRM, timed text and sync parameters fail as on a device without them.
+// Without the host's media functions every prepare fails as on a device
+// without media playback.
 
 #include <errno.h>
 #include <jni.h>
@@ -66,6 +69,7 @@
 #include "andruna_audio.h"
 #include "media_common.h"
 #include "native_held.h"
+#include "playback_params.h"
 
 using namespace andruna_media;
 
@@ -145,6 +149,7 @@ struct Player : Media {
     andruna::Held<Player> next;  // starts when this one is at its end
     std::deque<Pcm> pcm;
     float left = 1.0f, right = 1.0f;
+    andruna::PlaybackRate params;
     // Pictures.
     std::unique_ptr<VideoOut> surface;
     Bytes frame;
@@ -158,6 +163,7 @@ struct Player : Media {
     bool opening = false;  // a prepare reads the source
     uint32_t round = 0;    // one more with each reset: an older prepare is void
     bool prepared = false;
+    bool stopped = false;  // by stop(), until the next prepare
     bool playing = false;
     bool looping = false;
     bool completed = false;
@@ -207,7 +213,7 @@ int64_t clockUs(Player* p) {
         return p->baseUs + int64_t(played * 1000000 / p->rate);
     }
     if (!p->playing || p->audio.codec) return p->baseUs;
-    return p->baseUs + (nowUs() - p->wallBase);
+    return p->baseUs + int64_t(double(nowUs() - p->wallBase) * p->params.speed);
 }
 
 int64_t formatLong(const Bytes& f, const char* key) { return formatInt(f, key, -1); }
@@ -239,6 +245,13 @@ int openOutput(Media* m, uint32_t rate, uint32_t channels) {
     return 0;
 }
 
+// What the app set, on an output just opened.
+void settle(Player* p) {
+    if (!p->out) return;
+    andruna_audio_set_volume(p->out, p->left, p->right);
+    andruna_audio_set_rate(p->out, p->params.speed, p->params.pitch);
+}
+
 // Reopens it when the sound turns out to have another rate.
 int changeOutput(Player* p, uint32_t rate, uint32_t channels) {
     if (p->out && rate == p->rate && channels == p->channels) return 0;
@@ -246,7 +259,7 @@ int changeOutput(Player* p, uint32_t rate, uint32_t channels) {
     int r = openOutput(p, rate, channels);
     if (r != 0) return r;
     p->anchored = false;
-    andruna_audio_set_volume(p->out, p->left, p->right);
+    settle(p);
     if (p->playing) andruna_audio_start(p->out);
     return 0;
 }
@@ -440,7 +453,11 @@ bool drainVideo(JNIEnv* env, Player* p) {
             bool show = p->preroll || !p->playing ? p->preroll : p->frameUs <= clockUs(p) + kEarlyUs;
             if (!show) return progress;
             bool late = !p->preroll && p->firstShown && p->frameUs < clockUs(p) - kLateUs;
-            if (!late && p->surface) p->surface->render(p->frame.data(), p->frameBytes, p->frameUs * 1000);
+            // This thread has the player's lock and feeds the sound: a picture
+            // an image reader has no room for is left out.
+            if (!late && p->surface) {
+                p->surface->render(p->frame.data(), p->frameBytes, p->frameUs * 1000, 0);
+            }
             p->held = false;
             progress = true;
             if (p->preroll) p->preroll = false;
@@ -537,6 +554,18 @@ void play(Player* p) {
     p->preroll = false;
     p->playing = true;
     if (p->out) andruna_audio_start(p->out);
+    p->cv.notify_all();
+}
+
+// Stops the clock where it is. Under the player's lock.
+void hold(Player* p) {
+    if (!p->playing) return;
+    p->baseUs = clockUs(p);
+    if (p->out) {
+        andruna_audio_pause(p->out);
+        p->posBase = streamPosition(p);
+    }
+    p->playing = false;
     p->cv.notify_all();
 }
 
@@ -660,7 +689,7 @@ int prepareFrom(JNIEnv* env, Player* p, Source* src, uint32_t round, bool async)
     p->opening = false;
     if (r == 0) {
         static_cast<Media&>(*p) = m;
-        if (p->out) andruna_audio_set_volume(p->out, p->left, p->right);
+        settle(p);
         p->frame.resize(size_t(std::max(p->width, 16)) * size_t(std::max(p->height, 16)) * 3 / 2);
         p->preroll = p->video.codec != 0;
         if (pthread_create(&p->thread, nullptr, playMain, p) == 0) {
@@ -739,6 +768,8 @@ void reset(JNIEnv* env, jobject thiz) {
     p->baseUs = 0;
     p->firstUs = -1;
     p->left = p->right = 1.0f;
+    p->params = {};
+    p->stopped = false;
     p->dropBeforeUs = -1;
     p->seekMode = 0;
 }
@@ -830,6 +861,7 @@ void setVideoSurface(JNIEnv* env, jobject thiz, jobject surface) {
 bool beginPrepare(JNIEnv* env, Player* p, std::shared_ptr<Source>* src, uint32_t* round) {
     std::lock_guard<std::mutex> g(p->mu);
     if (p->prepared) {
+        p->stopped = false;
         tellPrepared(env, p);
         return true;
     }
@@ -911,14 +943,7 @@ void pause(JNIEnv* env, jobject thiz) {
     const auto p = needMedia(env, thiz, "pause");
     if (!p) return;
     std::lock_guard<std::mutex> g(p->mu);
-    if (!p->playing) return;
-    p->baseUs = clockUs(p);
-    if (p->out) {
-        andruna_audio_pause(p->out);
-        p->posBase = streamPosition(p);
-    }
-    p->playing = false;
-    p->cv.notify_all();
+    hold(p);
 }
 
 void stop(JNIEnv* env, jobject thiz) {
@@ -927,6 +952,7 @@ void stop(JNIEnv* env, jobject thiz) {
     std::lock_guard<std::mutex> g(p->mu);
     p->playing = false;
     p->completed = false;
+    p->stopped = true;
     if (p->out) andruna_audio_stop_now(p->out);
     // Android needs prepare() again after stop(); the player stays open and
     // prepare() then only reports it. The next start() begins at 0.
@@ -1054,6 +1080,56 @@ void setVolume(JNIEnv* env, jobject thiz, jfloat l, jfloat r) {
     if (p->out) andruna_audio_set_volume(p->out, p->left, p->right);
 }
 
+// The parameters as the app sees them: at the speed 0 while nothing plays,
+// so that setting another value of them does not start the player.
+andruna::PlaybackRate paramsNow(Player* p) {
+    andruna::PlaybackRate r = p->params;
+    if (!p->playing) r.speed = 0.0f;
+    return r;
+}
+
+void setPlaybackParams(JNIEnv* env, jobject thiz, jobject params) {
+    const auto p = need(env, thiz);
+    if (!p || !params) return;
+    std::lock_guard<std::mutex> g(p->mu);
+    if (!p->src || p->stopped) {
+        jniThrowException(env, "java/lang/IllegalStateException", nullptr);
+        return;
+    }
+    andruna::PlaybackRate r = paramsNow(p);
+    if (!andruna::readPlaybackParams(env, params, &r)) return;
+    const bool go = r.speed != 0.0f;
+    // A start resumes at the speed there was.
+    if (!go) r.speed = p->params.speed;
+    if (!andruna::isPlayable(r) ||
+        (p->out && andruna_audio_set_rate(p->out, r.speed, r.pitch) != 0)) {
+        jniThrowException(env, "java/lang/IllegalArgumentException", nullptr);
+        return;
+    }
+    if (p->playing && !p->audio.codec) {
+        p->baseUs = clockUs(p);
+        p->wallBase = nowUs();
+    }
+    p->params = r;
+    if (!p->prepared) return;
+    if (go) {
+        play(p);
+    } else {
+        hold(p);
+    }
+}
+
+jobject getPlaybackParams(JNIEnv* env, jobject thiz) {
+    const auto p = need(env, thiz);
+    if (!p) return nullptr;
+    std::lock_guard<std::mutex> g(p->mu);
+    if (!p->src) {
+        jniThrowException(env, "java/lang/IllegalStateException", nullptr);
+        return nullptr;
+    }
+    return andruna::newPlaybackParams(env, paramsNow(p));
+}
+
 jintArray routedDevices(JNIEnv* env, jobject thiz) {
     const auto p = playerOf(env, thiz);
     struct andruna_audio_status st{};
@@ -1136,8 +1212,8 @@ const JNINativeMethod kMethods[] = {
         M("getVideoWidth", "()I", videoWidth),
         M("getVideoHeight", "()I", videoHeight),
         M("native_getMetrics", "()Landroid/os/PersistableBundle;", invalidObject),
-        M("setPlaybackParams", "(Landroid/media/PlaybackParams;)V", invalid_o),
-        M("getPlaybackParams", "()Landroid/media/PlaybackParams;", invalidObject),
+        M("setPlaybackParams", "(Landroid/media/PlaybackParams;)V", setPlaybackParams),
+        M("getPlaybackParams", "()Landroid/media/PlaybackParams;", getPlaybackParams),
         M("setSyncParams", "(Landroid/media/SyncParams;)V", invalid_o),
         M("getSyncParams", "()Landroid/media/SyncParams;", invalidObject),
         M("_seekTo", "(JI)V", seekTo),

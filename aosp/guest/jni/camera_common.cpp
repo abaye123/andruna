@@ -114,6 +114,13 @@ bool drawFrame(ANativeWindow* w, const uint8_t* nv12, int width, int height, int
     if (w->perform(w, NATIVE_WINDOW_LOCK, &buf, static_cast<ARect*>(nullptr)) != 0) {
         return false;
     }
+    const int fmt = buf.format;
+    if (fmt != WINDOW_FORMAT_RGBA_8888 && fmt != WINDOW_FORMAT_RGBX_8888 &&
+        fmt != WINDOW_FORMAT_RGB_565 && fmt != HAL_PIXEL_FORMAT_BGRA_8888 &&
+        fmt != HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED) {
+        w->perform(w, NATIVE_WINDOW_UNLOCK_AND_POST);
+        return false;
+    }
     const int bw = buf.width, bh = buf.height;
     const bool swap = rotation == 90 || rotation == 270;
     const int rw = swap ? height : width, rh = swap ? width : height;
@@ -125,7 +132,6 @@ bool drawFrame(ANativeWindow* w, const uint8_t* nv12, int width, int height, int
     for (int y = 0; y < bh; y++) rows[y] = static_cast<int>(static_cast<int64_t>(y) * rh / bh);
     const uint8_t* uvPlane = nv12 + static_cast<size_t>(width) * height;
     uint8_t* bits = static_cast<uint8_t*>(buf.bits);
-    const int fmt = buf.format;
     const int bpp = fmt == WINDOW_FORMAT_RGB_565 ? 2 : 4;
     for (int y = 0; y < bh && bits != nullptr; y++) {
         uint8_t* row = bits + static_cast<size_t>(y) * buf.stride * bpp;
@@ -146,7 +152,7 @@ bool drawFrame(ANativeWindow* w, const uint8_t* nv12, int width, int height, int
             if (bpp == 2) {
                 uint16_t p = static_cast<uint16_t>(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
                 memcpy(row + x * 2, &p, 2);
-            } else if (fmt == 5 /* BGRA_8888 */) {
+            } else if (fmt == HAL_PIXEL_FORMAT_BGRA_8888) {
                 uint8_t* p = row + x * 4;
                 p[0] = static_cast<uint8_t>(b);
                 p[1] = static_cast<uint8_t>(g);

@@ -43,7 +43,8 @@ jobject surfaceOfTexture(JNIEnv* env, jobject surfaceTexture);
 
 // Draws an NV12 frame into `w` (scaled to the window's buffers, rotated
 // clockwise by `rotation` degrees, mirrored left to right when `mirror`).
-// Buffers in RGBA_8888, RGBX_8888, BGRA_8888 and RGB_565 are drawn. The
+// Buffers in RGBA_8888, RGBX_8888, BGRA_8888 and RGB_565 and those of an
+// opaque ImageReader are drawn. The
 // window is connected for CPU rendering on first use.
 bool drawFrame(ANativeWindow* w, const uint8_t* nv12, int width, int height, int rotation,
                bool mirror);

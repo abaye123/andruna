@@ -2,6 +2,8 @@
 //! (`tests/playback-app`), which plays silence on an AudioTrack, a
 //! MediaPlayer, a SoundPool and a ToneGenerator. It is the same on a PC
 //! without an output, as CI's are: the sound plays into nothing (ADR 0114).
+//! At four times the speed it takes a quarter of its time, counted in the
+//! app's frames.
 //! What is heard is checked by audio_app.rs, which needs an output.
 //!
 //! Needs what crates/andruna-sysd/tests/window_activity.rs needs; skipped
@@ -43,6 +45,24 @@ fn what_an_app_plays_takes_its_time() {
     let (what, ms) = time(find("static "));
     assert_eq!(what, "static played 11025 after");
     assert!((400..=2500).contains(&ms), "{ms} ms");
+    // Four seconds of sound each.
+    let (what, ms) = time(find("speed "));
+    assert_eq!(what, "speed 4.0 pitch 1.0 refused yes played 88200 after");
+    assert!((900..=3000).contains(&ms), "{ms} ms");
+    let (what, ms) = time(find("rate "));
+    assert_eq!(
+        what,
+        "rate 22050 set 0 now 88200 of 22050 played 88200 after"
+    );
+    assert!((900..=3000).contains(&ms), "{ms} ms");
+    assert_eq!(
+        find("params "),
+        "params refused early yes: waits at 0.0, plays at 4.0, waits at 0.0, \
+         plays at 4.0 pitch 1.5"
+    );
+    let (what, ms) = time(find("faster player "));
+    assert_eq!(what, "faster player duration 4000 completed true after");
+    assert!((900..=3000).contains(&ms), "{ms} ms");
     let (what, ms) = time(find("player "));
     assert_eq!(what, "player duration 1000 completed true after");
     assert!((900..=3000).contains(&ms), "{ms} ms");

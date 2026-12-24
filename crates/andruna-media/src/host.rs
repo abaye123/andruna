@@ -73,6 +73,12 @@ impl AnyStream {
             s.set_gain(left, right);
         }
     }
+    pub fn set_rate(&self, speed: f32, pitch: f32) -> i32 {
+        match self {
+            Self::Local(s) => s.set_rate(speed, pitch),
+            Self::Remote(_) => errno::EINVAL,
+        }
+    }
     pub fn set_threshold(&self, frames: u32) -> u32 {
         match self {
             Self::Local(s) => s.set_threshold(frames),
@@ -489,6 +495,19 @@ gfn! {
 }
 
 gfn! {
+    /// `int32_t andruna_audio_set_rate(uint64_t, float speed, float pitch)`.
+    ///
+    /// # Safety
+    ///
+    /// None beyond the guest convention.
+    pub unsafe fn audio_set_rate(h: u64, speed: f32, pitch: f32) -> i32 {
+        guard(errno::EIO, || {
+            get(h).map_or(errno::EINVAL, |s| s.set_rate(speed, pitch))
+        })
+    }
+}
+
+gfn! {
     /// `int32_t andruna_audio_set_buffer(uint64_t, uint32_t frames)`: the
     /// frames the writer may queue; returns the value set.
     ///
@@ -696,6 +715,7 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
         ("andruna_audio_wait", audio_wait as usize as u64),
         ("andruna_audio_status", audio_status as usize as u64),
         ("andruna_audio_set_volume", audio_set_volume as usize as u64),
+        ("andruna_audio_set_rate", audio_set_rate as usize as u64),
         ("andruna_audio_set_buffer", audio_set_buffer as usize as u64),
         ("andruna_audio_devices", audio_devices as usize as u64),
         ("andruna_audio_generation", audio_generation as usize as u64),

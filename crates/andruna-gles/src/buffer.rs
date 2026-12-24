@@ -16,6 +16,9 @@
 //! CPU access goes through a staging texture and a system memory copy with
 //! the allocation's stride: `lock` copies the locked rectangle out of the
 //! texture for read usages, `unlock` writes it back for write usages.
+//!
+//! Formats Direct3D has no texture for (YCbCr planes, JPEG and other bytes,
+//! gray, raw) are plain memory, for the CPU only (ADR 0278).
 
 use std::collections::HashMap;
 use std::ffi::{c_int, c_void};
@@ -43,10 +46,13 @@ const ENOMEM: c_int = 12;
 const ENODEV: c_int = 19;
 const EBUSY: c_int = 16;
 
+/// The most bytes a buffer in memory has.
+const MAX_BYTES: u64 = 1 << 30;
+
 /// `ANDRUNA_GRALLOC_MAGIC` ('ANDB'), the first int of a buffer handle.
 pub const HANDLE_MAGIC: i32 = 0x414E_4442;
 /// Ints of a buffer handle (`ANDRUNA_GRALLOC_HANDLE_INTS`).
-pub const HANDLE_INTS: i32 = 10;
+pub const HANDLE_INTS: i32 = 11;
 
 // android.hardware.graphics.common.PixelFormat values.
 pub const RGBA_8888: i32 = 1;
@@ -56,6 +62,20 @@ pub const BGRA_8888: i32 = 5;
 pub const RGBA_FP16: i32 = 0x16;
 pub const RGBA_1010102: i32 = 0x2B;
 pub const R_8: i32 = 0x38;
+/// The allocator chooses: here [`RGBA_8888`].
+pub const IMPLEMENTATION_DEFINED: i32 = 0x22;
+// Those kept in memory.
+pub const RGB_888: i32 = 3;
+pub const YCRCB_420_SP: i32 = 0x11;
+pub const RAW16: i32 = 0x20;
+pub const BLOB: i32 = 0x21;
+pub const YCBCR_420_888: i32 = 0x23;
+pub const RAW10: i32 = 0x25;
+pub const RAW12: i32 = 0x26;
+pub const YCBCR_P010: i32 = 0x36;
+pub const Y8: i32 = 0x2020_3859;
+pub const Y16: i32 = 0x2036_3159;
+pub const YV12: i32 = 0x3231_5659;
 
 // android.hardware.graphics.common.BufferUsage bits.
 pub const CPU_READ_MASK: u64 = 0xF;
@@ -64,6 +84,12 @@ pub const GPU_TEXTURE: u64 = 0x100;
 pub const GPU_RENDER_TARGET: u64 = 0x200;
 pub const COMPOSER_OVERLAY: u64 = 0x800;
 pub const PROTECTED: u64 = 0x4000;
+pub const GPU_DATA_BUFFER: u64 = 1 << 24;
+/// `ANDRUNA_GRALLOC_USAGE_TOP_DOWN`, one of the private bits: the consumer
+/// of a queue shows its buffers with the first row on top, whatever
+/// transform they are queued with ([`crate::queue`]).
+pub const TOP_DOWN: u64 = 1 << 28;
+const GPU_MASK: u64 = GPU_TEXTURE | GPU_RENDER_TARGET | COMPOSER_OVERLAY | GPU_DATA_BUFFER;
 
 /// The description of a buffer, as the guest's back end reads it
 /// (`struct andruna_gralloc_info`).
@@ -73,12 +99,14 @@ pub struct Info {
     pub id: u64,
     pub width: u32,
     pub height: u32,
-    /// Row length in pixels (Android's stride).
+    /// Row length in pixels (Android's stride), [`RAW10`]'s and [`RAW12`]'s in
+    /// bytes.
     pub stride: u32,
     pub format: i32,
     pub usage: u64,
     pub layers: u32,
-    pub reserved: u32,
+    /// The size of its pixels with the padding.
+    pub bytes: u32,
 }
 
 const _: () = {
@@ -88,12 +116,13 @@ const _: () = {
     assert!(std::mem::offset_of!(Info, format) == 20);
     assert!(std::mem::offset_of!(Info, usage) == 24);
     assert!(std::mem::offset_of!(Info, layers) == 32);
+    assert!(std::mem::offset_of!(Info, bytes) == 36);
 };
 
 /// The Direct3D format and bytes per pixel of an Android pixel format.
 pub fn dxgi_format(format: i32) -> Option<(DXGI_FORMAT, u32)> {
     Some(match format {
-        RGBA_8888 | RGBX_8888 => (DXGI_FORMAT_R8G8B8A8_UNORM, 4),
+        RGBA_8888 | RGBX_8888 | IMPLEMENTATION_DEFINED => (DXGI_FORMAT_R8G8B8A8_UNORM, 4),
         BGRA_8888 => (DXGI_FORMAT_B8G8R8A8_UNORM, 4),
         // Both pack red in the top five bits of a 16-bit word.
         RGB_565 => (DXGI_FORMAT_B5G6R5_UNORM, 2),
@@ -110,17 +139,69 @@ pub fn stride_for(width: u32, bpp: u32) -> u32 {
     row / bpp
 }
 
-struct Buffer {
-    info: Info,
+/// The stride in pixels ([`RAW10`] and [`RAW12`]: in bytes) and the size of
+/// a buffer kept in memory; `None` for other formats and for what is too
+/// large.
+///
+/// The planes follow each other: Y, then for the YCbCr formats CbCr pairs
+/// (CrCb for [`YCRCB_420_SP`]) in rows of the same length for every other
+/// row, or for [`YV12`] all of Cr and then all of Cb.
+fn memory_layout(width: u32, height: u32, format: i32) -> Option<(u32, u32)> {
+    let (w, h) = (u64::from(width), u64::from(height));
+    if w * h > MAX_BYTES {
+        return None;
+    }
+    let half = h.div_ceil(2);
+    // Android's gralloc pads rows of these to a multiple of 16 pixels.
+    let padded = w.next_multiple_of(16);
+    let (stride, bytes) = match format {
+        BLOB if height == 1 => (w, w),
+        YCBCR_420_888 | YCRCB_420_SP => {
+            let stride = w.next_multiple_of(2);
+            (stride, stride * (h + half))
+        }
+        YCBCR_P010 => {
+            let stride = w.next_multiple_of(2);
+            (stride, 2 * stride * (h + half))
+        }
+        YV12 => {
+            let chroma = (padded / 2).next_multiple_of(16);
+            (padded, padded * h + 2 * chroma * half)
+        }
+        Y8 => (padded, padded * h),
+        Y16 | RAW16 => (padded, 2 * padded * h),
+        RGB_888 => (padded, 3 * padded * h),
+        RAW10 => (padded * 10 / 8, padded * 10 / 8 * h),
+        RAW12 => (padded * 12 / 8, padded * 12 / 8 * h),
+        _ => return None,
+    };
+    (bytes <= MAX_BYTES).then_some((stride as u32, bytes as u32))
+}
+
+/// Where the pixels of a buffer are.
+enum Store {
+    Texture(Texture),
+    /// The buffer itself; formats without a texture.
+    Memory(Vec<u8>),
+}
+
+struct Texture {
     bpp: u32,
     texture: ID3D11Texture2D,
     device: ID3D11Device,
-    refs: usize,
     staging: Option<ID3D11Texture2D>,
     /// The CPU copy (stride x height x bpp), made at the first lock.
     shadow: Vec<u8>,
-    /// Usage and rectangle of the current lock.
-    lock: Option<(u64, [u32; 4])>,
+}
+
+struct Buffer {
+    info: Info,
+    store: Store,
+    refs: usize,
+    /// The current locks that only read, and the rectangle of the one that
+    /// writes, which is alone.
+    readers: usize,
+    writer: Option<[u32; 4]>,
 }
 
 // SAFETY: the COM objects are used under the table's mutex; ANGLE's device
@@ -158,15 +239,19 @@ fn device() -> Option<ID3D11Device> {
 }
 
 /// Whether a buffer with this description can be allocated (0) or why not
-/// (a negative errno).
+/// (a negative errno). A format kept in memory is for the CPU: the GPU's use
+/// may be asked for with it (what then fails is the EGL image), not alone.
 pub fn check(width: u32, height: u32, format: i32, usage: u64, layers: u32) -> c_int {
-    if width == 0 || height == 0 || width > 16384 || height > 16384 || layers != 1 {
+    if width == 0 || height == 0 || layers != 1 || usage & PROTECTED != 0 {
         return -EINVAL;
     }
-    if usage & PROTECTED != 0 || dxgi_format(format).is_none() {
-        return -EINVAL;
-    }
-    0
+    let cpu = usage & (CPU_READ_MASK | CPU_WRITE_MASK) != 0;
+    let fits = if dxgi_format(format).is_some() {
+        width <= 16384 && height <= 16384
+    } else {
+        memory_layout(width, height, format).is_some() && (cpu || usage & GPU_MASK == 0)
+    };
+    if fits { 0 } else { -EINVAL }
 }
 
 /// Allocates a buffer; its id and stride are in the result.
@@ -180,6 +265,22 @@ pub fn allocate(
     let c = check(width, height, format, usage, layers);
     if c != 0 {
         return Err(c);
+    }
+    let info = |stride, bytes| Info {
+        // As libui's ids: a handle from another process, which has a table of
+        // its own, names no buffer here.
+        id: u64::from(std::process::id()) << 32 | NEXT_ID.fetch_add(1, Ordering::Relaxed),
+        width,
+        height,
+        stride,
+        format,
+        usage,
+        layers,
+        bytes,
+    };
+    if let Some((stride, bytes)) = memory_layout(width, height, format) {
+        let memory = Store::Memory(zeroed(bytes)?);
+        return Ok(insert(info(stride, bytes), memory));
     }
     let (fmt, bpp) = dxgi_format(format).ok_or(-EINVAL)?;
     let device = device().ok_or(-ENODEV)?;
@@ -223,36 +324,53 @@ pub fn allocate(
         return Err(-ENOMEM);
     }
     let texture = tex.ok_or(-ENOMEM)?;
-    let info = Info {
-        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-        width,
-        height,
-        stride: stride_for(width, bpp),
-        format,
-        usage,
-        layers,
-        reserved: 0,
-    };
+    let stride = stride_for(width, bpp);
+    let store = Store::Texture(Texture {
+        bpp,
+        texture,
+        device,
+        staging: None,
+        shadow: Vec::new(),
+    });
+    Ok(insert(info(stride, stride * bpp * height), store))
+}
+
+/// Memory for pixels. An app chooses the size, up to [`MAX_BYTES`]: what the
+/// PC cannot give is an error of its call, not the end of the process.
+fn zeroed(bytes: u32) -> Result<Vec<u8>, c_int> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(bytes as usize).map_err(|_| -ENOMEM)?;
+    v.resize(bytes as usize, 0);
+    Ok(v)
+}
+
+/// Puts a new buffer into the table, with one reference.
+fn insert(info: Info, store: Store) -> Info {
     if crate::tracing() {
         crate::log(format_args!(
-            "gralloc: buffer {} {width}x{height} format {format:#x} usage {usage:#x}",
-            info.id
+            "gralloc: buffer {} {}x{} format {:#x} usage {:#x}{}",
+            info.id,
+            info.width,
+            info.height,
+            info.format,
+            info.usage,
+            match store {
+                Store::Texture(_) => "",
+                Store::Memory(_) => " in memory",
+            }
         ));
     }
     table().get_or_insert_with(HashMap::new).insert(
         info.id,
         Buffer {
             info,
-            bpp,
-            texture,
-            device,
+            store,
             refs: 1,
-            staging: None,
-            shadow: Vec::new(),
-            lock: None,
+            readers: 0,
+            writer: None,
         },
     );
-    Ok(info)
+    info
 }
 
 /// Adds a reference (an imported or cloned handle).
@@ -290,9 +408,13 @@ pub fn info(id: u64) -> Option<Info> {
     table().as_ref()?.get(&id).map(|b| b.info)
 }
 
-/// The texture of a live buffer (one more COM reference).
+/// The texture of a live buffer (one more COM reference); `None` for one in
+/// memory.
 pub fn texture(id: u64) -> Option<ID3D11Texture2D> {
-    table().as_ref()?.get(&id).map(|b| b.texture.clone())
+    match &table().as_ref()?.get(&id)?.store {
+        Store::Texture(t) => Some(t.texture.clone()),
+        Store::Memory(_) => None,
+    }
 }
 
 /// Number of live buffers.
@@ -301,15 +423,17 @@ pub fn live() -> usize {
 }
 
 /// Locks a rectangle for CPU access; returns the address of the buffer's
-/// first pixel (rows of `stride` pixels).
+/// first pixel (rows of `stride` pixels). Several may read at a time, but
+/// nobody else does while one writes.
 pub fn lock(id: u64, usage: u64, rect: [i32; 4]) -> Result<*mut u8, c_int> {
     let mut g = table();
     let b = g.as_mut().and_then(|t| t.get_mut(&id)).ok_or(-EINVAL)?;
-    if b.lock.is_some() {
-        return Err(-EBUSY);
-    }
     if usage & (CPU_READ_MASK | CPU_WRITE_MASK) == 0 {
         return Err(-EINVAL);
+    }
+    let writes = usage & CPU_WRITE_MASK != 0;
+    if b.writer.is_some() || (writes && b.readers != 0) {
+        return Err(-EBUSY);
     }
     let [l, t, w, h] = rect;
     // An empty rectangle means the whole buffer.
@@ -325,19 +449,28 @@ pub fn lock(id: u64, usage: u64, rect: [i32; 4]) -> Result<*mut u8, c_int> {
             (h as u32).min(b.info.height.saturating_sub(t)),
         )
     };
-    let row = (b.info.stride * b.bpp) as usize;
-    if b.shadow.is_empty() {
-        b.shadow = vec![0u8; row * b.info.height as usize];
+    let data = match &mut b.store {
+        Store::Memory(m) => m.as_mut_ptr(),
+        Store::Texture(x) => {
+            if x.shadow.is_empty() {
+                x.shadow = zeroed(b.info.bytes)?;
+            }
+            if usage & CPU_READ_MASK != 0 && w > 0 && h > 0 {
+                read_back(x, b.info.stride, l, t, w, h)?;
+            }
+            x.shadow.as_mut_ptr()
+        }
+    };
+    if writes {
+        b.writer = Some([l, t, w, h]);
+    } else {
+        b.readers += 1;
     }
-    if usage & CPU_READ_MASK != 0 && w > 0 && h > 0 {
-        read_back(b, l, t, w, h)?;
-    }
-    b.lock = Some((usage, [l, t, w, h]));
-    Ok(b.shadow.as_mut_ptr())
+    Ok(data)
 }
 
 /// Copies a rectangle of the texture into the CPU copy.
-fn read_back(b: &mut Buffer, l: u32, t: u32, w: u32, h: u32) -> Result<(), c_int> {
+fn read_back(b: &mut Texture, stride: u32, l: u32, t: u32, w: u32, h: u32) -> Result<(), c_int> {
     // SAFETY: COM calls on live objects of the same device.
     unsafe {
         let ctx = b.device.GetImmediateContext().map_err(|_| -ENODEV)?;
@@ -367,7 +500,7 @@ fn read_back(b: &mut Buffer, l: u32, t: u32, w: u32, h: u32) -> Result<(), c_int
         let mut m = D3D11_MAPPED_SUBRESOURCE::default();
         ctx.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut m))
             .map_err(|_| -ENOMEM)?;
-        let row = (b.info.stride * b.bpp) as usize;
+        let row = (stride * b.bpp) as usize;
         let n = (w * b.bpp) as usize;
         for y in t..t + h {
             let src =
@@ -389,13 +522,19 @@ pub fn unlock(id: u64) -> c_int {
     let Some(b) = g.as_mut().and_then(|t| t.get_mut(&id)) else {
         return -EINVAL;
     };
-    let Some((usage, [l, t, w, h])) = b.lock.take() else {
-        return -EINVAL;
-    };
-    if usage & CPU_WRITE_MASK == 0 || w == 0 || h == 0 {
+    let Some([l, t, w, h]) = b.writer.take() else {
+        if b.readers == 0 {
+            return -EINVAL;
+        }
+        b.readers -= 1;
         return 0;
-    }
-    let row = (b.info.stride * b.bpp) as usize;
+    };
+    let stride = b.info.stride;
+    let b = match &b.store {
+        Store::Texture(x) if w != 0 && h != 0 => x,
+        _ => return 0,
+    };
+    let row = (stride * b.bpp) as usize;
     let bx = D3D11_BOX {
         left: l,
         top: t,
@@ -497,6 +636,20 @@ pub unsafe fn id_of_native_buffer(p: usize) -> Option<u64> {
     }
     // SAFETY: the buffer's handle (contract).
     unsafe { id_of_handle(b.handle) }
+}
+
+/// The width and height of a guest `ANativeWindowBuffer*`.
+///
+/// # Safety
+///
+/// `p` is null or points at a readable `ANativeWindowBuffer`.
+pub unsafe fn size_of_native_buffer(p: usize) -> Option<(c_int, c_int)> {
+    if p == 0 {
+        return None;
+    }
+    // SAFETY: the caller's buffer (contract).
+    let b = unsafe { &*(p as *const NativeWindowBuffer) };
+    (b.common.magic == ANDROID_NATIVE_BUFFER_MAGIC).then_some((b.width, b.height))
 }
 
 /// The `ANativeWindowBuffer` inside a guest `AHardwareBuffer*`.
@@ -627,7 +780,7 @@ mod tests {
             Some((DXGI_FORMAT_R8G8B8A8_UNORM, 4))
         );
         assert_eq!(dxgi_format(RGB_565).map(|f| f.1), Some(2));
-        assert!(dxgi_format(0x23).is_none(), "YCbCr 420 is not supported");
+        assert!(dxgi_format(YCBCR_420_888).is_none());
         assert_eq!(stride_for(100, 4), 112);
         assert_eq!(stride_for(16, 4), 16);
         assert_eq!(stride_for(33, 2), 64);
@@ -635,13 +788,63 @@ mod tests {
         assert_eq!(check(1, 1, RGBA_8888, PROTECTED, 1), -EINVAL);
         assert_eq!(check(1, 1, RGBA_8888, GPU_TEXTURE, 2), -EINVAL);
         assert_eq!(check(64, 64, RGBA_8888, GPU_TEXTURE, 1), 0);
+        assert_eq!(check(16385, 1, RGBA_8888, GPU_TEXTURE, 1), -EINVAL);
+    }
+
+    #[test]
+    fn layouts_in_memory() {
+        let at = |w, h, f| memory_layout(w, h, f);
+        assert_eq!(at(6, 4, YCBCR_420_888), Some((6, 36)));
+        assert_eq!(at(5, 3, YCRCB_420_SP), Some((6, 30)));
+        assert_eq!(at(6, 4, YCBCR_P010), Some((6, 72)));
+        assert_eq!(at(33, 4, YV12), Some((48, 48 * 4 + 2 * 32 * 2)));
+        assert_eq!(at(17, 2, Y8), Some((32, 64)));
+        assert_eq!(at(16, 2, Y16), Some((16, 64)));
+        assert_eq!(at(16, 2, RAW16), Some((16, 64)));
+        assert_eq!(at(16, 2, RGB_888), Some((16, 96)));
+        assert_eq!(at(16, 2, RAW10), Some((20, 40)), "a stride in bytes");
+        assert_eq!(at(16, 2, RAW12), Some((24, 48)));
+        // A picture's bytes: one row, longer than a texture can be.
+        assert_eq!(at(3_000_001, 1, BLOB), Some((3_000_001, 3_000_001)));
+        assert_eq!(at(16, 2, BLOB), None);
+        assert_eq!(at(u32::MAX, 1, BLOB), None);
+        assert_eq!(at(u32::MAX, u32::MAX, YCBCR_420_888), None);
+        assert_eq!(at(16, 16, RGBA_8888), None);
+        // The GPU cannot use it, so not for the GPU alone.
+        let check = |usage| check(16, 16, YCBCR_420_888, usage, 1);
+        assert_eq!(check(0x3), 0);
+        assert_eq!(check(0), 0);
+        assert_eq!(check(0x3 | GPU_TEXTURE), 0);
+        assert_eq!(check(GPU_TEXTURE), -EINVAL);
+    }
+
+    #[test]
+    fn a_buffer_in_memory_is_locked_by_readers_or_a_writer() {
+        let i = allocate(4, 2, YCBCR_420_888, 0x33, 1).unwrap();
+        assert_eq!((i.stride, i.bytes), (4, 12));
+        let whole = [0; 4];
+        let p = lock(i.id, 0x30, whole).unwrap();
+        // SAFETY: the buffer's 12 bytes, locked for writing.
+        unsafe { std::slice::from_raw_parts_mut(p, 12) }.copy_from_slice(b"YYYYyyyyUVuv");
+        assert_eq!(lock(i.id, 0x3, whole), Err(-EBUSY));
+        assert_eq!(unlock(i.id), 0);
+        let (a, b) = (lock(i.id, 0x3, whole), lock(i.id, 0x3, whole));
+        assert_eq!((a, b), (Ok(p), Ok(p)));
+        // SAFETY: as above, for reading.
+        let read = unsafe { std::slice::from_raw_parts(p, 12) };
+        assert_eq!(read, b"YYYYyyyyUVuv");
+        assert_eq!(lock(i.id, 0x33, whole), Err(-EBUSY));
+        assert_eq!((unlock(i.id), unlock(i.id), unlock(i.id)), (0, 0, -EINVAL));
+        assert!(texture(i.id).is_none());
+        release(i.id);
+        assert!(info(i.id).is_none());
     }
 
     #[test]
     fn handles() {
         // native_handle_t with numFds 0 and Andruna's ints.
         let id: u64 = 0x1_0000_0007;
-        let h: [i32; 13] = [
+        let h: [i32; 14] = [
             12,
             0,
             HANDLE_INTS,
@@ -655,6 +858,7 @@ mod tests {
             0,
             64,
             1,
+            64 * 32 * 4,
         ];
         // SAFETY: a local handle.
         assert_eq!(unsafe { id_of_handle(h.as_ptr() as usize) }, Some(id));
