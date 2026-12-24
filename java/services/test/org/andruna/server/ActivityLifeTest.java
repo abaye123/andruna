@@ -132,9 +132,37 @@ public final class ActivityLifeTest {
             }
         }
 
+        startAgain();
         if (sFailures > 0) {
             System.exit(1);
         }
         System.out.println("ActivityLifeTest: ok");
+    }
+
+    /** Its process ends while it is started. */
+    private static void startAgain() {
+        List<String> sent = new ArrayList<>();
+        ActivityLife a = new ActivityLife();
+        check(a.startAgain(0) && a.fresh(), "it waited for its launch");
+        check(a.launch(true, () -> sent.add("one")) && a.startAgain(10), "launched, no answer");
+        check(a.fresh() && a.launch(true, () -> sent.add("two")), "a launch in the next process");
+        check(!a.startAgain(20), "the third process that ends is the last one");
+        check(sent.equals(List.of("one", "two")), "sent " + sent);
+
+        ActivityLife slow = new ActivityLife();
+        for (int i = 0; i < 5; i++) {
+            check(slow.launch(true, () -> true)
+                    && slow.startAgain(i * ActivityLife.AGAIN_MS), "one a minute " + i);
+        }
+
+        ActivityLife ran = new ActivityLife();
+        ran.launch(true, () -> true);
+        ran.report(State.RESUMED, 1);
+        check(!ran.startAgain(2), "it was there: gone with its process");
+
+        ActivityLife finished = new ActivityLife();
+        finished.launch(true, () -> true);
+        finished.finish();
+        check(!finished.startAgain(1), "it finishes");
     }
 }

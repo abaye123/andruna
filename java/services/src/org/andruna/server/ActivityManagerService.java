@@ -542,10 +542,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         synchronized (mProcs) {
             p = mProcs.run(run.key, run.pid);
         }
-        if (p != null) {
-            // Not on the thread that reads sysd's lines: this may ask sysd.
-            mServiceStarts.execute(() -> processEnded(p));
-        }
+        // Not on the thread that reads sysd's lines: this may ask sysd.
+        mServiceStarts.execute(() -> {
+            if (p != null) {
+                processEnded(p);
+            }
+            mAtm.processExited(run.pid, cause);
+        });
     }
 
     ProcessStates states() {

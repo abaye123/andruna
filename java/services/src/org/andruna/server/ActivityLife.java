@@ -57,6 +57,12 @@ final class ActivityLife {
     private boolean mIdle;
     /** The app was told that it is the top resumed activity. */
     private boolean mTopResumed;
+    /** Android starts an activity this often within {@link #AGAIN_MS} before it gives up. */
+    static final int MAX_LAUNCHES = 3;
+    static final long AGAIN_MS = 60_000;
+    /** How often in a row its process ended before it resumed, and when it did last. */
+    private int mLost;
+    private long mLostAt;
 
     synchronized State state() {
         return mState;
@@ -230,6 +236,29 @@ final class ActivityLife {
         }
         begin(State.FINISHING, State.DESTROYED, deadline);
         mTopResumed = false;
+        return true;
+    }
+
+    /**
+     * Its process ended. True when it is to be launched in a new one: the
+     * app was given it, or it waited for that, and never said that it
+     * resumed (Android keeps such an activity, as nothing of it was lost).
+     * Not after {@link #MAX_LAUNCHES} within {@link #AGAIN_MS}: it ends its
+     * process each time.
+     */
+    synchronized boolean startAgain(long now) {
+        boolean unanswered = mState == State.STARTED_LAUNCH
+                || (mState == State.INITIALIZING && mFresh);
+        if (mFinishing || !unanswered) {
+            return false;
+        }
+        mLost = mLost > 0 && now - mLostAt < AGAIN_MS ? mLost + 1 : 1;
+        mLostAt = now;
+        if (mLost >= MAX_LAUNCHES) {
+            return false;
+        }
+        destroyed();
+        mFresh = true;
         return true;
     }
 

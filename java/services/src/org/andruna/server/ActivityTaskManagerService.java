@@ -121,7 +121,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private static final long DESTROY_WAIT_MS = 800;
     /** How long an activity waits for its process; then its caller's result is canceled. */
     private static final long PROCESS_WAIT_MS = 60_000;
-    /** How long an app counts as seen after an activity of it started or finished. */
+    /**
+     * How long an app counts as seen after an activity of it started or
+     * finished, or its process ended in sight.
+     */
     private static final long SEEN_MS = 10_000;
 
     /**
@@ -210,6 +213,43 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
         /** The last stop when it was last started ({@link PackageStops#now}). */
         long asked;
+
+        /** What its launch took along, until the app answers: a new process gets it again. */
+        private final List<ResultInfo> launchResults = new ArrayList<>();
+        private final List<ReferrerIntent> launchIntents = new ArrayList<>();
+        private final List<UriGrants.Needed> launchGrants = new ArrayList<>();
+
+        /** It is launched: what waits for it is remembered. */
+        void launching() {
+            answered();
+            launchResults.addAll(results);
+            launchIntents.addAll(newIntents);
+            launchGrants.addAll(grants);
+        }
+
+        /** The app has it. */
+        void answered() {
+            launchResults.clear();
+            launchIntents.clear();
+            launchGrants.clear();
+        }
+
+        /** Its process ended before it handled the launch: it waits for a new one. */
+        void waitAgain() {
+            app = null;
+            pid = Tasks.NO_PROCESS;
+            window = AppWindows.NONE;
+            configuration = -1;
+            prepareUntil = 0;
+            configsSeen = 0;
+            global = null;
+            override = null;
+            buckets = null;
+            results.addAll(0, launchResults);
+            newIntents.addAll(0, launchIntents);
+            grants.addAll(0, launchGrants);
+            answered();
+        }
 
         /** Its process and window, for sysd's lines; only once that attached. */
         ProcessRun run() {
@@ -991,9 +1031,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /**
      * Whether the user sees the app {@code uid}, or did until a moment ago:
      * an activity of it is visible in a window that is not minimized, or
-     * one was started or finished in the last {@link #SEEN_MS}.
+     * one was started, finished or went with its process in the last
+     * {@link #SEEN_MS}.
      */
     private boolean seen(int uid) {
+        Long at = mSeen.get(uid);
+        return visible(uid) || (at != null && SystemClock.uptimeMillis() - at < SEEN_MS);
+    }
+
+    /** Whether an activity of the app {@code uid} is visible in a window; lock held. */
+    private boolean visible(int uid) {
         for (ActivityRecord r : mActivities.values()) {
             // Not one whose window is gone and that still finishes.
             int state = r.uid == uid && mWindows.has(r.pid, r.window) ? processStateOf(r) : -1;
@@ -1003,8 +1050,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return true;
             }
         }
-        Long at = mSeen.get(uid);
-        return at != null && SystemClock.uptimeMillis() - at < SEEN_MS;
+        return false;
     }
 
     /** Whether a window of {@code packageName} has Windows' focus. */
@@ -1140,14 +1186,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     waiting.add(a);
                 }
             }
-            mRequested.computeIfAbsent(key, k -> new HashSet<>())
-                    .add(r.component.getClassName());
-            if (!s.shown) {
-                Control.reply("start " + key.packageName + " " + key.processName + " "
-                        + r.component.getClassName() + " " + s.asked);
-            }
-            mTimer.schedule(() -> notStarted(key, waiting), PROCESS_WAIT_MS,
-                    TimeUnit.MILLISECONDS);
+            request(r, waiting, !s.shown, s.asked);
         } else if (severalWindows(r.component.getPackageName())
                 ? !s.unseen && !(s.source != null && s.source.run().equals(r.run()))
                 : !s.shown && (s.origin == Origin.USER || r.uid != s.asker
@@ -1156,6 +1195,21 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             // several windows, the one that came forward may be another one.
             focus(r.run());
         }
+    }
+
+    /**
+     * {@code waiting} waits for its process, {@code r} the first of them:
+     * sysd starts it when {@code ask}. With the lock held.
+     */
+    private void request(ActivityRecord r, List<ActivityRecord> waiting, boolean ask,
+            long asked) {
+        ProcessKey key = r.process;
+        mRequested.computeIfAbsent(key, k -> new HashSet<>()).add(r.component.getClassName());
+        if (ask) {
+            Control.reply("start " + key.packageName + " " + key.processName + " "
+                    + r.component.getClassName() + " " + asked);
+        }
+        mTimer.schedule(() -> notStarted(key, waiting), PROCESS_WAIT_MS, TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -1341,6 +1395,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 // It ends: what is asked for since waits for the next one.
                 return;
             }
+            mExitWords.remove(pid);
             mProcesses.put(new AppProcess(p));
             mWindows.first(pid);
             Set<String> asked = mRequested.remove(key);
@@ -1348,10 +1403,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             // The front task gets the window that came with the process.
             for (ActivityRecord r : mTasks.frontFirst()) {
                 if (r.app == null && r.process.equals(key)) {
-                    r.app = p.thread;
-                    r.pid = pid;
-                    mTasks.attached(r, pid);
-                    giveWindow(r, null, true);
+                    give(r, p.thread, pid);
                 }
             }
             empty = mTasks.stack(packageName, pid, AppWindows.FIRST).isEmpty();
@@ -1373,6 +1425,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         } else {
             reconcile(packageName);
         }
+    }
+
+    /** {@code r}, which waited for its process, gets it and a window there; lock held. */
+    private void give(ActivityRecord r, IApplicationThread app, int pid) {
+        r.app = app;
+        r.pid = pid;
+        mTasks.attached(r, pid);
+        giveWindow(r, null, true);
     }
 
     /** Whether activities of {@code packageName} are in more than one window; lock held. */
@@ -2115,6 +2175,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             r.global = global;
             r.override = override;
             mProcessConfig.put(r.app.asBinder(), global);
+            r.launching();
             giveGrants(r);
             LaunchActivityItem launch = new LaunchActivityItem(r.token, r.intent,
                     System.identityHashCode(r), r.info, global, override,
@@ -2720,6 +2781,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         boolean expected;
         synchronized (this) {
             expected = r.life.report(state, SystemClock.uptimeMillis());
+            r.answered();
         }
         Slog.i(TAG, r.component.flattenToShortString() + " "
                 + state.name().toLowerCase(java.util.Locale.ROOT)
@@ -2913,9 +2975,81 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         giveUpWindow(run);
     }
 
-    /** The process {@code pid} ended: its activities are gone. */
+    /** How long the end of a process waits for sysd's word on it. */
+    private static final long EXIT_WAIT_MS = 3_000;
+    /** Activities to start again in a new process, by the pid of the one that ended. */
+    private final Map<Integer, List<ActivityRecord>> mLost = new HashMap<>();
+    /** Why processes ended ({@code process-exit}) whose end was not handled yet. */
+    private final Map<Integer, String> mExitWords = new java.util.LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<Integer, String> eldest) {
+            return size() > 64;
+        }
+    };
+
+    /**
+     * sysd's word on the end of the process {@code pid}
+     * ({@link ServiceRestart.Cause}): what it did not get to start is
+     * started again, unless it crashed or someone ended it. Comes before or
+     * after {@link #processDied}; not on the thread that reads sysd's lines.
+     */
+    void processExited(int pid, String word) {
+        List<ActivityRecord> lost;
+        synchronized (this) {
+            lost = mLost.remove(pid);
+            if (lost == null) {
+                mExitWords.put(pid, word);
+                return;
+            }
+        }
+        startAgain(lost, word);
+    }
+
+    /**
+     * Starts the activities {@code lost} again, whose process ended for
+     * {@code word} before it handled their launch, as Android does
+     * (ActivityRecord.handleAppDied). An app that restarts itself ends its
+     * process right after, or while, it starts its first activity.
+     */
+    private void startAgain(List<ActivityRecord> lost, String word) {
+        ProcessKey key = lost.get(0).process;
+        Set<ActivityRecord> changed = new HashSet<>();
+        synchronized (this) {
+            // Not what another start took along meanwhile, or what finished.
+            lost.removeIf(r -> r.app != null || !r.life.alive()
+                    || mActivities.get(r.token) != r);
+            if (lost.isEmpty()) {
+                return;
+            }
+            if (ServiceRestart.Cause.of(word) == ServiceRestart.Cause.ENDED) {
+                ActivityRecord first = lost.get(0);
+                Slog.w(TAG, "the process of " + first.component.flattenToShortString()
+                        + " ended (" + word + ") before it was started: it starts again");
+                AppProcess p = processOf(key);
+                if (p == null) {
+                    request(first, new ArrayList<>(lost), !mRequested.containsKey(key),
+                            first.asked);
+                    return;
+                }
+                for (ActivityRecord r : lost) {
+                    give(r, p.app, p.pid);
+                    changed.addAll(mTasks.members(r));
+                }
+                focus(first.run());
+            }
+        }
+        if (changed.isEmpty()) {
+            notStarted(key, lost);
+        } else {
+            reconcile(changed);
+        }
+    }
+
+    /** The process {@code pid} ended: its activities are gone, or start again. */
     void processDied(int pid) {
         Set<ActivityRecord> changed = new HashSet<>();
+        List<ActivityRecord> lost = new ArrayList<>();
+        String word;
         synchronized (this) {
             for (ActivityRecord r : new ArrayList<>(mActivities.values())) {
                 if (r.pid == pid) {
@@ -2923,7 +3057,24 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     changed.addAll(mTasks.members(r));
                 }
             }
-            List<ActivityRecord> gone = mTasks.processDied(pid);
+            boolean stopped = mControl.stops().fromStopped(pid);
+            long now = SystemClock.uptimeMillis();
+            for (ActivityRecord r : mActivities.values()) {
+                if (r.pid == pid && !stopped && visible(r.uid)) {
+                    // An app that restarts itself by an alarm starts within that time.
+                    mSeen.put(r.uid, now);
+                }
+            }
+            List<ActivityRecord> gone = mTasks.processDied(pid,
+                    r -> !stopped && r.life.startAgain(now) && lost.add(r));
+            for (ActivityRecord r : lost) {
+                mProcessConfig.remove(r.app.asBinder());
+                mUriGrants.end(r.token);
+                r.waitAgain();
+                if (gone.contains(r.resultTo)) {
+                    r.resultTo = null;
+                }
+            }
             for (ActivityRecord r : gone) {
                 r.life.finish();
                 r.life.destroyed();
@@ -2939,6 +3090,19 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 }
             }
             changed.removeAll(gone);
+            changed.removeAll(lost);
+            word = mExitWords.remove(pid);
+            if (!lost.isEmpty() && word == null) {
+                mLost.put(pid, lost);
+                mTimer.schedule(() -> {
+                    synchronized (this) {
+                        if (!mLost.remove(pid, lost)) {
+                            return;
+                        }
+                    }
+                    startAgain(lost, "exit");
+                }, EXIT_WAIT_MS, TimeUnit.MILLISECONDS);
+            }
             mProcesses.removePid(pid);
             mWindows.ended(pid);
             mTitles.ended(pid);
@@ -2946,6 +3110,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             WindowSession.INPUT_FOCUS.ended(pid);
         }
         reconcile(changed);
+        if (!lost.isEmpty() && word != null) {
+            startAgain(lost, word);
+        }
     }
 
     /**

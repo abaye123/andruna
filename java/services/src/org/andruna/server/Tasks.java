@@ -577,13 +577,29 @@ final class Tasks<A> {
      * processes' activities in the same tasks stay.
      */
     List<A> processDied(int pid) {
+        return processDied(pid, a -> false);
+    }
+
+    /**
+     * As above, but the activities {@code again} takes stay and wait for a
+     * new process, as long as nothing in front of them in their task is
+     * gone: what the user did not get to see does not come up for it. It is
+     * asked from the front of each task on, until it says no.
+     */
+    List<A> processDied(int pid, java.util.function.Predicate<A> again) {
         List<A> out = new ArrayList<>();
         for (Task<A> t : new ArrayList<>(mTasks)) {
-            for (Entry<A> e : new ArrayList<>(t.mStack)) {
-                if (e.pid == pid) {
-                    out.add(e.activity);
-                    t.mStack.remove(e);
-                }
+            List<Entry<A>> ended = new ArrayList<>(t.mStack);
+            ended.removeIf(e -> e.pid != pid);
+            int keep = ended.size();
+            while (keep > 0 && again.test(ended.get(keep - 1).activity)) {
+                Entry<A> e = ended.get(--keep);
+                e.pid = NO_PROCESS;
+                e.window = AppWindows.NONE;
+            }
+            for (Entry<A> e : ended.subList(0, keep)) {
+                out.add(e.activity);
+                t.mStack.remove(e);
             }
             if (t.mStack.isEmpty()) {
                 mTasks.remove(t);

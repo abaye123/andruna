@@ -157,6 +157,20 @@ public final class TasksTest {
         same(t.processDied(7), List.of("old", "old2"), "its activities");
         check(!t.running(P, 7, 1) && t.running(P, 8, 1), "only that process");
         same(t.top("org.example.other", 9, 1), "other", "other packages stay");
+
+        // Those that wait to be started again stay, up to one that is gone.
+        Tasks<String> u = new Tasks<>();
+        launch(u, "below");
+        push(u, "gone");
+        push(u, "next");
+        push(u, "top");
+        java.util.List<String> asked = new java.util.ArrayList<>();
+        same(u.processDied(7, a -> asked.add(a) && !a.equals("gone")), List.of("below", "gone"),
+                "the rest of the process");
+        same(asked, List.of("top", "next", "gone"), "from the front on");
+        check(!u.running(P, 7, 1) && u.taskOf("top") != null, "they have no process");
+        u.attached("top", 8);
+        check(u.running(P, 8, 1), "until the next one");
     }
 
     private static final String Q = "org.example.picker";
