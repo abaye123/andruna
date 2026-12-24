@@ -273,6 +273,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                [*STATE, "org/andruna/server/ReceiverIndex.java"], "receivers"),
               ("org.andruna.server.ServiceRestartTest",
                ["org/andruna/server/ServiceRestart.java"], None),
+              ("org.andruna.server.ServiceStopsTest", ["org/andruna/server/ServiceStops.java"],
+               None),
               ("org.andruna.server.ServiceRulesTest", ["org/andruna/server/ServiceRules.java"],
                None),
               ("org.andruna.server.JobsTest", ["org/andruna/server/JobConstraints.java",

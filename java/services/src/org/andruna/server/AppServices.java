@@ -242,6 +242,8 @@ public final class AppServices {
         @Override
         public void cancelNotification(String packageName, int id) {}
     };
+    /** The services whose onDestroy did not return yet. Locked. */
+    private final ServiceStops mStops = new ServiceStops();
     private final ServiceRestart.Crashes mCrashes = new ServiceRestart.Crashes();
     /** Ended processes of which sysd has not said why they ended. */
     private final List<ProcessRecord> mUnexplained = new ArrayList<>();
@@ -323,6 +325,7 @@ public final class AppServices {
             }
             p.dead = true;
             mProcesses.remove(p);
+            mStops.ended(p.pid);
             mBindings.values().removeIf(b -> {
                 if (b.process == p && b.onDied != null) {
                     bindings.add(b.onDied);
@@ -877,6 +880,12 @@ public final class AppServices {
                 }
             }
         }
+        for (int pid : mStops.pids(SystemClock.uptimeMillis())) {
+            ProcessRanking.Facts f = facts.get(pid);
+            if (f != null) {
+                f.service = true;
+            }
+        }
         // The system's own bindings: a job runs.
         for (Binding b : mBindings.values()) {
             ProcessRanking.Facts f = facts.get(b.process.pid);
@@ -918,8 +927,22 @@ public final class AppServices {
             }
         }
         if (inst.created) {
+            mStops.begin(inst.token, p.pid, p.uid, SystemClock.uptimeMillis());
+            // Its process is looked at again when it does not answer.
+            mRestarts.schedule(() -> mHost.changed(), ServiceStops.LIMIT_MS + 100,
+                    java.util.concurrent.TimeUnit.MILLISECONDS);
             out.add(() -> p.thread.scheduleStopService(inst.token));
         }
+    }
+
+    /** The app's serviceDoneExecuting for {@code onDestroy} of its service {@code token}. */
+    void stopDone(IBinder token) {
+        synchronized (this) {
+            if (!mStops.done(token, Binder.getCallingUid())) {
+                return;
+            }
+        }
+        mHost.changed();
     }
 
     /**

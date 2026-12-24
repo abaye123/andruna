@@ -1771,9 +1771,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public void serviceDoneExecuting(IBinder token, int type, int startId, int res) {
         // There is no ANR timer to stop; what onStartCommand returned says
         // whether the service comes back after its process ended.
-        if (type == android.app.ActivityThread.SERVICE_DONE_EXECUTING_START
-                && mAppServices != null) {
+        if (mAppServices == null) {
+            return;
+        }
+        if (type == android.app.ActivityThread.SERVICE_DONE_EXECUTING_START) {
             mAppServices.startDone(token, startId, res);
+        } else if (type == android.app.ActivityThread.SERVICE_DONE_EXECUTING_STOP) {
+            mAppServices.stopDone(token);
         }
     }
 
