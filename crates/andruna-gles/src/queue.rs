@@ -18,6 +18,14 @@
 //! transform matrix, `CpuConsumer`'s `transform`) apply. An app's own buffer
 //! transform on such a surface is replaced.
 //!
+//! A consumer that shows buffers as they are, whatever the transform, says
+//! so with a usage bit ([`crate::buffer::TOP_DOWN`]): `ImageReader`, whose
+//! images apps draw as hardware buffers or read by rows (ADR 0278). For it
+//! the guest renders into a pbuffer of the surface's own, and every swap
+//! copies that to a buffer with the rows in Android's order. The buffer is
+//! dequeued for the copy only: a swap waits for a free one when the frame
+//! before is still in the queue, not when its own frame is.
+//!
 //! Fences: buffers carry no fence (ADR 0062); producer and consumer of an
 //! in-process queue use the same Direct3D device and immediate context, so
 //! a `glFlush` before `queueBuffer` orders the GPU work.
@@ -29,6 +37,12 @@ use crate::egl::{self, EglError};
 
 // perform() operations (system/window.h).
 const NATIVE_WINDOW_SET_BUFFERS_TRANSFORM: c_int = 6;
+/// `query()`: the size of the buffers the producer gets, which it may have
+/// set itself, and the consumer's.
+const NATIVE_WINDOW_DEFAULT_SIZE: [c_int; 2] = [6, 7];
+const NATIVE_WINDOW_SIZE: [c_int; 2] = [0, 1];
+/// `query()`: the lower 32 bits of the consumer's usage.
+const NATIVE_WINDOW_CONSUMER_USAGE_BITS: c_int = 10;
 const NATIVE_WINDOW_SET_BUFFERS_FORMAT: c_int = 9;
 const NATIVE_WINDOW_API_CONNECT: c_int = 13;
 const NATIVE_WINDOW_API_DISCONNECT: c_int = 14;
@@ -141,12 +155,18 @@ pub struct QueueSurface {
     dpy: usize,
     config: usize,
     window: Window,
-    /// The dequeued buffer the guest renders to (an `ANativeWindowBuffer*`).
+    /// The dequeued buffer the guest renders to (an `ANativeWindowBuffer*`);
+    /// 0 with `top_down`.
     buffer: usize,
     /// ANGLE pbuffers by buffer id.
     pbuffers: HashMap<u64, usize>,
-    /// The pbuffer of `buffer`, readable without the surface's lock.
+    /// The pbuffer the guest renders to, that of `buffer` or `own`; readable
+    /// without the surface's lock.
     pub shared_pbuffer: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Whether the consumer wants the first row on top.
+    top_down: bool,
+    /// The pbuffer for that and its size.
+    own: Option<(usize, (c_int, c_int))>,
     attribs: Vec<i32>,
     pub frames: u64,
 }
@@ -177,6 +197,9 @@ impl QueueSurface {
             window.perform(NATIVE_WINDOW_SET_BUFFERS_FORMAT, hal_format as usize);
         }
         window.perform(NATIVE_WINDOW_SET_USAGE64, EGL_USAGE as usize);
+        let consumer = window.query(NATIVE_WINDOW_CONSUMER_USAGE_BITS);
+        let top_down = consumer.is_some_and(|u| u as u32 as u64 & crate::buffer::TOP_DOWN != 0)
+            && egl::can_copy_flipped(dpy);
         let mut s = QueueSurface {
             dpy,
             config,
@@ -184,15 +207,18 @@ impl QueueSurface {
             buffer: 0,
             pbuffers: HashMap::new(),
             shared_pbuffer: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            top_down,
+            own: None,
             attribs,
             frames: 0,
         };
         s.next()?;
         if crate::tracing() {
             crate::log(format_args!(
-                "queue surface on window {win:#x} ({}x{})",
+                "queue surface on window {win:#x} ({}x{}{})",
                 s.window.query(0).unwrap_or(-1),
-                s.window.query(1).unwrap_or(-1)
+                s.window.query(1).unwrap_or(-1),
+                if top_down { ", top down" } else { "" }
             ));
         }
         Ok(s)
@@ -226,25 +252,55 @@ impl QueueSurface {
         Ok(p)
     }
 
-    /// Dequeues the next buffer and points the surface at its pbuffer.
-    fn next(&mut self) -> Result<(), EglError> {
+    /// The surface's own pbuffer, as large as the next buffer will be. One of
+    /// another size stays until the surface points at the new one.
+    fn own_pbuffer(&mut self) -> Result<usize, EglError> {
+        let size = |what: [c_int; 2]| {
+            let [w, h] = what.map(|k| self.window.query(k).unwrap_or(0));
+            (w > 0 && h > 0).then_some((w, h))
+        };
+        let size = size(NATIVE_WINDOW_DEFAULT_SIZE)
+            .or_else(|| size(NATIVE_WINDOW_SIZE))
+            .ok_or(EglError::BadNativeWindow)?;
+        match self.own {
+            Some((p, s)) if s == size => Ok(p),
+            _ => {
+                let p = egl::pbuffer(self.dpy, self.config, size, &self.attribs)?;
+                self.own = Some((p, size));
+                Ok(p)
+            }
+        }
+    }
+
+    /// A buffer of the window and its pbuffer.
+    fn dequeue(&mut self) -> Result<(usize, usize), EglError> {
         let b = self.window.dequeue().map_err(|e| {
             if crate::tracing() {
                 crate::log(format_args!("queue surface: dequeueBuffer: {e}"));
             }
             EglError::BadSurface
         })?;
-        let p = match self.pbuffer_for(b) {
-            Ok(p) => p,
+        match self.pbuffer_for(b) {
+            Ok(p) => Ok((b, p)),
             Err(e) => {
                 self.window.cancel(b);
-                return Err(e);
+                Err(e)
             }
+        }
+    }
+
+    /// Points the surface at the pbuffer of the next buffer, or at its own.
+    fn next(&mut self) -> Result<(), EglError> {
+        let p = if self.top_down {
+            self.own_pbuffer()?
+        } else {
+            let (b, p) = self.dequeue()?;
+            self.buffer = b;
+            p
         };
         let old = self
             .shared_pbuffer
             .swap(p, std::sync::atomic::Ordering::AcqRel);
-        self.buffer = b;
         if old != 0 && old != p {
             // The calling thread's current surfaces follow the new buffer.
             let cur = egl::Current::get();
@@ -253,21 +309,36 @@ impl QueueSurface {
                 let read = if cur.read == old { p } else { cur.read };
                 egl::make_current_raw(cur.dpy, draw, read, cur.ctx);
             }
+            if self.top_down {
+                // The one of the size before.
+                egl::destroy_surface_raw(self.dpy, old);
+            }
         }
         Ok(())
     }
 
     /// `eglSwapBuffers`: queues the buffer and dequeues the next.
     pub fn swap(&mut self) -> Result<(), EglError> {
-        if self.buffer == 0 {
-            self.next()?;
-        }
-        egl::flush();
-        self.window.perform(
-            NATIVE_WINDOW_SET_BUFFERS_TRANSFORM,
-            NATIVE_WINDOW_TRANSFORM_FLIP_V,
-        );
-        let b = std::mem::replace(&mut self.buffer, 0);
+        let b = if let Some(from) = self.own {
+            let (b, to) = self.dequeue()?;
+            // SAFETY: a buffer the window just handed out.
+            let size = unsafe { crate::buffer::size_of_native_buffer(b) }.unwrap_or(from.1);
+            if !egl::copy_flipped(self.dpy, from, (to, size)) {
+                self.window.cancel(b);
+                return Err(EglError::BadSurface);
+            }
+            b
+        } else {
+            if self.buffer == 0 {
+                self.next()?;
+            }
+            egl::flush();
+            self.window.perform(
+                NATIVE_WINDOW_SET_BUFFERS_TRANSFORM,
+                NATIVE_WINDOW_TRANSFORM_FLIP_V,
+            );
+            std::mem::replace(&mut self.buffer, 0)
+        };
         let r = self.window.queue(b);
         if r != 0 {
             if crate::tracing() {
@@ -298,7 +369,8 @@ impl Drop for QueueSurface {
             self.window.cancel(self.buffer);
         }
         let cur = egl::Current::get();
-        for (_, p) in self.pbuffers.drain() {
+        let own = self.own.take().map(|(p, _)| p);
+        for p in self.pbuffers.drain().map(|(_, p)| p).chain(own) {
             if cur.ctx != 0 && (cur.draw == p || cur.read == p) {
                 egl::make_current_raw(cur.dpy, 0, 0, cur.ctx);
             }

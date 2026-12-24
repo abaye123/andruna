@@ -334,6 +334,11 @@ fn camera2_lists_previews_and_captures_through_sysd() {
         find(&seen, "delete "),
         "delete refused CameraAccessException"
     );
+    // A question about a Surface in use leaves the camera its producer.
+    assert_eq!(
+        find(&seen, "query "),
+        "query supported=true Failed to connect to native window, frames go on"
+    );
     let still = find(&seen, "still ");
     assert!(still.contains("soi=true"), "a JPEG picture: {still}");
     // The rotation the app asked for, in the picture's EXIF block.

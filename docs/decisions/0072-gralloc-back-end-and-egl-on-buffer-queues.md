@@ -24,7 +24,8 @@ its own windows (composition swap chains, ADR 0030).
   shader resource and render target bind flags, `SHARED_NTHANDLE` for
   `COMPOSER_OVERLAY` usage, formats as ADR 0062 lists them; `PROTECTED`
   usage, YCbCr and other formats fail with `BAD_VALUE`. The stride is the
-  width padded to 64 bytes.
+  width padded to 64 bytes. Amended 2026-12-24 (ADR 0278): YCbCr, BLOB, RAW
+  and gray buffers exist, in memory; protected ones still fail.
 - **libui back end.** `AndrunaGrallocMapper` and `AndrunaGrallocAllocator`
   (`aosp/guest/graphics/gralloc`) implement libui's `GrallocMapper` and
   `GrallocAllocator`; under `ANDRUNA` (`patches/frameworks/native/0002`)
@@ -32,7 +33,7 @@ its own windows (composition swap chains, ADR 0030).
   mapper version 3, whose libui behavior matches (bytes per pixel and stride
   from `lock`, no plane layout metadata). A handle is a `native_handle_t`
   with no file descriptor and ten ints (magic, id, width, height, format,
-  usage, stride, layers). Allocation holds one reference, every import
+  usage, stride, layers; ADR 0278 adds the size in bytes). Allocation holds one reference, every import
   one more, every `freeBuffer` drops one. The metadata getters libui uses
   (id, size, format, usage, stride, allocation size) answer from the handle.
 - **CPU access** copies the locked rectangle through a staging texture
@@ -71,7 +72,9 @@ its own windows (composition swap chains, ADR 0030).
   top-down. Every buffer is queued with `NATIVE_WINDOW_TRANSFORM_FLIP_V`,
   which Android's consumers apply (`BufferItem::mTransform`, `GLConsumer`'s
   transform matrix, composition). An app's own buffer transform on a GL
-  window surface is replaced.
+  window surface is replaced. Amended 2026-12-24 (ADR 0278): a consumer that
+  ignores the transform says so with a usage bit and gets the rows in
+  Android's order, for one copy per frame.
 - andruna-gles' own windows accept what HWUI's `ReliableSurface` and
   `CanvasContext` ask of a window (interceptors, buffer count, scaling mode,
   dequeue timeout, buffer allocation) and report the last dequeue start,
@@ -79,8 +82,9 @@ its own windows (composition swap chains, ADR 0030).
 
 ## Consequences
 - HWUI's hardware bitmaps, offscreen rendering into buffer queues and
-  `ImageReader`-style CPU consumers work on Direct3D textures with no copy
-  between GL and the queue; a CPU lock costs a GPU to system memory copy.
+  CPU consumers work on Direct3D textures with no copy between GL and the
+  queue (`ImageReader`: one, ADR 0278); a CPU lock costs a GPU to system
+  memory copy.
 - Buffers are in-process objects until sharing is implemented: a buffer
   sent to another process (flattened `GraphicBuffer`) carries an id the
   other process cannot import, and the import fails with `BAD_VALUE`.

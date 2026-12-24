@@ -492,10 +492,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   for Java (`aosp/guest/jni/media_codec.cpp`) and for the NDK
   (`aosp/guest/media/mediandk_codec.cpp`). `releaseOutputBufferAtTime` draws
   at once, every seek mode goes to the sync sample
-  before, and the cached duration is unknown. AImageReader keeps images in
-  CPU memory: `AImage_getHardwareBuffer` is unsupported, and so are usages
-  that need a graphic buffer. No DRM or crypto. Proper: one
-  codec core for both, images on graphic buffers. (ADR 0198)
+  before, and the cached duration is unknown. No DRM or crypto. Proper: one
+  codec core for both. (ADR 0198)
 - **MediaMetadataRetriever's pictures** - every picture makes a decoder and
   decodes from the sync sample before it, and one by index also reads the
   times of all samples first, so an app that takes many in a row waits for
@@ -679,11 +677,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   ChecksSdkIntAtLeast) and reproduced annotation processors in
   `aosp/framework/build.py`. Proper: build the real annotation libraries
   or keep the reproductions under test. (ADR 0075)
-- **HardwareBuffer natives** - the natives of
-  `android.hardware.HardwareBuffer` are not built, so no Java
-  HardwareBuffer can hold a buffer or cross a parcel, and the NDK's
-  conversions answer null. Gralloc exists now (ADR 0072). Proper: build
-  them on it. (aosp/guest/jni/libandroid_window.cpp)
+- **HardwareBuffer's limits** (ADR 0278) - YCbCr, BLOB, RAW and gray
+  buffers are in memory: an EGL image of one fails, where Android's GPU
+  samples YCbCr. `isSupported` says so; an allocation for the CPU and the GPU
+  succeeds, for the readers and apps that only use the planes. A buffer cannot go to
+  another process (reading its parcel fails). `Transaction.setBuffer`
+  does nothing, and an ImageWriter on a window of the screen is refused.
+  OpenGL ES into an ImageReader costs a GPU copy per frame. Proper: NV12
+  textures with the EGL image of two planes, the texture's NT handle for
+  other processes, buffers on the compositor's surfaces.
+  (crates/andruna-gles/src/buffer.rs, crates/andruna-gles/src/queue.rs,
+  aosp/guest/view/image_buffers.cpp)
 - **Wide colour** - HWUI's wide colour type is fixed to RGBA8888 under
   ANDRUNA instead of asking the display. Proper: report the monitor's real
   capabilities (HDR, P3) through the compositor. (frameworks/base patch 0007)
@@ -740,18 +744,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   declared even when the PC has one. Proper: controller input (XInput /
   Windows.Gaming.Input as `SOURCE_GAMEPAD` devices), declaring its
   feature. (ADR 0138)
-- **Camera2 without a BufferQueue** - Camera2 (ADR 0156) runs in the app
+- **Camera2 in the app process** - Camera2 (ADR 0156) runs in the app
   process: `AndrunaCameraService` and `AndrunaCameraDevice` stand in for
-  the camera service and HAL, and an `ImageReader` is a queue of images in
-  CPU memory, not a BufferQueue, because gralloc has no YCbCr or BLOB
-  buffers (ADR 0072). Other producers (`MediaCodec` output, `ImageWriter`,
-  GPU producers) cannot dequeue its buffers (`-ENOSYS`), images have no
-  `HardwareBuffer`, and frames are copied on the CPU (crop, scale, NV12
-  copy, JPEG encoding per output). Results carry no AE or AWB state
-  (Windows does not report it). Proper: gralloc buffers in CPU memory for
-  YCbCr and BLOB, ImageReader on a BufferQueue, the device writing into
-  dequeued buffers, AE and AWB state from the camera's controls.
-  (`aosp/guest/jni/image_reader.cpp`, `aosp/guest/jni/camera2_device.cpp`,
+  the camera service and HAL, and frames are copied on the CPU (crop, scale,
+  NV12 copy, JPEG encoding per output). A reader for `PRIVATE` images gets
+  RGBA_8888 from the camera and from the decoders. Results carry no AE or
+  AWB state (Windows does not report it). Proper: scaling into the dequeued
+  buffers, AE and AWB state from the camera's controls.
+  (`aosp/guest/jni/camera2_device.cpp`,
   `patches/frameworks/base/0009-camera2-in-process-camera-service.patch`)
 - **Camera gaps** - a picture's EXIF block has its orientation only: no
   thumbnail, time, size or camera name; the preview is drawn with the
@@ -825,14 +825,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `BluetoothLEAdvertisementPublisher`, a watcher of connections for the
   broadcasts. (ADR 0135, ADR 0268)
 - **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
-  AudioTrack playback rate and parameters other than the track's own,
   volume shapers, aux effects, `AudioEffect` and `Visualizer` (no effect is
   listed and none can be made: aosp/guest/jni/audioeffect_none.cpp; first
   the equalizer and the loudness enhancer, which every device has), offload,
   direct and encoded formats, routing to a non-default device
   (`setPreferredDevice` is refused, streams follow the default output),
-  OpenSL ES markers and position updates, recorders, MIDI, 3D and effects;
-  ToneGenerator has the DTMF, supervisory and common proprietary tones only.
+  OpenSL ES markers and position updates, playback rates, recorders, MIDI,
+  3D and effects; ToneGenerator has the DTMF, supervisory and common
+  proprietary tones only.
   Proper: each as an app needs it. (ADR 0114)
 - **Video to a Surface is copied** - MediaCodec and MediaPlayer convert
   each NV12 picture to RGBA on the host and copy it into the window's
@@ -923,12 +923,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sysd compares it with the window that has the focus.
   (`aosp/guest/input/inputd/inputd.cpp` `sendEditor`,
   `crates/andruna-sysd/src/wm/mod.rs` `editor_started`, ADR 0086)
-- **Text for a screen that is slow to start its editor** - text from an
-  input method, the touch keyboard or the emoji panel waits 1 s from the
-  moment the focus moves, not from the moment it was typed, and is dropped
-  after it; keys behind it wait as long when the screen has no editor. Proper:
-  the time counts only once the screen has handled its focus event.
-  (`crates/andruna-compositor/src/compositor.rs` `pump_typed`, ADR 0086)
+- **Keys behind text for a screen without an editor** - they wait for a
+  second after the screen has handled its focus event, though it says at once
+  that it has no editor: andruna_inputd's report without one (kind 0x43) may
+  be followed by one with an editor. Proper: measure that gap in real apps and
+  wait only so long after such a report.
+  (`crates/andruna-compositor/src/editor_wait.rs`, ADR 0086)
 - **A covered activity's dialog keeps the keys** - the topmost focusable
   further window of the task gets the keys, whichever activity it is of, so a
   dialog that stays open under a new activity takes what is typed for that
@@ -2637,10 +2637,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   server goes on with the older number, and sysd refuses its background
   starts of the package until the next stop. Proper: a refusal carries the
   current number. (crates/andruna-sysd/src/processes.rs `tell_stops`)
-- **Tests miss reports once `sysd.log` is full** - it is rotated at 1 MiB, and
-  the tests' `Env` reads only the current file: a report before the rotation
-  is not found. Proper: read the rotated file too.
-  (crates/andruna-sysd/tests/common/apps.rs `log_lines`)
+- **An app that restarts itself by an alarm right after its start** - the user
+  is told that it closed at once when it had been there for less than 3 s, as
+  its alarm comes 5 s later (Android's shortest time) and sysd waits 1 s.
+  Proper: the system server says that an alarm of the app is due.
+  (crates/andruna-sysd/src/supervisor.rs `tell_closed`)
 
 ## Several windows per app (ADR 0270)
 

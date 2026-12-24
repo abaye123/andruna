@@ -30,6 +30,7 @@ use crate::config::{
 };
 use crate::display_event::{Connection as DisplayEventConnection, DisplayEventServer};
 use crate::drive::{Point, Step};
+use crate::editor_wait::{EditorWait, FOCUS_WAIT_NS};
 use crate::geom::{Rect, Size};
 use crate::input::joystick::{JoystickConfig, Stick, TouchMix};
 use crate::input::kcm::{self, Mods};
@@ -850,7 +851,8 @@ impl Compositor {
 
     /// An editor of the window's app has started its input connection. After
     /// the focus moved to another of the app's windows, text waits for this
-    /// report, up to a second: until then the connection may be the one of
+    /// report, up to a second from when that window handled its focus event
+    /// and 5 seconds in all: until then the connection may be the one of
     /// the window that lost the focus.
     pub fn editor_ready(&self, window: WindowId) -> io::Result<()> {
         self.send(Cmd::EditorReady(window))
@@ -1063,7 +1065,7 @@ struct Win {
     commit_wait: Option<(u32, i64)>,
     /// Since when another of the app's windows has the focus, until its
     /// editor's report ([`Compositor::editor_ready`]).
-    editor_late: Option<i64>,
+    editor_late: Option<EditorWait>,
     /// Where the current pointer gesture goes.
     gesture: crate::child_input::Target,
     /// The app's drag (ADR 0274), with its shadow while that shows.
@@ -2974,9 +2976,6 @@ fn drain_channel(s: &mut State, w: &mut Win) {
     if closed {
         drop_closed_channels(w);
     }
-    if !w.typed.is_empty() {
-        pump_typed(s, w);
-    }
     for c in w.children.iter_mut() {
         for reply in c.publisher.take_replies() {
             emit(
@@ -2987,6 +2986,10 @@ fn drain_channel(s: &mut State, w: &mut Win) {
                 },
             );
         }
+    }
+    hear_of_focus(w, now);
+    if !w.typed.is_empty() {
+        pump_typed(s, w);
     }
     let Some(p) = w.publisher.as_mut() else {
         return;
@@ -3345,7 +3348,7 @@ fn move_keys(s: &State, w: &mut Win, to: KeysTo) {
         deliver_main(s, w, InputEvent::Focus { has_focus: true });
     }
     if main && to != KeysTo::Nobody {
-        w.editor_late = Some(clock::uptime_ns());
+        w.editor_late = Some(EditorWait::new(clock::uptime_ns()));
     }
     pump_typed(s, w);
 }
@@ -3475,7 +3478,7 @@ fn refocus(s: &State, w: &mut Win) {
         return;
     }
     leave_window(s, w);
-    w.editor_late = Some(clock::uptime_ns());
+    w.editor_late = Some(EditorWait::new(clock::uptime_ns()));
     let old = std::mem::replace(&mut w.focus, target);
     if !w.has_focus {
         return;
@@ -3500,13 +3503,7 @@ enum Typed {
 /// key events after it go on regardless (an editor that does not answer).
 const COMMIT_WAIT_NS: i64 = 1_000_000_000;
 const COMMIT_TIMER: usize = 2;
-/// How long what the user types waits for an activity's window that is
-/// getting the focus, as in Android's dispatcher.
-const FOCUS_WAIT_NS: i64 = 5_000_000_000;
 const FOCUS_WAIT_TIMER: usize = 11;
-/// How long text waits for the editor of the window that got the focus. A
-/// window without one never reports; text for it is dropped.
-const EDITOR_WAIT_NS: i64 = 1_000_000_000;
 const EDITOR_WAIT_TIMER: usize = 12;
 
 /// The channel key events go to now: its key events not yet finished.
@@ -3518,6 +3515,25 @@ fn key_channel_pending(w: &mut Win) -> usize {
             .find(|c| c.id == id)
             .map_or(0, |c| c.publisher.pending_keys()),
         crate::child_input::Target::Main => key_channel(w).map_or(0, |c| c.pending_keys()),
+    }
+}
+
+/// Notes when the window that got the focus has handled the focus event:
+/// its editor's time runs from then on.
+fn hear_of_focus(w: &mut Win, now: i64) {
+    if w.editor_late.is_none() || !w.has_focus || keys_wait(w) {
+        return;
+    }
+    let unfinished = match w.focus {
+        crate::child_input::Target::Child(id) => w
+            .children
+            .iter()
+            .find(|c| c.id == id)
+            .is_some_and(|c| c.publisher.pending_focus()),
+        crate::child_input::Target::Main => key_channel(w).is_some_and(|c| c.pending_focus()),
+    };
+    if let Some(e) = w.editor_late.as_mut() {
+        e.focus_event(unfinished, now);
     }
 }
 
@@ -3557,10 +3573,11 @@ fn emit_commit(s: &State, w: &Win, text: String) -> u32 {
 /// what comes after a committed text waits until the editor took it
 /// ([`Event::ImeCommit`], [`Compositor::ime_committed`]). While no activity
 /// has the focus all of it waits, for [`FOCUS_WAIT_NS`]. After the focus
-/// moved, text waits for the new window's editor for [`EDITOR_WAIT_NS`]:
-/// the input connection is the old window's until then.
+/// moved, text waits for the new window's editor ([`EditorWait`]): the input
+/// connection is the old window's until then.
 fn pump_typed(s: &State, w: &mut Win) {
     let now = clock::uptime_ns();
+    hear_of_focus(w, now);
     if let Some((_, since)) = w.commit_wait
         && now - since > COMMIT_WAIT_NS
     {
@@ -3587,8 +3604,8 @@ fn pump_typed(s: &State, w: &mut Win) {
                 }
             }
             Some((_, Typed::Ime(_))) => {
-                if let Some(since) = w.editor_late {
-                    let left = since + EDITOR_WAIT_NS - now;
+                if let Some(late) = w.editor_late {
+                    let left = late.left(now);
                     if left < 0 || !w.has_focus {
                         w.typed.pop_front();
                         continue;
@@ -4072,7 +4089,7 @@ fn deliver_now(s: &State, w: &mut Win, event: InputEvent) {
             }
             if *has_focus && w.editor_late.is_some() {
                 // The app starts the editor when it hears of the focus.
-                w.editor_late = Some(clock::uptime_ns());
+                w.editor_late = Some(EditorWait::new(clock::uptime_ns()));
             }
             if let Target::Child(id) = w.focus {
                 publish_child(w, id, &event);

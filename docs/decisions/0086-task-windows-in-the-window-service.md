@@ -51,8 +51,11 @@ over its control channel (ADR 0051) and receives handles as
   - text goes to the editor that has the input connection, which the app
     starts only after it hears of the focus. So text typed since the focus
     moved, also to or from a dialog, waits until andruna_inputd reports an
-    editor of the app (`EditorReady`), for a second; for a window without
-    one it is dropped. A composition begun before the focus moved is
+    editor of the app (`EditorReady`): for a second from when the window has
+    handled its focus event, which a busy one does late, and for 5 seconds
+    in all. After that, so also for a window without an editor, it is
+    dropped; keys typed behind it wait as long, to stay in order. A
+    composition begun before the focus moved is
     finished in the editor that shows it. The report names only the app: a
     connection that the old window starts after it lost the focus counts as
     the new one's (quality-debt.md);

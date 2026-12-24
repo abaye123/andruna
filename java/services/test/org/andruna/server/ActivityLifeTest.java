@@ -132,9 +132,45 @@ public final class ActivityLifeTest {
             }
         }
 
+        startAgain();
         if (sFailures > 0) {
             System.exit(1);
         }
         System.out.println("ActivityLifeTest: ok");
+    }
+
+    /** Its process ends while it is started. */
+    private static void startAgain() {
+        List<String> sent = new ArrayList<>();
+        ActivityLife a = new ActivityLife();
+        check(a.startAgain() && a.fresh(), "it waited for its launch");
+        check(a.launch(true, () -> sent.add("one")) && a.startAgain(), "launched, no answer");
+        check(a.fresh() && a.launch(true, () -> sent.add("two")), "a launch in the next process");
+        check(sent.equals(List.of("one", "two")), "sent " + sent);
+
+        ActivityLife ran = new ActivityLife();
+        ran.launch(true, () -> true);
+        ran.report(State.RESUMED, 1);
+        check(!ran.startAgain(), "it was there: gone with its process");
+
+        ActivityLife finished = new ActivityLife();
+        finished.launch(true, () -> true);
+        finished.finish();
+        check(!finished.startAgain(), "it finishes");
+
+        // Of a process, whichever of its activities it was.
+        ActivityLife.Losses<String> l = new ActivityLife.Losses<>();
+        check(l.again("p", 0) && l.again("p", 10), "two processes ended");
+        check(!l.again("p", 20) && !l.again("p", 30), "the third one is the last");
+        check(l.again("q", 20), "another process");
+        check(l.again("p", 30 + ActivityLife.AGAIN_MS), "a minute later");
+        for (int i = 0; i < 5; i++) {
+            check(l.again("r", i), "one that comes up each time " + i);
+            l.resumed("r");
+        }
+        check(!ActivityLife.startsAgain("crash") && !ActivityLife.startsAgain("crash-native")
+                && !ActivityLife.startsAgain("killed") && !ActivityLife.startsAgain("stopped")
+                && !ActivityLife.startsAgain("window-closed"), "not its own end");
+        check(ActivityLife.startsAgain("exit") && ActivityLife.startsAgain("signal"), "its own");
     }
 }

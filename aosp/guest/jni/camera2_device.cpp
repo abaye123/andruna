@@ -7,11 +7,12 @@
 //   camera device (AndrunaCameraDevice.java) needs from the host: the
 //   cameras and their Media Foundation modes, opening one through sysd
 //   (which checks CAMERA), its NV12 frames, and delivering a frame to an
-//   output: drawn into a window (a SurfaceTexture's, a SurfaceView's), or
-//   posted to an ImageReader's queue as YUV_420_888 or as a JPEG encoded by
-//   the host. A frame is cropped to the output's aspect ratio around its
-//   centre and scaled to the output's size, as the camera service does for
-//   a stream of another aspect ratio than the sensor's.
+//   output: drawn into a window (a SurfaceTexture's, a SurfaceView's, a
+//   PRIVATE ImageReader's), or queued into an ImageReader as YUV_420_888 or
+//   as a JPEG encoded by the host (ADR 0278). A frame is cropped to the
+//   output's aspect ratio around its centre and scaled to the output's
+//   size, as the camera service does for a stream of another aspect ratio
+//   than the sensor's.
 
 #include <errno.h>
 #include <jni.h>
@@ -21,9 +22,10 @@
 #include <algorithm>
 #include <vector>
 
+#include "../graphics/include/andruna/gralloc.h"
 #include "andruna_jni.h"
 #include "camera_common.h"
-#include "image_queue.h"
+#include "pictures.h"
 
 #undef LOG_TAG
 #define LOG_TAG "AndrunaCamera2"
@@ -299,10 +301,20 @@ constexpr int KIND_WINDOW = 0;
 constexpr int KIND_YUV = 1;
 constexpr int KIND_JPEG = 2;
 
+// How long a JPEG picture waits for a buffer of its reader. Frames of a
+// stream do not wait.
+constexpr int64_t JPEG_WAIT_NS = 1000000000;
+
 struct Output {
     ANativeWindow* window = nullptr;
-    andruna_image::Queue* queue = nullptr;
+    // The producer of a YUV or JPEG reader, connected with its first frame:
+    // an app may ask about outputs that a session is using.
+    andruna_pictures* pictures = nullptr;
     int kind = KIND_WINDOW;
+    // The window is drawn into: a window, or a reader without such pictures.
+    bool drawn = false;
+    // It was, so this output is its producer.
+    bool drew = false;
     int width = 0;
     int height = 0;
     std::vector<uint8_t> scaled;
@@ -316,22 +328,23 @@ jlong openOutput(JNIEnv* env, jclass, jobject surface, jintArray info) {
     if (w == nullptr) return 0;
     auto* o = new Output();
     o->window = w;
-    o->queue = andruna_image::queueOf(w);
-    if (o->queue != nullptr) {
-        o->kind = andruna_image::halFormat(o->queue) == 0x21 ? KIND_JPEG : KIND_YUV;
-        o->width = andruna_image::width(o->queue);
-        o->height = andruna_image::height(o->queue);
-    } else {
-        o->kind = KIND_WINDOW;
-        w->query(w, NATIVE_WINDOW_DEFAULT_WIDTH, &o->width);
-        w->query(w, NATIVE_WINDOW_DEFAULT_HEIGHT, &o->height);
+    const andruna_picture_functions* api = pictureFunctions();
+    int format = api != nullptr ? api->format(w) : 0;
+    o->drawn = format == 0;
+    if (o->drawn) w->query(w, NATIVE_WINDOW_FORMAT, &format);
+    // Only image readers ask for their rows from the top.
+    uint64_t usage = 0;
+    w->perform(w, NATIVE_WINDOW_GET_CONSUMER_USAGE64, &usage);
+    if (format == HAL_PIXEL_FORMAT_BLOB) {
+        o->kind = KIND_JPEG;
+    } else if (!o->drawn || (usage & ANDRUNA_GRALLOC_USAGE_TOP_DOWN) != 0) {
+        o->kind = KIND_YUV;
     }
-    int format = 0;
-    if (o->queue != nullptr) {
-        format = andruna_image::halFormat(o->queue);
-    } else {
-        w->query(w, NATIVE_WINDOW_FORMAT, &format);
-    }
+    // A Surface has no default size before its first producer connects; its
+    // queue has a reader's from the start.
+    const bool reader = o->kind != KIND_WINDOW;
+    w->query(w, reader ? NATIVE_WINDOW_WIDTH : NATIVE_WINDOW_DEFAULT_WIDTH, &o->width);
+    w->query(w, reader ? NATIVE_WINDOW_HEIGHT : NATIVE_WINDOW_DEFAULT_HEIGHT, &o->height);
     jint v[4] = {o->kind, o->width, o->height, format};
     env->SetIntArrayRegion(info, 0, 4, v);
     return reinterpret_cast<jlong>(o);
@@ -340,9 +353,23 @@ jlong openOutput(JNIEnv* env, jclass, jobject surface, jintArray info) {
 void releaseOutput(JNIEnv*, jclass, jlong output) {
     auto* o = reinterpret_cast<Output*>(output);
     if (o == nullptr) return;
-    if (o->kind == KIND_WINDOW) disconnectWindow(o->window);
+    const andruna_picture_functions* api = pictureFunctions();
+    if (api != nullptr) {
+        api->disconnect(o->pictures);
+        if (o->drew) api->drawing_done(o->window);
+    }
     releaseWindow(o->window);
     delete o;
+}
+
+// Draws `frame` into the output's window at `w` x `h` pixels.
+jint draw(Output* o, const Frame& frame, int w, int h) {
+    if (const andruna_picture_functions* api = pictureFunctions()) {
+        api->drawing_time(o->window, frame.timestamp);
+    }
+    cropScale(frame, w & ~1, h & ~1, &o->scaled);
+    o->drew = true;
+    return drawFrame(o->window, o->scaled.data(), w & ~1, h & ~1, 0, false) ? 0 : -EIO;
 }
 
 // Delivers `frame` to `output`: 0; -ENOBUFS (the consumer holds every
@@ -362,15 +389,21 @@ jint deliver(JNIEnv*, jclass, jlong frame, jlong output, jint jpegQuality,
             w = f->width;
             h = f->height;
         }
-        cropScale(*f, w & ~1, h & ~1, &o->scaled);
-        return drawFrame(o->window, o->scaled.data(), w & ~1, h & ~1, 0, false) ? 0 : -EIO;
+        return draw(o, *f, w, h);
     }
-    cropScale(*f, o->width & ~1, o->height & ~1, &o->scaled);
-    if (o->kind == KIND_YUV) {
-        return andruna_image::postNv12(o->queue, o->scaled.data(), o->width & ~1,
-                                       o->height & ~1, f->timestamp);
+    if (o->drawn) return draw(o, *f, o->width, o->height);
+    const andruna_picture_functions* api = pictureFunctions();
+    if (o->pictures == nullptr) {
+        o->pictures = api->connect(o->window, NATIVE_WINDOW_API_CAMERA);
+        if (o->pictures == nullptr) return -ENODEV;
     }
     const int w = o->width & ~1, h = o->height & ~1;
+    cropScale(*f, w, h, &o->scaled);
+    if (o->kind == KIND_YUV) {
+        const andruna_nv12_picture picture = {
+                o->scaled.data(), o->scaled.data() + static_cast<size_t>(w) * h, w, w, h};
+        return api->post_nv12(o->pictures, &picture, f->timestamp, 0);
+    }
     o->jpeg.resize(o->scaled.size() + (1 << 16));
     int64_t n = andruna_camera_jpeg(o->scaled.data(), static_cast<uint32_t>(w),
                                     static_cast<uint32_t>(h),
@@ -378,7 +411,7 @@ jint deliver(JNIEnv*, jclass, jlong frame, jlong output, jint jpegQuality,
                                     o->jpeg.data(), o->jpeg.size());
     if (n <= 0) return -EIO;
     const size_t size = setJpegRotation(&o->jpeg, static_cast<size_t>(n), jpegOrientation);
-    return andruna_image::postBytes(o->queue, o->jpeg.data(), size, f->timestamp);
+    return api->post_bytes(o->pictures, o->jpeg.data(), size, f->timestamp, JPEG_WAIT_NS);
 }
 
 const JNINativeMethod kNative[] = {

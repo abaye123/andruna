@@ -15,6 +15,8 @@
 
 #include "andruna_codec.h"
 
+struct andruna_pictures;  // ../view/andruna_pictures.h
+
 namespace andruna_media {
 
 using Bytes = std::vector<uint8_t>;
@@ -95,12 +97,23 @@ public:
     void setFormat(const Bytes& format);
     // Draws one frame (its time is what an image reader reports); false
     // when the window refused it.
-    bool render(const uint8_t* data, size_t len, int64_t timeNs);
+    // An image reader that has every buffer is waited for, `waitNs` at most.
+    bool render(const uint8_t* data, size_t len, int64_t timeNs,
+                int64_t waitNs = kPictureWaitNs);
     int32_t width() const { return cropW_; }
     int32_t height() const { return cropH_; }
 
 private:
+    static constexpr int64_t kPictureWaitNs = 100000000;
+
+    bool postPicture(const uint8_t* data, size_t len, int64_t timeNs, int64_t waitNs);
+
     void* window_ = nullptr;
+    // An image reader for YUV_420_888 gets the pictures as they are (ADR
+    // 0278); its producer is connected with the first one.
+    bool yuv_ = false;
+    andruna_pictures* pictures_ = nullptr;
+    bool drawn_ = false;
     andruna_nv12 layout_{};
     int32_t cropX_ = 0, cropY_ = 0, cropW_ = 0, cropH_ = 0;
     int32_t geomW_ = 0, geomH_ = 0;

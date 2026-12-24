@@ -897,7 +897,8 @@ fn closed_compositors_leave_no_handles() {
     assert!(grown < 8, "handles per compositor: {seen:?}");
 }
 
-/// What an activity's end of its channel got: focus changes and keys.
+/// What an activity's end of its channel got, focus changes and keys;
+/// [`got`] finishes them.
 #[derive(Debug, PartialEq)]
 enum Got {
     Focus(bool),
@@ -909,15 +910,28 @@ fn got(app: &andruna_seqpacket::SeqPacket) -> Vec<Got> {
     use andruna_compositor::inputmsg::{self, Message};
     let mut all = Vec::new();
     while let Ok(b) = app.recv(Some(Duration::from_millis(300))) {
-        match inputmsg::decode(&b).unwrap() {
-            Message::Focus { has_focus, .. } => all.push(Got::Focus(has_focus)),
-            Message::Key { body, .. } => all.push(Got::Key(
-                body.action,
-                body.key_code,
-                body.flags & key::FLAG_CANCELED != 0,
-            )),
-            _ => {}
-        }
+        let seq = match inputmsg::decode(&b).unwrap() {
+            Message::Focus { seq, has_focus, .. } => {
+                all.push(Got::Focus(has_focus));
+                seq
+            }
+            Message::Key { seq, body } => {
+                all.push(Got::Key(
+                    body.action,
+                    body.key_code,
+                    body.flags & key::FLAG_CANCELED != 0,
+                ));
+                seq
+            }
+            _ => continue,
+        };
+        let f = Message::Finished {
+            seq,
+            handled: true,
+            consume_time: clock::uptime_ns(),
+        };
+        app.send(&inputmsg::encode(&f), andruna_seqpacket::Send::Block)
+            .unwrap();
     }
     all
 }
@@ -1169,7 +1183,7 @@ fn text_waits_for_the_editor_that_gets_the_focus() {
     use key::{ACTION_DOWN, ACTION_UP};
     let _g = desktop();
     let (c, rx) = Compositor::start().expect("compositor");
-    let (w, _old, new) = two_activities(&c, &rx);
+    let (w, old, new) = two_activities(&c, &rx);
 
     c.focus_input_channel(w, None).unwrap();
     // The old editor's report, late.
@@ -1195,12 +1209,11 @@ fn text_waits_for_the_editor_that_gets_the_focus() {
         )
         .unwrap();
     }
+    assert_eq!(got(&new), [Got::Focus(false), Got::Focus(true)]);
     assert_eq!(texts(&c, &rx, 1500), [""; 0]);
     assert_eq!(
         got(&new),
         [
-            Got::Focus(false),
-            Got::Focus(true),
             Got::Key(ACTION_DOWN, keycode::A, false),
             Got::Key(ACTION_UP, keycode::A, false),
         ]
@@ -1208,6 +1221,7 @@ fn text_waits_for_the_editor_that_gets_the_focus() {
 
     // An editor that starts later than that gets what is typed from then on.
     c.focus_input_channel(w, Some(1)).unwrap();
+    assert_eq!(got(&old).last(), Some(&Got::Focus(true)));
     assert_eq!(texts(&c, &rx, 1200), [""; 0]);
     c.drive(w, Step::Text("secret".into())).unwrap();
     assert_eq!(texts(&c, &rx, 300), [""; 0]);
@@ -1233,5 +1247,32 @@ fn half_a_word_never_arrives() {
     c.editor_ready(w).unwrap();
     assert_eq!(texts(&c, &rx, 400), [""; 0]);
     assert_eq!(got(&new), [Got::Focus(true)]);
+    c.close(w).unwrap();
+}
+
+/// A screen whose thread is busy has not handled its focus event: the text
+/// for it waits, and for its editor once it has, but not for ever.
+#[test]
+fn text_waits_for_a_busy_screen() {
+    use andruna_compositor::drive::Step;
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let (w, old, new) = two_activities(&c, &rx);
+    c.focus_input_channel(w, Some(2)).unwrap();
+    c.drive(w, Step::Text("slow".into())).unwrap();
+    c.input_method(w, composing("er")).unwrap();
+    assert_eq!(texts(&c, &rx, 2500), [""; 0]);
+    assert_eq!(got(&new), [Got::Focus(true)]);
+    assert_eq!(texts(&c, &rx, 300), [""; 0]);
+    c.editor_ready(w).unwrap();
+    assert_eq!(texts(&c, &rx, 400), ["commit slow", "composing er"]);
+
+    // It hangs.
+    c.focus_input_channel(w, Some(1)).unwrap();
+    c.drive(w, Step::Text("lost".into())).unwrap();
+    assert_eq!(texts(&c, &rx, 5500), ["finish"]);
+    c.editor_ready(w).unwrap();
+    assert_eq!(texts(&c, &rx, 300), [""; 0]);
+    assert_eq!(got(&old), [Got::Focus(false), Got::Focus(true)]);
     c.close(w).unwrap();
 }

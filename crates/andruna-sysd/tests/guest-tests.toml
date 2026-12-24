@@ -62,6 +62,7 @@ services = [
     "screen_reader",
     "exit_records",
     "hello_app",
+    "image_buffers_app",
     "ime_uid",
     "input_services",
     "java_network",

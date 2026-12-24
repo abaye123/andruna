@@ -19,6 +19,8 @@
 #include <mutex>
 #include <thread>
 
+#include "pictures.h"
+
 namespace andruna_media {
 
 namespace {
@@ -649,9 +651,6 @@ struct WindowApi {
     int32_t (*lock)(void*, WindowBuffer*, void*) = nullptr;
     int32_t (*unlockAndPost)(void*) = nullptr;
     int32_t (*setGeometry)(void*, int32_t, int32_t, int32_t) = nullptr;
-    // image_queue.h; null in a process without the Java runtime.
-    int32_t (*postFrame)(void*, const uint8_t*, uint64_t, int32_t, int32_t, int32_t, int32_t,
-                         int32_t, int32_t, int64_t) = nullptr;
     bool ok = false;
 };
 
@@ -667,14 +666,18 @@ const WindowApi& windowApi() {
         a.unlockAndPost = reinterpret_cast<int32_t (*)(void*)>(dlsym(lib, "ANativeWindow_unlockAndPost"));
         a.setGeometry = reinterpret_cast<int32_t (*)(void*, int32_t, int32_t, int32_t)>(
                 dlsym(lib, "ANativeWindow_setBuffersGeometry"));
-        if (void* runtime = dlopen("libandroid_runtime.so", RTLD_NOW | RTLD_NOLOAD)) {
-            a.postFrame = reinterpret_cast<decltype(a.postFrame)>(
-                    dlsym(runtime, "andruna_image_queue_post_frame"));
-        }
         a.ok = a.fromSurface && a.acquire && a.release && a.lock && a.unlockAndPost;
         return a;
     }();
     return api;
+}
+
+constexpr int32_t kYcbcr420 = 0x23;  // HAL_PIXEL_FORMAT_YCbCr_420_888
+constexpr int32_t kApiMedia = 3;     // NATIVE_WINDOW_API_MEDIA
+
+bool takesYuv(void* window) {
+    const andruna_picture_functions* p = pictureFunctions();
+    return p != nullptr && p->format(static_cast<ANativeWindow*>(window)) == kYcbcr420;
 }
 
 }  // namespace
@@ -691,6 +694,7 @@ std::unique_ptr<VideoOut> VideoOut::fromSurface(JNIEnv* env, jobject surface) {
     if (w == nullptr) return nullptr;
     auto v = std::unique_ptr<VideoOut>(new VideoOut());
     v->window_ = w;
+    v->yuv_ = takesYuv(w);
     return v;
 }
 
@@ -700,11 +704,17 @@ std::unique_ptr<VideoOut> VideoOut::fromWindow(void* window) {
     api.acquire(window);
     auto v = std::unique_ptr<VideoOut>(new VideoOut());
     v->window_ = window;
+    v->yuv_ = takesYuv(window);
     return v;
 }
 
 VideoOut::~VideoOut() {
-    if (window_) windowApi().release(window_);
+    if (window_ == nullptr) return;
+    if (const andruna_picture_functions* p = pictureFunctions()) {
+        p->disconnect(pictures_);
+        if (drawn_) p->drawing_done(static_cast<ANativeWindow*>(window_));
+    }
+    windowApi().release(window_);
 }
 
 void VideoOut::setFormat(const Bytes& f) {
@@ -725,19 +735,41 @@ void VideoOut::setFormat(const Bytes& f) {
     // The window's buffers take the picture's size, as a decoder's output
     // does on Android (the consumer scales them).
     const WindowApi& api = windowApi();
-    if (window_ && api.setGeometry && cropW_ > 0 && cropH_ > 0) {
+    if (window_ && !yuv_ && api.setGeometry && cropW_ > 0 && cropH_ > 0) {
         api.setGeometry(window_, cropW_, cropH_, kRgba8888);
     }
 }
 
-bool VideoOut::render(const uint8_t* data, size_t len, int64_t timeNs) {
+// Queues the picture into an image reader for YUV_420_888. NV12 has one
+// chroma sample for two pixels each way.
+bool VideoOut::postPicture(const uint8_t* data, size_t len, int64_t timeNs, int64_t waitNs) {
+    const andruna_picture_functions* p = pictureFunctions();
+    const size_t stride = layout_.stride, x = size_t(cropX_ & ~1), y = size_t(cropY_ & ~1);
+    const size_t w = size_t(cropW_ & ~1), h = size_t(cropH_ & ~1);
+    if (w == 0 || h == 0 || x + w > stride || y + h > layout_.slice_height ||
+        len < stride * (layout_.slice_height + (y + h) / 2 - 1) + x + w) {
+        return false;
+    }
+    if (pictures_ == nullptr) {
+        pictures_ = p->connect(static_cast<ANativeWindow*>(window_), kApiMedia);
+        if (pictures_ == nullptr) return false;
+    }
+    andruna_nv12_picture picture{};
+    picture.y = data + stride * y + x;
+    picture.cbcr = data + stride * (layout_.slice_height + y / 2) + x;
+    picture.stride = int32_t(stride);
+    picture.width = int32_t(w);
+    picture.height = int32_t(h);
+    return p->post_nv12(pictures_, &picture, timeNs, waitNs) == 0;
+}
+
+bool VideoOut::render(const uint8_t* data, size_t len, int64_t timeNs, int64_t waitNs) {
     if (!window_ || cropW_ <= 0 || cropH_ <= 0 || !andruna_media_nv12_to_rgba) return false;
+    if (yuv_) return postPicture(data, len, timeNs, waitNs);
     const WindowApi& api = windowApi();
-    if (api.postFrame) {
-        const int32_t r = api.postFrame(window_, data, len, int32_t(layout_.stride),
-                                        int32_t(layout_.slice_height), cropX_, cropY_, cropW_,
-                                        cropH_, timeNs);
-        if (r != -EINVAL) return r == 0;
+    drawn_ = true;
+    if (const andruna_picture_functions* p = pictureFunctions()) {
+        p->drawing_time(static_cast<ANativeWindow*>(window_), timeNs);
     }
     WindowBuffer b{};
     if (api.lock(window_, &b, nullptr) != 0 || b.bits == nullptr) return false;

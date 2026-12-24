@@ -57,6 +57,9 @@ final class ActivityLife {
     private boolean mIdle;
     /** The app was told that it is the top resumed activity. */
     private boolean mTopResumed;
+    /** Android starts an activity this often within a minute before it gives up. */
+    static final int MAX_LAUNCHES = 3;
+    static final long AGAIN_MS = 60_000;
 
     synchronized State state() {
         return mState;
@@ -231,6 +234,63 @@ final class ActivityLife {
         begin(State.FINISHING, State.DESTROYED, deadline);
         mTopResumed = false;
         return true;
+    }
+
+    /**
+     * Its process ended. True when it is to be launched in a new one: the
+     * app was given it, or it waited for that, and never said that it
+     * resumed (Android keeps such an activity, as nothing of it was lost).
+     * {@link Losses} says how often.
+     */
+    synchronized boolean startAgain() {
+        boolean unanswered = mState == State.STARTED_LAUNCH
+                || (mState == State.INITIALIZING && mFresh);
+        if (mFinishing || !unanswered) {
+            return false;
+        }
+        destroyed();
+        mFresh = true;
+        return true;
+    }
+
+    /**
+     * Whether a process that ended for sysd's {@code word}
+     * ({@code process-exit}) ended itself, or another process of its app
+     * ended it: only then does what it did not get to start start again.
+     */
+    static boolean startsAgain(String word) {
+        return word.equals("exit") || word.equals("signal");
+    }
+
+    /**
+     * How often in a row processes ended before they started an activity, by
+     * process name: the app may make a new activity each time. Not
+     * thread-safe.
+     */
+    static final class Losses<K> {
+        private static final class Loss {
+            int times;
+            long at;
+        }
+
+        private final java.util.Map<K, Loss> mLosses = new java.util.HashMap<>();
+
+        /**
+         * A process {@code key} ended so. False when it was the one number
+         * {@link #MAX_LAUNCHES}, each within {@link #AGAIN_MS} of the last.
+         */
+        boolean again(K key, long now) {
+            mLosses.values().removeIf(l -> now - l.at >= AGAIN_MS);
+            Loss l = mLosses.computeIfAbsent(key, k -> new Loss());
+            l.times++;
+            l.at = now;
+            return l.times < MAX_LAUNCHES;
+        }
+
+        /** An activity of {@code key} came up. */
+        void resumed(K key) {
+            mLosses.remove(key);
+        }
     }
 
     /**

@@ -39,6 +39,7 @@ pub mod compositor;
 pub mod config;
 pub mod display_event;
 pub mod drive;
+mod editor_wait;
 pub mod geom;
 pub mod input;
 pub mod input_channel;

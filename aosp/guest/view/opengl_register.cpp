@@ -17,14 +17,12 @@
 //   and the process's JavaVM and JNIEnv;
 // - android_view_Surface_getNativeWindow: the window of a Surface
 //   (Andruna's view natives, andruna_view.cpp);
-// - the HardwareBuffer getter, which answers null (HardwareBuffer's natives
-//   are not built: eglGetNativeClientBufferANDROID on one fails);
 // - egl_get_init_count of Android's libEGL.
+// image_buffers.cpp has the rest.
 
 #include <EGL/egl.h>
 #include <android_runtime/AndroidRuntime.h>
 #include <android_runtime/android_graphics_SurfaceTexture.h>
-#include <android_runtime/android_hardware_HardwareBuffer.h>
 #include <android_runtime/android_view_Surface.h>
 #include <gui/IGraphicBufferProducer.h>
 #include <gui/Surface.h>
@@ -80,10 +78,6 @@ JNIEnv* AndroidRuntime::getJNIEnv() {
         return nullptr;
     }
     return env;
-}
-
-AHardwareBuffer* android_hardware_HardwareBuffer_getNativeHardwareBuffer(JNIEnv*, jobject) {
-    return nullptr;
 }
 
 int egl_get_init_count(EGLDisplay dpy) {

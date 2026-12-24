@@ -8,6 +8,13 @@
 
 struct ANativeWindow;
 
+namespace android {
+class Parcel;
+}
+
+// The native Parcel of an android.os.Parcel, or null for null.
+android::Parcel* andruna_view_parcel(JNIEnv* env, jobject parcel);
+
 extern "C" {
 
 // Registers the natives; libandroid_runtime calls it after the graphics

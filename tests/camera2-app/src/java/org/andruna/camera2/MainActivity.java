@@ -22,6 +22,7 @@ import android.hardware.camera2.params.StreamConfigurationMap;
 import android.media.ExifInterface;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.ImageWriter;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -401,6 +402,7 @@ public class MainActivity extends Activity {
         }
         // A stream the repeating request uses cannot be deleted.
         report("delete " + deleteInUse(d));
+        report("query " + queryInUse(d, preview, yuvTimes));
         s.stopRepeating();
         synchronized (yuvTimes) {
             report("preview yuv=" + yuvTimes.size() + " all=" + all
@@ -450,6 +452,40 @@ public class MainActivity extends Activity {
      * the device's hidden fields, which only a test reaches for. The camera
      * service refuses it as Camera3Device::deleteStream does.
      */
+    /**
+     * Asks about a session with a Surface that the repeating request draws
+     * into: the camera stays its producer, and the session goes on.
+     */
+    static String queryInUse(CameraDevice d, Surface preview, List<?> frames) throws Exception {
+        SessionConfiguration config = new SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
+                Arrays.asList(new OutputConfiguration(preview)), Runnable::run,
+                new CameraCaptureSession.StateCallback() {
+                    public void onConfigured(CameraCaptureSession s) {}
+                    public void onConfigureFailed(CameraCaptureSession s) {}
+                });
+        String s = "";
+        // Many times: the camera would connect again with its next frame.
+        for (int i = 0; i < 50 && !s.endsWith("another producer"); i++) {
+            s = "supported=" + d.isSessionConfigurationSupported(config);
+            try (ImageWriter w = ImageWriter.newInstance(preview, 1)) {
+                s += " another producer";
+            } catch (RuntimeException e) {
+                s += " " + e.getMessage();
+            }
+        }
+        int before;
+        synchronized (frames) {
+            before = frames.size();
+        }
+        for (int i = 0; i < 1000; i++) {
+            synchronized (frames) {
+                if (frames.size() >= before + 3) return s + ", frames go on";
+            }
+            Thread.sleep(10);
+        }
+        return s + ", no more frames";
+    }
+
     static String deleteInUse(CameraDevice d) {
         try {
             Field outputs = d.getClass().getDeclaredField("mConfiguredOutputs");

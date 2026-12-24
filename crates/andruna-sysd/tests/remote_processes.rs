@@ -747,6 +747,111 @@ fn a_stop_is_final_for_what_was_asked_before_it() {
     t.main_lives();
 }
 
+/// The app runs again after `end`, in a new main process with one window
+/// where the old one was, and the user is told nothing; the new one.
+fn restarted(t: &T, main: u32, window: WindowId, end: impl FnOnce()) -> (u32, WindowId) {
+    let wm = t.env.supervisor.windows();
+    let place = |w| {
+        let r = win::window_rect(t.hwnd(w));
+        (r.left, r.top)
+    };
+    let before = place(window);
+    let from = t.now();
+    end();
+    t.after(from, "main starts in ");
+    t.after(from, "main resumed");
+    t.until(&[APP], STEP);
+    let next = t.pid(APP);
+    assert_ne!(next, main, "it did not end");
+    let own = wm.windows_of_process(APP, next);
+    assert_eq!(own.len(), 1, "{own:?}");
+    wm.first_frame(own[0], STEP).expect("its first frame");
+    assert_eq!(wm.windows_of(APP), own, "a window is left over");
+    assert_eq!(place(own[0]), before, "it opened elsewhere");
+    let me = std::process::id();
+    let told = t.env.supervisor.dialogs().wait(me, Duration::from_secs(2));
+    assert!(told.1.is_none(), "the user is told: {:?}", told.1);
+    assert_eq!(t.pid(APP), next, "it ended again");
+    (next, own[0])
+}
+
+/// An app that restarts itself: a helper in a process of its own (an
+/// activity, a service) ends the main process and starts it anew, or the app
+/// starts itself (directly, by an alarm) and exits.
+#[test]
+fn an_app_restarts_itself() {
+    let Some(t) = T::new("remote-restart") else {
+        return;
+    };
+    let (mut main, mut window) = (t.main, t.window);
+    for (how, key) in [
+        ("a page", keycode::Y),
+        ("a page", keycode::Y),
+        ("a page", keycode::Y),
+        ("a service", keycode::M),
+        ("a service", keycode::M),
+        ("itself", keycode::NUM_1),
+        ("itself", keycode::NUM_1),
+        ("an alarm", keycode::NUM_2),
+    ] {
+        eprintln!("restart by {how}");
+        if key == keycode::NUM_2 {
+            // The alarm comes 5 s later at the earliest, as on Android; an
+            // app that was there for less than that long "closed at once".
+            std::thread::sleep(andruna_sysd::exits::AT_ONCE);
+        }
+        t.env.focus(window);
+        (main, window) = restarted(&t, main, window, || t.last_key(window, key));
+    }
+}
+
+/// An activity whose process ends before it handled the launch starts in a
+/// new one, as on Android; not for ever, and not after a crash.
+#[test]
+fn an_activity_whose_process_ends_at_its_start_starts_again() {
+    for (test, key, created, resumed) in [
+        // The first process ends, the second one shows it.
+        ("remote-ending-one", keycode::NUM_3, 2, true),
+        // Each one ends: given up.
+        ("remote-ending-all", keycode::NUM_4, 3, false),
+        // Each one starts it anew and ends.
+        ("remote-ending-anew", keycode::NUM_6, 3, false),
+        ("remote-ending-crash", keycode::NUM_5, 1, false),
+    ] {
+        let Some(t) = T::new(test) else {
+            return;
+        };
+        let from = t.now();
+        t.last_key(t.window, key);
+        t.after(from, &format!("main ending created {created}"));
+        if resumed {
+            t.after(from, "main ending resumed");
+        } else {
+            t.until(&[], STEP);
+        }
+        std::thread::sleep(Duration::from_secs(4));
+        assert_eq!(t.count("main ending created "), created, "key {key}");
+        assert_eq!(names(&t.env, APP).len(), usize::from(resumed));
+    }
+}
+
+/// The user's stop is not such an end.
+#[test]
+fn a_stop_while_an_app_restarts_itself_is_final() {
+    let Some(t) = T::new("remote-restart-stop") else {
+        return;
+    };
+    let server = t.env.supervisor.system_server().expect("the system server");
+    let held = server.hold_line("@andruna start org.andruna.remote org.andruna.remote ");
+    t.last_key(t.window, keycode::NUM_1);
+    assert!(held.wait(STEP), "it is not started again");
+    // Its process ended by itself: "not running" is fine.
+    let _ = t.env.supervisor.stop(APP);
+    drop(held);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(names(&t.env, APP), [""; 0]);
+}
+
 /// A process nobody needs ends, by the app's request and by the limits; the
 /// main one and its window stay.
 #[test]
