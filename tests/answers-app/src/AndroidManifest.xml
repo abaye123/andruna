@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.answers">
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <application android:label="Answers test" android:hasCode="true">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Never runs: its jobs wait for an hour. -->
+        <service android:name=".WaitingJob" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <provider android:name=".FirstProvider" android:exported="false"
+            android:authorities="org.andruna.answers.first" android:initOrder="1" />
+        <provider android:name=".SecondProvider" android:exported="false"
+            android:authorities="org.andruna.answers.second" android:initOrder="2">
+            <meta-data android:name="org.andruna.answers.KEY" android:value="1" />
+        </provider>
+        <provider android:name=".OtherProcessProvider" android:exported="false"
+            android:authorities="org.andruna.answers.other" android:process=":other" />
+    </application>
+</manifest>

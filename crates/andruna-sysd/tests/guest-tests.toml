@@ -42,6 +42,7 @@ apps = [
 ]
 # What apps ask of the system: services, devices, media, input, graphics.
 services = [
+    "answers_app",
     "audio_capture",
     "bluetooth_app",
     "ca_store_app",
