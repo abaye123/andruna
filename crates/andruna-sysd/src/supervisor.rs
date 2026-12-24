@@ -1026,6 +1026,7 @@ impl Supervisor {
         self.wire_locales();
         let _ = server.locales_changed(&crate::locales::current());
         let _ = server.clock_changed(crate::locales::clock());
+        let _ = server.auto_time_changed(crate::auto_time::current());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.main_host(framework::SYSTEM_PACKAGE) {
                 h.kill(StopCause::StartFailed);
@@ -1776,11 +1777,20 @@ impl Supervisor {
         self.package_for_pid(pid)
     }
 
-    /// Drags from Windows onto apps' windows, whoever owns those (ADR
-    /// 0241).
+    /// Drags over apps' windows, whoever owns those: from Windows (ADR
+    /// 0241) and the apps' own (ADR 0274).
     pub fn drags(self: &Arc<Self>) -> &Arc<crate::drag::Drags> {
         self.drags.get_or_init(|| {
             let drags = crate::drag::Drags::new(self.documents.clone());
+            let own = Arc::downgrade(&drags);
+            self.windows
+                .set_drag_handler(Arc::new(move |drag, package, step| {
+                    if let Some(d) = own.upgrade() {
+                        d.own(drag, package, step);
+                    }
+                }));
+            let shown: std::sync::Weak<crate::wm::WindowManager> = Arc::downgrade(&self.windows);
+            drags.set_windows(shown);
             let watched = drags.clone();
             let windows = Arc::downgrade(&self.windows);
             let started = std::thread::Builder::new()
@@ -3984,13 +3994,20 @@ impl Supervisor {
         crate::proxy::watch();
     }
 
-    /// Passes changes of the user's languages on (ADR 0139).
+    /// Passes changes of the user's languages (ADR 0139), and of what
+    /// Windows sets by itself (ADR 0203), on.
     fn wire_locales(self: &Arc<Self>) {
         if self.locales_wired.swap(true, Ordering::SeqCst) {
             return;
         }
         let me = Arc::downgrade(self);
         let on_clock = me.clone();
+        let on_auto_time = me.clone();
+        crate::auto_time::watch(move |a| {
+            if let Some(s) = on_auto_time.upgrade().and_then(|sup| sup.system_server()) {
+                let _ = s.auto_time_changed(a);
+            }
+        });
         crate::locales::watch(
             move |tags| {
                 if let Some(sup) = me.upgrade() {
@@ -4247,6 +4264,11 @@ impl Supervisor {
                 }
             }) as crate::apps::UseSink
         });
+        // An app muted the microphone, for every app (ADR 0273).
+        let microphone_muted = self
+            .system_server()
+            .map(|s| s.microphone_muted())
+            .unwrap_or_default();
         // Cameras too, after the CAMERA check (ADR 0151).
         let camera: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
         {
@@ -4311,6 +4333,7 @@ impl Supervisor {
             capture,
             microphone_use,
             in_use,
+            microphone_muted,
             camera,
             camera_images,
             storage,
@@ -4540,6 +4563,13 @@ impl Supervisor {
         }
         // Nobody says any more what the apps may use.
         if package == framework::SYSTEM_PACKAGE && !replaced {
+            // An app's mute of the microphone goes with it (ADR 0273).
+            if let Some(server) = self
+                .framework()
+                .and_then(|fw| fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            {
+                server.microphone_muted().store(false, Ordering::SeqCst);
+            }
             let processes = self.processes();
             for h in processes.all() {
                 h.in_use.set(Default::default());

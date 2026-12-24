@@ -22,7 +22,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
-use crate::linux::stat::{S_IFMT, S_IFREG, S_IFSOCK};
+use crate::linux::stat::{S_IFIFO, S_IFMT, S_IFREG, S_IFSOCK};
 use crate::sys::ea;
 
 /// The process's umask. Android starts application processes with 077.
@@ -54,7 +54,7 @@ pub(crate) fn set_created(h: &OwnedHandle, mode: u32) {
 /// the stored file type of a special file.
 fn stored_mode(perm: u32, info: &os::Info) -> u32 {
     let kind = match info.mode {
-        Some(m) if m & S_IFMT == S_IFSOCK => S_IFSOCK,
+        Some(m) if matches!(m & S_IFMT, S_IFSOCK | S_IFIFO) => m & S_IFMT,
         _ if info.directory => crate::linux::stat::S_IFDIR,
         _ => S_IFREG,
     };
@@ -71,6 +71,8 @@ pub fn fchmod(fd: i32, mode: u32) -> SysResult<()> {
         r.raw_handle()
     } else if let Some(d) = f.downcast::<Directory>() {
         d.raw_handle()
+    } else if let Some(h) = f.downcast().and_then(crate::pipe::PipeEnd::file) {
+        h
     } else {
         // Pipes, sockets and lx's own files have no stored mode.
         return Err(Errno::EPERM);
@@ -95,7 +97,7 @@ pub fn fchmodat(dirfd: i32, path: &[u8], mode: u32, flags: u32) -> SysResult<()>
     let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
     let (h, info) = open_handle(
         &r,
-        FILE_READ_ATTRIBUTES.0 | FILE_WRITE_EA.0,
+        FILE_READ_ATTRIBUTES.0 | FILE_READ_EA.0 | FILE_WRITE_EA.0,
         OPEN_EXISTING,
         FILE_FLAGS_AND_ATTRIBUTES(0),
         nofollow,

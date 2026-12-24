@@ -82,15 +82,16 @@ channel of [gl-in-apps.md](gl-in-apps.md). Decisions:
     `getInputDevice`, `getInputDeviceIds`, `getKeyCharacterMap`,
     `registerInputDevicesChangedListener` (InputManagerGlobal registers
     one before its first query and would throw without it),
-    `setPointerIcon` (false: not shown yet);
+    `setPointerIcon` (false: not shown yet), `hasKeys` and
+    `getKeyCodeForKeyLocation` (the keys the compositor sends);
   - `input_method` (IInputMethodManager): `addClient`,
     `startInputOrWindowGainedFocus` (takes the editor's
     `IRemoteInputConnection`; the client gets `setActive(true)` when its
     window takes the focus and `onStartInputResult` with
     `InputBindResult.NO_IME`, Android's answer when no Android input
     method is installed);
-  - every other method of both: `EX_UNSUPPORTED_OPERATION`, counted in
-    the log.
+  - every other method of both: no reply, so the caller gets its proxy's
+    default, as from the system server (ADR 0052); logged by name.
   Transaction codes are generated from the `.aidl` files of the pinned
   tag (`aosp/guest/input/aidl_codes.py`). IME events arrive on an IME
   pipe in the window-channel wire format and become one-way

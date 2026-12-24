@@ -163,6 +163,19 @@ pub fn map_scan_code(scan: u16) -> Option<(i32, i32)> {
     Some(k)
 }
 
+/// Every Android key code [`map_scan_code`] gives, ascending: the keys the
+/// keyboard has for an app that asks (`InputDevice.hasKeys`).
+pub fn key_codes() -> Vec<i32> {
+    let mut codes: Vec<i32> = (0..=0xFF)
+        .chain(0xE000..=0xE0FF)
+        .chain([SCAN_PAUSE])
+        .filter_map(|scan| map_scan_code(scan).map(|(_, code)| code))
+        .collect();
+    codes.sort_unstable();
+    codes.dedup();
+    codes
+}
+
 /// The meta state bits a held modifier key contributes.
 pub fn modifier_meta(code: i32) -> i32 {
     match code {

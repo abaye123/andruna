@@ -49,13 +49,13 @@ public final class StorageStatsService extends UnsupportedIStorageStatsManager {
         return super.onTransact(code, data, reply, flags);
     }
 
-    private static RuntimeException failed(String message) {
+    static RuntimeException failed(String message) {
         // How a service hands a checked exception to its manager.
         return new ParcelableException(new IOException(message));
     }
 
     /** The internal volume, the only one; another is an IOException, as on Android. */
-    private static StatFs volume(String volumeUuid) {
+    static StatFs volume(String volumeUuid) {
         if (volumeUuid != StorageManager.UUID_PRIVATE_INTERNAL) {
             throw failed("Failed to find storage device for UUID " + volumeUuid);
         }

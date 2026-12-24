@@ -1014,6 +1014,9 @@
   <data name="LibraryOpenApp" xml:space="preserve">
     <value>פתיחת &#x2068;{0}&#x2069;</value>
   </data>
+  <data name="LibraryMoreActions" xml:space="preserve">
+    <value>פעולות נוספות עבור &#x2068;{0}&#x2069;</value>
+  </data>
   <data name="InstallDialogTitle" xml:space="preserve">
     <value>התקנת אפליקציה</value>
   </data>

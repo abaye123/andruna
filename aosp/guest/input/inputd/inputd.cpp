@@ -20,7 +20,17 @@
  *                               devices with a key character map get a new
  *                               generation, so the framework reloads them)
  *   setPointerIcon(...)         false: pointer icons are not shown yet
- * Every other method gets EX_UNSUPPORTED_OPERATION and is counted.
+ *   hasKeys(device, sources, keys, exist)
+ *                               which keys the compositor sends for the
+ *                               device; a negative id is any device
+ *   getKeyCodeForKeyLocation(device, key)
+ *                               the same key: the compositor's key codes
+ *                               are positions, in every layout
+ * Every other method is answered as the system server answers one it does
+ * not implement (Coverage, ADR 0052): no reply, which the caller's proxy
+ * reads as null, 0, false or an empty list. The first call of each is
+ * logged by name. So a device has no vibrators, lights, sensors or
+ * battery, which is what these methods are asked for.
  *
  * `input_method` (com.android.internal.view.IInputMethodManager):
  *   addClient(client, fallbackConnection, displayId)
@@ -32,7 +42,9 @@
  *     compositor, not from an input method process)
  *   getImeTrackerService(): null, no IME request tracker (the framework
  *     then drops its ImeTracker events, as it allows)
- * Every other method gets EX_UNSUPPORTED_OPERATION and is counted.
+ * Every other method is answered the same way as those of `input`: there
+ * are no Android input methods, so the lists of them are empty and the
+ * current one is null.
  *
  * IME text: with --ime-fd, the descriptor (a socket connected to sysd,
  * ADR 0053) carries the compositor's IME events in its wire format
@@ -88,6 +100,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -183,6 +196,8 @@ struct Device {
     bool hasKcm;
     std::string name;
     std::vector<Range> ranges;
+    // The key codes the compositor sends for it.
+    std::set<int32_t> keys;
 };
 
 std::vector<Device> gDevices;
@@ -191,7 +206,6 @@ std::vector<Device> gDevices;
 std::mutex gKcmLock;
 std::shared_ptr<KeyCharacterMap> gKcm;
 int32_t gKcmGeneration = 1;
-std::atomic<int> gUnsupported{0};
 const char* gBasePath = "/system/usr/keychars/Generic.kcm";
 const char* gOverlayPath = nullptr;
 
@@ -215,6 +229,9 @@ bool loadDevices(const char* path) {
             Range r;
             s >> r.axis >> r.source >> r.min >> r.max >> r.flat >> r.fuzz >> r.resolution;
             gDevices.back().ranges.push_back(r);
+        } else if (kind == "keys" && !gDevices.empty()) {
+            int32_t key;
+            while (s >> key) gDevices.back().keys.insert(key);
         }
     }
     return true;
@@ -320,12 +337,40 @@ void writeInputDevice(Parcel* p, const Device& d) {
     p->writeInt32(-1); // view behavior: primary directional motion axis (none)
 }
 
-status_t unsupported(Parcel* reply, const char* service, uint32_t code) {
-    int n = ++gUnsupported;
-    fprintf(stderr, "andruna_inputd: %s transaction %u not implemented (%d so far)\n", service,
-            code, n);
-    return binder::Status::fromExceptionCode(binder::Status::EX_UNSUPPORTED_OPERATION)
-            .writeToParcel(reply);
+// A method this service does not implement: no reply, as the system
+// server's services answer one (Coverage), so the caller goes on with the
+// value its proxy reads from an empty reply. An exception in the reply
+// would be thrown in the app.
+status_t unanswered(const char* service, const char* method) {
+    static std::mutex lock;
+    static std::set<std::string> logged;
+    const std::string name = std::string(service) + "." + method;
+    std::lock_guard<std::mutex> g(lock);
+    if (logged.insert(name).second) {
+        fprintf(stderr, "andruna_inputd: missing %s (asked by uid %d)\n", name.c_str(),
+                static_cast<int>(IPCThreadState::self()->getCallingUid()));
+    }
+    return UNKNOWN_TRANSACTION;
+}
+
+// The most keys one hasKeys call may ask for; Android has a few hundred.
+const int32_t kMaxKeys = 1 << 16;
+
+// InputReader::hasKeys: marks in `exists` the keys of the devices that
+// match, and says whether one of them has keys at all.
+bool hasKeys(int32_t deviceId, uint32_t sourceMask, const std::vector<int32_t>& keyCodes,
+             std::vector<bool>* exists) {
+    bool any = false;
+    for (const Device& d : gDevices) {
+        if (deviceId >= 0 && d.id != deviceId) continue;
+        // sourcesMatchMask: the class bits do not count.
+        if ((static_cast<uint32_t>(d.sources) & sourceMask & ~0xffu) == 0) continue;
+        any |= !d.keys.empty();
+        for (size_t i = 0; i < keyCodes.size(); i++) {
+            if (d.keys.count(keyCodes[i]) != 0) (*exists)[i] = true;
+        }
+    }
+    return any;
 }
 
 // IInputDevicesChangedListener objects (one per app process).
@@ -439,8 +484,37 @@ protected:
                 reply->writeNoException();
                 reply->writeBool(false);
                 return OK;
+            case TRANSACTION_hasKeys: {
+                const int32_t device = data.readInt32();
+                const uint32_t sources = data.readUint32();
+                std::vector<int32_t> keys;
+                data.readInt32Vector(&keys);
+                // The caller's boolean[]: only its length is sent, and the
+                // reply must have the same.
+                const int32_t count = data.readInt32();
+                if (count < 0 || static_cast<size_t>(count) < keys.size() || count > kMaxKeys) {
+                    return binder::Status::fromExceptionCode(
+                                   binder::Status::EX_ILLEGAL_ARGUMENT,
+                                   "keyExists must be at least as large as keyCodes")
+                            .writeToParcel(reply);
+                }
+                std::vector<bool> exists(count, false);
+                const bool any = hasKeys(device, sources, keys, &exists);
+                reply->writeNoException();
+                reply->writeBool(any);
+                reply->writeInt32(count);
+                for (bool e : exists) reply->writeBool(e);
+                return OK;
+            }
+            case TRANSACTION_getKeyCodeForKeyLocation: {
+                const Device* d = findDevice(data.readInt32());
+                const int32_t key = data.readInt32();
+                reply->writeNoException();
+                reply->writeInt32(d != nullptr && d->hasKcm && key > 0 ? key : 0);
+                return OK;
+            }
             default:
-                return unsupported(reply, "input", code);
+                return unanswered("input", method_name(code));
         }
     }
 
@@ -524,7 +598,7 @@ protected:
                 reply->writeStrongBinder(nullptr);
                 return OK;
             default:
-                return unsupported(reply, "input_method", code);
+                return unanswered("input_method", method_name(code));
         }
     }
 

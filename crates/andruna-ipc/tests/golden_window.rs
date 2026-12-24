@@ -8,9 +8,9 @@
 
 use andruna_ipc::window::{
     ActivitySpec, AndroidConfig, CHILD_INPUT_FOCUSABLE, CHILD_INPUT_TOUCH_MODAL,
-    CHILD_INPUT_WATCH_OUTSIDE, Capture, ChromeText, Contact, Display, FromApp, ImeEvent, Joystick,
-    Layout, LocationUse, Orientation, Placement, Point, Rect, Settings, SizePreset, Space, Spec,
-    Splash, SplashColors, StartingWindow, Step, ToApp,
+    CHILD_INPUT_WATCH_OUTSIDE, Capture, ChromeText, Contact, Display, DragMotion, FromApp,
+    ImeEvent, Joystick, Layout, LocationUse, Orientation, Placement, Point, Rect, Settings,
+    SizePreset, Space, Spec, Splash, SplashColors, StartingWindow, Step, ToApp,
 };
 
 pub fn spec() -> Spec {
@@ -250,6 +250,18 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
             ToApp::CaptureMinimized { id: 10 },
         ),
         ("to_app.close", ToApp::Close),
+        (
+            "to_app.start_drag",
+            ToApp::StartDrag {
+                id: 18,
+                device: 4,
+                pointer: 1,
+                shadow: 9,
+                hot: (-3, 40),
+                per_mille: 707,
+            },
+        ),
+        ("to_app.end_drag", ToApp::EndDrag),
         ("to_app.ime_committed", ToApp::ImeCommitted { id: 77 }),
         (
             "to_app.activity",
@@ -376,6 +388,27 @@ pub fn from_app() -> Vec<(&'static str, FromApp)> {
             },
         ),
         ("from_app.shown", FromApp::Shown),
+        (
+            "from_app.drag_started",
+            FromApp::DragStarted {
+                id: 18,
+                at: Some((100, 200)),
+            },
+        ),
+        (
+            "from_app.drag_started_none",
+            FromApp::DragStarted { id: 19, at: None },
+        ),
+        (
+            "from_app.drag_move",
+            FromApp::Drag(DragMotion::Move { x: 101, y: 0 }),
+        ),
+        ("from_app.drag_leave", FromApp::Drag(DragMotion::Leave)),
+        (
+            "from_app.drag_drop",
+            FromApp::Drag(DragMotion::Drop { x: 7, y: 900 }),
+        ),
+        ("from_app.drag_cancel", FromApp::Drag(DragMotion::Cancel)),
         (
             "from_app.ime_composing",
             FromApp::ImeEvent(ImeEvent::Composing {

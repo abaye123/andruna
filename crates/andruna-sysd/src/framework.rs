@@ -98,6 +98,8 @@
 //! @andruna secure <run> <0|1>                         whether a window of the process has FLAG_SECURE
 //!                                                     (ADR 0261): with its first window, then changes
 //! @andruna awake <none|system|display>              the strongest wake lock apps hold (ADR 0123)
+//! @andruna microphone <muted|open>                    an app muted the microphone, for every app,
+//!                                                     or turned it on again (ADR 0273)
 //! @andruna alarms <ms|-> <ms|->                       when the first alarms that start Andruna are due
 //!                                                     (ADR 0234)
 //! @andruna input-channel <token> <run>                the process's window wants its InputChannel
@@ -268,6 +270,8 @@ pub enum Reply {
     },
     /// The strongest wake lock apps hold (ADR 0123).
     Awake(crate::power::Wake),
+    /// An app muted the microphone, or turned it on again.
+    MicrophoneMuted(bool),
     /// When the first alarms that start Andruna are due (ADR 0234).
     Alarms(crate::alarms::Next),
     /// A request about another window's surface (ADR 0108).
@@ -701,6 +705,11 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             return crate::alarms::Next::parse(&rest.join(" ")).map(Reply::Alarms);
         }
         "awake" => Reply::Awake(crate::power::Wake::parse(w.next()?)?),
+        "microphone" => Reply::MicrophoneMuted(match w.next()? {
+            "muted" => true,
+            "open" => false,
+            _ => return None,
+        }),
         "package-reset" => {
             let package = w.next()?.to_string();
             let dropped = w.collect::<Vec<_>>().join(" ");
@@ -1575,6 +1584,8 @@ pub struct SystemServer {
     on_process: Mutex<Option<ProcessHandler>>,
     /// Keeps the PC awake for the apps' wake locks (ADR 0123).
     awake: crate::power::Awake,
+    /// The apps' captures deliver silence while it is set (ADR 0273).
+    microphone_muted: Arc<AtomicBool>,
 }
 
 impl SystemServer {
@@ -1615,6 +1626,7 @@ impl SystemServer {
             on_start: Mutex::new(None),
             on_process: Mutex::new(None),
             awake: crate::power::Awake::start(),
+            microphone_muted: Arc::default(),
         };
         s.send(&hello_line())?;
         let (w, h, dpi, hz) = crate::sys::primary_display().unwrap_or((1920, 1080, 96, 60));
@@ -1636,6 +1648,11 @@ impl SystemServer {
         crate::info!("features", list = crate::features::line(&hw).trim_end());
         s.send(&crate::features::line(&hw))?;
         Ok(s)
+    }
+
+    /// Whether an app muted the microphone, now and later.
+    pub fn microphone_muted(&self) -> Arc<AtomicBool> {
+        self.microphone_muted.clone()
     }
 
     /// Queues a control line (see [`Control`]): never waits for the system
@@ -1781,6 +1798,10 @@ impl SystemServer {
         match r {
             Reply::InputChannel { .. } | Reply::Window(_) => unreachable!("handled above"),
             Reply::Awake(w) => self.awake.set(w),
+            Reply::MicrophoneMuted(muted) => {
+                crate::info!("microphone_muted", muted = muted);
+                self.microphone_muted.store(muted, Ordering::SeqCst);
+            }
             Reply::Alarms(next) => {
                 drop(s);
                 if let Some(h) = self
@@ -2509,6 +2530,12 @@ impl SystemServer {
         self.send(&crate::locales::clock_line(clock))
     }
 
+    /// Tells the system server whether Windows sets its clock and time zone
+    /// by itself (ADR 0203).
+    pub fn auto_time_changed(&self, a: crate::auto_time::AutoTime) -> io::Result<()> {
+        self.send(&crate::auto_time::line(a))
+    }
+
     /// Tells the system server Windows' proxy settings changed (ADR 0148).
     pub fn proxy_changed(&self, s: &crate::proxy::Settings) -> io::Result<()> {
         self.send(&crate::proxy::line(s))
@@ -3014,6 +3041,15 @@ mod tests {
                 }))
             );
         }
+        assert_eq!(
+            parse_reply("@andruna microphone muted"),
+            Some(Reply::MicrophoneMuted(true))
+        );
+        assert_eq!(
+            parse_reply("@andruna microphone open"),
+            Some(Reply::MicrophoneMuted(false))
+        );
+        assert_eq!(parse_reply("@andruna microphone off"), None);
         assert_eq!(
             parse_reply("@andruna secure com.example.app com.example.app 42 no"),
             None

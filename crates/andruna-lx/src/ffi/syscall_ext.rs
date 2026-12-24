@@ -369,6 +369,38 @@ pub(crate) unsafe fn dispatch(sysno: Sysno, a: [i64; 6]) -> SysResult<i64> {
             Sysno::Getppid => Ok(i64::from(crate::process::getppid())),
             Sysno::Readv => sys_iov(int(0), ptr(1), int(2), false),
             Sysno::Writev => sys_iov(int(0), ptr(1), int(2), true),
+            Sysno::Preadv => sys_iov_at(int(0), ptr(1), int(2), a[3], false),
+            Sysno::Pwritev => sys_iov_at(int(0), ptr(1), int(2), a[3], true),
+            // Offset -1 is the file's own.
+            Sysno::Preadv2 | Sysno::Pwritev2 if int(5) & !RWF_HIPRI != 0 => Err(Errno::EOPNOTSUPP),
+            Sysno::Preadv2 if a[3] == -1 => sys_iov(int(0), ptr(1), int(2), false),
+            Sysno::Pwritev2 if a[3] == -1 => sys_iov(int(0), ptr(1), int(2), true),
+            Sysno::Preadv2 => sys_iov_at(int(0), ptr(1), int(2), a[3], false),
+            Sysno::Pwritev2 => sys_iov_at(int(0), ptr(1), int(2), a[3], true),
+            Sysno::Sendfile => with_offset(ptr(2), |at| {
+                fs::transfer::sendfile(int(0), int(1), at, ptr(3)).map(|n| n as i64)
+            }),
+            Sysno::CopyFileRange => with_offset(ptr(1), |from| {
+                with_offset(ptr(3), |to| {
+                    fs::transfer::copy_file_range(int(0), from, int(2), to, ptr(4), uint(5))
+                        .map(|n| n as i64)
+                })
+            }),
+            Sysno::Splice => with_offset(ptr(1), |from| {
+                with_offset(ptr(3), |to| {
+                    fs::transfer::splice(int(0), from, int(2), to, ptr(4), uint(5))
+                        .map(|n| n as i64)
+                })
+            }),
+            Sysno::Fallocate => zero(fs::data::fallocate(int(0), int(1), a[2], a[3])),
+            Sysno::Fadvise64 => zero(fs::data::fadvise(int(0), a[2], int(3))),
+            Sysno::Readahead => zero(fs::data::readahead(int(0))),
+            Sysno::Sync => {
+                fs::data::sync();
+                Ok(0)
+            }
+            Sysno::Syncfs => zero(fs::data::syncfs(int(0))),
+            Sysno::SyncFileRange => zero(fs::data::sync_file_range(int(0), a[1], a[2], uint(3))),
             Sysno::Sendmsg => sys_sendmsg(int(0), ptr(1), int(2)),
             Sysno::Recvmsg => sys_recvmsg(int(0), ptr(1), int(2)),
             Sysno::Shutdown => with_socket(int(0), |_, s| s.shutdown(int(1))).map(|()| 0),
@@ -695,6 +727,27 @@ pub(super) unsafe fn write_addr(addr: usize, len: usize, bytes: &[u8]) -> SysRes
     unsafe { write_arg(len as *mut i32, bytes.len() as i32) }
 }
 
+/// Runs `f` with the file offset at `p` (none for NULL) and stores where
+/// it ends.
+///
+/// # Safety
+///
+/// `p` is NULL or a readable and writable `off_t`.
+unsafe fn with_offset(
+    p: usize,
+    f: impl FnOnce(Option<&mut i64>) -> SysResult<i64>,
+) -> SysResult<i64> {
+    if p == 0 {
+        return f(None);
+    }
+    // SAFETY: contract.
+    let mut at = unsafe { read_arg(p as *const i64) }?;
+    let r = f(Some(&mut at));
+    // SAFETY: contract.
+    unsafe { write_arg(p as *mut i64, at) }?;
+    r
+}
+
 /// # Safety
 ///
 /// As for [`write_addr`].
@@ -753,19 +806,63 @@ unsafe fn sys_iov(fd: i32, v: usize, n: i32, write: bool) -> SysResult<i64> {
         }
         return Ok(off as i64);
     }
+    // SAFETY: contract.
+    unsafe {
+        each_buffer(iov, |buf, _| {
+            if write {
+                file.write(buf)
+            } else {
+                file.read(buf)
+            }
+        })
+    }
+}
+
+/// `preadv`/`pwritev`: [`sys_iov`] for files, at the offset `at`; the
+/// file's own offset stays.
+///
+/// # Safety
+///
+/// As for [`sys_iov`].
+unsafe fn sys_iov_at(fd: i32, v: usize, n: i32, at: i64, write: bool) -> SysResult<i64> {
+    if !(0..=UIO_MAXIOV as i32).contains(&n) || at < 0 {
+        return Err(Errno::EINVAL);
+    }
+    // SAFETY: contract.
+    let iov = unsafe { iovecs(v as u64, n as u64) }?;
+    let file = FDS.get(fd)?;
+    // SAFETY: contract.
+    unsafe {
+        each_buffer(iov, |buf, before| {
+            let at = at.checked_add(before).ok_or(Errno::EINVAL)?;
+            if write {
+                file.pwrite(buf, at)
+            } else {
+                file.pread(buf, at)
+            }
+        })
+    }
+}
+
+/// Gives `io` each buffer and the number of bytes moved before it, until
+/// one is not used up. An error after some bytes ends the call with their
+/// number.
+///
+/// # Safety
+///
+/// Each iovec is a valid buffer.
+unsafe fn each_buffer(
+    iov: Vec<[u64; 2]>,
+    mut io: impl FnMut(UserBuf, i64) -> SysResult<usize>,
+) -> SysResult<i64> {
     let mut total: i64 = 0;
     for [base, len] in iov {
         if len == 0 {
             continue;
         }
-        // SAFETY: each iovec is a valid buffer (contract).
+        // SAFETY: contract.
         let buf = unsafe { UserBuf::new(base as *mut u8, len as usize) };
-        let r = if write {
-            file.write(buf)
-        } else {
-            file.read(buf)
-        };
-        match r {
+        match io(buf, total) {
             Ok(k) => {
                 total += k as i64;
                 if (k as u64) < len {
@@ -804,6 +901,8 @@ const _: () = {
 const CMSG_HDR: usize = 16;
 const SCM_MAX_FD: usize = 253;
 const UIO_MAXIOV: u64 = 1024;
+/// A hint for polled disks; the other `RWF_*` flags are refused.
+const RWF_HIPRI: i32 = 0x1;
 
 fn cmsg_align(n: usize) -> usize {
     (n + 7) & !7

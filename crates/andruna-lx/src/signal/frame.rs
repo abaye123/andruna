@@ -346,6 +346,7 @@ unsafe fn handle(ep: *mut EXCEPTION_POINTERS, no_commit: bool) -> bool {
             pc,
             regs: arch::fault_registers(ctx),
             at: std::time::Instant::now(),
+            handled: false,
         }))
     });
     // SAFETY: `ctx` is the exception context (contract).
@@ -368,6 +369,8 @@ pub struct FaultNote {
     /// General registers at the fault, named by [`FAULT_REGISTERS`].
     pub regs: [u64; 16],
     pub at: std::time::Instant,
+    /// The handler returned (one that leaves with `siglongjmp` does not).
+    pub handled: bool,
 }
 
 /// The names of [`FaultNote::regs`].
@@ -658,6 +661,9 @@ pub unsafe fn sigreturn(uc: u64) -> crate::errno::Errno {
     if uc == 0 {
         return crate::errno::Errno::EFAULT;
     }
+    LAST_FAULT.with(|n| {
+        n.set(n.get().map(|f| FaultNote { handled: true, ..f }));
+    });
     let t = current();
     // SAFETY: `uc` is a frame's ucontext (contract); the hidden part
     // follows it.

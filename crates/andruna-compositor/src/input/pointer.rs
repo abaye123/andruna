@@ -149,6 +149,16 @@ impl PointerTracker {
         !self.active.is_empty()
     }
 
+    /// The `ACTION_CANCEL` of the gesture in progress, which goes on here:
+    /// the app loses it to a drag (ADR 0274). `None` without one.
+    pub fn held(&self, time_ns: i64, meta: i32) -> Option<MotionEvent> {
+        self.is_down().then(|| {
+            let mut e = self.event(ACTION_CANCEL, time_ns, meta, self.active_pointers());
+            e.flags |= FLAG_CANCELED;
+            e
+        })
+    }
+
     /// Drops new contacts that start outside the app's window (the
     /// letterbox around a non-resizable app): Android does not deliver a
     /// down outside a window to it. Contacts already down keep their

@@ -30,6 +30,7 @@ pub mod app_network;
 pub mod app_proxy;
 pub mod appcontainer;
 pub mod apps;
+pub mod auto_time;
 pub mod backup;
 pub mod binder;
 pub mod broker;

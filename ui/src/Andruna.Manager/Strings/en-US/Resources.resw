@@ -1014,6 +1014,9 @@
   <data name="LibraryOpenApp" xml:space="preserve">
     <value>Open &#x2068;{0}&#x2069;</value>
   </data>
+  <data name="LibraryMoreActions" xml:space="preserve">
+    <value>More actions for &#x2068;{0}&#x2069;</value>
+  </data>
   <data name="InstallDialogTitle" xml:space="preserve">
     <value>Install an app</value>
   </data>

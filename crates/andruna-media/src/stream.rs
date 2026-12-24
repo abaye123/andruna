@@ -13,8 +13,9 @@
 //! endpoint goes away) it reopens on the new default, the frames that were
 //! in the old endpoint's buffer counting as played; a stream opened with
 //! `disconnect_on_change` reports a disconnection instead, as AAudio
-//! streams do. With no endpoint at all an output consumes its frames in
-//! real time (a null sink) until one appears, so writers never hang.
+//! streams do. With no endpoint at all, when it is opened or later, an
+//! output consumes its frames in real time (a null sink) until one appears,
+//! so apps play on a PC without one and writers never hang.
 
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -131,6 +132,8 @@ struct Inner {
 
 struct Shared {
     cfg: Config,
+    /// Opens the current default endpoint.
+    endpoint: OpenEndpoint,
     frame: usize,
     m: Mutex<Inner>,
     cv: Condvar,
@@ -161,6 +164,10 @@ fn qpc_to_mono(qpc: u64) -> i64 {
 
 impl Stream {
     pub fn open(cfg: Config) -> Result<Stream, i32> {
+        Stream::open_on(cfg, open_endpoint)
+    }
+
+    fn open_on(cfg: Config, endpoint: OpenEndpoint) -> Result<Stream, i32> {
         if !(1..=8).contains(&cfg.channels)
             || (cfg.rate != 0 && !(4000..=192_000).contains(&cfg.rate))
         {
@@ -171,6 +178,7 @@ impl Stream {
         crate::devices::subscribe(&wake);
         let sh = Arc::new(Shared {
             cfg,
+            endpoint,
             frame,
             m: Mutex::new(Inner {
                 ring: Ring::new(1, frame),
@@ -507,6 +515,12 @@ struct Endpoint {
     key: String,
 }
 
+type OpenEndpoint =
+    fn(&windows::Win32::Media::Audio::IMMDeviceEnumerator, &Config) -> Result<Endpoint, i32>;
+
+/// The rate of an output that asks for the endpoint's and has none.
+const NULL_RATE: u32 = 48_000;
+
 fn open_endpoint(
     e: &windows::Win32::Media::Audio::IMMDeviceEnumerator,
     cfg: &Config,
@@ -566,8 +580,10 @@ fn run(sh: Arc<Shared>, ready: Sender<Result<(), i32>>) {
         }
     };
     let cfg = sh.cfg;
-    let ep = match open_endpoint(&e, &cfg) {
-        Ok(ep) => ep,
+    let ep = match (sh.endpoint)(&e, &cfg) {
+        Ok(ep) => Some(ep),
+        // No output on this PC: it plays into nothing until one appears.
+        Err(errno::ENODEV) if cfg.direction == Direction::Output => None,
         Err(err) => {
             let _ = ready.send(Err(err));
             return;
@@ -575,31 +591,42 @@ fn run(sh: Arc<Shared>, ready: Sender<Result<(), i32>>) {
     };
     {
         let mut i = sh.lock();
-        let c = &ep.client;
-        let default_cap = c.rate / 10;
-        let cap = if cfg.capacity_frames == 0 {
-            default_cap
+        let mut info = match &ep {
+            Some(Endpoint { client: c, key }) => Info {
+                rate: c.rate,
+                burst_frames: c.period_frames,
+                device_rate: c.mix_rate,
+                latency_frames: c.latency_frames,
+                device_id: crate::devices::id_of(key),
+                low_latency: c.low_latency,
+                ..Info::default()
+            },
+            None => {
+                let rate = if cfg.rate == 0 { NULL_RATE } else { cfg.rate };
+                Info {
+                    rate,
+                    // Windows' period.
+                    burst_frames: rate / 100,
+                    device_rate: rate,
+                    ..Info::default()
+                }
+            }
+        };
+        info.channels = cfg.channels;
+        info.capacity_frames = if cfg.capacity_frames == 0 {
+            info.rate / 10
         } else {
             cfg.capacity_frames
         }
-        .max(c.period_frames);
-        i.ring = Ring::new(cap as usize, sh.frame);
-        i.threshold = cap as usize;
-        i.info = Info {
-            rate: c.rate,
-            channels: cfg.channels,
-            capacity_frames: cap,
-            burst_frames: c.period_frames,
-            device_rate: c.mix_rate,
-            latency_frames: c.latency_frames,
-            device_id: crate::devices::id_of(&ep.key),
-            low_latency: c.low_latency,
-        };
+        .max(info.burst_frames);
+        i.ring = Ring::new(info.capacity_frames as usize, sh.frame);
+        i.threshold = info.capacity_frames as usize;
+        i.info = info;
     }
     let _ = ready.send(Ok(()));
     match cfg.direction {
-        Direction::Output => output(&sh, &e, Some(ep)),
-        _ => input(&sh, &e, Some(ep)),
+        Direction::Output => output(&sh, &e, ep),
+        _ => input(&sh, &e, ep),
     }
 }
 
@@ -664,7 +691,11 @@ fn output(
     e: &windows::Win32::Media::Audio::IMMDeviceEnumerator,
     first: Option<Endpoint>,
 ) {
-    let cfg = sh.cfg;
+    // The next endpoint plays at the rate the app was told.
+    let cfg = Config {
+        rate: sh.lock().info.rate,
+        ..sh.cfg
+    };
     let mut cur = first;
     let mut running = false;
     // Frames of `read` before the current client's position 0.
@@ -722,8 +753,9 @@ fn output(
                 crate::log(false, format_args!("output disconnected"));
             } else {
                 drop(i);
-                let next = open_endpoint(e, &cfg).ok();
+                let next = (sh.endpoint)(e, &cfg).ok();
                 i = sh.lock();
+                i.demand = 0;
                 if let Some(ep) = &next {
                     i.info.device_id = crate::devices::id_of(&ep.key);
                     i.info.burst_frames = ep.client.period_frames;
@@ -888,7 +920,9 @@ fn output(
             retry = Instant::now() + STALL_RETRY;
         }
         if cur.is_none() {
-            // A null sink: consume in real time.
+            // A null sink: consume in real time. A low-latency writer
+            // delivers what is asked for: a period at a time.
+            i.demand = i.info.burst_frames as usize;
             if want {
                 let (t0, r0) = *null_clock.get_or_insert((Instant::now(), i.read));
                 let due = r0 + (t0.elapsed().as_secs_f64() * f64::from(i.info.rate)) as u64;
@@ -957,7 +991,7 @@ fn input(
                 i.disconnected = true;
             } else {
                 drop(i);
-                let next = open_endpoint(e, &cfg).ok();
+                let next = (sh.endpoint)(e, &cfg).ok();
                 i = sh.lock();
                 if let Some(ep) = &next {
                     i.info.device_id = crate::devices::id_of(&ep.key);
@@ -1061,6 +1095,87 @@ mod tests {
         let mut w = Watch::default();
         assert!(!run(&mut w, &mut t, 2_900, true, |_| 0));
         assert!(!run(&mut w, &mut t, 10_000, true, |k| 1 + k));
+    }
+
+    /// An output of a PC that has none.
+    fn silent(rate: u32, low_latency: bool) -> Stream {
+        let cfg = Config {
+            direction: Direction::Output,
+            rate,
+            channels: 2,
+            encoding: Encoding::Pcm16,
+            capacity_frames: 0,
+            low_latency,
+            disconnect_on_change: false,
+        };
+        Stream::open_on(cfg, |_, _| Err(errno::ENODEV)).expect("an output without an endpoint")
+    }
+
+    /// Writes `ms` of silence; the time until it was played.
+    fn plays(s: &Stream, ms: u64) -> Duration {
+        let frames = u64::from(s.info().rate) * ms / 1000;
+        let t = Instant::now();
+        assert_eq!(s.start(), 0);
+        let written = s
+            .write(
+                &vec![0; frames as usize * s.frame_bytes()],
+                Some(Duration::from_secs(10)),
+            )
+            .unwrap();
+        assert_eq!(written as u64, frames, "all of it is taken");
+        s.stop();
+        while s.status().state != State::Stopped as i32 {
+            assert!(t.elapsed() < Duration::from_secs(20), "{:?}", s.status());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(s.status().position, frames);
+        t.elapsed()
+    }
+
+    #[test]
+    fn a_pc_without_an_output_plays_into_nothing_in_real_time() {
+        let s = silent(0, false);
+        let i = s.info();
+        assert_eq!((i.rate, i.capacity_frames, i.device_id), (48_000, 4_800, 0));
+        let t = plays(&s, 600);
+        assert!(
+            (Duration::from_millis(550)..Duration::from_millis(1500)).contains(&t),
+            "{t:?}"
+        );
+        // The rate asked for, and again after the stop.
+        let s = silent(8_000, false);
+        assert_eq!(s.info().rate, 8_000);
+        for _ in 0..2 {
+            s.stop_now();
+            assert_eq!(s.flush(), 0);
+            assert_eq!(s.start(), 0);
+            let from = s.status().position;
+            s.write(&vec![0; 800 * s.frame_bytes()], None).unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            assert_eq!(s.status().position - from, 800);
+        }
+    }
+
+    #[test]
+    fn a_low_latency_writer_goes_on_without_an_output() {
+        let s = silent(48_000, true);
+        // One period queued, as a callback client plays.
+        assert_eq!(s.set_threshold(s.info().burst_frames), 480);
+        let t = plays(&s, 300);
+        assert!(
+            (Duration::from_millis(250)..Duration::from_millis(1500)).contains(&t),
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn no_microphone_is_an_error() {
+        let cfg = Config {
+            direction: Direction::Input,
+            ..silent(0, false).sh.cfg
+        };
+        let r = Stream::open_on(cfg, |_, _| Err(errno::ENODEV));
+        assert_eq!(r.err(), Some(errno::ENODEV));
     }
 
     #[test]

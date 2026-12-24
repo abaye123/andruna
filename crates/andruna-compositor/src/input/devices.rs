@@ -10,13 +10,14 @@
 //! ```text
 //! device <id> <sources> <keyboard type> <has key character map 0|1> <name>
 //! range <axis> <source> <min> <max> <flat> <fuzz> <resolution>
+//! keys <key code> <key code> ...
 //! ```
 //!
-//! (`range` lines belong to the device above them; numbers are decimal,
-//! sources and axes are Android's values.)
+//! (`range` and `keys` lines belong to the device above them; numbers are
+//! decimal, sources, axes and key codes are Android's values.)
 
-use super::device;
-use crate::android::{motion, source};
+use super::{device, keys};
+use crate::android::{keycode, motion, source};
 
 /// `InputDevice.KEYBOARD_TYPE_*`.
 pub const KEYBOARD_TYPE_NONE: i32 = 0;
@@ -44,6 +45,9 @@ pub struct DeviceInfo {
     /// Whether the device has a key character map (keyboards: the base
     /// map with the layout's overlay).
     pub has_kcm: bool,
+    /// The key codes the compositor sends for the device, as
+    /// `InputDevice.hasKeys` answers them.
+    pub keys: Vec<i32>,
     pub ranges: Vec<MotionRange>,
 }
 
@@ -80,6 +84,7 @@ pub fn all(width: i32, height: i32) -> Vec<DeviceInfo> {
             sources: source::KEYBOARD,
             keyboard_type: KEYBOARD_TYPE_ALPHABETIC,
             has_kcm: true,
+            keys: vec![keycode::BACK],
             ranges: vec![],
         },
         DeviceInfo {
@@ -88,6 +93,7 @@ pub fn all(width: i32, height: i32) -> Vec<DeviceInfo> {
             sources: source::KEYBOARD,
             keyboard_type: KEYBOARD_TYPE_ALPHABETIC,
             has_kcm: true,
+            keys: keys::key_codes(),
             ranges: vec![],
         },
         DeviceInfo {
@@ -96,6 +102,7 @@ pub fn all(width: i32, height: i32) -> Vec<DeviceInfo> {
             sources: ms,
             keyboard_type: KEYBOARD_TYPE_NONE,
             has_kcm: false,
+            keys: vec![],
             ranges: xy(ms)
                 .into_iter()
                 .chain([
@@ -110,6 +117,7 @@ pub fn all(width: i32, height: i32) -> Vec<DeviceInfo> {
             sources: ts,
             keyboard_type: KEYBOARD_TYPE_NONE,
             has_kcm: false,
+            keys: vec![],
             ranges: xy(ts)
                 .into_iter()
                 .chain([
@@ -133,6 +141,7 @@ pub fn all(width: i32, height: i32) -> Vec<DeviceInfo> {
             sources: ps,
             keyboard_type: KEYBOARD_TYPE_NONE,
             has_kcm: false,
+            keys: vec![],
             ranges: xy(ps)
                 .into_iter()
                 .chain([
@@ -163,6 +172,13 @@ pub fn to_config(devices: &[DeviceInfo]) -> String {
             u8::from(d.has_kcm),
             d.name
         ));
+        if !d.keys.is_empty() {
+            s.push_str("keys");
+            for k in &d.keys {
+                s.push_str(&format!(" {k}"));
+            }
+            s.push('\n');
+        }
         for r in &d.ranges {
             s.push_str(&format!(
                 "range {} {} {} {} {} {} {}\n",
@@ -188,9 +204,19 @@ mod tests {
         assert_eq!(ts.ranges[1].max, 1079.0);
         let c = to_config(&d);
         assert!(
-            c.starts_with("device -1 257 2 1 Virtual\ndevice 1 257 2 1 Andruna keyboard\n"),
+            c.starts_with(
+                "device -1 257 2 1 Virtual\nkeys 4\ndevice 1 257 2 1 Andruna keyboard\nkeys 4 7 8 "
+            ),
             "{c}"
         );
         assert!(c.contains("\nrange 0 4098 0 1919 0 0 0\n"), "{c}");
+        // Keys a PC's keyboard has, and one only a game controller has.
+        let keyboard = d.iter().find(|d| d.id == device::KEYBOARD).unwrap();
+        for k in [keycode::ENTER, keycode::A, keycode::DPAD_UP, keycode::BACK] {
+            assert!(keyboard.keys.contains(&k), "{k}");
+        }
+        const BUTTON_A: i32 = 96;
+        assert!(!keyboard.keys.contains(&BUTTON_A));
+        assert!(ts.keys.is_empty());
     }
 }

@@ -42,6 +42,9 @@ public sealed class PackageTile(string packageName, string label, string version
     /// <summary>The Open button's name for screen readers and its tooltip ("Open Notes").</summary>
     public string OpenName { get; init; } = string.Empty;
 
+    /// <summary>The name of the button that opens the tile's menu, for screen readers, and its tooltip.</summary>
+    public string MoreName { get; init; } = string.Empty;
+
     /// <summary>Opens the app as the app page's Open button does (<see cref="AppOpening"/>).</summary>
     public ICommand OpenCommand { get; init; } = new RelayCommand(() => { }, canExecute: false);
 
@@ -261,6 +264,7 @@ public sealed class LibraryViewModel : ObservableObject
             CanOpen = canOpen,
             StateText = background ? _strings.Get("LibraryRunsInBackground") : string.Empty,
             OpenName = _strings.Format("LibraryOpenApp", label),
+            MoreName = _strings.Format("LibraryMoreActions", label),
             OpenCommand = new RelayCommand(() => Open(tile!), canOpen),
         };
         return tile;

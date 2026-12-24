@@ -348,3 +348,112 @@ fn of_moves_in_a_row_the_last_is_sent() {
         ]
     );
 }
+
+/// The windows of apps that drag: every drag starts at its picture's
+/// pixel, but those of the device 9.
+#[derive(Default)]
+struct Dragging(Mutex<Vec<String>>);
+
+impl Dragging {
+    fn log(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+impl Windows for Dragging {
+    fn start_drag(&self, package: &str, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
+        let n = drag - OWN_DRAG;
+        self.0.lock().unwrap().push(format!("{package} starts {n}"));
+        (d.device != 9).then_some(d.hot)
+    }
+
+    fn end_drag(&self, drag: u64) {
+        let n = drag - OWN_DRAG;
+        self.0.lock().unwrap().push(format!("end {n}"));
+    }
+
+    fn end_drags(&self) {
+        self.0.lock().unwrap().push("end all".into());
+    }
+}
+
+#[test]
+fn an_apps_own_drag_is_started_in_its_window_and_told_of_by_its_number() {
+    let f = Fixture::new("own");
+    let own = |device| OwnDrag {
+        device,
+        pointer: 0,
+        shadow: 3,
+        hot: (4, 5),
+        per_mille: 707,
+    };
+    // Without windows there is no drag.
+    assert_eq!(f.drags.start(APP, OWN_DRAG + 1, &own(2)), None);
+    let windows = Arc::new(Dragging::default());
+    let weak: Weak<Dragging> = Arc::downgrade(&windows);
+    f.drags.set_windows(weak);
+    // A number of a drag from Windows.
+    assert_eq!(f.drags.start(APP, 7, &own(2)), None);
+    assert!(windows.log().is_empty());
+    assert_eq!(f.drags.start(APP, OWN_DRAG + 1, &own(9)), None);
+    assert_eq!(f.drags.start(APP, OWN_DRAG + 2, &own(2)), Some((4, 5)));
+    f.drags
+        .own(OWN_DRAG + 2, APP, DragStep::Move { x: 1, y: 2 });
+    f.drags.own(OWN_DRAG + 2, APP, DragStep::End);
+    let app = APP.to_string();
+    assert_eq!(
+        f.next(),
+        (OWN_DRAG + 2, app.clone(), DragStep::Move { x: 1, y: 2 })
+    );
+    assert_eq!(f.next(), (OWN_DRAG + 2, app, DragStep::End));
+    f.drags.finish(OWN_DRAG + 2);
+    assert_eq!(
+        windows.log(),
+        [
+            format!("{APP} starts 1"),
+            format!("{APP} starts 2"),
+            "end 2".into()
+        ]
+    );
+    // The system server that asked for the drags is gone.
+    f.drags.set_sink(None);
+    assert_eq!(windows.log(), ["end all"]);
+}
+
+#[test]
+fn moves_are_joined_within_one_drag_only() {
+    let (tx, rx) = channel();
+    let n = |drag, package: &str, step| Notice::Drag {
+        drag,
+        package: package.into(),
+        step,
+    };
+    let at = |x| DragStep::Move { x, y: 0 };
+    for m in [
+        n(1, APP, at(1)),
+        n(1, APP, at(2)),
+        n(2, APP, at(3)),
+        n(2, "com.example.other", at(4)),
+        n(2, "com.example.other", at(5)),
+        n(2, "com.example.other", DragStep::Leave),
+        n(2, "com.example.other", at(6)),
+    ] {
+        tx.send(m).unwrap();
+    }
+    drop(tx);
+    let mut ahead = None;
+    let mut got = Vec::new();
+    while let Some(m) = next(&rx, &mut ahead) {
+        got.push(m);
+    }
+    assert_eq!(
+        got,
+        [
+            n(1, APP, at(2)),
+            n(2, APP, at(3)),
+            n(2, "com.example.other", at(5)),
+            n(2, "com.example.other", DragStep::Leave),
+            n(2, "com.example.other", at(6)),
+        ]
+    );
+}

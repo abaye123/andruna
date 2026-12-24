@@ -5,6 +5,8 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AppOpsManager;
 import android.app.ApplicationExitInfo;
+import android.bluetooth.BluetoothManager;
+import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Intent;
@@ -12,7 +14,9 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.database.Cursor;
+import android.location.LocationManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.Handler;
@@ -32,7 +36,7 @@ import java.util.List;
 /**
  * What an app sees of the special app accesses (drawing over other apps,
  * changing system settings, all files access) and of a permission the user
- * changes on the manager's page, for
+ * changes on the manager's page, and the settings a device has, for
  * crates/andruna-sysd/tests/special_access.rs, and its media store items
  * after a restart. Each line starts with
  * "access: "; "now ..." is logged whenever the state changes.
@@ -113,6 +117,46 @@ public class MainActivity extends Activity {
         return new Intent(PAGES[i][1], Uri.parse("package:" + getPackageName()));
     }
 
+    /** What every device has, read as apps do that expect a value. */
+    private void defaults() {
+        ContentResolver cr = getContentResolver();
+        try {
+            say("defaults setup " + Settings.Secure.getInt(cr, "user_setup_complete")
+                    + " provisioned " + Settings.Global.getInt(cr,
+                            Settings.Global.DEVICE_PROVISIONED)
+                    + " airplane " + Settings.Global.getInt(cr, Settings.Global.AIRPLANE_MODE_ON)
+                    + " accessibility " + Settings.Secure.getInt(cr,
+                            Settings.Secure.ACCESSIBILITY_ENABLED)
+                    + " keyboard [" + Settings.Secure.getString(cr,
+                            Settings.Secure.DEFAULT_INPUT_METHOD) + "]"
+                    + " name " + Build.MODEL.equals(Settings.Global.getString(cr,
+                            Settings.Global.DEVICE_NAME))
+                    + " animation " + Settings.Global.getFloat(cr,
+                            Settings.Global.WINDOW_ANIMATION_SCALE));
+            say("defaults brightness " + Settings.System.getInt(cr,
+                    Settings.System.SCREEN_BRIGHTNESS)
+                    + " mode " + Settings.System.getInt(cr, Settings.System.SCREEN_BRIGHTNESS_MODE)
+                    + " font " + (Settings.System.getFloat(cr, Settings.System.FONT_SCALE)
+                            == getResources().getConfiguration().fontScale));
+            // The settings say what the services say.
+            boolean location = getSystemService(LocationManager.class).isLocationEnabled();
+            BluetoothManager bt = getSystemService(BluetoothManager.class);
+            boolean radio = bt != null && bt.getAdapter() != null && bt.getAdapter().isEnabled();
+            say("defaults location " + (Settings.Secure.getInt(cr, Settings.Secure.LOCATION_MODE)
+                            == (location ? Settings.Secure.LOCATION_MODE_HIGH_ACCURACY
+                                    : Settings.Secure.LOCATION_MODE_OFF))
+                    + " bluetooth " + (Settings.Global.getInt(cr, Settings.Global.BLUETOOTH_ON)
+                            == (radio ? 1 : 0)));
+            say("defaults time " + Settings.Global.getInt(cr, Settings.Global.AUTO_TIME)
+                    + " zone " + Settings.Global.getInt(cr, Settings.Global.AUTO_TIME_ZONE));
+        } catch (Settings.SettingNotFoundException e) {
+            say("defaults without " + e.getMessage());
+        }
+        // One nobody has keeps none.
+        say("unset " + Settings.Secure.getString(cr, "enabled_accessibility_services") + " "
+                + Settings.System.getInt(cr, "org.andruna.access.mine", -1));
+    }
+
     private void open(int i) {
         if (i == PAGES.length) {
             allowed();
@@ -125,6 +169,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         setContentView(new View(this));
+        defaults();
         say("timeout " + Settings.System.getInt(getContentResolver(),
                 Settings.System.SCREEN_OFF_TIMEOUT, -1));
         boolean again = getPreferences(0).contains("kept");
@@ -141,7 +186,7 @@ public class MainActivity extends Activity {
             say("resolves " + PAGES[i][0] + " "
                     + (getPackageManager().resolveActivity(page(i), 0) != null));
         }
-        say("denied " + put(Settings.System.SCREEN_OFF_TIMEOUT, "60000"));
+        say("denied " + put(Settings.System.SCREEN_OFF_TIMEOUT, "120000"));
         say("secure " + thrown(() -> Settings.Secure.putString(getContentResolver(),
                 "default_input_method", "x")));
         watchModes();
@@ -164,7 +209,7 @@ public class MainActivity extends Activity {
                         getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT, -1));
             }
         });
-        say("allowed " + put(Settings.System.SCREEN_OFF_TIMEOUT, "60000"));
+        say("allowed " + put(Settings.System.SCREEN_OFF_TIMEOUT, "120000"));
         say("invalid " + put(Settings.System.DTMF_TONE_WHEN_DIALING, "7"));
         say("own " + put("org.andruna.access.mine", "1"));
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(50, 50,
@@ -222,7 +267,7 @@ public class MainActivity extends Activity {
             }
         }
         if (Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_OFF_TIMEOUT,
-                -1) > 0) {
+                -1) == 120000) {
             try {
                 long last = ContentUris.parseId(Uri.parse(
                         getPreferences(0).getString("deleted", "")));

@@ -21,6 +21,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use crate::android::keycode;
+use crate::app_drag::{AppDrag, DragMotion};
 use crate::channel::InputPublisher;
 use crate::chrome::{self, Button, ChromeLayout, ChromeText, LocationLight, LocationUse};
 use crate::clock;
@@ -183,6 +184,23 @@ pub struct WindowSpec {
     pub joystick: Option<JoystickConfig>,
 }
 
+/// A drag the window's app starts ([`Compositor::start_drag`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DragSpec {
+    /// The Android device and pointer id whose gesture drags.
+    pub device: i32,
+    pub pointer: i32,
+    /// The child surface (ADR 0120) with the picture shown at the pointer.
+    /// The drag owns it from its start on: what the app still says of it
+    /// does not matter, and it goes when the drag ends. `None`: no
+    /// picture.
+    pub shadow: Option<SurfaceId>,
+    /// The picture's pixel at the pointer.
+    pub hot: (i32, i32),
+    /// 0 to 1.
+    pub opacity: f32,
+}
+
 /// What the compositor reports.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -257,6 +275,12 @@ pub enum Event {
     Destroyed {
         window: WindowId,
     },
+    /// What the pointer of a drag the app started did
+    /// ([`Compositor::start_drag`]).
+    Drag {
+        window: WindowId,
+        motion: DragMotion,
+    },
     /// A window that replaces a starting window was shown over it
     /// ([`WindowSpec::starting_window`]); the starting window can go.
     Shown {
@@ -324,6 +348,8 @@ enum Cmd {
     Drive(WindowId, Step, Sender<io::Result<()>>),
     /// Whether the window's input is all handled (`None`: no window).
     InputIdle(WindowId, Sender<Option<bool>>),
+    StartDrag(WindowId, DragSpec, Sender<Option<(i32, i32)>>),
+    EndDrag(WindowId),
     FirstFrame(WindowId),
     SetImeCaret(WindowId, Rect),
     FinishComposition(WindowId),
@@ -383,6 +409,8 @@ const STARTING_REVEAL_TIMER: usize = 6;
 pub const STARTING_REVEAL_MS: u32 = 20_000;
 /// Pulls a touchpad gesture's updates while it runs.
 const TOUCHPAD_TIMER: usize = 7;
+/// Reports the last move of the app's drag (ADR 0274).
+const DRAG_TIMER: usize = 8;
 /// About a frame; Windows' timers round it up to their resolution.
 const TOUCHPAD_UPDATE_MS: u32 = 8;
 /// How long a touchpad contact may show nothing before the pulling stops.
@@ -674,6 +702,25 @@ impl Compositor {
         self.call(|r| Cmd::InputIdle(w, r))?
             .ok_or_else(|| io::Error::other("no such window"))
     }
+
+    /// The gesture in progress on `w` becomes a drag of its app
+    /// (`View.startDragAndDrop`, ADR 0274): the app's window gets its
+    /// `ACTION_CANCEL`, the shadow shows above all of the app's content
+    /// and follows the pointer, and [`Event::Drag`] says where that is,
+    /// until [`Compositor::end_drag`]. Returns the pointer's place in the
+    /// app's pixels, or `None` when there is no drag: the pointer named is
+    /// not down, the shadow is no surface of the app's, or another drag
+    /// has not ended.
+    pub fn start_drag(&self, w: WindowId, d: DragSpec) -> io::Result<Option<(i32, i32)>> {
+        self.call(|r| Cmd::StartDrag(w, d, r))
+    }
+
+    /// The window's drag is over: its shadow goes. When the pointer is
+    /// still down, the rest of its gesture does not reach the app.
+    pub fn end_drag(&self, w: WindowId) -> io::Result<()> {
+        self.send(Cmd::EndDrag(w))
+    }
+
     /// The window's app used the device's location (sysd's location
     /// broker): the location indicator shows while it does (ADR 0145).
     pub fn location_used(&self, w: WindowId, u: LocationUse) -> io::Result<()> {
@@ -926,6 +973,8 @@ struct Win {
     commit_wait: Option<(u32, i64)>,
     /// Where the current pointer gesture goes.
     gesture: crate::child_input::Target,
+    /// The app's drag (ADR 0274), with its shadow while that shows.
+    drag: Option<(AppDrag, Option<SurfaceId>)>,
     /// Whether the Windows window has the keyboard focus, and which of
     /// the task's windows gets it.
     has_focus: bool,
@@ -1326,6 +1375,12 @@ fn command(c: Cmd) {
                 relayout(h);
             }
         }
+        Cmd::StartDrag(w, d, reply) => {
+            let _ = reply.send(with_window(w, |s, win| start_drag(s, win, d)).flatten());
+        }
+        Cmd::EndDrag(w) => {
+            with_window(w, end_drag);
+        }
         Cmd::SetJoystick(w, j) => {
             let h = with_window(w, |s, win| {
                 if j.is_none() {
@@ -1668,19 +1723,22 @@ fn new_surface(
     Ok(id)
 }
 
+/// The window's main surface (its lowest one) and its z order.
+fn main_surface(w: &Win) -> Option<(SurfaceId, i32)> {
+    w.surfaces
+        .iter()
+        .filter(|v| v.child.is_none())
+        .min_by_key(|v| v.z)
+        .map(|v| (v.id, v.z))
+}
+
 /// The rectangles, in client pixels, of the window's surfaces drawn above
 /// its main surface (its lowest one): surfaces of further windows
 /// (dialogs, popups) and child surfaces on top of their parent (ADR 0120).
 /// An app's WebView windows are child windows above all composed content,
 /// so the app clips them by these (ADR 0116).
 fn occluders(w: &Win) -> Vec<[i32; 4]> {
-    let Some(main) = w
-        .surfaces
-        .iter()
-        .filter(|v| v.child.is_none())
-        .min_by_key(|v| v.z)
-        .map(|v| (v.id, v.z))
-    else {
+    let Some(main) = main_surface(w) else {
         return Vec::new();
     };
     let (ox, oy) = w.layout.map_or((0, 0), |l| (l.content.left, l.content.top));
@@ -1744,11 +1802,13 @@ fn send_occluders(w: &mut Win, force: bool) {
 
 /// Puts the window's surfaces in their visual order: by z order, each
 /// with its backing at the bottom, then its child surfaces below it, the
-/// surface itself, its child surfaces above it (ADR 0120).
+/// surface itself, its child surfaces above it (ADR 0120). The shadow of a
+/// drag is above everything (ADR 0274).
 fn restack(w: &Win) -> io::Result<()> {
     let mut tops: Vec<&Surf> = w.surfaces.iter().filter(|v| v.child.is_none()).collect();
     tops.sort_by_key(|v| v.z);
     let mut layers = Vec::with_capacity(w.surfaces.len() * 2 + 1);
+    let shadow = w.drag.as_ref().and_then(|(_, s)| *s);
     // One dim layer, below the topmost surface that dims (the window
     // manager's dimmer), set to its amount.
     let dim_below = dim_target(&tops);
@@ -1762,6 +1822,7 @@ fn restack(w: &Win) -> io::Result<()> {
         let mut kids: Vec<(&Surf, i32)> = w
             .surfaces
             .iter()
+            .filter(|v| Some(v.id) != shadow)
             .filter_map(|v| {
                 v.child
                     .filter(|c| c.parent == t.id && c.visible)
@@ -1779,6 +1840,10 @@ fn restack(w: &Win) -> io::Result<()> {
             layers.push(Layer::Backing(&k.visual));
             layers.push(Layer::Content(&k.visual));
         }
+    }
+    if let Some(v) = w.surfaces.iter().find(|v| Some(v.id) == shadow) {
+        layers.push(Layer::Backing(&v.visual));
+        layers.push(Layer::Content(&v.visual));
     }
     w.tree.set_surfaces(&layers)
 }
@@ -1853,8 +1918,20 @@ fn create_child(
     id.0
 }
 
+/// Whether `surface` is the shadow of a drag: the drag places it and
+/// keeps it, as SurfaceFlinger keeps a layer the window manager holds
+/// after the app let go of it.
+fn is_shadow(w: &Win, surface: u64) -> bool {
+    w.drag
+        .as_ref()
+        .is_some_and(|(_, s)| s.is_some_and(|s| s.0 == surface))
+}
+
 /// Places a child surface of the window (ADR 0120).
 fn place_child(s: &State, w: &mut Win, g: ChildGeometry) {
+    if is_shadow(w, g.surface) {
+        return;
+    }
     let Some(i) = w
         .surfaces
         .iter()
@@ -2296,6 +2373,7 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 typed: std::collections::VecDeque::new(),
                 commit_wait: None,
                 gesture: crate::child_input::Target::Main,
+                drag: None,
                 has_focus: false,
                 focus: crate::child_input::Target::Main,
                 presented: Vec::new(),
@@ -2765,11 +2843,12 @@ fn drain_channel(s: &mut State, w: &mut Win) {
             SurfaceMessage::ChildGeometry(g) => place_child(s, w, g),
             SurfaceMessage::RemoveChild { surface } => {
                 // Only child surfaces: the window service owns the others.
-                if let Some(id) = w
-                    .surfaces
-                    .iter()
-                    .find(|v| v.id.0 == surface && v.child.is_some())
-                    .map(|v| v.id)
+                if !is_shadow(w, surface)
+                    && let Some(id) = w
+                        .surfaces
+                        .iter()
+                        .find(|v| v.id.0 == surface && v.child.is_some())
+                        .map(|v| v.id)
                 {
                     remove_surface(s, w, id);
                 }
@@ -3151,9 +3230,132 @@ fn deliver(s: &State, w: &mut Win, event: InputEvent) {
     deliver_now(s, w, event);
 }
 
+/// Starts a drag of the window's app ([`Compositor::start_drag`]).
+fn start_drag(s: &State, w: &mut Win, d: DragSpec) -> Option<(i32, i32)> {
+    if w.drag.is_some() {
+        return None;
+    }
+    let size = app_window_size(w)?;
+    let main = main_surface(w)?;
+    let shadow = match d.shadow {
+        Some(id) => Some(
+            w.surfaces
+                .iter()
+                .position(|v| v.id == id && v.child.is_some())?,
+        ),
+        None => None,
+    };
+    let meta = w.keys.meta_state(win::locks());
+    let held = [&w.touch, &w.pen, &w.mouse]
+        .into_iter()
+        .find(|t| t.device_id() == d.device)?
+        .held(clock::uptime_ns(), meta)?;
+    let drag = AppDrag::new(&held, d.pointer, d.hot, size)?;
+    let at = drag.at();
+    deliver(s, w, InputEvent::Motion(held));
+    if let Some(i) = shadow {
+        // Under the main surface's root, whatever window of the app made
+        // it: that one may close while the drag goes on.
+        let v = &mut w.surfaces[i];
+        v.z = main.1;
+        v.child = Some(ChildPlace {
+            parent: main.0,
+            sub_z: i32::MAX,
+            x: 0,
+            y: 0,
+            visible: true,
+        });
+        let _ = s.gfx.set_surface_opacity(&v.visual, d.opacity);
+    }
+    w.drag = Some((drag, d.shadow));
+    let _ = restack(w);
+    move_shadow(s, w);
+    Some(at)
+}
+
+/// Puts the drag's shadow at the pointer.
+fn move_shadow(s: &State, w: &mut Win) {
+    let Some((d, Some(id))) = &w.drag else {
+        return;
+    };
+    let (x, y) = d.shadow_at();
+    let Some(v) = w.surfaces.iter_mut().find(|v| v.id == *id) else {
+        return;
+    };
+    if let Some(c) = v.child.as_mut() {
+        (c.x, c.y) = (x, y);
+    }
+    let _ = v.visual.set_position(x, y);
+    let _ = s.gfx.commit();
+    send_occluders(w, false);
+}
+
+/// The window's drag is over ([`Compositor::end_drag`]).
+fn end_drag(s: &State, w: &mut Win) {
+    let Some((d, shadow)) = w.drag.as_mut() else {
+        return;
+    };
+    d.end();
+    let shadow = shadow.take();
+    drag_done(w);
+    if let Some(id) = shadow {
+        remove_surface(s, w, id);
+    }
+}
+
+fn drag_done(w: &mut Win) {
+    if w.drag.as_ref().is_some_and(|(d, _)| d.done()) {
+        w.drag = None;
+    }
+}
+
+/// A pointer event while the app drags; whether it is the drag's and not
+/// the app's.
+fn drag_motion(s: &State, w: &mut Win, m: &crate::input::MotionEvent) -> bool {
+    let size = app_window_size(w);
+    let Some((d, _)) = w.drag.as_mut() else {
+        return false;
+    };
+    if let Some(size) = size {
+        d.resized(size);
+    }
+    let before = d.at();
+    let Some(said) = d.motion(m) else {
+        return false;
+    };
+    let moved = d.at() != before;
+    if d.waits() {
+        win::set_timer(
+            w.hwnd,
+            DRAG_TIMER,
+            (crate::app_drag::MOVE_INTERVAL_NS / 1_000_000) as u32,
+        );
+    }
+    if let Some(motion) = said {
+        emit(
+            s,
+            Event::Drag {
+                window: w.id,
+                motion,
+            },
+        );
+    }
+    if moved {
+        move_shadow(s, w);
+    }
+    drag_done(w);
+    true
+}
+
 /// [`deliver`] without the typing order.
 fn deliver_now(s: &State, w: &mut Win, event: InputEvent) {
     use crate::child_input::{self as ci, Target};
+    if let InputEvent::Motion(m) = &event
+        && w.drag.is_some()
+        && drag_motion(s, w, m)
+    {
+        return;
+    }
     match &event {
         InputEvent::Motion(m) if !w.children.is_empty() => {
             if ci::starts_gesture(m) {
@@ -3407,6 +3609,20 @@ fn handle_message(m: Msg) -> Option<isize> {
                 if let Some(mut w) = s.wins.remove(&m.hwnd.0) {
                     pump_typed(s, &mut w);
                     s.wins.insert(m.hwnd.0, w);
+                }
+            });
+            Some(0)
+        }
+        wm::WM_TIMER if m.wparam == DRAG_TIMER => {
+            // The last move of the app's drag, held back until now.
+            win::kill_timer(m.hwnd, DRAG_TIMER);
+            with_state(|s| {
+                if let Some(w) = s.wins.get_mut(&m.hwnd.0)
+                    && let Some((d, _)) = w.drag.as_mut()
+                    && let Some(motion) = d.late(clock::uptime_ns())
+                {
+                    let window = w.id;
+                    emit(s, Event::Drag { window, motion });
                 }
             });
             Some(0)

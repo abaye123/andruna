@@ -61,8 +61,9 @@ The dialog explains why. The reasons are:
 
 ## Removing an app
 
-- In Andruna: open the app's page from the library and choose
-  **Uninstall**. Tick "Keep the app's data" if you may install it again.
+- In Andruna: choose **Uninstall** in the app's menu in the library (the
+  button with three dots, or a right click) or on the app's page. Tick
+  "Keep the app's data" if you may install it again.
 - In Windows: Settings, Apps, Installed apps, find the app, Uninstall.
   Andruna asks whether to keep its data.
 

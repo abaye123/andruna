@@ -61,3 +61,33 @@ Settings > Special access in the management app lists every special app
 access with all the apps that ask for it, and the same switch as on each
 app's page. An access appears there only when Andruna has what it opens. An
 app whose settings cannot be read is named, not left out.
+
+### Values a device has before anyone writes
+
+A setting nobody wrote read as null, or threw `SettingNotFoundException`.
+On Android the first start writes many of them, so apps do not expect that:
+Key Mapper ends when `Secure.DEFAULT_INPUT_METHOD` is null. Now:
+
+- `Settings.System` starts with the platform's defaults for screen
+  brightness and timeout, rotation, font scale, vibration and dial tones.
+  Touch sounds are off, since Andruna plays none.
+- `Settings.Secure` and `Settings.Global` have the values that the service
+  of the subject gives: no input method chosen (an empty text), no
+  accessibility service, location on or off for the calling app, Wi-Fi and
+  Bluetooth on or off, no airplane mode, a normal ringer, a device whose
+  setup is complete. The device's name is its model, as Android's first
+  start sets it, and not the PC's name, which would tell every app
+  something about the user.
+- `Global.AUTO_TIME` and `AUTO_TIME_ZONE` are Windows' switches (Settings >
+  Time & language > Date & time), sent to the system server as an
+  `auto-time` control line, and observers hear of a change.
+- What Andruna has no answer for stays without a value: Wi-Fi while the
+  adapter is not connected (Windows does not say whether its radio is on),
+  and every other name.
+
+Alternative: Android's whole table of defaults. Many of its values describe
+parts Andruna does not have (dock sounds, lock screen, backup), and an app
+that finds a value takes the part to be there.
+
+Tests: `DeviceSettingsTest` and `SystemSettingsTest` on the host, and
+`special_access.rs` through the public API.
