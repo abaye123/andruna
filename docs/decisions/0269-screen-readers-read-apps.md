@@ -35,6 +35,9 @@ is listed, since toolkits look for one; touch exploration is on only with a
 screen reader. A handler for focus alone, which many programs set for the
 whole desktop, does not switch it on, nor does asking for the focused element:
 until a client reads the window the answer is the window.
+The window is there before the app's runtime. That somebody listens is said
+once, so the system server keeps it for a process that did not attach yet,
+at most 64 of them, until it attaches or ends.
 
 **What an app learns** is that assistive technology is in use, as on
 Android, never which.

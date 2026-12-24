@@ -598,6 +598,13 @@ public final class Control {
         mProcessListener = l;
     }
 
+    private volatile java.util.function.IntConsumer mExitListener;
+
+    /** Hears the id of every app process that ended, also of one that never attached. */
+    void setExitListener(java.util.function.IntConsumer l) {
+        mExitListener = l;
+    }
+
     /** Where {@code process-exit} lines go; written out when the channel closes. */
     void setExitRecords(ExitRecords exits) {
         mExits = exits;
@@ -630,6 +637,10 @@ public final class Control {
             l.onProcessExit(run, w[6], attached);
         }
         mRuns.ended(run.pid, seq);
+        java.util.function.IntConsumer ended = mExitListener;
+        if (ended != null) {
+            ended.accept(run.pid);
+        }
         return true;
     }
 
