@@ -2637,6 +2637,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   server goes on with the older number, and sysd refuses its background
   starts of the package until the next stop. Proper: a refusal carries the
   current number. (crates/andruna-sysd/src/processes.rs `tell_stops`)
+- **An app that restarts itself by an alarm right after its start** - the user
+  is told that it closed at once when it had been there for less than 3 s, as
+  its alarm comes 5 s later (Android's shortest time) and sysd waits 1 s.
+  Proper: the system server says that an alarm of the app is due.
+  (crates/andruna-sysd/src/supervisor.rs `tell_closed`)
 - **Tests miss reports once `sysd.log` is full** - it is rotated at 1 MiB, and
   the tests' `Env` reads only the current file: a report before the rotation
   is not found. Proper: read the rotated file too.

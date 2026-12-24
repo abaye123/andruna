@@ -179,6 +179,10 @@ pub struct Processes<H = HostProcess> {
     /// The starts that are under way, from before anything was looked at,
     /// with the last stop at that time.
     begun: HashMap<ProcessKey, u64>,
+    /// Those of them that show a window.
+    begun_with_window: HashSet<ProcessKey>,
+    /// When a run of a package that had a window ended last.
+    seen: HashMap<String, Instant>,
     /// How many stops there were, of all packages.
     stop_count: u64,
     stops: HashMap<String, Stop>,
@@ -192,6 +196,8 @@ impl<H> Default for Processes<H> {
             ended: HashMap::new(),
             starting: HashSet::new(),
             begun: HashMap::new(),
+            begun_with_window: HashSet::new(),
+            seen: HashMap::new(),
             stop_count: 0,
             stops: HashMap::new(),
             on_stop: None,
@@ -234,6 +240,29 @@ impl<H: Hosted> Processes<H> {
     /// The start of `key` came to its end, well or not.
     pub fn begun_ended(&mut self, key: &ProcessKey) {
         self.begun.remove(key);
+        self.begun_with_window.remove(key);
+    }
+
+    /// The start of `key` that began shows a window.
+    pub fn begun_with_window(&mut self, key: &ProcessKey) {
+        self.begun_with_window.insert(key.clone());
+    }
+
+    /// A run of `package` that had a window ended `at`.
+    pub fn seen(&mut self, package: &str, at: Instant) {
+        self.seen
+            .entry(package.to_string())
+            .and_modify(|t| *t = at.max(*t))
+            .or_insert(at);
+    }
+
+    /// Whether `package` showed itself again since the end `at` of a run of
+    /// it: it is being started with a window, or a later run with one ended,
+    /// about which the user is told if need be. A window it has now is the
+    /// window manager's to know.
+    pub fn is_back(&self, package: &str, at: Instant) -> bool {
+        self.begun_with_window.iter().any(|k| k.package == package)
+            || self.seen.get(package).is_some_and(|t| *t > at)
     }
 
     /// Why the start of `key` that goes on must not come to a process: its
@@ -610,6 +639,34 @@ mod tests {
         assert_eq!((left.successor, left.siblings), (None, false));
         assert!(!p.is_running("a.b"));
         assert!(!p.is_closing(1) && !p.is_background(1));
+    }
+
+    #[test]
+    fn a_package_is_back_for_the_user_by_a_run_with_a_window() {
+        let mut p = Processes::<Fake>::default();
+        let (main, side) = (
+            ProcessKey::new("a.b", "a.b"),
+            ProcessKey::new("a.b", "a.b:c"),
+        );
+        let t = Instant::now();
+        let later = |ms| t + Duration::from_millis(ms);
+        p.seen("a.b", t);
+        assert!(!p.is_back("a.b", t), "its own end");
+        // A start without a window (a service) shows the user nothing.
+        assert!(p.begin(&side, None));
+        assert!(!p.is_back("a.b", t));
+        p.begun_ended(&side);
+        // One with a window, from its begin on.
+        assert!(p.begin(&main, None));
+        p.begun_with_window(&main);
+        assert!(p.is_back("a.b", t) && !p.is_back("c.d", t));
+        p.begun_ended(&main);
+        // It ended as well: only the last end is told.
+        let (first, last) = (later(1000), later(1500));
+        p.seen("a.b", first);
+        p.seen("a.b", last);
+        p.seen("a.b", first);
+        assert!(p.is_back("a.b", first) && !p.is_back("a.b", last));
     }
 
     #[test]

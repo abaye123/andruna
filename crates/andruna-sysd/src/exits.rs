@@ -83,6 +83,10 @@ pub enum End<'a> {
 /// "at once" for the user: what there was to see was a splash screen.
 pub const AT_ONCE: Duration = Duration::from_secs(3);
 
+/// How long the user is not told that an app closed at once: one that
+/// restarts itself is started again by then (often by an alarm 100 ms later).
+pub const RESTART_TIME: Duration = Duration::from_secs(1);
+
 impl<'a> End<'a> {
     pub fn of(r: &'a ExitReport) -> Self {
         if let Some(s) = r.stop {

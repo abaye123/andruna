@@ -2,6 +2,8 @@ package org.andruna.remote;
 
 import android.app.Activity;
 import android.app.ActivityManager;
+import android.app.AlarmManager;
+import android.app.PendingIntent;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.BroadcastReceiver;
@@ -297,6 +299,39 @@ public class MainActivity extends Activity {
                     }
                     App.report(s.toString());
                 });
+                return true;
+            case KeyEvent.KEYCODE_Y:
+                startActivity(new Intent(this, RestartPage.class)
+                        .putExtra("main", Process.myPid())
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return true;
+            case KeyEvent.KEYCODE_M:
+                startService(new Intent(this, RestartService.class)
+                        .putExtra("main", Process.myPid()));
+                return true;
+            case KeyEvent.KEYCODE_1:
+                startActivity(RestartPage.fresh(this));
+                Runtime.getRuntime().exit(0);
+                return true;
+            case KeyEvent.KEYCODE_2:
+                getSystemService(AlarmManager.class).set(AlarmManager.RTC,
+                        System.currentTimeMillis() + 100,
+                        PendingIntent.getActivity(this, 0, RestartPage.fresh(this),
+                                PendingIntent.FLAG_CANCEL_CURRENT
+                                        | PendingIntent.FLAG_IMMUTABLE));
+                System.exit(0);
+                return true;
+            case KeyEvent.KEYCODE_3:
+                startActivity(new Intent(this, EndingPage.class).putExtra("ends", 1));
+                return true;
+            case KeyEvent.KEYCODE_4:
+                startActivity(new Intent(this, EndingPage.class).putExtra("ends", 100));
+                return true;
+            case KeyEvent.KEYCODE_5:
+                startActivity(new Intent(this, EndingPage.class).putExtra("throws", true));
+                return true;
+            case KeyEvent.KEYCODE_6:
+                startActivity(new Intent(this, EndingPage.class).putExtra("anew", true));
                 return true;
             case KeyEvent.KEYCODE_K:
                 for (ActivityManager.RunningAppProcessInfo p : others()) {

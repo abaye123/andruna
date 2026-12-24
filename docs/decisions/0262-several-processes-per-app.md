@@ -161,6 +161,34 @@ before it brings one back.
 - Kept as they are: the app's scheduled jobs and alarms. They start it again
   when they are due, where Android's force stop cancels them.
 
+## A process that ends before it started an activity
+
+An app that restarts itself ends its processes while its first activity is on
+its way to one of them. As on Android, an activity that a process was given
+and never reported as resumed is started again in a new process.
+
+- The system server waits for sysd's word on the end (`process-exit`, 10 s at
+  most, then it gives up). Only a process that ended itself, or that another
+  process of its app ended, counts: not a crash, a stop, a closed window or an
+  end from the Task Manager.
+- Only what was in front comes back: nothing behind an activity that is gone
+  with the process, and nothing that another process's activity covers.
+- Three processes of one name in a row may end so, each within a minute of the
+  last, then the start is given up. An activity that comes up starts the count
+  anew.
+- What its first launch took along (results, new intents, address grants)
+  goes to the new process too.
+- The user is told that an app closed at once only when 1 s later it shows no
+  window, is not being started with one, and no later run with one ended. So
+  several ends within a second are told once.
+- An app whose process ended while the user saw it may start an activity for
+  10 s more, as after an activity finished: its restart may come from an alarm
+  (5 s at the earliest). Not after a stop, and not when it was minimized.
+- The app's window closes with the old process and opens again where it was.
+- Started services come back as before (`ServiceRestart`). A broadcast on its
+  way to a process that ends is lost, as on Android, and a client gets
+  `DeadObjectException` from a provider whose process ends.
+
 ## What a process leaves behind
 When a process of an app has ended, sysd ends what is left in its job
 (`crates/andruna-sysd/src/hardening/job.rs`), then says that it ended:

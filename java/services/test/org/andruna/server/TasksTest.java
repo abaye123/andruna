@@ -157,6 +157,42 @@ public final class TasksTest {
         same(t.processDied(7), List.of("old", "old2"), "its activities");
         check(!t.running(P, 7, 1) && t.running(P, 8, 1), "only that process");
         same(t.top("org.example.other", 9, 1), "other", "other packages stay");
+
+        // Those that wait to be started again stay, up to one that is gone.
+        Tasks<String> u = new Tasks<>();
+        launch(u, "below");
+        push(u, "gone");
+        push(u, "next");
+        push(u, "top");
+        java.util.List<String> asked = new java.util.ArrayList<>();
+        same(u.processDied(7, a -> asked.add(a) && !a.equals("gone")), List.of("below", "gone"),
+                "the rest of the process");
+        same(asked, List.of("top", "next", "gone"), "from the front on");
+        check(!u.running(P, 7, 1) && u.taskOf("top") != null, "they have no process");
+        u.attached("top", 8);
+        check(u.running(P, 8, 1), "until the next one");
+
+        // One that is gone in the front task ends it for the tasks behind.
+        Tasks<String> two = new Tasks<>();
+        launch(two, "covered");
+        Tasks.Spec seen = spec(P, "seen", null, true);
+        two.add(two.create(seen, null), "seen", seen, 7);
+        same(two.processDied(7, a -> !a.equals("seen")), List.of("covered", "seen"),
+                "nothing comes back behind it");
+        // One that finishes does not.
+        Tasks<String> fin = new Tasks<>();
+        launch(fin, "started");
+        Tasks.Spec helper = spec(P, "helper", null, true);
+        fin.add(fin.create(helper, null), "helper", helper, 7);
+        fin.finish("helper");
+        same(fin.processDied(7, a -> true), List.of("helper"), "the one behind comes back");
+        check(fin.taskOf("started") != null, "it stays");
+        // Nor one that another process's activity covers.
+        Tasks<String> web = new Tasks<>();
+        launch(web, "parent");
+        web.add(web.taskOf("parent"), "child", spec(P, "child", null, false), 9);
+        same(web.processDied(7, a -> true), List.of("parent"), "the user sees another one");
+        same(web.top(P, 9, 1), "child", "which stays");
     }
 
     private static final String Q = "org.example.picker";
