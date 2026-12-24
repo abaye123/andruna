@@ -92,6 +92,8 @@ pub struct InputChannelPublisher {
     pending: VecDeque<(u32, i32, i64)>,
     /// The sequence numbers of the pending key events.
     pending_keys: VecDeque<u32>,
+    /// The focus events among them.
+    pending_focus: VecDeque<u32>,
     reader: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -148,6 +150,7 @@ impl InputChannelPublisher {
             next_event_id: 1,
             pending: VecDeque::new(),
             pending_keys: VecDeque::new(),
+            pending_focus: VecDeque::new(),
             reader: Some(reader),
         })
     }
@@ -210,6 +213,7 @@ impl InputChannelPublisher {
                     has_focus: *has_focus,
                 };
                 self.send(&m, seq, id, now_ns)?;
+                self.pending_focus.push_back(seq);
             }
             InputEvent::Ime(_) => return Err(PublishError::NotChannelEvent),
         }
@@ -253,6 +257,7 @@ impl InputChannelPublisher {
                     };
                     let (_, _, sent) = self.pending.remove(i).unwrap_or_default();
                     self.pending_keys.retain(|k| *k != seq);
+                    self.pending_focus.retain(|f| *f != seq);
                     out.push(Reply::Finished {
                         seq,
                         handled,
@@ -289,6 +294,11 @@ impl InputChannelPublisher {
     /// Key events sent and not finished.
     pub fn pending_keys(&self) -> usize {
         self.pending_keys.len()
+    }
+
+    /// Whether a focus event was sent and is not finished.
+    pub fn pending_focus(&self) -> bool {
+        !self.pending_focus.is_empty()
     }
 
     /// When the oldest unfinished event was published (for the
@@ -430,6 +440,27 @@ mod tests {
         );
         assert_eq!(r[4], Reply::Invalid);
         assert_eq!(p.pending(), 0);
+
+        // A focus event is told from the others.
+        assert!(!p.pending_focus());
+        p.publish(&InputEvent::Focus { has_focus: true }, 60)
+            .unwrap();
+        assert!(p.pending_focus());
+        assert_eq!(p.pending_keys(), 0);
+        let Message::Focus { seq, .. } = inputmsg::decode(&app.recv(None).unwrap()).unwrap() else {
+            panic!("no focus event")
+        };
+        reply(
+            &app,
+            &Message::Finished {
+                seq,
+                handled: true,
+                consume_time: 70,
+            },
+        );
+        wait_replies(&mut p, 1);
+        assert!(!p.pending_focus());
+
         drop(app);
         let r = wait_replies(&mut p, 1);
         assert_eq!(r, vec![Reply::Closed]);
