@@ -285,6 +285,15 @@
   <data name="AppWindowSizeNotSaved" xml:space="preserve">
     <value>אין גודל שמור: נפתח בגודל שנבחר כאן</value>
   </data>
+  <data name="AppSeveralWindows" xml:space="preserve">
+    <value>פתיחת מסמכים בחלונות נפרדים</value>
+  </data>
+  <data name="AppSeveralWindowsDescription" xml:space="preserve">
+    <value>כשהאפליקציה פותחת עוד מסמך או משימה, הם נפתחים בחלון משלהם לצד הראשון. כשההגדרה כבויה, הכול נפתח בחלון אחד. הפעלת ההגדרה תחול בפעם הבאה שהאפליקציה תופעל.</value>
+  </data>
+  <data name="AppSeveralWindowsFailedTitle" xml:space="preserve">
+    <value>בחירת החלונות לא נשמרה</value>
+  </data>
   <data name="AppJoystick" xml:space="preserve">
     <value>מקשי החיצים כג׳ויסטיק מגע</value>
   </data>

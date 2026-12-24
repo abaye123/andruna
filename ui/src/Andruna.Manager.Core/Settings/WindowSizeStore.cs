@@ -215,14 +215,27 @@ public sealed class WindowSizeStore(string systemDir)
         ResetSaved(package);
     }
 
-    /// <summary>Whether sysd saved a size and position for the app.</summary>
-    public bool HasSaved(string package) => File.Exists(SavedFile(package));
+    /// <summary>
+    /// The files with the places of the app's windows: the first one's and, for the further ones
+    /// (ADR 0270), <c>&lt;package&gt;@2.txt</c> and on.
+    /// </summary>
+    private IEnumerable<string> SavedFiles(string package)
+    {
+        var dir = Path.GetDirectoryName(SavedFile(package))!;
+        return Directory.Exists(dir)
+            ? Directory.GetFiles(dir, "*.txt").Where(f =>
+                Path.GetFileNameWithoutExtension(f) is var name
+                && (name == package || name.StartsWith(package + "@", StringComparison.Ordinal)))
+            : [];
+    }
 
-    /// <summary>Forgets the app's saved size: its next window opens at its preset.</summary>
+    /// <summary>Whether sysd saved a size and position for a window of the app.</summary>
+    public bool HasSaved(string package) => SavedFiles(package).Any();
+
+    /// <summary>Forgets the app's saved sizes: its next windows open at its preset.</summary>
     public void ResetSaved(string package)
     {
-        var file = SavedFile(package);
-        if (File.Exists(file))
+        foreach (var file in SavedFiles(package).ToList())
         {
             File.Delete(file);
         }
