@@ -65,6 +65,8 @@ andruna-compositor = { path = "../andruna-compositor" }
 # overlay's), to check what it shows and press its buttons (ADR 0133).
 windows = { version = "0.62", features = [
     "Media_Control",
+    # tests/screen_reader.rs: holds an app's first thread.
+    "Win32_System_Diagnostics_ToolHelp",
     # examples/aow_security_probe (spike S9 task T1): job UI limits, hooks,
     # raw input, key state, desktops, the IME and a drop target.
     "Win32_System_StationsAndDesktops",

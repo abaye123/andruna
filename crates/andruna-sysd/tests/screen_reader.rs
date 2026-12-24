@@ -17,6 +17,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use andruna_ipc::accessibility::Request;
+use andruna_ipc::broker::Secret;
+use windows::Win32::Foundation::{CloseHandle, FILETIME, HANDLE};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+};
+use windows::Win32::System::Threading::{
+    GetThreadTimes, OpenThread, ResumeThread, SuspendThread, THREAD_QUERY_LIMITED_INFORMATION,
+    THREAD_SUSPEND_RESUME,
+};
 use windows::Win32::UI::Accessibility::*;
 use windows::core::BSTR;
 
@@ -78,6 +88,132 @@ impl Reader {
         let b = self.find(button);
         self.does(what, || invoke(&b).expect("invoked"));
     }
+}
+
+/// Holds the first thread of a process, on which the app's runtime starts:
+/// the app does not attach while this lives, as on a slow PC, and its
+/// window, which has threads of its own, is there.
+struct Held(HANDLE);
+
+impl Held {
+    fn first_thread(pid: u32) -> Held {
+        let mut first: Option<(u64, HANDLE)> = None;
+        // SAFETY: the snapshot and the threads' handles are open while they
+        // are used and closed once; the structures live through the calls.
+        unsafe {
+            let all = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).expect("the threads");
+            let mut e = THREADENTRY32 {
+                dwSize: size_of::<THREADENTRY32>() as u32,
+                ..Default::default()
+            };
+            let mut more = Thread32First(all, &mut e);
+            while more.is_ok() {
+                let access = THREAD_SUSPEND_RESUME | THREAD_QUERY_LIMITED_INFORMATION;
+                if e.th32OwnerProcessID == pid
+                    && let Ok(h) = OpenThread(access, false, e.th32ThreadID)
+                {
+                    let mut t = [FILETIME::default(); 4];
+                    let [created, ended, kernel, user] = &mut t;
+                    GetThreadTimes(h, created, ended, kernel, user).expect("its times");
+                    let at = u64::from(t[0].dwHighDateTime) << 32 | u64::from(t[0].dwLowDateTime);
+                    match first {
+                        Some((f, _)) if f <= at => CloseHandle(h).unwrap(),
+                        old => {
+                            if let Some((_, h)) = old {
+                                CloseHandle(h).unwrap();
+                            }
+                            first = Some((at, h));
+                        }
+                    }
+                }
+                more = Thread32Next(all, &mut e);
+            }
+            CloseHandle(all).unwrap();
+            let (_, h) = first.expect("a thread");
+            assert_ne!(SuspendThread(h), u32::MAX, "suspended");
+            Held(h)
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        // SAFETY: the handle is open and this suspended the thread once.
+        unsafe {
+            ResumeThread(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// The app started, with its window there and its process not attached.
+fn open_before_attach(test: &str) -> Option<(Reader, Held)> {
+    let env = Env::new(test, "app", &[apk()], "a11y: ")?;
+    let (pid, _) = env.supervisor.start(APP).expect("start");
+    let hwnd = until("the window", || {
+        let windows = env.supervisor.windows();
+        windows.native_window(windows.window_of(APP)?)
+    });
+    let held = Held::first_thread(pid);
+    std::thread::sleep(Duration::from_millis(200));
+    let attached = env
+        .log_lines()
+        .iter()
+        .any(|l| l.contains("event=app_attached") && l.contains(APP));
+    assert!(!attached, "the process attached before the test held it");
+    let client = Client::new();
+    let window = client.window(hwnd);
+    let r = Reader {
+        env,
+        client,
+        window,
+        pid,
+    };
+    Some((r, held))
+}
+
+/// A client can look as soon as the window is there, long before the app's
+/// runtime is: it is heard once the process attached.
+#[test]
+fn a_reader_that_came_before_the_app_attached() {
+    let Some((r, held)) = open_before_attach("screen-reader-early") else {
+        return;
+    };
+    let heard = r.client.listen(&r.window);
+    let _ = r.client.below(&r.window);
+    // Longer than a question waits for the process.
+    std::thread::sleep(Duration::from_secs(3));
+    drop(held);
+    r.env
+        .wait_for(0, "start enabled true", Duration::from_secs(60));
+    r.press("Press", "pressed 1");
+    heard.wait("name Pressed 1");
+    invoke(&r.find("Announce")).expect("invoked");
+    heard.wait("said Announced");
+}
+
+/// One that left again before the app attached is not taken to be there.
+#[test]
+fn a_reader_that_left_before_the_app_attached() {
+    let Some((r, held)) = open_before_attach("screen-reader-left") else {
+        return;
+    };
+    // As the window says it; it waits half a minute before it says off.
+    for on in [true, false] {
+        let request = Secret::new(Request::Listen { on }.encode());
+        let windows = r.env.supervisor.windows();
+        windows.accessibility().request(APP.into(), r.pid, request);
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    drop(held);
+    r.env
+        .wait_for(0, "start enabled false", Duration::from_secs(60));
+    std::thread::sleep(Duration::from_secs(2));
+    let reports = r.env.reports();
+    assert!(
+        !reports.iter().any(|l| l.starts_with("changed")),
+        "{reports:?}"
+    );
 }
 
 #[test]

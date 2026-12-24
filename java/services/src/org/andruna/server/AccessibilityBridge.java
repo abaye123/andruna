@@ -69,8 +69,10 @@ final class AccessibilityBridge {
     private static final int MAX_TOLD = 64;
     /** The most requests of one process that wait for it to register. */
     private static final int MAX_WAITING = 32;
+    /** The most processes somebody listens to that did not attach yet. */
+    private static final int MAX_EARLY = 64;
     /**
-     * How long a request waits for the app's windows to register: less than
+     * How long a question waits for the app's windows to register: less than
      * the 2 s its client waits, so the answer still finds it.
      */
     private static final long CONNECT_MS = 1_000;
@@ -169,6 +171,7 @@ final class AccessibilityBridge {
     private final Control mControl;
     private final Object mLock = new Object();
     private final Map<Integer, App> mApps = new HashMap<>();
+    private final EarlyListeners mEarly = new EarlyListeners(MAX_EARLY);
     private final SparseArray<Connection> mConnections = new SparseArray<>();
     private final SparseArray<Pending> mPending = new SparseArray<>();
     private int mNextWindow = 1;
@@ -183,6 +186,11 @@ final class AccessibilityBridge {
     }
 
     void start() {
+        mControl.setExitListener(pid -> {
+            synchronized (mLock) {
+                mEarly.ended(pid);
+            }
+        });
         Broker.addStandingListener(this::notice);
     }
 
@@ -287,6 +295,7 @@ final class AccessibilityBridge {
             // Those that ended before their AccessibilityManager came.
             mApps.values().removeIf(x -> !x.run.equals(mControl.runs().of(x.run.pid)));
             a = new App(run);
+            a.listening = mEarly.take(run);
             a.state = stateLocked(a);
             mApps.put(run.pid, a);
         }
@@ -452,6 +461,10 @@ final class AccessibilityBridge {
     // Requests.
 
     private void request(String pkg, int pid, AccessibilityWire.Request q, long until) {
+        if (q.op == AccessibilityWire.LISTEN) {
+            listen(pkg, pid, q.on);
+            return;
+        }
         ProcessRun run = mControl.runs().of(pid);
         if (run == null) {
             // The process did not attach yet, or ended.
@@ -465,11 +478,6 @@ final class AccessibilityBridge {
         App a;
         synchronized (mLock) {
             a = appLocked(run);
-            if (q.op == AccessibilityWire.LISTEN) {
-                a.listening = q.on;
-                updateLocked(a);
-                return;
-            }
         }
         switch (q.op) {
             case AccessibilityWire.WINDOWS -> {
@@ -495,6 +503,27 @@ final class AccessibilityBridge {
                 send(a, AccessibilityWire.focus(q.seq, -1, List.of()));
             }
             default -> ask(a, q.window, q);
+        }
+    }
+
+    /**
+     * Said once, when the first client looks or the last one left, so it
+     * is kept for a process that did not attach yet.
+     */
+    private void listen(String pkg, int pid, boolean on) {
+        synchronized (mLock) {
+            // Under the lock: a process that attaches after this look makes
+            // its entry, and takes what is kept, after it too.
+            ProcessRun run = mControl.runs().of(pid);
+            if (run == null) {
+                mEarly.listen(pkg, pid, on);
+            } else if (run.key.packageName.equals(pkg)) {
+                App a = appLocked(run);
+                a.listening = on;
+                updateLocked(a);
+            } else {
+                Slog.w(TAG, "a request of " + pkg + " names the process " + run);
+            }
         }
     }
 
