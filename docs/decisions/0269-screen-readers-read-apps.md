@@ -43,7 +43,9 @@ Android, never which.
 provider is free threaded), never on the window's thread. One waits at most
 2 seconds, however many questions the call needs. After a wait that ended in nothing the window answers at once
 from what it knows, or with an error, and one request a second looks whether
-the app is back; so an app that hangs costs one wait. The system server
+the app is back; so an app that hangs costs one wait. Updates of the tree
+take half of the queue to an app's window at most, so an app that does not
+read loses these and not its window's messages. The system server
 keeps at most 32 open requests of a process and drops them after 5 seconds.
 Requests leave the app's process on a thread of their own, at most 330 a
 second: the window's channel has one budget for everything.
@@ -67,7 +69,8 @@ when the answer does not come within 600 ms, or is too large for one Binder
 transaction, the node is asked for alone, from then on for that window.
 
 **What is not told.** The text of a password is dropped in the system server
-and again in the provider, whatever kind of view says it is one. Views an app marks as sensitive are told only while a screen
+and again in the provider, whatever kind of view says it is one. Views an app marks as sensitive, and what is announced or
+reported from them, are told only while a screen
 reader runs, not to any program that reads windows. Secure windows are read,
 as on Android: `FLAG_SECURE` is about pictures.
 

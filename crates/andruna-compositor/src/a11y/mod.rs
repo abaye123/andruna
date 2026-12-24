@@ -376,8 +376,8 @@ impl Tree {
         }
         let silent = s.silent[ALL].on || s.silent[who].on;
         let now = Instant::now();
-        let full = now + self.patience;
-        let until = UNTIL.get().map_or(full, |u| u.min(full));
+        let until = now + self.patience;
+        let until = UNTIL.get().map_or(until, |u| u.min(until));
         if until <= now {
             return Err(Fault::Timeout);
         }
@@ -394,6 +394,8 @@ impl Tree {
             s.next = s.next.max(early);
         }
         let turn = s.next.saturating_duration_since(now);
+        // The time the app itself has for the answer.
+        let given = until.saturating_duration_since(now + turn);
         if turn >= until.saturating_duration_since(now) || (silent && !turn.is_zero()) {
             return Err(Fault::Timeout);
         }
@@ -436,7 +438,7 @@ impl Tree {
                     a.1 = false;
                 }
                 // One that had little time left does not make the app silent.
-                if until == full && turn < self.patience / 2 {
+                if given >= self.patience / 2 {
                     s.silent[who] = Silence {
                         on: true,
                         probed: Some(Instant::now()),
