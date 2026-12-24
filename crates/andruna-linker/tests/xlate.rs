@@ -11,7 +11,9 @@
 //! calls with converted structures, a SIGSEGV
 //! caught by the library's handler, the end of the stack caught on the
 //! alternate signal stack, SIGSEGVs of a host function the
-//! library called, each left with `siglongjmp`, host function pointers both ways with
+//! library called, each left with `siglongjmp`, a signal sent to the thread
+//! while it runs on a stack of 1 KiB, handled on the alternate one with the
+//! registers of the call, host function pointers both ways with
 //! stack arguments, JNI_OnLoad, RegisterNatives and native methods called
 //! from x64.
 //!
@@ -219,6 +221,12 @@ fn arm64_library_matches_x86_64_build() {
     assert_eq!(ca, 0, "arm64 run failed:\n{oa}\n{ea}");
     assert!(oa.contains("signal: caught 11 at 0x10"), "{oa}");
     assert!(oa.contains("signal: usr1 handled 10"), "{oa}");
+    assert!(
+        oa.contains(
+            "signal: 2 of 2 on the alternate stack, 2 of 2 contexts, stack kept, flags kept"
+        ),
+        "{oa}"
+    );
     assert!(oa.contains("signal: ill 4 code 1"), "{oa}");
     assert!(oa.contains("signal: host faults 2000 of 2000"), "{oa}");
     assert!(

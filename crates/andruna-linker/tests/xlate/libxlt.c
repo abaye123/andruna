@@ -710,6 +710,86 @@ void xlt_signal_async(void) {
     signal(SIGUSR1, SIG_DFL);
 }
 
+/* ---- an asynchronous signal on the alternate stack ---- */
+
+/* Go's runtime preempts its threads this way: their code runs on stacks of
+   a few KiB inside its heap, and the handler checks that it is on the
+   alternate one. */
+
+static char async_alt[64 * 1024] __attribute__((aligned(16)));
+static volatile int async_on_alt, async_context;
+static volatile uintptr_t async_sp;
+#if defined(__aarch64__)
+static volatile uintptr_t async_pc, async_kept;
+#endif
+
+static void on_urg(int sig, siginfo_t* si, void* context) {
+    char local;
+    ucontext_t* uc = context;
+    (void)sig;
+    (void)si;
+    if (&local > async_alt && &local < async_alt + sizeof async_alt) async_on_alt++;
+#if defined(__aarch64__)
+    uintptr_t sp = uc->uc_mcontext.sp;
+    /* The registers of a system call of the library's own are exact. */
+    if (async_pc != 0 && (uc->uc_mcontext.pc != async_pc || sp != async_sp || uc->uc_mcontext.regs[19] != async_kept))
+        return;
+#else
+    uintptr_t sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
+#endif
+    if (sp <= async_sp && async_sp - sp < 64 * 1024) async_context++;
+}
+
+static char small_stack[32 * 1024] __attribute__((aligned(16)));
+
+/* tgkill of this thread with 1 KiB of stack; whether the memory below that
+   stack is as it was. */
+__attribute__((noinline)) static int signal_on_small_stack(int sig) {
+    memset(small_stack, 0x5a, sizeof small_stack);
+    char* top = small_stack + sizeof small_stack;
+#if defined(__aarch64__)
+    async_kept = 0x1122334455667788;
+    async_sp = (uintptr_t)top;
+    register long x0 __asm__("x0") = getpid();
+    register long x1 __asm__("x1") = gettid();
+    register long x2 __asm__("x2") = sig;
+    register long x8 __asm__("x8") = 131; /* tgkill */
+    register uintptr_t x19 __asm__("x19") = async_kept;
+    register char* x20 __asm__("x20") = top;
+    __asm__ volatile("adr x9, 1f\n str x9, [%[pc]]\n mov x21, sp\n mov sp, x20\n"
+                     "svc #0\n1: mov sp, x21\n"
+                     : "+r"(x0)
+                     : "r"(x1), "r"(x2), "r"(x8), "r"(x19), "r"(x20), [pc] "r"(&async_pc)
+                     : "x9", "x21", "memory", "cc");
+    async_pc = 0;
+#else
+    async_sp = (uintptr_t)__builtin_frame_address(0);
+    syscall(SYS_tgkill, getpid(), gettid(), sig);
+#endif
+    for (const char* p = small_stack; p < top - 1024; p++) {
+        if (*p != 0x5a) return 0;
+    }
+    return 1;
+}
+
+void xlt_signal_async_alternate(void) {
+    stack_t ss = {.ss_sp = async_alt, .ss_size = sizeof async_alt}, old_ss;
+    struct sigaction sa, old;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_urg;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+    sigaltstack(&ss, &old_ss);
+    sigaction(SIGURG, &sa, &old);
+    async_sp = (uintptr_t)__builtin_frame_address(0);
+    raise(SIGURG);
+    int kept = signal_on_small_stack(SIGURG);
+    struct sigaction now;
+    sigaction(SIGURG, &old, &now);
+    sigaltstack(&old_ss, NULL);
+    printf("signal: %d of 2 on the alternate stack, %d of 2 contexts, stack %s, flags %s\n", async_on_alt,
+           async_context, kept ? "kept" : "overwritten", now.sa_flags & SA_ONSTACK ? "kept" : "lost");
+}
+
 /* ---- host function pointers with many arguments ---- */
 
 typedef double (*many_fn)(int, int, int, int, int, int, int, int, int, int, double, double, double,
