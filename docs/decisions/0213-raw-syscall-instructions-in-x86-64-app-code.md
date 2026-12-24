@@ -99,7 +99,8 @@ load-time scan had left (the entropy rule), and it reached NT.
   site is a system call when the 16 bytes on each side of it are those of
   a trapped site. Any other `ud2` stays an illegal instruction.
   Changed 2026-12-24: the copy may end within those bytes, with at least 16
-  of them the site's and only zeros beyond. The packer of
+  of them the site's and only zeros beyond (zeros that both have at the end
+  do not count towards the 16). The packer of
   `com.oceanwing.soundcore` 5.0.45 copies its unpacking code up to the `ret`
   eight bytes after its last call. It then unpacks the library over the
   original, so the bytes around a site are kept from when it was trapped.
@@ -109,7 +110,9 @@ load-time scan had left (the entropy rule), and it reached NT.
   instruction that loads a system call number, or right before the
   comparison with Linux's error range. The entropy rule is not applied: it
   measures 4 KiB, and small unpacking code lies beside compressed data.
-  Bytes that match by chance are expected about once in 2^31 places.
+  Among random bytes a match by chance is expected about once in 2^31
+  places. Compiled code is not random: a pair inside a displacement or a
+  constant is only excluded where the code is decoded, in a loaded object.
 - A site in such memory is checked again each time it is reached, as the
   app may have written other code there.
 
@@ -135,7 +138,12 @@ report: NT's service 15, for one, is `NtClose`, and Linux's call 15 is
   the result may be stored before it is compared; and `pop rdi; pop rsi;
   ret` after the pair is the end of an unpacker, which jumps there to unmap
   itself. That last call reached NT as its service 11 and left zeros in
-  Windows' heap, and the app ended in the next allocation.
+  Windows' heap, and the app ended in the next allocation. `xor eax, eax`
+  loads a number too, that of `read`.
+- **What follows a pair does not count when the pair lies inside an
+  instruction** of a path from an entry point. In a library with more than
+  80 MiB of code, the distance in a call to a function that makes the system
+  call can hold the pair, and the same comparison follows that call.
 
 ### Amendment, 2026-12-24: a jump instead of the trap in libraries made with Go
 With all its calls trapped, a Go library still ends its app soon after it

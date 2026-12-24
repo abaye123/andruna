@@ -186,9 +186,15 @@ impl Seen {
 
 /// The `syscall` instructions on the paths from `roots`: direct calls,
 /// jumps and branches are followed; returns, indirect jumps, traps and
-/// invalid encodings end a path.
-fn descend(code: &Text<'_>, roots: impl IntoIterator<Item = u64>) -> BTreeSet<u64> {
+/// invalid encodings end a path. Also those of the byte pairs `cands`
+/// (ascending) that begin inside an instruction of these paths.
+fn descend(
+    code: &Text<'_>,
+    roots: impl IntoIterator<Item = u64>,
+    cands: &[u64],
+) -> (BTreeSet<u64>, BTreeSet<u64>) {
     let mut found = BTreeSet::new();
+    let mut inside = BTreeSet::new();
     let mut seen = Seen::new(code.ranges);
     let mut work: Vec<u64> = roots.into_iter().collect();
     let mut budget = DESCENT_BUDGET;
@@ -201,6 +207,8 @@ fn descend(code: &Text<'_>, roots: impl IntoIterator<Item = u64>) -> BTreeSet<u6
             let Some(i) = decode(code, ip) else {
                 break;
             };
+            let next = cands.partition_point(|&c| c <= ip);
+            inside.extend(cands[next..].iter().take_while(|&&c| c < i.next_ip()));
             if i.code() == Code::Syscall {
                 found.insert(ip);
                 ip = i.next_ip();
@@ -223,7 +231,7 @@ fn descend(code: &Text<'_>, roots: impl IntoIterator<Item = u64>) -> BTreeSet<u6
             ip = i.next_ip();
         }
     }
-    found
+    (found, inside)
 }
 
 /// Shannon entropy of `b`, in bits per byte.
@@ -284,13 +292,19 @@ pub fn scan(ranges: &[Range<'_>], roots: &[u64], functions: &[(u64, u64)]) -> Sc
         }
     }
     if !open.is_empty() {
-        let reached = descend(
+        let (reached, inside) = descend(
             &code,
             roots.iter().copied().chain(funcs.iter().map(|f| f.0)),
+            &open,
         );
+        // What follows a pair says nothing when the pair is part of an
+        // instruction: a call to a function that makes the system call, whose
+        // distance is 0x050f...., has the same comparison after it.
         sites.extend(open.iter().filter(|c| {
             let (before, after) = code.around(**c);
-            reached.contains(c) || is_call_context(before, after)
+            reached.contains(c)
+                || number_reaches(before)
+                || (!inside.contains(c) && is_call_end(after))
         }));
     }
     let mut out = Scan::default();
@@ -341,9 +355,15 @@ const NUMBERS: u32 = 600;
 /// it, perhaps after the result was put elsewhere, or it is the end of an
 /// unpacker. There is no entry point to decode generated code from, nor for
 /// a function of an object that is called through a pointer only, so this
-/// takes the place of the scan's decoding. It asks for at least three
-/// particular bytes besides the pair, and mostly for more.
+/// takes the place of the scan's decoding. The shortest forms ask for two
+/// particular bytes besides the pair (`push imm8; pop rax`), the others for
+/// three or more.
 fn is_call_context(before: &[u8], after: &[u8]) -> bool {
+    is_call_end(after) || number_reaches(before)
+}
+
+/// The part of [`is_call_context`] about the bytes after the pair.
+fn is_call_end(after: &[u8]) -> bool {
     // cmp rax, -4095 (or -4096).
     let checks = |b: &[u8]| {
         b.starts_with(&[0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff])
@@ -359,7 +379,7 @@ fn is_call_context(before: &[u8], after: &[u8]) -> bool {
     let i = Decoder::new(64, after, DecoderOptions::NONE).decode();
     let keeps = matches!(i.code(), Code::Mov_rm64_r64 | Code::Mov_rm32_r32)
         && i.op1_register().full_register() == Register::RAX;
-    (keeps && checks(&after[i.len()..])) || number_reaches(before)
+    keeps && checks(&after[i.len()..])
 }
 
 /// Whether some instructions at the end of `before` load a system call
@@ -384,6 +404,13 @@ fn number_reaches(before: &[u8]) -> bool {
                     return false;
                 }
                 first.immediate8to64() as u32
+            }
+            // xor eax, eax: read, number 0.
+            _ if first.mnemonic() == Mnemonic::Xor
+                && first.op0_register() == first.op1_register()
+                && matches!(first.op0_register(), Register::EAX | Register::RAX) =>
+            {
+                0
             }
             _ => return false,
         };
@@ -462,17 +489,27 @@ pub fn code_became_executable(addr: u64, len: u64, prot: u32) {
         return;
     }
     let sites: Vec<u64> = sites.into_iter().collect();
-    // Known before the first can be reached.
-    RUNTIME_SITES
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .extend(sites.iter().map(|&s| (s, Default::default())));
+    // Known before the first can be reached. A site trapped earlier keeps
+    // its bytes: a copy of it may run meanwhile.
+    let mut new = BTreeSet::new();
+    {
+        let mut known = RUNTIME_SITES.write().unwrap_or_else(|e| e.into_inner());
+        for &s in &sites {
+            known.entry(s).or_insert_with(|| {
+                new.insert(s);
+                Default::default()
+            });
+        }
+    }
     let done = replace(&sites, |_| prot);
     let trapped = with_contexts(&done);
-    RUNTIME_SITES
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .extend(trapped);
+    {
+        let mut known = RUNTIME_SITES.write().unwrap_or_else(|e| e.into_inner());
+        for s in new.iter().filter(|s| !trapped.contains_key(s)) {
+            known.remove(s);
+        }
+        known.extend(trapped);
+    }
     crate::debug::report(format_args!(
         "{} raw system call instructions trapped in code the app made executable at \
          {start:#x}+{:#x} (ADR 0213)",
@@ -487,7 +524,7 @@ pub(crate) fn context(pc: u64) -> Option<(Vec<u8>, usize)> {
     let far = CONTEXT as u64;
     // The instruction's two bytes may lie on two pages.
     let page_end = page_down(pc.checked_add(1)?).checked_add(PAGE)?;
-    let end = pc.checked_add(far)?;
+    let end = pc.checked_add(2 + far)?;
     [
         pc.saturating_sub(far),
         page_down(pc).max(pc.saturating_sub(far)),
@@ -537,10 +574,11 @@ fn is_site(pc: u64) -> bool {
 /// as they were; returns the sites trapped.
 pub fn trap_sites(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
     let done = replace(sites, prot);
+    let trapped = with_contexts(&done);
     SITES
         .write()
         .unwrap_or_else(|e| e.into_inner())
-        .extend(with_contexts(&done));
+        .extend(trapped);
     done
 }
 
@@ -619,12 +657,13 @@ fn rewrite(edits: &[Edit], prot: impl Fn(u64) -> u32) -> Vec<u64> {
 
 /// Forgets the sites in `[start, end)` (the object is unloaded).
 pub fn forget(start: u64, end: u64) {
-    let mut s = SITES.write().unwrap_or_else(|e| e.into_inner());
-    let gone: Vec<u64> = s.range(start..end).map(|(&a, _)| a).collect();
-    for g in gone {
-        s.remove(&g);
+    for sites in [&SITES, &RUNTIME_SITES] {
+        let mut s = sites.write().unwrap_or_else(|e| e.into_inner());
+        let gone: Vec<u64> = s.range(start..end).map(|(&a, _)| a).collect();
+        for g in gone {
+            s.remove(&g);
+        }
     }
-    drop(s);
     direct::forget(start);
 }
 
@@ -800,21 +839,26 @@ const COPIED: usize = 16;
 /// Whether `copy`, with a `ud2` at `at`, holds the code of `site`, with its
 /// own at `site_at`: the same bytes on each side, up to where the copy ends.
 /// An app copies the piece it needs, which may start or end right by the
-/// instruction; beyond it is memory that nothing was written to.
+/// instruction; beyond it is memory that nothing was written to. Zeros at
+/// the ends of what is the same do not count: they may be that memory.
 fn is_copy(copy: &[u8], at: usize, site: &[u8], site_at: usize) -> bool {
     if copy.get(at..at + 2) != Some(&UD2[..]) || site.get(site_at..site_at + 2) != Some(&UD2[..]) {
         return false;
     }
-    // The bytes that are the same from the instruction on, and whether the
+    // The bytes that are the same from the instruction on, up to the last
+    // one that is not zero, and whether the
     // copy has nothing where they end.
     fn side<'a>(
         copy: impl Iterator<Item = &'a u8>,
         site: impl Iterator<Item = &'a u8>,
     ) -> (usize, bool) {
         let mut pairs = copy.zip(site).peekable();
-        let mut same = 0;
-        while pairs.next_if(|(a, b)| a == b).is_some() {
-            same += 1;
+        let (mut seen, mut same) = (0, 0);
+        while let Some((&a, _)) = pairs.next_if(|(a, b)| a == b) {
+            seen += 1;
+            if a != 0 {
+                same = seen;
+            }
         }
         (same, pairs.all(|(&a, _)| a == 0))
     }
@@ -1160,7 +1204,7 @@ mod tests {
     /// writes calls into the middle of a function.
     #[test]
     fn a_call_a_compiler_wrote_inline_is_a_call() {
-        let calls: [(&[u8], &[u8]); 9] = [
+        let calls: [(&[u8], &[u8]); 10] = [
             // mov eax, 257; mov rdi, -100; mov rsi, r13; xor edx, edx;
             // mov r10, rbx; syscall; mov rbx, rax; cmp rax, -4095.
             (
@@ -1203,6 +1247,9 @@ mod tests {
             // The end of an unpacker, jumped to with the number of munmap:
             // jmp; syscall; pop rdi; pop rsi; ret.
             (&[0xe9, 0x20, 0xf4, 0xff, 0xff], &[0x5f, 0x5e, 0xc3]),
+            // xor eax, eax; syscall; mov [rsp + 32], eax; ret: read, whose
+            // number is 0.
+            (&[0x31, 0xc0], &[0x89, 0x44, 0x24, 0x20, 0xc3]),
         ];
         for (before, after) in calls {
             let code = [before, &SYSCALL, after].concat();
@@ -1290,6 +1337,40 @@ mod tests {
         assert!(!is_runtime_site(site));
     }
 
+    /// A call whose distance holds the pair, followed by the comparison that
+    /// follows a system call too: its bytes stay. The same bytes that no path
+    /// reaches are a call by what follows them.
+    #[test]
+    fn a_pair_inside_an_instruction_of_a_path_is_left() {
+        // call +0x050f2010; mov rbx, rax; cmp rax, -4095; ret.
+        let code = [
+            0xe8, 0x10, 0x20, 0x0f, 0x05, 0x48, 0x89, 0xc3, 0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff,
+            0xc3,
+        ];
+        let r = [Range {
+            addr: 0x1000,
+            bytes: &code,
+        }];
+        assert!(scan(&r, &[0x1000], &[]).sites.is_empty());
+        // syscall; mov rbx, rax; cmp rax, -4095, after a ret.
+        let code = [&[0xc3, 0x90, 0x90][..], &code[3..]].concat();
+        let r = [Range {
+            addr: 0x1000,
+            bytes: &code,
+        }];
+        assert_eq!(scan(&r, &[0x1000], &[]).sites, vec![0x1003]);
+    }
+
+    /// What surrounds a site reaches as far behind the pair as the scan
+    /// looked, so that whatever it found is found again.
+    #[test]
+    fn a_site_is_seen_with_all_that_the_scan_saw() {
+        let b = [0x90u8; 64];
+        let pc = b.as_ptr() as u64 + 24;
+        let (w, at) = context(pc).unwrap();
+        assert!(at + 2 + CONTEXT == w.len() || page_down(pc) != page_down(pc + 1 + CONTEXT as u64));
+    }
+
     /// The unpacking code of report #108's app: it copies itself up to the
     /// `ret` eight bytes after the call.
     #[test]
@@ -1322,6 +1403,11 @@ mod tests {
         assert!(is_copy(&site, 16, &site[14..], 2));
         // No site.
         assert!(!is_copy(&site, 16, &[0x90; 32], 16));
+        // The app's own ud2 in empty memory, and a site that is the last code
+        // before empty memory: zeros are no code they share.
+        let last = [&before[..9], &[0xb8, 231, 0, 0, 0], &UD2, &[0; 16]].concat();
+        let own = [&[0; 16][..], &UD2, &[0; 16]].concat();
+        assert!(!is_copy(&own, 16, &last, 14));
     }
 
     /// Code with raw `syscall` instructions, in lx memory as an object's

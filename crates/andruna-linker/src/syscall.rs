@@ -143,9 +143,14 @@ fn traced_path(n: i64, a: [i64; 6]) -> String {
     } as u64;
     // Up to the end of the page, then on into the next one.
     let page = crate::image::PAGE - at % crate::image::PAGE;
-    let mut b = crate::debug::read_bytes(at, page.min(256) as usize).unwrap_or_default();
-    if page < 256 && !b.contains(&0) {
-        b.extend(crate::debug::read_bytes(at + page, 256).unwrap_or_default());
+    let Some(mut b) = crate::debug::read_bytes(at, page.min(256) as usize) else {
+        return " (unreadable path)".into();
+    };
+    if page < 256
+        && !b.contains(&0)
+        && let Some(next) = at.checked_add(page)
+    {
+        b.extend(crate::debug::read_bytes(next, 256).unwrap_or_default());
     }
     let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
     format!(" {:?}", String::from_utf8_lossy(&b[..end]))
@@ -177,7 +182,10 @@ fn a_trace_names_paths() {
     let p = c"/data/x".as_ptr() as i64;
     assert_eq!(traced_path(257, [-100, p, 0, 0, 0, 0]), " \"/data/x\"");
     assert_eq!(traced_path(89, [p, 0, 0, 0, 0, 0]), " \"/data/x\"");
-    assert_eq!(traced_path(257, [-100, 1, 0, 0, 0, 0]), " \"\"");
+    assert_eq!(
+        traced_path(257, [-100, 1, 0, 0, 0, 0]),
+        " (unreadable path)"
+    );
     assert_eq!(traced_path(3, [p, 0, 0, 0, 0, 0]), "");
 }
 

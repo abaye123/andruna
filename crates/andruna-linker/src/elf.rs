@@ -385,14 +385,20 @@ impl Headers {
     }
 
     /// Whether `[vaddr, vaddr + len)` is in what one `PT_LOAD` segment has
-    /// from the file.
+    /// from the file, readable.
     pub fn from_file(&self, vaddr: u64, len: u64) -> bool {
-        self.loads().any(|p| {
-            vaddr
-                .checked_sub(p.p_vaddr)
-                .and_then(|o| o.checked_add(len))
-                .is_some_and(|end| end <= p.p_filesz)
-        })
+        self.file_end(vaddr, len).is_some()
+    }
+
+    /// Where the file's data of the readable segment that holds
+    /// `[vaddr, vaddr + len)` ends.
+    pub fn file_end(&self, vaddr: u64, len: u64) -> Option<u64> {
+        self.loads()
+            .filter(|p| p.p_flags & PF_R != 0)
+            .find_map(|p| {
+                let end = vaddr.checked_sub(p.p_vaddr)?.checked_add(len)?;
+                (end <= p.p_filesz).then(|| p.p_vaddr.checked_add(p.p_filesz))?
+            })
     }
 
     /// The segment of `.eh_frame_hdr`, when it is in the file's data. In a
