@@ -462,6 +462,8 @@ def step_framework(arch, out):
         # Links on Android. Each is a copy of a program of a few KiB here.
         bp = (AOSP / "external/toybox/Android.bp").read_text(encoding="utf-8")
         for name in toybox_names(bp):
+            if (b / "out-system-bin" / name).exists():
+                raise SystemExit(f"toybox's {name} would replace Andruna's own program in system-bin")
             shutil.copy2(sysbin / "toybox", sysbin / name)
     fw = Path(os.environ.get("ANDRUNA_FRAMEWORK_OUT", ROOT / "out" / "framework"))
     (root / "framework").mkdir(parents=True, exist_ok=True)
