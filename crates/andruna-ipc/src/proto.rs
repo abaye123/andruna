@@ -43,8 +43,9 @@ pub use backup::{
 pub use dialogs::{
     AccountAccessDialog, AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget,
     CrashDialog, Dialog, DialogBody, FilePickerDialog, FrameImageDialog, InstallDialog,
-    InstallFailedDialog, InstallSetDialog, WifiJoinDialog, WifiNetwork, MediaRequestDialog, PermissionDialog, PickedDocument,
-    PickerMode, SavePasswordDialog, SignInOfferDialog, TakePictureDialog, UninstallDialog, choice,
+    InstallFailedDialog, InstallSetDialog, MediaRequestDialog, PermissionDialog, PickedDocument,
+    PickerMode, SavePasswordDialog, SignInOfferDialog, TakePictureDialog, UninstallDialog,
+    WifiJoinDialog, WifiNetwork, choice,
 };
 pub use events::{
     Event, EventKind, MAX_MISSING_FUNCTIONS, MAX_NOTIFICATION_ACTIONS, MAX_WAIT_MS,

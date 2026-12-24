@@ -2,6 +2,7 @@ package org.andruna.server;
 
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Message;
 import android.util.Slog;
 
 import java.io.IOException;
@@ -55,7 +56,17 @@ final class WifiLink {
     WifiLink() {
         HandlerThread t = new HandlerThread("andruna-wifi");
         t.start();
-        mHandler = new Handler(t.getLooper());
+        mHandler = new Handler(t.getLooper()) {
+            @Override
+            public void dispatchMessage(Message m) {
+                try {
+                    super.dispatchMessage(m);
+                } catch (RuntimeException e) {
+                    // What an app sent must not end the system server.
+                    Slog.e(TAG, "Wi-Fi task failed", e);
+                }
+            }
+        };
     }
 
     Handler handler() {
@@ -136,8 +147,14 @@ final class WifiLink {
             mNextId = id == Integer.MAX_VALUE ? 1 : id + 1;
             mJoins.put(id, joiner);
         }
-        WifiWire.Response r = ask(caller, WifiWire.OP_JOIN, WifiWire.join(id, join));
-        if (r.status != 0) {
+        int status;
+        try {
+            status = ask(caller, WifiWire.OP_JOIN, WifiWire.join(id, join)).status;
+        } catch (IllegalArgumentException e) {
+            // A name or key that is too long to be one.
+            status = -WifiWire.EINVAL;
+        }
+        if (status != 0) {
             // sysd may have it all the same (a late answer).
             leave(id);
             mHandler.post(() -> joiner.ended(WifiWire.FAILED));

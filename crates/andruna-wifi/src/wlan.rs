@@ -439,7 +439,11 @@ impl Radio for Wlan {
     fn leave(&self, id: &AdapterId) -> Result<()> {
         let (c, g) = (Client::open()?, guid_of(id)?);
         // SAFETY: the handle and the GUID are valid for the call.
-        check(unsafe { WlanDisconnect(c.0, &g, None) })?;
+        match check(unsafe { WlanDisconnect(c.0, &g, None) }) {
+            // ERROR_INVALID_STATE: on no network.
+            Ok(()) | Err(Error::Other(5023)) => {}
+            Err(e) => return Err(e),
+        }
         self.keep(None);
         Ok(())
     }

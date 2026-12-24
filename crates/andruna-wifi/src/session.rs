@@ -6,6 +6,7 @@
 //! go, it ended, the network was lost, joining failed, sysd stops, the
 //! watcher found sysd gone, or sysd found a journal at its start.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -31,6 +32,10 @@ pub struct Timing {
     pub lost: Duration,
     /// For another process to let go of the journal.
     pub lock: Duration,
+    /// What Windows says of the adapter is believed after this long.
+    pub settle: Duration,
+    /// Before a way back that failed is tried again; doubles up to a minute.
+    pub again: Duration,
 }
 
 impl Default for Timing {
@@ -43,6 +48,8 @@ impl Default for Timing {
             poll: Duration::from_millis(250),
             lost: Duration::from_secs(3),
             lock: Duration::from_secs(120),
+            settle: Duration::from_secs(2),
+            again: Duration::from_secs(5),
         }
     }
 }
@@ -71,6 +78,8 @@ pub struct Request {
     /// Every app uses the network, as one joined with the old WifiManager
     /// calls; else only the one that asked.
     pub shared: bool,
+    /// Only while the PC is on no Wi-Fi network (a suggestion).
+    pub only_idle: bool,
 }
 
 /// A network the user can choose in the question.
@@ -167,18 +176,43 @@ fn wait_for(
     poll: Duration,
     wanted: &dyn Fn() -> bool,
     is: &dyn Fn(&Connection) -> bool,
-) -> Result<bool, Error> {
+) -> Result<Option<Connection>, Error> {
     let end = Instant::now() + long;
     loop {
         if let Some(c) = radio.current(adapter)?
             && is(&c)
         {
-            return Ok(true);
+            return Ok(Some(c));
         }
         if Instant::now() >= end || !wanted() {
-            return Ok(false);
+            return Ok(None);
         }
         std::thread::sleep(poll);
+    }
+}
+
+/// The network the adapter is on, when it is none of ours and stays so for
+/// a moment: right after Windows was told to join, it still names the old
+/// one.
+fn settled_elsewhere(
+    radio: &dyn Radio,
+    e: &Entry,
+    t: &Timing,
+) -> Result<Option<Connection>, Error> {
+    let end = Instant::now() + t.settle;
+    loop {
+        match radio.current(&e.adapter) {
+            Ok(Some(c)) if !is_temporary(&c, e) => {
+                if Instant::now() >= end {
+                    return Ok(Some(c));
+                }
+            }
+            // Without Windows' consent the current network is not known;
+            // then the way back is taken all the same.
+            Ok(_) | Err(Error::Denied) => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        std::thread::sleep(t.poll);
     }
 }
 
@@ -198,22 +232,10 @@ pub fn put_back(radio: &dyn Radio, journal: &Journal, t: &Timing) -> Result<Back
         journal.clear().map_err(|e| e.to_string())?;
         return Ok(Back::Restored);
     }
-    // Without Windows' consent the current network is not known; then the
-    // way back is taken all the same.
-    let current = match radio.current(&e.adapter) {
-        Ok(c) => c,
-        Err(Error::Denied) => None,
-        Err(e) => return Err(e.to_string()),
+    let back = match settled_elsewhere(radio, &e, t).map_err(|e| e.to_string())? {
+        Some(c) => chosen(&c, &e),
+        None => go_back(radio, &e, t)?,
     };
-    let on_ours = current.as_ref().is_some_and(|c| is_temporary(c, &e));
-    let mut back = Back::Restored;
-    if current.is_some() && !on_ours {
-        if current.map(|c| c.profile) != e.back_to {
-            back = Back::LeftAlone;
-        }
-    } else {
-        back = go_back(radio, &e, on_ours, t)?;
-    }
     for name in radio.own_profiles(&e.adapter).map_err(|e| e.to_string())? {
         radio
             .delete_own_profile(&e.adapter, &name)
@@ -223,7 +245,16 @@ pub fn put_back(radio: &dyn Radio, journal: &Journal, t: &Timing) -> Result<Back
     Ok(back)
 }
 
-fn go_back(radio: &dyn Radio, e: &Entry, on_ours: bool, t: &Timing) -> Result<Back, String> {
+/// What it means that the PC is on `c`, which is not ours.
+fn chosen(c: &Connection, e: &Entry) -> Back {
+    if e.back_to.as_ref() == Some(&c.profile) {
+        Back::Restored
+    } else {
+        Back::LeftAlone
+    }
+}
+
+fn go_back(radio: &dyn Radio, e: &Entry, t: &Timing) -> Result<Back, String> {
     let stored = match &e.back_to {
         Some(p)
             if radio
@@ -234,39 +265,90 @@ fn go_back(radio: &dyn Radio, e: &Entry, on_ours: bool, t: &Timing) -> Result<Ba
         }
         _ => None,
     };
+    let elsewhere = |c: &Connection| !is_temporary(c, e);
+    // Whether Windows took an order that ends the joining of ours.
+    let mut moved = false;
     if let Some(p) = stored {
         for n in 0..t.tries.max(1) {
             if n > 0 {
                 std::thread::sleep(t.pause);
             }
+            // The user may have chosen a network meanwhile.
+            if let Ok(Some(c)) = radio.current(&e.adapter)
+                && elsewhere(&c)
+            {
+                return Ok(chosen(&c, e));
+            }
             // Joining drops the app's network by itself.
             if radio.rejoin(&e.adapter, p).is_err() {
                 continue;
             }
-            match wait_for(radio, &e.adapter, t.back, t.poll, &|| true, &|c| {
-                c.profile == *p
-            }) {
-                Ok(true) => return Ok(Back::Restored),
+            moved = true;
+            match wait_for(radio, &e.adapter, t.back, t.poll, &|| true, &elsewhere) {
+                Ok(Some(c)) => return Ok(chosen(&c, e)),
                 // It was asked for; whether it came cannot be seen.
                 Err(Error::Denied) => return Ok(Back::Restored),
-                Ok(false) | Err(_) => {}
+                Ok(None) | Err(_) => {}
             }
         }
     }
     // On no network before, the profile was deleted meanwhile, or its
     // network is out of range: at least off the app's.
-    let still = match radio.current(&e.adapter) {
-        Ok(c) => c.is_some_and(|c| is_temporary(&c, e)),
-        Err(_) => on_ours,
-    };
-    if still {
-        radio.leave(&e.adapter).map_err(|e| e.to_string())?;
+    if let Some(c) = get_off(radio, e, moved, t)? {
+        return Ok(chosen(&c, e));
     }
     Ok(if stored.is_some() {
         Back::NotInRange
     } else {
         Back::Restored
     })
+}
+
+/// Takes the adapter off our network and sees that it stays off: joining
+/// may still be under way, which looks like being on no network. Returns
+/// the other network the PC is on, if any.
+fn get_off(
+    radio: &dyn Radio,
+    e: &Entry,
+    mut told: bool,
+    t: &Timing,
+) -> Result<Option<Connection>, String> {
+    let leave = || match radio.leave(&e.adapter) {
+        // A radio that is off is on no network.
+        Ok(()) | Err(Error::Off) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    };
+    let end = Instant::now() + t.back.max(t.settle * 4);
+    let mut off_since = None;
+    loop {
+        match radio.current(&e.adapter) {
+            Ok(Some(c)) if !is_temporary(&c, e) => return Ok(Some(c)),
+            Ok(Some(_)) => {
+                leave()?;
+                told = true;
+                off_since = None;
+            }
+            Ok(None) => {
+                if !told {
+                    leave()?;
+                    told = true;
+                }
+                if off_since.get_or_insert_with(Instant::now).elapsed() >= t.settle {
+                    return Ok(None);
+                }
+            }
+            // Whether it left cannot be seen.
+            Err(Error::Denied) => {
+                leave()?;
+                return Ok(None);
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        if Instant::now() >= end {
+            return Err("still on the network of an app".into());
+        }
+        std::thread::sleep(t.poll);
+    }
 }
 
 /// The journal is damaged: takes every adapter off a temporary network of
@@ -331,7 +413,13 @@ pub struct Sessions {
     state: Mutex<State>,
     changed: Condvar,
     watch: Mutex<Option<Box<dyn Send>>>,
+    /// A way back that failed is being tried again. Changed under `moving`.
+    again: AtomicBool,
 }
+
+/// How often the user is asked anew because the PC's network changed while
+/// the question was open.
+const QUESTIONS: usize = 3;
 
 fn lock<T: ?Sized>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -416,6 +504,7 @@ impl Sessions {
             state: Mutex::default(),
             changed: Condvar::new(),
             watch: Mutex::new(None),
+            again: AtomicBool::new(false),
         })
     }
 
@@ -430,14 +519,17 @@ impl Sessions {
 
     /// Puts back what an earlier run left, if anything. At sysd's start, on
     /// a thread of its own.
-    pub fn recover(&self) {
+    pub fn recover(self: &Arc<Self>) {
         if !self.journal.exists() {
             return;
         }
         let mut moving = lock(&self.moving);
         match self.ready(&mut moving) {
             Ok(()) => {}
-            Err(e) => self.host.log(&format!("not put back: {e}")),
+            Err(e) => {
+                self.host.log(&format!("not put back: {e}"));
+                self.try_again();
+            }
         }
     }
 
@@ -459,7 +551,8 @@ impl Sessions {
         if lock(&self.state).active.is_none() {
             let b = put_back(&*self.radio, &self.journal, &self.timing)?;
             if b != Back::Nothing {
-                self.host.log(&format!("left by an earlier run: {b:?}"));
+                self.host.log(&format!("put back what was left: {b:?}"));
+                self.host.held(None);
             }
         }
         Ok(())
@@ -501,33 +594,43 @@ impl Sessions {
             };
             profile::check(ssid, kind, &r.key).map_err(|_| Fail::Invalid)?;
         }
-        let (adapter, connected) = self.adapter()?;
-        let heard = self
-            .radio
-            .access_points(&adapter)
-            .map_err(|e| fail_of(&e))?;
-        let offers = offers(r, &heard);
-        if offers.is_empty() {
-            return Err(Fail::NotFound);
+        for _ in 0..QUESTIONS {
+            let (adapter, connected) = self.adapter()?;
+            if connected && r.only_idle {
+                return Err(Fail::Withdrawn);
+            }
+            let heard = self
+                .radio
+                .access_points(&adapter)
+                .map_err(|e| fail_of(&e))?;
+            let offers = offers(r, &heard);
+            if offers.is_empty() {
+                return Err(Fail::NotFound);
+            }
+            let chosen = ask(&offers, connected);
+            if !wanted() {
+                return Err(Fail::Withdrawn);
+            }
+            let offer = chosen
+                .and_then(|i| offers.into_iter().nth(i))
+                .ok_or(Fail::Refused)?;
+            if self.move_to(r, &offer, &adapter, connected, wanted)? {
+                return Ok(offer);
+            }
         }
-        let chosen = ask(&offers, connected);
-        if !wanted() {
-            return Err(Fail::Withdrawn);
-        }
-        let offer = chosen
-            .and_then(|i| offers.into_iter().nth(i))
-            .ok_or(Fail::Refused)?;
-        self.move_to(r, &offer, &adapter, wanted)?;
-        Ok(offer)
+        Err(Fail::Failed)
     }
 
+    /// False when the answer no longer fits: the user agreed while the PC
+    /// was on no network (`connected` is false), and now it is on one.
     fn move_to(
         self: &Arc<Self>,
         r: &Request,
         o: &Offer,
         adapter: &AdapterId,
+        connected: bool,
         wanted: &dyn Fn() -> bool,
-    ) -> Result<(), Fail> {
+    ) -> Result<bool, Fail> {
         let mut moving = lock(&self.moving);
         if lock(&self.state).stopped || !wanted() {
             return Err(Fail::Withdrawn);
@@ -536,6 +639,10 @@ impl Sessions {
             self.host.log(&format!("not joined: {e}"));
             Fail::NotSafe
         })?;
+        let now = self.adapter()?;
+        if now.0 != *adapter || (now.1 && !connected) {
+            return Ok(false);
+        }
         let name = profile::new_name().map_err(|_| Fail::NotSafe)?;
         let mut xml = profile::xml(&name, &o.ssid, o.rssi.is_none(), o.kind, &r.key)
             .map_err(|_| Fail::Invalid)?;
@@ -565,7 +672,11 @@ impl Sessions {
         let mut entry = match entry {
             Ok(e) => e,
             Err(f) => {
-                self.host.held(None);
+                if self.journal.exists() {
+                    self.try_again();
+                } else {
+                    self.host.held(None);
+                }
                 return Err(f);
             }
         };
@@ -582,7 +693,6 @@ impl Sessions {
             crate::wipe(&mut xml);
             self.host.log(&format!("not joined, no way back: {e}"));
             self.go_back();
-            self.host.held(None);
             return Err(Fail::NotSafe);
         }
         // Changes from here on are looked at, also the joining itself.
@@ -608,9 +718,8 @@ impl Sessions {
             ),
             Err(e) => Err(e),
         };
-        if !matches!(joined, Ok(true)) || !wanted() {
+        if !matches!(joined, Ok(Some(_))) || !wanted() {
             self.go_back();
-            self.host.held(None);
             return Err(match joined {
                 Err(e) => fail_of(&e),
                 _ if !wanted() => Fail::Withdrawn,
@@ -639,7 +748,7 @@ impl Sessions {
         if watching.is_err() {
             self.host.log("the network is not followed");
         }
-        Ok(())
+        Ok(true)
     }
 
     /// What has to be put back when the adapter leaves the network it is on
@@ -690,7 +799,7 @@ impl Sessions {
     /// Waits a moment for a change after `seen` and says whether network
     /// `id` is still joined; ends it when the PC is no longer on it. Looks
     /// also without a change when the last look is long ago.
-    fn still_there(&self, id: u32, seen: &mut u64, looked: &mut Instant) -> bool {
+    fn still_there(self: &Arc<Self>, id: u32, seen: &mut u64, looked: &mut Instant) -> bool {
         let entry = {
             let mut s = lock(&self.state);
             if s.changes == *seen {
@@ -729,17 +838,57 @@ impl Sessions {
         false
     }
 
-    /// Puts the PC back; `moving` is held.
-    fn go_back(&self) {
+    /// Puts the PC back; `moving` is held. The adapter is an app's until
+    /// that worked, and the watcher stays.
+    fn go_back(self: &Arc<Self>) {
         match put_back(&*self.radio, &self.journal, &self.timing) {
-            Ok(b) => self.host.log(&format!("put back: {b:?}")),
-            // The journal stays: the next join, the watcher or the next
-            // start goes on.
-            Err(e) => self.host.log(&format!("not put back: {e}")),
+            Ok(b) => {
+                self.host.log(&format!("put back: {b:?}"));
+                self.host.held(None);
+            }
+            Err(e) => {
+                self.host.log(&format!("not put back: {e}"));
+                self.try_again();
+            }
         }
     }
 
-    fn end(&self, id: u32, why: Option<End>) {
+    /// Goes on with a way back that failed, until the journal is settled or
+    /// a new join has it in hand; `moving` is held. When sysd ends before
+    /// that, the watcher or the next start goes on.
+    fn try_again(self: &Arc<Self>) {
+        if lock(&self.state).stopped || self.again.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let me = Arc::downgrade(self);
+        let mut pause = self.timing.again;
+        let started = std::thread::Builder::new()
+            .name("wifi-back".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(pause);
+                    let Some(me) = me.upgrade() else {
+                        return;
+                    };
+                    let mut moving = lock(&me.moving);
+                    let over = {
+                        let s = lock(&me.state);
+                        s.stopped || s.active.is_some()
+                    };
+                    if over || !me.journal.exists() || me.ready(&mut moving).is_ok() {
+                        me.again.store(false, Ordering::SeqCst);
+                        return;
+                    }
+                    pause = (pause * 2).min(Duration::from_secs(60));
+                }
+            });
+        if started.is_err() {
+            self.again.store(false, Ordering::SeqCst);
+            self.host.log("the way back is not tried again");
+        }
+    }
+
+    fn end(self: &Arc<Self>, id: u32, why: Option<End>) {
         let _moving = lock(&self.moving);
         {
             let mut s = lock(&self.state);
@@ -756,20 +905,28 @@ impl Sessions {
             self.host.ended(id, why);
         }
         self.go_back();
-        self.host.held(None);
     }
 
     /// The app lets go of network `id`. Returns when the PC is back.
-    pub fn leave(&self, id: u32) {
+    pub fn leave(self: &Arc<Self>, id: u32) {
         self.end(id, None);
     }
 
     /// sysd stops: puts the PC back and joins nothing more.
-    pub fn stop(&self) {
+    pub fn stop(self: &Arc<Self>) {
         lock(&self.state).stopped = true;
         if let Some(h) = self.held() {
             self.leave(h.id);
         }
+        // Once more for a way back that failed.
+        let mut moving = lock(&self.moving);
+        if moving.is_some()
+            && self.journal.exists()
+            && let Err(e) = self.ready(&mut moving)
+        {
+            self.host.log(&format!("not put back: {e}"));
+        }
+        drop(moving);
         lock(&self.watch).take();
     }
 }

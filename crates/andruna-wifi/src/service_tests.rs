@@ -65,7 +65,7 @@ impl Bench {
         });
         let service = Service::new(
             Process::new(&pc, usize::MAX),
-            Journal::new(&scratch("service")),
+            Journal::new(scratch("service")),
             hooks.clone(),
             quick(),
         );
@@ -116,6 +116,7 @@ fn join(id: u32) -> wire::Request {
         id,
         hidden: false,
         shared: false,
+        only_idle: false,
         security: wire::OPEN,
         key: Passphrase::default(),
         networks: vec![(b"Lamp".to_vec(), vec![])],
@@ -160,6 +161,8 @@ fn an_app_that_ends_is_like_one_that_lets_go() {
     b.service.app_ended(OTHER);
     assert!(b.service.sessions.held().is_some());
     b.service.app_ended(LAMP);
+    // The system server hears it: the app may come back and ask again.
+    assert_eq!(b.event(), Event::Lost { id: 1 });
     b.back();
     // While the user is asked.
     b.hooks.slow.store(true, Ordering::SeqCst);
@@ -294,6 +297,7 @@ fn requests_that_make_no_sense() {
             id: change,
             hidden: false,
             shared: false,
+            only_idle: false,
             security: if change == 2 { 9 } else { wire::OPEN },
             key: Passphrase::default(),
             networks: vec![(b"Lamp".to_vec(), vec![]); n],
@@ -302,10 +306,16 @@ fn requests_that_make_no_sense() {
     }
     assert_eq!(b.join(LAMP, 0), failed(wire::EINVAL));
     b.hooks.slow.store(true, Ordering::SeqCst);
-    for id in 1..=16 {
+    for id in 1..=4 {
         assert_eq!(b.join(LAMP, id), OK);
     }
-    assert_eq!(b.join(LAMP, 17), failed(wire::EBUSY));
-    b.service.app_ended(LAMP);
+    assert_eq!(b.join(LAMP, 5), failed(wire::EBUSY));
+    // One app's many do not keep another's out; all together have an end.
+    for id in 6..=17 {
+        assert_eq!(b.join(&format!("com.example.app{}", id / 4), id), OK);
+    }
+    assert_eq!(b.join(OTHER, 18), failed(wire::EBUSY));
+    b.service.reset();
     b.back();
+    until("their turns end", || lock(&b.service.working).is_empty());
 }

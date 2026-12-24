@@ -65,6 +65,7 @@ public final class WifiWireTest {
         j = new WifiWire.Join();
         j.hidden = true;
         j.shared = true;
+        j.onlyIdle = true;
         j.targets = List.of(new WifiWire.Target(new byte[] {(byte) 0xff, 0}, List.of()));
         check(Arrays.equals(g.get("request.join_hidden"), WifiWire.join(-2, j)), "join_hidden");
         check(Arrays.equals(g.get("request.leave"), WifiWire.leave(7)), "request.leave");

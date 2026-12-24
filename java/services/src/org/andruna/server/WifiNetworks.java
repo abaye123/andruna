@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.IntPredicate;
 
 /**
  * The networks apps bring themselves (ADR 0267): what an app that targets
@@ -31,6 +32,8 @@ final class WifiNetworks implements WifiLink.Listener {
     /** The number of the network the PC is on. */
     static final int THE_PCS = 0;
     private static final int MAX_PER_APP = 128;
+    /** 64 hexadecimal digits; a WPA3 password may be longer than WPA2's 63. */
+    private static final int MAX_KEY = 128;
     private static final long SCAN_MS = 10_000;
     /** After a suggested network could not be joined. */
     private static final long PAUSE_MS = 5 * 60_000;
@@ -86,7 +89,9 @@ final class WifiNetworks implements WifiLink.Listener {
         @Override
         public void joined() {
             on = true;
-            if (suggestion != null && suggestion.isAppInteractionRequired) {
+            // It names the network, so it is only for who may know it.
+            if (suggestion != null && suggestion.isAppInteractionRequired
+                    && mMayKnow.test(caller.uid)) {
                 Intent i = new Intent(WifiManager.ACTION_WIFI_NETWORK_SUGGESTION_POST_CONNECTION);
                 i.putExtra(WifiManager.EXTRA_NETWORK_SUGGESTION, suggestion);
                 i.setPackage(caller.packageName);
@@ -135,6 +140,8 @@ final class WifiNetworks implements WifiLink.Listener {
     private final Handler mHandler;
     /** Whether the adapter is on a network. */
     private final BooleanSupplier mConnected;
+    /** Whether an app (its uid) may know the network the PC is on. */
+    private final IntPredicate mMayKnow;
     private volatile Consumer<Intent> mBroadcaster;
     // All below on the handler's thread, but for the two maps, which their
     // lock guards.
@@ -146,10 +153,11 @@ final class WifiNetworks implements WifiLink.Listener {
     private final List<Attempt> mAttempts = new java.util.concurrent.CopyOnWriteArrayList<>();
     private long mPausedUntil;
 
-    WifiNetworks(WifiLink link, BooleanSupplier connected) {
+    WifiNetworks(WifiLink link, BooleanSupplier connected, IntPredicate mayKnow) {
         mLink = link;
         mHandler = link.handler();
         mConnected = connected;
+        mMayKnow = mayKnow;
         link.addListener(this);
     }
 
@@ -166,6 +174,9 @@ final class WifiNetworks implements WifiLink.Listener {
             return null;
         }
         j.key = WifiRules.key(c.preSharedKey);
+        if (j.key.length() > MAX_KEY) {
+            return null;
+        }
         j.hidden = c.hiddenSSID;
         j.shared = true;
         List<byte[]> bssids = new ArrayList<>();
@@ -424,6 +435,10 @@ final class WifiNetworks implements WifiLink.Listener {
         for (Map.Entry<String, List<WifiNetworkSuggestion>> e : all.entrySet()) {
             for (WifiNetworkSuggestion s : e.getValue()) {
                 WifiWire.Join j = join(s.wifiConfiguration);
+                if (j == null) {
+                    continue;
+                }
+                j.onlyIdle = true;
                 byte[] ssid = j.targets.get(0).ssid;
                 boolean there = false;
                 for (WifiWire.Heard h : heard) {

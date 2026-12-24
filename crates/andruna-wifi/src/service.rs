@@ -24,6 +24,9 @@ const MAX_NETWORKS: usize = 64;
 /// The most requests to join that wait at a time.
 const MAX_JOINS: usize = 16;
 
+/// The most of them of one app.
+const MAX_JOINS_OF_APP: usize = 4;
+
 /// What the service needs of sysd.
 pub trait Hooks: Send + Sync {
     /// Starts the process that puts the network back when sysd is gone.
@@ -71,6 +74,33 @@ struct Asked {
 /// The joins that were asked for and did not end.
 type Joins = Arc<Mutex<HashMap<u32, Asked>>>;
 
+/// The packages of the threads that join, one entry for each: a join that
+/// was let go still counts until its thread is through.
+type Working = Arc<Mutex<Vec<String>>>;
+
+struct Turn(Working, String);
+
+impl Turn {
+    fn take(working: &Working, package: &str) -> Option<Self> {
+        let mut w = lock(working);
+        let own = w.iter().filter(|p| *p == package).count();
+        if w.len() >= MAX_JOINS || own >= MAX_JOINS_OF_APP {
+            return None;
+        }
+        w.push(package.to_string());
+        Some(Self(working.clone(), package.to_string()))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut w = lock(&self.0);
+        if let Some(i) = w.iter().position(|p| *p == self.1) {
+            w.swap_remove(i);
+        }
+    }
+}
+
 struct Shared {
     hooks: Arc<dyn Hooks>,
     out: Arc<Out>,
@@ -99,6 +129,7 @@ pub struct Service {
     hooks: Arc<dyn Hooks>,
     out: Arc<Out>,
     joins: Joins,
+    working: Working,
     scans: Mutex<HashMap<String, Vec<Instant>>>,
     watch: Mutex<Option<Box<dyn Send>>>,
 }
@@ -150,6 +181,7 @@ impl Service {
             hooks,
             out,
             joins,
+            working: Working::default(),
             scans: Mutex::default(),
             watch: Mutex::new(None),
         })
@@ -187,8 +219,13 @@ impl Service {
             .collect()
         };
         for id in mine {
-            lock(&self.joins).remove(&id);
-            self.leave_later(id);
+            // The system server's part of it ends too: the app may come back
+            // and ask again.
+            let held = self.sessions.held().is_some_and(|h| h.id == id);
+            if lock(&self.joins).remove(&id).is_some() && held {
+                self.leave_later(id);
+                self.out.send(&Event::Lost { id });
+            }
         }
     }
 
@@ -294,6 +331,7 @@ impl Service {
                 id,
                 hidden,
                 shared,
+                only_idle,
                 security,
                 key,
                 networks,
@@ -316,13 +354,14 @@ impl Service {
                     key,
                     hidden,
                     shared,
+                    only_idle,
                 })
             }
             wire::Request::Leave { id } => {
                 if let Some(w) = lock(&self.joins).remove(&id) {
                     w.wanted.store(false, Ordering::SeqCst);
+                    self.leave_later(id);
                 }
-                self.leave_later(id);
                 Ok(Response::Status(0))
             }
         }
@@ -363,14 +402,12 @@ impl Service {
 
     fn start_join(self: &Arc<Self>, r: Request) -> Result<Response, i32> {
         let id = r.id;
+        let turn = Turn::take(&self.working, &r.package).ok_or(wire::EBUSY)?;
         let wanted = Arc::new(AtomicBool::new(true));
         {
             let mut j = lock(&self.joins);
             if id == 0 || j.contains_key(&id) {
                 return Err(wire::EINVAL);
-            }
-            if j.len() >= MAX_JOINS {
-                return Err(wire::EBUSY);
             }
             let asked = Asked {
                 package: r.package.clone(),
@@ -387,6 +424,7 @@ impl Service {
         let spawned = std::thread::Builder::new()
             .name("wifi-join".into())
             .spawn(move || {
+                let _turn = turn;
                 let is_wanted = || wanted.load(Ordering::SeqCst);
                 let joined = me.sessions.join(&r, &is_wanted, &|offers, leaves| {
                     me.hooks.ask(&r.package, offers, leaves, &is_wanted)
@@ -394,7 +432,10 @@ impl Service {
                 match joined {
                     Ok(_) if is_wanted() => me.out.send(&Event::Joined { id }),
                     // It let go at the last moment.
-                    Ok(_) => me.sessions.leave(id),
+                    Ok(_) => {
+                        me.sessions.leave(id);
+                        me.out.send(&Event::Lost { id });
+                    }
                     Err(f) => {
                         me.hooks.log(&format!("not joined: {f:?}"));
                         lock(&me.joins).remove(&id);
@@ -415,8 +456,12 @@ impl Service {
         Ok(Response::Status(0))
     }
 
-    /// Going back takes seconds; the caller does not wait.
+    /// Going back takes seconds; the caller does not wait. A join that is
+    /// not through leaves by itself when it is no longer wanted.
     fn leave_later(self: &Arc<Self>, id: u32) {
+        if self.sessions.held().is_none_or(|h| h.id != id) {
+            return;
+        }
         let me = self.clone();
         if std::thread::Builder::new()
             .name("wifi-leave".into())

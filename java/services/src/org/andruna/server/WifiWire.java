@@ -56,6 +56,7 @@ public final class WifiWire {
 
     private static final int HIDDEN = 1;
     private static final int SHARED = 2;
+    private static final int ONLY_IDLE = 4;
 
     /** A malformed message. */
     public static final class MalformedException extends Exception {
@@ -79,6 +80,8 @@ public final class WifiWire {
     public static final class Join {
         public boolean hidden;
         public boolean shared;
+        /** Only while the PC is on no Wi-Fi network. */
+        public boolean onlyIdle;
         public int security;
         public String key = "";
         public List<Target> targets = new ArrayList<>();
@@ -220,7 +223,8 @@ public final class WifiWire {
 
     public static byte[] join(int id, Join j) {
         Writer w = new Writer().u8(OP_JOIN).u32(id)
-                .u8((j.hidden ? HIDDEN : 0) | (j.shared ? SHARED : 0)).u8(j.security)
+                .u8((j.hidden ? HIDDEN : 0) | (j.shared ? SHARED : 0)
+                        | (j.onlyIdle ? ONLY_IDLE : 0)).u8(j.security)
                 .bytes(j.key.getBytes(StandardCharsets.UTF_8)).u16(j.targets.size());
         for (Target t : j.targets) {
             w.bytes(t.ssid).u16(t.bssids.size());

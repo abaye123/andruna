@@ -42,6 +42,14 @@ pub(crate) struct Air {
     joined: Vec<String>,
     /// Windows keeps the temporary profile, which it should not.
     keeps_temporary: bool,
+    /// Joining takes this many looks at the adapter; meanwhile it is on no
+    /// network, or still on the old one.
+    slow: usize,
+    lags: bool,
+    /// The network being joined, and the looks until then.
+    coming: Option<(String, Connection, usize)>,
+    /// Windows' service answers nothing.
+    broken: bool,
     pub(crate) listeners: Vec<Listener>,
 }
 
@@ -97,6 +105,10 @@ impl Pc {
             denied: false,
             joined: vec![],
             keeps_temporary: false,
+            slow: 0,
+            lags: false,
+            coming: None,
+            broken: false,
             listeners: vec![],
         })))
     }
@@ -147,6 +159,9 @@ impl Process {
     }
 
     fn step(&self) -> RadioResult<()> {
+        if self.pc.with(|a| a.broken) {
+            return Err(Error::Other(1722));
+        }
         self.left
             .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
             .map(drop)
@@ -189,6 +204,16 @@ impl Radio for Process {
 
     fn current(&self, id: &AdapterId) -> RadioResult<Option<Connection>> {
         self.allowed()?;
+        self.pc.with(|a| {
+            if let Some((i, c, left)) = a.coming.take() {
+                if left == 0 {
+                    a.on.retain(|(j, _)| *j != i);
+                    a.on.push((i, c));
+                } else {
+                    a.coming = Some((i, c, left - 1));
+                }
+            }
+        });
         Ok(self
             .pc
             .with(|a| a.on.iter().find(|(i, _)| i == id).map(|(_, c)| c.clone())))
@@ -227,8 +252,10 @@ impl Radio for Process {
         let name = between(x, "<name>", "</name>").to_string();
         assert!(profile::is_ours(&name));
         self.pc.with(|a| {
-            // As Windows: the old connection is dropped at once.
-            a.on.retain(|(i, _)| i != id);
+            // As Windows: the old connection is dropped.
+            if !a.lags {
+                a.on.retain(|(i, _)| i != id);
+            }
             a.joined.push(name.clone());
             if a.keeps_temporary {
                 a.stored.push(name.clone());
@@ -247,7 +274,11 @@ impl Radio for Process {
                     bssid: ap.bssid,
                     ..home()
                 };
-                a.on.push((id.clone(), c));
+                if a.slow > 0 {
+                    a.coming = Some((id.clone(), c, a.slow));
+                } else {
+                    a.on.push((id.clone(), c));
+                }
             }
         });
         Ok(())
@@ -257,6 +288,7 @@ impl Radio for Process {
         self.step()?;
         self.pc.with(|a| {
             assert!(a.stored.iter().any(|p| p == profile));
+            a.coming = None;
             a.on.retain(|(i, _)| i != id);
             a.joined.push(profile.to_string());
             if a.in_range.iter().any(|p| p == profile) {
@@ -273,6 +305,7 @@ impl Radio for Process {
     fn leave(&self, id: &AdapterId) -> RadioResult<()> {
         self.step()?;
         self.pc.with(|a| {
+            a.coming = None;
             a.on.retain(|(i, c)| i != id || c.stored);
         });
         Ok(())
@@ -329,6 +362,8 @@ pub(crate) fn quick() -> Timing {
         poll: Duration::from_millis(2),
         lost: Duration::from_millis(20),
         lock: Duration::from_secs(10),
+        settle: Duration::from_millis(4),
+        again: Duration::from_millis(5),
     }
 }
 
@@ -359,6 +394,7 @@ fn request(id: u32, ssid: &[u8], wanted: Wanted, key: &str) -> Request {
         key: Passphrase::new(key),
         hidden: false,
         shared: false,
+        only_idle: false,
     }
 }
 
@@ -748,4 +784,132 @@ fn the_way_back_needs_no_consent() {
     assert_eq!(pc.network().as_deref(), Some("Home"));
     assert!(!Journal::new(&dir).exists());
     pc.assert_clean();
+}
+
+/// Given up while Windows still joins: it must not end up on the app's
+/// network after the journal is gone.
+#[test]
+fn joining_that_is_still_under_way() {
+    for (before, lags) in [(None, false), (Some(home()), false), (Some(home()), true)] {
+        let (pc, dir) = (Pc::new(), scratch("slow"));
+        pc.put_on(before.clone());
+        // Windows names the old network for a moment only.
+        pc.with(|a| (a.slow, a.lags) = (if lags { 2 } else { 6 }, lags));
+        let s = sysd(&pc, &dir, ALIVE);
+        // The app lets go right after Windows was told to join.
+        let got = s
+            .sessions
+            .join(&lamp(1), &|| pc.with(|a| a.joined.is_empty()), &|_, _| {
+                Some(0)
+            });
+        assert_eq!(got, Err(Fail::Withdrawn));
+        for _ in 0..20 {
+            let _ = Process::new(&pc, ALIVE).current(&A.to_string());
+        }
+        assert_eq!(pc.network(), before.map(|c| c.profile), "{lags}");
+        assert!(!Journal::new(&dir).exists());
+        pc.assert_clean();
+        // sysd dies at that moment instead, and the watcher looks.
+        let name = profile::new_name().unwrap();
+        let j = Journal::new(&dir);
+        drop(s);
+        let back_to = pc.network();
+        j.write(&Entry {
+            adapter: A.into(),
+            back_to: back_to.clone(),
+            temporary: vec![(name.clone(), b"Lamp".to_vec())],
+        })
+        .unwrap();
+        pc.with(|a| {
+            if !lags {
+                a.on.clear();
+            }
+            let c = Connection {
+                profile: name,
+                stored: false,
+                ..home()
+            };
+            a.coming = Some((A.into(), c, 1));
+        });
+        put_back_alone(&*Process::new(&pc, ALIVE), &j, &quick()).unwrap();
+        for _ in 0..20 {
+            let _ = Process::new(&pc, ALIVE).current(&A.to_string());
+        }
+        assert_eq!(pc.network(), back_to);
+        pc.assert_clean();
+    }
+}
+
+#[test]
+fn a_way_back_that_fails_is_tried_again() {
+    let (pc, dir) = (Pc::new(), scratch("again"));
+    let s = sysd(&pc, &dir, ALIVE);
+    s.join(&lamp(1)).unwrap();
+    pc.with(|a| a.broken = true);
+    s.sessions.leave(1);
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(Journal::new(&dir).exists());
+    // The watcher stays, and nobody takes the network for the PC's own.
+    let last = lock(&s.host.told).held.last().cloned().unwrap();
+    assert!(last.is_some_and(|h| !h.ready));
+    pc.with(|a| a.broken = false);
+    until("back", || !Journal::new(&dir).exists());
+    until("told", || lock(&s.host.told).held.last() == Some(&None));
+    assert_eq!(pc.network().as_deref(), Some("Home"));
+    pc.assert_clean();
+    // And the next one works as ever.
+    s.join(&lamp(2)).unwrap();
+    s.sessions.leave(2);
+    assert_eq!(pc.network().as_deref(), Some("Home"));
+}
+
+#[test]
+fn the_users_choice_stands_while_going_back() {
+    let (pc, dir) = (Pc::new(), scratch("choice"));
+    let s = sysd(&pc, &dir, ALIVE);
+    s.join(&lamp(1)).unwrap();
+    // Home is out of range; the user takes another network meanwhile.
+    pc.with(|a| a.in_range.clear());
+    std::thread::scope(|t| {
+        t.spawn(|| s.sessions.leave(1));
+        until("a first try", || {
+            pc.with(|a| a.joined.last().is_some_and(|p| p == "Home"))
+        });
+        pc.put_on(Some(Connection {
+            profile: "Work".into(),
+            ..home()
+        }));
+    });
+    assert_eq!(pc.network().as_deref(), Some("Work"));
+    assert_eq!(pc.with(|a| a.joined.len()), 2, "no second try");
+    pc.assert_clean();
+}
+
+#[test]
+fn an_answer_that_no_longer_fits() {
+    let (pc, dir) = (Pc::new(), scratch("stale"));
+    pc.put_on(None);
+    let s = sysd(&pc, &dir, ALIVE);
+    let asked = Mutex::new(vec![]);
+    let ask = |_: &[Offer], leaves| {
+        lock(&asked).push(leaves);
+        // Windows finds the PC's own network while the question is open.
+        pc.put_on(Some(home()));
+        Some(0)
+    };
+    s.sessions.join(&lamp(1), &|| true, &ask).unwrap();
+    assert_eq!(
+        *lock(&asked),
+        [false, true],
+        "asked anew, with what it costs"
+    );
+    s.sessions.leave(1);
+    assert_eq!(pc.network().as_deref(), Some("Home"));
+    // A suggestion does not take the PC off its network at all.
+    pc.put_on(None);
+    let mut r = lamp(2);
+    r.only_idle = true;
+    assert_eq!(s.sessions.join(&r, &|| true, &ask), Err(Fail::Withdrawn));
+    assert_eq!(pc.network().as_deref(), Some("Home"));
+    assert_eq!(s.join(&r), Err(Fail::Withdrawn));
 }

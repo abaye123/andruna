@@ -412,6 +412,8 @@ fn apps_read_and_join_wifi_networks() {
             poll: Duration::from_millis(20),
             lost: Duration::from_millis(200),
             lock: Duration::from_secs(10),
+            settle: Duration::from_millis(50),
+            again: Duration::from_millis(200),
         },
     });
     sup.set_network_source(Arc::new(Played(pc.clone())));
@@ -509,6 +511,9 @@ fn apps_read_and_join_wifi_networks() {
 
     // API 28: networks of its own; the user's is only named.
     assert_eq!(old.ask("configured"), "configured=[0/\"HomeNet\"/null/0]");
+    // A password no message can carry is refused, and ends nothing else.
+    let long = "x".repeat(70_000);
+    assert_eq!(old.ask(&format!("add Vacuum {long}")), "added=-1");
     assert_eq!(old.ask("add Vacuum 12345678"), "added=1");
     assert_eq!(old.ask("disconnect"), "disconnected=false");
     assert_eq!(old.ask("enable 1"), "enabled=true");
@@ -519,6 +524,24 @@ fn apps_read_and_join_wifi_networks() {
     until("named", || old.ask("state").contains("ssid=\"Vacuum\""));
     let l = old.ask("configured");
     assert_eq!(l, "configured=[1/\"Vacuum\"/*/0]");
+    assert_eq!(old.ask("disconnect"), "disconnected=true");
+    back();
+    // Its process ends on the network: the app can join it again later.
+    let on = || {
+        until("on the old app's network", || {
+            pc.on().as_deref() == Some("Vacuum")
+        });
+    };
+    assert_eq!(old.ask("enable 1"), "enabled=true");
+    old.answer(first);
+    on();
+    old.send("die");
+    back();
+    until("the app is gone", || !sup.is_running(OLD));
+    let old = App::start(&world, &sup, OLD);
+    assert_eq!(old.ask("enable 1"), "enabled=true");
+    old.answer(first);
+    on();
     assert_eq!(old.ask("disconnect"), "disconnected=true");
     back();
 

@@ -37,6 +37,7 @@ pub const OTHER: u8 = 255;
 
 const HIDDEN: u8 = 1;
 const SHARED: u8 = 2;
+const ONLY_IDLE: u8 = 4;
 
 pub const EIO: i32 = 5;
 /// Too many scans (Android's throttle).
@@ -85,6 +86,7 @@ pub enum Request {
         id: u32,
         hidden: bool,
         shared: bool,
+        only_idle: bool,
         /// [`OPEN`], [`OWE`], [`WPA2`] or [`WPA3`].
         security: u8,
         key: Passphrase,
@@ -255,11 +257,14 @@ impl Request {
                 id,
                 hidden,
                 shared,
+                only_idle,
                 security,
                 key,
                 networks,
             } => {
-                let flags = if *hidden { HIDDEN } else { 0 } | if *shared { SHARED } else { 0 };
+                let flags = if *hidden { HIDDEN } else { 0 }
+                    | if *shared { SHARED } else { 0 }
+                    | if *only_idle { ONLY_IDLE } else { 0 };
                 w.u8(OP_JOIN).u32(*id).u8(flags).u8(*security);
                 w.bytes(key.expose().as_bytes()).u16(networks.len() as u16);
                 for (ssid, bssids) in networks {
@@ -284,13 +289,14 @@ impl Request {
             OP_JOIN => {
                 let id = r.u32()?;
                 let flags = r.u8()?;
-                if flags & !(HIDDEN | SHARED) != 0 {
+                if flags & !(HIDDEN | SHARED | ONLY_IDLE) != 0 {
                     return Err(Malformed);
                 }
                 Self::Join {
                     id,
                     hidden: flags & HIDDEN != 0,
                     shared: flags & SHARED != 0,
+                    only_idle: flags & ONLY_IDLE != 0,
                     security: r.u8()?,
                     key: Passphrase::new(r.str()?),
                     networks: r.list(|r| Ok((r.bytes()?, r.list(|r| r.array())?)))?,
@@ -432,6 +438,7 @@ pub fn golden() -> Vec<(&'static str, Vec<u8>)> {
                 id: 7,
                 hidden: false,
                 shared: false,
+                only_idle: false,
                 security: WPA2,
                 key: Passphrase::new("p<ss word"),
                 networks: vec![
@@ -450,6 +457,7 @@ pub fn golden() -> Vec<(&'static str, Vec<u8>)> {
                 id: 0xffff_fffe,
                 hidden: true,
                 shared: true,
+                only_idle: true,
                 security: OPEN,
                 key: Passphrase::default(),
                 networks: vec![(vec![0xff, 0], vec![])],

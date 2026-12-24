@@ -24,8 +24,9 @@ depends on its Wi-Fi connection, so taking it away is the risk here.
     kind that can be deleted.
   - Before the first change a journal (`system/wifi`) says which adapter
     and which stored profile to go back to. It holds the *name* of the
-    user's profile, no password and nothing of the app's network, and is
-    removed when the PC is back.
+    user's profile and the app's network (to recognize it), no password,
+    and is removed when the PC is back. A way back that fails is tried
+    again until it works.
   - A second process (`andruna-sysd --settle-wifi`) waits for sysd's end
     and settles the journal; a sysd that starts settles what is left, and
     so does the uninstaller's stop. The network is not joined when that

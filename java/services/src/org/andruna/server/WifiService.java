@@ -103,7 +103,8 @@ public final class WifiService extends UnsupportedIWifiManager {
         mLink = link;
         mInfos = infos;
         mRequests = requests;
-        mNetworks = new WifiNetworks(link, () -> wifi().link.equals("connected"));
+        mNetworks = new WifiNetworks(link, () -> wifi().link.equals("connected"),
+                infos::mayKnowNetworks);
         mCoverage = new Coverage(NAME, getClass(), IWifiManager.Stub.class);
         link.addListener(new WifiLink.Listener() {
             @Override

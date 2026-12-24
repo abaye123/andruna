@@ -45,14 +45,14 @@ pub use proto::{
     AccountsResponse, AppLink, CameraSourceDialog, ChooserDialog, ChooserTarget, CompileStatus,
     CrashDialog, Dialog, DialogBody, ErrorCode, Event, EventKind, FilePickerDialog,
     FrameImageDialog, InstallDialog, InstallFailedDialog, InstallOutcome, InstallProgress,
-    InstallSetDialog, WifiJoinDialog, WifiNetwork, InstallStage, LinkApp, LinkState, LocationUses, MAX_NOTIFICATION_ACTIONS,
+    InstallSetDialog, InstallStage, LinkApp, LinkState, LocationUses, MAX_NOTIFICATION_ACTIONS,
     MAX_REPLY, ManualLocation, MediaRequestDialog, MissingFunction, Notification,
     NotificationAction, PROTOCOL_VERSION, PackageDetails, PackageInfo, PasswordApp, PasswordOwner,
     PasswordsRequest, PasswordsResponse, PermissionDialog, PermissionSetting, PermissionState,
     PickedDocument, PickerMode, Progress, Request, Response, RunState, RunningApp,
     SavePasswordDialog, SavedSignIn, SignInOfferDialog, SiteLink, SiteState, Status,
-    TakePictureDialog, TaskWindowState, UninstallDialog, WindowsLocation, choice,
-    is_valid_activity_name, is_valid_package_name,
+    TakePictureDialog, TaskWindowState, UninstallDialog, WifiJoinDialog, WifiNetwork,
+    WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
 };
 pub use proto::{AdapterInfo, AppNetworkState, ProxyMode};
 pub use proto::{

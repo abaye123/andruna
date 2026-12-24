@@ -6,6 +6,7 @@ import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Handler;
 import android.os.PatternMatcher;
+import android.util.Slog;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -22,6 +23,7 @@ import java.util.Set;
  * {@link WifiLink#handler}'s thread; {@link #networkOf} on any.
  */
 final class WifiRequests implements WifiLink.Listener {
+    private static final String TAG = "AndrunaWifi";
     /** Searches before the app hears that there is no such network. */
     private static final int SEARCHES = 6;
     private static final long SEARCH_MS = 10_000;
@@ -60,6 +62,16 @@ final class WifiRequests implements WifiLink.Listener {
             if (mOver || mJoin != 0) {
                 return;
             }
+            try {
+                searchOnce();
+            } catch (RuntimeException e) {
+                // The specifier is the app's: it may be incomplete.
+                Slog.w(TAG, "bad request for a network", e);
+                fail();
+            }
+        }
+
+        private void searchOnce() {
             WifiWire.Response r = mLink.results(caller);
             if (r.status == -WifiWire.ENODEV || r.status == -WifiWire.ENETDOWN) {
                 // No Wi-Fi, or it is off.

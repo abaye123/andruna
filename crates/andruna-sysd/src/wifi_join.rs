@@ -29,7 +29,7 @@ const MAX_SHOWN: usize = 20;
 
 /// Where the journal of the way back is, below the data root.
 pub fn journal(root: &Path) -> Journal {
-    Journal::new(&root.join("system").join("wifi"))
+    Journal::new(root.join("system").join("wifi"))
 }
 
 /// Starts the process that puts the PC back when sysd is gone; it ends by
