@@ -175,7 +175,8 @@ public class MainActivity extends Activity {
         ((android.view.WindowManager) getApplicationContext().getSystemService(WINDOW_SERVICE))
                 .getDefaultDisplay().getRealMetrics(real);
         android.graphics.Rect window = getWindowManager().getCurrentWindowMetrics().getBounds();
-        step("sizes application=" + app.screenWidthDp + "x" + app.screenHeightDp
+        // A warning: sysd's log keeps those of an app.
+        Log.w(TAG, "window: sizes application=" + app.screenWidthDp + "x" + app.screenHeightDp
                 + " activity=" + own.screenWidthDp + "x" + own.screenHeightDp
                 + " real=" + real.widthPixels + "x" + real.heightPixels
                 + " window=" + window.width() + "x" + window.height() + " end");
