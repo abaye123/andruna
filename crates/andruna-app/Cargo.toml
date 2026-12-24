@@ -22,6 +22,7 @@ andruna-binder = { path = "../andruna-binder" }
 andruna-binder-device = { path = "../andruna-binder-device" }
 andruna-compositor = { path = "../andruna-compositor", features = ["gles"] }
 andruna-gles = { path = "../andruna-gles" }
+andruna-vulkan = { path = "../andruna-vulkan" }
 andruna-ipc = { path = "../andruna-ipc" }
 andruna-linker = { path = "../andruna-linker" }
 # Audio output and input for the guest (ADR 0114).

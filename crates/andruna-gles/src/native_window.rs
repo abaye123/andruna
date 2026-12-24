@@ -153,9 +153,24 @@ pub struct NativeWindow {
     /// A scaling mode other than freeze: the compositor stretches the
     /// buffer to the window.
     pub scale_to_window: AtomicBool,
+    /// EGL surfaces on the window.
+    pub(crate) egl: AtomicUsize,
+    /// A Vulkan surface is on the window.
+    pub(crate) vulkan: AtomicBool,
 }
 
 impl NativeWindow {
+    /// Connects a Vulkan surface; false when EGL or another Vulkan surface
+    /// has the window, as a buffer queue takes one producer.
+    pub fn connect_vulkan(&self) -> bool {
+        self.egl.load(Ordering::Acquire) == 0 && !self.vulkan.swap(true, Ordering::AcqRel)
+    }
+
+    /// The Vulkan surface is gone.
+    pub fn disconnect_vulkan(&self) {
+        self.vulkan.store(false, Ordering::Release);
+    }
+
     /// The size of the buffers the producer renders: the one it set, else
     /// the window's.
     pub fn buffer_size(&self) -> (u32, u32) {
@@ -222,6 +237,8 @@ pub fn create(target: Arc<dyn WindowTarget>) -> *mut ANativeWindow {
         user_size: Mutex::new((0, 0)),
         format: AtomicI32::new(0),
         scale_to_window: AtomicBool::new(false),
+        egl: AtomicUsize::new(0),
+        vulkan: AtomicBool::new(false),
     });
     let p = Box::into_raw(w);
     live().get_or_insert_with(HashSet::new).insert(p as usize);
@@ -460,6 +477,7 @@ mod tests {
             HANDLE::default()
         }
         fn presented(&self, _: u32, _: u32) {}
+        fn presented_top_down(&self, _: u32, _: u32, _: bool) {}
     }
 
     #[test]

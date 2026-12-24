@@ -208,7 +208,9 @@ pub fn plan(start: &Start, layout: &Layout, system: Option<&SystemRoot>) -> Resu
     search.push(art.lib());
     // libhwui.so (in the system root, ADR 0076) links the guest GLES
     // libraries.
-    search.extend(crate::gles_guest_dir(crate::exe_dir().as_deref()));
+    let gles = crate::gles_guest_dir(crate::exe_dir().as_deref());
+    search.extend(crate::vulkan_guest_dir(gles.as_deref()));
+    search.extend(gles);
     Ok(Plan {
         exe: art.bin().join(APP_PROCESS),
         argv,

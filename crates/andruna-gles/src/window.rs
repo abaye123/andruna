@@ -80,6 +80,10 @@ pub trait WindowTarget: Send + Sync {
         self.presented(width, height);
     }
 
+    /// [`WindowTarget::presented_scaled`] for content whose first row is
+    /// the top one (Vulkan): the target shows it without the flip.
+    fn presented_top_down(&self, width: u32, height: u32, scale_to_window: bool);
+
     /// False once the window was closed by the user.
     fn is_open(&self) -> bool {
         true
@@ -293,6 +297,10 @@ impl WindowSurface {
         attribs: Vec<i32>,
     ) -> Result<WindowSurface, EglError> {
         let w = crate::native_window::lookup(window).ok_or(EglError::BadNativeWindow)?;
+        if w.vulkan.load(std::sync::atomic::Ordering::Acquire) {
+            // Android: the window is connected to another producer.
+            return Err(EglError::BadAlloc);
+        }
         let device = egl::d3d11_device(dpy).ok_or(EglError::BadDisplay)?;
         if let Ok(mt) = device.cast::<ID3D11Multithread>() {
             // SAFETY: a COM call; the swap chain is presented outside
@@ -309,6 +317,7 @@ impl WindowSurface {
             let (swap, waitable) = new_chain(&device, w.target.as_ref(), width, height, format)?;
             // Released by Drop, also when this attempt fails.
             crate::native_window::acquire(window);
+            w.egl.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             let mut s = WindowSurface {
                 dpy,
                 config,
@@ -511,6 +520,9 @@ impl Drop for WindowSurface {
         }
         if self.pbuffer != 0 {
             egl::destroy_surface_raw(self.dpy, self.pbuffer);
+        }
+        if let Some(w) = crate::native_window::lookup(self.window) {
+            w.egl.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
         }
         crate::native_window::release(self.window);
     }

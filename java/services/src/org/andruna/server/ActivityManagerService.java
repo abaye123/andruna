@@ -17,7 +17,6 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.ParceledListSlice;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfoList;
-import android.content.pm.SystemFeaturesCache;
 import android.content.res.CompatibilityInfo;
 import android.os.Binder;
 import android.os.Build;
@@ -79,6 +78,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final SettingsProvider mSettings;
     private final Map<String, SystemProvider> mBrokerProviders = new HashMap<>();
     private final Coverage mCoverage;
+    private final SharedFeatures mSharedFeatures;
     private final FileDescriptor mSharedMemoryFd;
     /** Bound applications by start sequence, until finishAttachApplication. */
     private final ArrayMap<Long, ProcessRecord> mBinding = new ArrayMap<>();
@@ -284,8 +284,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         ApplicationSharedMemory.setInstance(shm);
         // The SDK features the system declares (SystemFeatures, as
         // PackageManagerService.hasSystemFeature answers).
-        shm.writeSystemFeaturesCache(
-                new SystemFeaturesCache(SystemFeatures.declared()).getSdkFeatureVersions());
+        mSharedFeatures = new SharedFeatures(shm);
         try {
             mSharedMemoryFd = shm.getReadOnlyFileDescriptor();
         } catch (IOException e) {
@@ -746,6 +745,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 android.os.Build.VERSION_CODES.M, null);
     }
 
+    /** As {@link #sendSystemBroadcast}; who registers later gets it too. */
+    void sendStickySystemBroadcast(Intent intent) {
+        mBroadcasts.addSticky(intent);
+        sendSystemBroadcast(intent);
+    }
+
     public void sendSystemBroadcast(Intent intent) {
         mBroadcasts.send(intent, null, null, 0, null, null, null, false,
                 android.os.Process.SYSTEM_UID, "android");
@@ -941,6 +946,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 mExits.died(startSeq, pid);
                 processEnded(proc);
             }, 0);
+            mSharedFeatures.update();
             app.bindApplication(proc.processName, ai,
                     null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
                     false /* isSdkInSandbox */,

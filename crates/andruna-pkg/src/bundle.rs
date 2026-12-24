@@ -597,8 +597,12 @@ impl DeviceSpec {
     }
 
     fn has_feature(&self, name: &str, version: i32) -> bool {
-        // The features sysd declares carry no version.
-        version <= 0 && self.features.iter().any(|f| f == name)
+        // `name=version` for Vulkan's, a name alone for the others, whose
+        // version is 0.
+        self.features.iter().any(|f| {
+            let (n, v) = f.split_once('=').unwrap_or((f, "0"));
+            n == name && v.parse::<i32>().is_ok_and(|v| version <= v)
+        })
     }
 }
 
@@ -1128,6 +1132,18 @@ mod tests {
             density: 240,
             features: vec!["android.hardware.type.pc".into()],
         }
+    }
+
+    #[test]
+    fn a_feature_has_its_version() {
+        let mut d = pc();
+        d.features
+            .push("android.hardware.vulkan.version=4194307".into());
+        assert!(d.has_feature("android.hardware.type.pc", 0));
+        assert!(!d.has_feature("android.hardware.type.pc", 1));
+        assert!(d.has_feature("android.hardware.vulkan.version", 4194304));
+        assert!(!d.has_feature("android.hardware.vulkan.version", 4198400));
+        assert!(!d.has_feature("android.hardware.vulkan.level", 0));
     }
 
     fn dim<T: Clone>(value: &[T], alternatives: &[T]) -> Dim<T> {

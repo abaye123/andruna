@@ -669,6 +669,21 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Bluetooth(vec![4, 2])),
         ),
         (
+            "call.wifi",
+            149,
+            Message::Call(Call::Wifi {
+                caller: c.clone(),
+                // andruna-wifi's Leave request.
+                request: Secret::new(vec![6, 7, 0, 0, 0]),
+            }),
+        ),
+        (
+            "reply.wifi",
+            150,
+            Message::Reply(Reply::Wifi(Secret::new(vec![0, 0, 0, 0]))),
+        ),
+        ("notice.wifi", 0, Message::Notice(Notice::Wifi(vec![5]))),
+        (
             "call.nsd",
             147,
             Message::Call(Call::Nsd {

@@ -447,7 +447,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: drop them from opengl_es1.cpp (keeping the *Bounds functions)
   with the next change of the hwui stage, which rebuilds it anyway.
   (fix-sweep-stale-runtime)
-- **Missing public libraries** - libvulkan, libcamera2ndk,
+- **Missing public libraries** - libcamera2ndk,
   libneuralnetworks, libOpenMAXAL and libwebviewchromium_plat_support are
   not shipped (libRS is, since ADR 0222; see "RenderScript's limits"); an app that needs one fails to load with "library not
   found". libamidi.so refuses every call, since there is no MIDI service.
@@ -456,8 +456,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   AImageDecoder forwarded to libandruna_view.so (p5-native-graphics,
   p5-surface-control, ADR 0121). Proper: libjnigraphics in the hwui stage
   (see the entry above); libcamera2ndk on the in-process camera service
-  (ADR 0156); MIDI on Windows' MIDI API; libvulkan as
-  ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
+  (ADR 0156); MIDI on Windows' MIDI API. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113, ADR 0198)
 - **RenderScript's limits** - RenderScript runs on the CPU reference
@@ -521,17 +520,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   per-network sockets in andruna-lx (`IP_UNICAST_IF`), then every connected
   adapter as a network.
   (crates/andruna-sysd/src/network, ConnectivityService)
-- **Wi-Fi changes are not announced** - WifiManager's answers follow the
-  adapter (ADR 0124), but `WIFI_STATE_CHANGED_ACTION`,
-  `NETWORK_STATE_CHANGED_ACTION` and `WifiStateChangedListener` are never
-  sent, so an app that waits for one instead of asking sees no change; an
-  adapter that is not connected reports an unknown state because its radio
-  is not read; and `android.hardware.wifi` keeps its value from the system
-  server's start (the features cache of app processes is written once).
-  Proper: the radio's state and `WlanRegisterNotification` in sysd, then
-  the sticky broadcasts and listeners from it; the feature needs a system
-  server restart, as a reboot on Android. (crates/andruna-sysd/src/wifi.rs,
-  WifiService)
+- **Wi-Fi gaps** (ADR 0267) - `WifiStateChangedListener`, the local-only
+  connection failure and suggestion status listeners are never told; an
+  app's own `registerNetworkCallback` does not hear the network joined for
+  it, only its request does; preferred channels of a specifier are not
+  used; suggestions are forgotten when the system server ends, and Android's
+  priorities among them are not followed; no enterprise, Passpoint or WEP
+  networks; Windows' own list of known networks keeps a joined network's
+  name; and `android.hardware.wifi` keeps its value from the system server's
+  start (the features cache of app processes is written once). Proper:
+  the listeners from sysd's events, the app's network in NetworkCallbacks as
+  one more network of that package, suggestions in the system server's
+  data; the feature needs a system server restart, as a reboot on Android.
+  (WifiService, WifiNetworks, ConnectivityService)
 - **Network service discovery is limited by Windows' DNS-SD API**
   (ADR 0212) - advertising a subtype, a custom host name or addresses, a
   public key or a binary attribute value fails with
@@ -1045,10 +1046,31 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (child surfaces follow their layer tree). Proper: frame rate hints to the
   compositor's display mode choice, transforms in the surface visual.
   (p5-native-graphics, ADR 0121)
-- **Vulkan** - libvulkan.so is not shipped (apps fall back to GLES as on a
-  device without Vulkan). Proper: the guest loader over the Windows
-  driver with an emulated swapchain on composition surfaces, ADR 0121.
-  (p5-native-graphics)
+- **Vulkan: what Android has and this does not** - no
+  `VK_ANDROID_external_memory_android_hardware_buffer` and no `SYNC_FD`
+  handles, so the reported version is 1.0.3; no display timing, present wait
+  or present id; one color space (sRGB) and only RGBA8 and RGB10A2
+  swapchains (no RGB_565, RGBA16F or HDR); the CTS's dEQP tests were not run, so no dEQP
+  level is declared; a validation layer packaged in a debuggable app
+  (`libVkLayer_*.so`) is not enumerated (CDD 7.1.4.2 C-1-4), and the PC's
+  implicit layers are off. Proper: AHardwareBuffer over the shared textures
+  that already back swapchains, then each of the others, then dEQP.
+  (crates/andruna-vulkan, ADR 0265)
+- **Vulkan: ETC2 on drivers without it** - copies from such an image to a
+  buffer are left out with a line in the log; an image copy between it and a
+  size-compatible format (RGBA32_UINT) is not translated and reaches the
+  driver as a copy of different sizes, which is invalid; a compute dispatch after such a copy finds its pipeline,
+  descriptor sets and push constants again, but not push descriptors or
+  descriptor buffers; ASTC is not decoded. Proper: an encoder for the
+  copies back, and the remaining state. Seen on no real card yet: the tests
+  force it. (crates/andruna-vulkan/src/etc2.rs, ADR 0265)
+- **Vulkan: swapchain internals** - a process's allocator records are never
+  freed (a few dozen bytes for each distinct allocator); no queue family
+  ownership transfer is made when an image is acquired again, which no
+  driver tested needs; Vulkan has a Direct3D 11 device of its own beside the
+  process's (ADR 0172). One crash inside Intel's driver during the spike was
+  not explained and not seen again. (crates/andruna-vulkan/src/present.rs,
+  callbacks.rs, spikes/s9-vulkan)
 - **WebView z-order and placement** - a WebView is a child window of the
   task window above all composed content, outside the z order of the
   window's surfaces and their child surfaces (ADR 0120). Mitigated: the

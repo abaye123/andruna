@@ -82,4 +82,27 @@ public sealed class CameraSettingsTests : IDisposable
         Assert.Equal("wake=no\n", File.ReadAllText(alarms.SettingsFile));
         Assert.False(page.HasSaveError);
     }
+
+    [Fact]
+    public void AppsHaveVulkan_UntilSwitchedOff()
+    {
+        var system = Path.Combine(_dir, "system");
+        var settings = new SettingsStore(Path.Combine(_dir, "system", "manager.json"));
+        var graphics = new GraphicsSettingsStore(system);
+        SettingsViewModel Page() => new(
+            settings, settings.Load(), AppLanguage.System, new AppIdentity("1.0", "x64"),
+            new ServiceConnection(new SysdClient("andruna-tests-none-" + Guid.NewGuid().ToString("N")), new FakeHost(false)),
+            new KeyStrings(), new WindowSizeStore(system), graphics: graphics);
+        Assert.True(Page().VulkanForApps);
+        Assert.False(File.Exists(graphics.SettingsFile));
+        Page().VulkanForApps = false;
+        Assert.Equal("vulkan=no\n", File.ReadAllText(graphics.SettingsFile));
+        var page = Page();
+        Assert.False(page.VulkanForApps);
+        page.VulkanForApps = true;
+        Assert.Equal("vulkan=yes\n", File.ReadAllText(graphics.SettingsFile));
+        Assert.False(page.HasSaveError);
+        File.WriteAllText(graphics.SettingsFile, "vulkan=maybe\n");
+        Assert.True(Page().VulkanForApps);
+    }
 }
