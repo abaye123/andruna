@@ -1,10 +1,13 @@
-// Runtime.exec and ProcessBuilder on Andruna (ADR 0225), and the shell
-// (ADR 0226), run by tests/child_process.rs. Each result is one line on
-// standard output.
+// Runtime.exec and ProcessBuilder on Andruna (ADR 0225), the shell
+// (ADR 0226) and toybox's commands (ADR 0268), run by
+// tests/child_process.rs. Each result is one line on standard output.
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 
 public class ExecMain {
     static String readAll(InputStream in) throws IOException {
@@ -15,6 +18,81 @@ public class ExecMain {
             b.write(buf, 0, n);
         }
         return b.toString("UTF-8").trim();
+    }
+
+    static final File DIR = new File("/data/local/tmp/tools");
+
+    /** Runs `cmd` in DIR with `in` as its input: "[line|line] status". */
+    static String run(InputStream in, String... cmd) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder(cmd);
+        pb.directory(DIR);
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        try (OutputStream o = p.getOutputStream()) {
+            if (in != null) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    o.write(buf, 0, n);
+                }
+            }
+        }
+        String out = readAll(p.getInputStream());
+        return "[" + out.replace('\n', '|') + "] " + p.waitFor();
+    }
+
+    static InputStream text(String s) throws IOException {
+        return new java.io.ByteArrayInputStream(s.getBytes("UTF-8"));
+    }
+
+    static void tools() throws Exception {
+        DIR.mkdirs();
+        System.out.println("files " + run(null, "sh", "-c",
+                "echo one > a; echo two > b; cat a b > c; ls; wc -l c; grep -n two c; sort -r c"));
+        System.out.println("rename " + run(null, "sh", "-c", "mv c d; cp d e; rm d; ls -1 e"));
+        // Commands that start a program: in a child, and in their own place.
+        System.out.println("xargs " + run(text("x y"), "xargs", "echo", "got"));
+        System.out.println("find " + run(null, "find", ".", "-name", "a", "-exec", "cat", "{}", ";"));
+        System.out.println("env " + run(null, "env", "TOOL=value", "printenv", "TOOL"));
+        System.out.println("nice " + run(null, "nice", "-n", "5", "sh", "-c", "echo in; exit 9"));
+        System.out.println("env-missing " + run(null, "env", "no-such-program"));
+        // tar runs gzip, and itself again when it cannot rewind its input.
+        System.out.println("tar " + run(null, "tar", "-czf", "t.tgz", "a", "b"));
+        try (InputStream in = new FileInputStream(new File(DIR, "t.tgz"))) {
+            System.out.println("untar " + run(in, "tar", "-t"));
+        }
+        System.out.println("md5sum " + run(text("abc"), "md5sum"));
+        // A shell that stays open and is asked who it is, as an app does that
+        // looks for a root shell; it waits for the answer.
+        Process kept = Runtime.getRuntime().exec("sh");
+        java.io.BufferedReader told = new java.io.BufferedReader(
+                new java.io.InputStreamReader(kept.getInputStream()));
+        OutputStream ask = kept.getOutputStream();
+        ask.write("echo there\n".getBytes());
+        ask.flush();
+        String there = told.readLine();
+        ask.write("id; echo end\n".getBytes());
+        ask.flush();
+        String id = told.readLine();
+        ask.write("exit 3\n".getBytes());
+        ask.flush();
+        System.out.println("kept [" + there + "|" + id.replaceAll("[0-9(].*", "") + "] "
+                + kept.waitFor());
+        // Every command that is installed is one toybox has.
+        java.util.List<String> known = java.util.Arrays.asList(
+                run(null, "toybox").replaceAll("[|]", " ").replaceAll("^\\[|\\] 0$", "").split(" +"));
+        java.util.List<String> unknown = new java.util.ArrayList<>();
+        int installed = 0;
+        for (String n : new File("/system/bin").list()) {
+            if (n.equals("getprop") || n.equals("sh") || n.equals("mksh") || n.equals("toybox")) {
+                continue;
+            }
+            installed++;
+            if (!known.contains(n)) {
+                unknown.add(n);
+            }
+        }
+        System.out.println("installed " + (installed > 150) + " " + unknown);
     }
 
     public static void main(String[] args) throws Exception {
@@ -56,6 +134,7 @@ public class ExecMain {
             String m = String.valueOf(e.getMessage());
             System.out.println("missing " + (m.contains("error=2") ? "ENOENT" : m));
         }
+        tools();
         System.out.println("exec done");
     }
 }

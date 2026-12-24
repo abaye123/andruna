@@ -494,6 +494,8 @@ pub const STAGES: &[Stage] = &[
             "external/mksh",
             "external/pdfium",
             "external/sqlite",
+            // The commands of the guest's /system/bin (ADR 0268).
+            "external/toybox",
             "external/vixl",
             "external/xz-embedded",
             "frameworks/base",
@@ -528,10 +530,9 @@ pub const STAGES: &[Stage] = &[
         outputs: &[
             Out::Tree("out/guest/{arch}/art-root/framework"),
             Out::File("out/guest/{arch}/art-root/bin/andruna_app_process"),
-            // The guest's /system/bin (ADR 0225).
-            Out::File("out/guest/{arch}/art-root/system-bin/getprop"),
-            Out::File("out/guest/{arch}/art-root/system-bin/sh"),
-            Out::File("out/guest/{arch}/art-root/system-bin/mksh"),
+            // The guest's /system/bin (ADR 0225, ADR 0268).
+            Out::Tree("out/guest/{arch}/art-root/system-bin"),
+            Out::File("out/guest/{arch}/art-root/lib64/libtoybox.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroidfw.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroid_runtime.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroid.so"),

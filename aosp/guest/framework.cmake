@@ -12,6 +12,7 @@
 #   andruna_app_process     AndroidRuntime::start() for one main class
 #   getprop                 the guest's /system/bin/getprop (ADR 0225)
 #   mksh                    the guest's /system/bin/sh (ADR 0226)
+#   toybox                  the other commands of /system/bin (ADR 0268)
 #   libandroid.so           the NDK's libandroid (with the input natives;
 #                           ADR 0113)
 #   libframework-connectivity-jni.so
@@ -431,20 +432,55 @@ target_compile_definitions(mksh PRIVATE
   "MKSH_DEFAULT_PROFILEDIR=\"/system/etc\"" "MKSHRC_PATH=\"/system/etc/mkshrc\""
   "MKSH_DEFAULT_EXECSHELL=\"/system/bin/sh\"" "MKSH_DEFAULT_TMPDIR=\"/data/local\"")
 guest_executable(mksh)
+# toybox, Android's other commands (ADR 0268): the sources and options of
+# external/toybox's Android.bp for a device, with Andruna's configuration
+# (system_bin/toybox/generated/config.h). It is one library, and the program
+# `toybox` has nothing but the library's main: build_guest.py installs a copy
+# of it under the name of every command, which main looks at.
+set(TOYBOX "${AOSP}/external/toybox")
+file(READ "${TOYBOX}/Android.bp" _toybox_bp)
+set(_toybox_sources)
+foreach(n all_srcs linux_srcs device_srcs)
+  if(NOT _toybox_bp MATCHES "\n${n} = \\[([^]]*)\\]")
+    message(FATAL_ERROR "${TOYBOX}/Android.bp has no list ${n}")
+  endif()
+  string(REGEX MATCHALL "[A-Za-z0-9_/]+\\.c" _srcs "${CMAKE_MATCH_1}")
+  list(APPEND _toybox_sources ${_srcs})
+endforeach()
+# SELinux's commands.
+list(REMOVE_ITEM _toybox_sources toys/android/getenforce.c toys/android/load_policy.c
+  toys/android/restorecon.c toys/android/runcon.c toys/android/setenforce.c toys/other/chcon.c)
+list(TRANSFORM _toybox_sources PREPEND "${TOYBOX}/")
+add_library(toybox_so SHARED ${_toybox_sources})
+target_include_directories(toybox_so PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/system_bin/toybox"
+  "${TOYBOX}/android/device" "${TOYBOX}"
+  $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_options(toybox_so PRIVATE -Os -funsigned-char -fno-asynchronous-unwind-tables)
+target_compile_definitions(toybox_so PRIVATE "TOYBOX_VENDOR=\"-android\"")
+target_link_libraries(toybox_so PRIVATE aosp_android libz art_root_log)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/toybox.map" "{ global: main; local: *; };\n")
+target_link_options(toybox_so PRIVATE -Wl,--no-undefined -Wl,--gc-sections
+  "-Wl,--version-script,${CMAKE_CURRENT_BINARY_DIR}/toybox.map")
+set_target_properties(toybox_so PROPERTIES OUTPUT_NAME "libtoybox.so")
+guest_shared(toybox_so libtoybox.so)
+add_executable(toybox "${_empty}")
+target_link_libraries(toybox PRIVATE toybox_so)
+guest_executable(toybox)
 set(SYSTEM_BIN_OUT "${CMAKE_BINARY_DIR}/out-system-bin")
 add_custom_target(system_bin_install ALL
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${SYSTEM_BIN_OUT}"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:getprop> "${SYSTEM_BIN_OUT}"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:mksh> "${SYSTEM_BIN_OUT}/mksh"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:mksh> "${SYSTEM_BIN_OUT}/sh"
-  DEPENDS getprop mksh
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:toybox> "${SYSTEM_BIN_OUT}"
+  DEPENDS getprop mksh toybox
   VERBATIM)
 
 set(FW_OUT "${CMAKE_BINARY_DIR}/out")
 add_custom_target(framework_install ALL
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${FW_OUT}"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-    $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
+    $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so> $<TARGET_FILE:toybox_so>
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:mediaparser_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
     $<TARGET_FILE:audioeffect_jni_none>

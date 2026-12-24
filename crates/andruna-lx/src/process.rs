@@ -257,12 +257,18 @@ pub fn main_stack() -> (u64, u64) {
 }
 
 /// The program: its Windows path and its arguments.
-static PROGRAM: RwLock<Option<(std::path::PathBuf, Vec<String>)>> = RwLock::new(None);
+static PROGRAM: RwLock<Option<(std::path::PathBuf, Vec<Vec<u8>>)>> = RwLock::new(None);
 
 /// Records the program the host runs (the executable's Windows path and
 /// `argv`), for `/proc/self/exe` and `/proc/self/cmdline`.
-pub fn set_program(exe: &std::path::Path, argv: &[String]) {
+pub fn set_program(exe: &std::path::Path, argv: &[Vec<u8>]) {
     *crate::util::write(&PROGRAM) = Some((exe.to_path_buf(), argv.to_vec()));
+}
+
+/// Whether the process runs a program of its own (`andruna-app --exec` and
+/// `--child`), not an app.
+pub fn is_program() -> bool {
+    crate::util::read(&PROGRAM).is_some()
 }
 
 /// The executable's Linux path, through the mount table; `None` when no
@@ -314,7 +320,7 @@ pub fn cmdline() -> Vec<u8> {
     let g = crate::util::read(&PROGRAM);
     let mut out = Vec::new();
     for a in g.as_ref().map(|p| p.1.as_slice()).unwrap_or_default() {
-        out.extend_from_slice(a.as_bytes());
+        out.extend_from_slice(a);
         out.push(0);
     }
     out

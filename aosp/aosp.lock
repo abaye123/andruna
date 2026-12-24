@@ -217,6 +217,12 @@ commit = "33ba115074c80a720826efffab1937d5b355c3b8"
 purpose = "XML writer for ART's runtime metrics (libartbase)"
 
 [[project]]
+name = "platform/external/toybox"
+path = "external/toybox"
+commit = "962f9d0777975da7dd508bbb8db9a09715b1f692"
+purpose = "toybox, the commands of the guest's /system/bin (0BSD; ADR 0268)"
+
+[[project]]
 name = "platform/external/vixl"
 path = "external/vixl"
 commit = "ce11d32c9cc395fd0fd961e30b1ab56e06fd30dc"
