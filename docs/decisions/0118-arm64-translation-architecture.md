@@ -115,6 +115,10 @@ of time, and that translations are cached and shared.
   `.eh_frame_hdr` table, present in stripped libraries); an argument of a
   host call equal to one becomes its entry stub, so host code calls guest
   callbacks without the execute fault.
+  Amended 2026-12-24: not for libc, libz, libdl, libm and libart, except
+  in the callback arguments of their functions (`overrides.rs`,
+  `CALLBACKS`). Their other arguments are read as an address: a library that decrypts its own code
+  copied a stub's bytes instead and crashed (report #132).
 - **Variadic JNI calls** (`NewObject`, `Call<Type>Method` and the
   nonvirtual and static variants) are converted like the `V` ones: the
   arguments are read from the guest's registers and stack as an AAPCS64

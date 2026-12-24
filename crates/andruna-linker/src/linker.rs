@@ -1079,8 +1079,9 @@ impl Linker {
         Ok(())
     }
 
-    /// Passes the translator the functions it overrides in a library that is
-    /// not in the global scope (`register_translated` passes the others).
+    /// Tells the translator where a host library is, and passes the functions
+    /// it overrides in one that is not in the global scope
+    /// (`register_translated` passes the others).
     fn pass_library_symbols(&self, id: ObjectId) {
         let o = self.obj(id);
         let Some(soname) = o.soname.as_deref() else {
@@ -1089,6 +1090,7 @@ impl Linker {
         if self.is_translated(o.machine) {
             return;
         }
+        andruna_xlate::host_library(soname, o.image.base, o.image.base + o.image.size);
         let syms: Vec<(&str, u64)> = andruna_xlate::library_symbol_names(soname)
             .into_iter()
             .filter_map(|n| self.dlsym_in(&[id], n, None, false).map(|a| (n, a)))

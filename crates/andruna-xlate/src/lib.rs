@@ -155,6 +155,14 @@ pub fn set_host_symbols(symbols: &[(&str, u64)]) {
     let _ = symbols;
 }
 
+/// The loader linked the host (x64) library `soname` at `[start, end)`.
+pub fn host_library(soname: &str, start: u64, end: u64) {
+    #[cfg(xlate_jit)]
+    overrides::host_library(soname, start, end);
+    #[cfg(not(xlate_jit))]
+    let _ = (soname, start, end);
+}
+
 /// The function that returns the calling thread's x64 guest thread
 /// pointer (the guest's TPIDR_EL0).
 pub fn set_thread_pointer_fn(f: fn() -> u64) {
