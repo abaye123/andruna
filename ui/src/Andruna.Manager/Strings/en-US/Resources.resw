@@ -363,6 +363,15 @@
   <data name="SettingsAlarmsWakeDescription" xml:space="preserve">
     <value>An alarm clock or an exact reminder of an app also goes off while the PC sleeps, as long as you are signed in to Windows. Windows' power settings may not allow it, for example on battery. A PC that is switched off does not start.</value>
   </data>
+  <data name="SettingsGraphicsHeader" xml:space="preserve">
+    <value>Graphics</value>
+  </data>
+  <data name="SettingsVulkanTitle" xml:space="preserve">
+    <value>Vulkan for apps</value>
+  </data>
+  <data name="SettingsVulkanDescription" xml:space="preserve">
+    <value>Games and other apps may draw with Vulkan when this PC's graphics driver supports it. Turn it off if an app shows a wrong picture, freezes or closes; most apps then draw in another way, but an app that needs Vulkan may not work. An app that is open gets the change the next time it starts.</value>
+  </data>
   <data name="SettingsCameraHeader" xml:space="preserve">
     <value>Camera</value>
   </data>

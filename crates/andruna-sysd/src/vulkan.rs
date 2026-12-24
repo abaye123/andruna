@@ -2,8 +2,19 @@
 //! (ADR 0265).
 //!
 //! andruna-app measures it (`--vulkan-probe`) in a process of its own, so
-//! sysd never loads the graphics driver. The answer holds until sysd ends,
-//! as features do not change while Android runs.
+//! sysd never loads the graphics driver. The answer holds until sysd ends.
+//!
+//! The user may turn Vulkan off for all apps, for a PC whose driver
+//! misbehaves with it (the manager's settings page), in `system` of sysd's
+//! data folder:
+//!
+//! ```text
+//! graphics-settings.txt
+//! vulkan=yes|no   apps see Vulkan where the driver has it (yes: the default)
+//! ```
+//!
+//! It is read at each start of an app: the app's process then has no
+//! Vulkan library, and the system server no longer declares the features.
 
 use std::collections::HashMap;
 use std::io::Read as _;
@@ -14,6 +25,30 @@ use std::time::{Duration, Instant};
 
 /// Tells an app's process that it has Vulkan (andruna-app's `VULKAN_VAR`).
 pub const ENV: &str = "ANDRUNA_VULKAN=1";
+
+const SETTINGS_FILE: &str = "graphics-settings.txt";
+
+/// Only an explicit `no` turns Vulkan off; the last line decides.
+fn parse_allowed(text: &str) -> bool {
+    let mut on = true;
+    for line in text.lines() {
+        if let Some((k, v)) = line.split_once('=')
+            && k.trim() == "vulkan"
+        {
+            on = v.trim() != "no";
+        }
+    }
+    on
+}
+
+/// [`features`], or none when the user turned Vulkan off in `system`
+/// (`%LOCALAPPDATA%\Andruna\system`): what an app that starts now gets.
+pub fn for_apps(app_exe: &Path, system: &Path) -> Vec<String> {
+    if std::fs::read_to_string(system.join(SETTINGS_FILE)).is_ok_and(|t| !parse_allowed(&t)) {
+        return vec![];
+    }
+    features(app_exe)
+}
 
 /// A driver that takes longer to start is not one apps can use. Measured:
 /// 45 ms for the driver itself.
@@ -111,6 +146,26 @@ mod tests {
             ]
         );
         assert!(parse("").is_empty());
+    }
+
+    #[test]
+    fn only_no_turns_it_off() {
+        for on in [
+            "",
+            "vulkan=yes\n",
+            "vulkan=maybe",
+            "other=no",
+            "vulkan=no\nvulkan=yes",
+        ] {
+            assert!(parse_allowed(on), "{on}");
+        }
+        for off in [
+            "vulkan=no",
+            "x=1\r\n vulkan = no \r\n",
+            "vulkan=yes\nvulkan=no\n",
+        ] {
+            assert!(!parse_allowed(off), "{off}");
+        }
     }
 
     #[test]

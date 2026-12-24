@@ -51,8 +51,27 @@ Android device without Vulkan. HWUI stays on OpenGL ES.
   (`etc2.rs`). Costs: four times the video memory of RGBA8 ETC2 (eight of
   RGB8), and no transfer-only queue families. ASTC is not decoded and
   reported as absent.
+- **A lost device.** Direct3D's context waits for each presented frame, and a
+  device lost after it took the present never signals it. An acquire that
+  waits a second asks both devices (Vulkan with an empty submission), gives
+  Direct3D the values the lost device owes, from a third device, and
+  returns `VK_ERROR_DEVICE_LOST`; the window then takes a new device. A
+  present whose submission failed is never shown. An app that itself never
+  signals what its present waits for waits on, as on Android.
+- **A way back.** "Vulkan for apps" in the manager's settings, on by default
+  (`system\graphics-settings.txt`, `vulkan=no`), is read at each start of
+  an app: its process gets no library, and the system server no longer
+  declares the features, so the app falls back as on a card without Vulkan.
+  It is one switch for all apps, as there are no graphics settings per app.
+  Android writes the features apps read into shared memory once; the system
+  server rewrites them there (`SharedFeatures.java`).
 
 ## Consequences
+- A lost device was only simulated (`ANDRUNA_VULKAN_LOSE`: a submission
+  that never signals, and a driver that says so 1.5 s later); no adapter
+  was reset. That a removed Direct3D device ends its own waits is from
+  Microsoft's documentation of `ID3D12Fence::GetCompletedValue`, not
+  measured for shared fences.
 - Verified on one card (Intel Arc 140V), x86_64, and arm64 code translated:
   the guest test (`tests/guest/vk_test.c`: callbacks, 0, 1 and many
   swapchains, two windows, resize, device recreated). In the AppContainer, on

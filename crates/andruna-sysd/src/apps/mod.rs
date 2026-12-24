@@ -461,6 +461,8 @@ impl HostProcess {
 /// What the supervisor provides to a start.
 pub struct StartContext<'a> {
     pub layout: &'a Layout,
+    /// Whether the process has Vulkan ([`crate::vulkan::for_apps`]).
+    pub vulkan: bool,
     /// Which process of the package is started, and whether it is the main
     /// one.
     pub key: ProcessKey,
@@ -841,7 +843,7 @@ pub fn start_host(
     let caps = appcontainer::capabilities_for(&pkg.permissions);
     let mut env = appcontainer::container_environment(&temp);
     env.extend(ctx.config.environment.iter().cloned());
-    if !crate::vulkan::features(&ctx.config.exe).is_empty() {
+    if ctx.vulkan {
         env.push(crate::vulkan::ENV.into());
     }
     env.push(format!(
