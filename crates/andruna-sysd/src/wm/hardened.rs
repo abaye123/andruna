@@ -24,6 +24,7 @@ use super::{OpenedTask, WindowId, WindowManager, WindowOwner};
 use crate::hardening::indicator::{Look, Snapshot};
 use crate::hardening::job::PackageJob;
 use crate::hardening::{Hardening, LocationClick};
+use crate::task_windows::FIRST_WINDOW;
 use crate::{info, warn};
 
 impl OpenedTask {
@@ -116,9 +117,9 @@ impl WindowManager {
             let g = self.state();
             g.tasks
                 .get(&window)
-                .map(|t| (t.package.clone(), g.broker.pid(window)))
+                .map(|t| (t.package.clone(), g.broker.pid(window), t.number))
         };
-        let Some((package, Some(pid))) = task else {
+        let Some((package, Some(pid), number)) = task else {
             return;
         };
         // Checked again: still a window of the app's process.
@@ -127,6 +128,10 @@ impl WindowManager {
         };
         if let Err(e) = h.window_created(pid, window.0, hwnd) {
             warn!("app_window_not_hardened", package = package, error = e);
+        } else if number > FIRST_WINDOW
+            && let Some(u) = self.location_now(&package)
+        {
+            h.location_used(&package, u);
         }
     }
 

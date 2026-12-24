@@ -43,6 +43,9 @@ public class HomeActivity extends Base {
             case KeyEvent.KEYCODE_B:
                 startActivity(DocumentActivity.of(this, "b", 0));
                 return true;
+            case KeyEvent.KEYCODE_S:
+                startActivity(DocumentActivity.of(this, "slow", 0));
+                return true;
             case KeyEvent.KEYCODE_M:
                 // Another window of the same document.
                 startActivity(DocumentActivity.of(this, "a", Intent.FLAG_ACTIVITY_MULTIPLE_TASK));

@@ -78,6 +78,12 @@ final class AppWindows {
         return p != null && !p.windows.isEmpty();
     }
 
+    /** Whether the process has another window than {@code window}. */
+    boolean others(int pid, int window) {
+        Process p = mProcesses.get(pid);
+        return p != null && p.windows.size() > (p.windows.containsKey(window) ? 1 : 0);
+    }
+
     /** Whether activities can start in the window: it is open, or opens. */
     boolean usable(int pid, int window) {
         State s = state(pid, window);

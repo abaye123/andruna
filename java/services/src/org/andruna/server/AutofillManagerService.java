@@ -776,7 +776,11 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
         if (!s.manual && (s.closed || !value(s, id).isEmpty())) {
             return;
         }
-        TaskWindows.Window w = TaskWindows.INSTANCE.of(s.caller.pid);
+        ProcessRun run = mAtm.windowOf(s.activity);
+        TaskWindows.Window w = run != null ? TaskWindows.INSTANCE.get(run) : null;
+        if (w == null) {
+            w = TaskWindows.INSTANCE.of(s.caller.pid);
+        }
         float density = w == null ? 1 : w.density / 160f;
         int rows = (int) Math.min(MAX_ROWS, s.state.count);
         int height = Math.round((rows * ROW_DP + HEADING_DP) * density);

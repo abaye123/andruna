@@ -2462,6 +2462,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   opens where the second one was last, whatever it shows, and an app's windows
   do not come back together after a restart.
   (crates/andruna-sysd/src/wm/placements.rs)
+- **A window that the app destroys itself** - native code that calls
+  `DestroyWindow` on a task window takes its picture away, and the system
+  server goes on counting the window. Proper: sysd treats it as the user's
+  close. (crates/andruna-sysd/src/wm/mod.rs `Event::Destroyed`)
 - **`setLaunchBounds` is ignored** - a new window opens at the app's size, not
   at the bounds the app asked for. (java/services
   ActivityTaskManagerService.java)

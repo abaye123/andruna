@@ -60,7 +60,8 @@ desktop windowing each task has a window.
   `task-empty` closes one window, and the process is without a window (ADR
   0187, stage 6) only after its last one. An app that does not answer a close
   is ended only when that was its last window; otherwise the window alone goes
-  after the same 3 s, and `window-closed` tells the system server.
+  after the same 3 s, and `window-closed` tells the system server. One
+  that has not shown anything yet goes at once, and its task ends with it.
 - **Ending.** Stopping, updating or uninstalling an app closes all its
   windows. When a process of a task ends, its windows go; activities the task
   has in another process stay in theirs.

@@ -11,8 +11,11 @@
 //! that they are different in all of a process's windows
 //! ([`WindowRun::surface_id`]).
 
+use std::collections::HashMap;
 use std::fmt;
+use std::hash::Hash;
 use std::ops::Deref;
+use std::sync::{Mutex, MutexGuard};
 
 pub use andruna_ipc::window::{FIRST_WINDOW, SURFACE_BITS, split_surface_id, surface_id};
 
@@ -185,6 +188,60 @@ pub fn icon_of_png(png: &[u8]) -> Option<Vec<u8>> {
     Some(ico)
 }
 
+/// The last value of each key, for threads that apply the values of lines
+/// that came in order: an older one never lands after a newer one.
+#[derive(Debug)]
+pub struct Latest<K, V>(Mutex<HashMap<K, Pending<V>>>);
+
+#[derive(Debug)]
+struct Pending<V> {
+    value: Option<V>,
+    /// A thread applies the key's values.
+    busy: bool,
+}
+
+impl<K, V> Default for Latest<K, V> {
+    fn default() -> Self {
+        Self(Mutex::new(HashMap::new()))
+    }
+}
+
+impl<K: Clone + Eq + Hash, V> Latest<K, V> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<K, Pending<V>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `value` replaces what is not applied yet. [`Latest::apply`] follows.
+    pub fn put(&self, key: K, value: V) {
+        self.lock()
+            .entry(key)
+            .or_insert(Pending {
+                value: None,
+                busy: false,
+            })
+            .value = Some(value);
+    }
+
+    /// Applies what [`Latest::put`] left for `key`, without a lock held; a
+    /// thread that already does so for the key takes this one's value too.
+    pub fn apply(&self, key: &K, mut f: impl FnMut(V)) {
+        let mut g = self.lock();
+        if g.get(key).is_none_or(|p| p.busy) {
+            return;
+        }
+        while let Some(p) = g.get_mut(key) {
+            let Some(v) = p.value.take() else {
+                g.remove(key);
+                return;
+            };
+            p.busy = true;
+            drop(g);
+            f(v);
+            g = self.lock();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +307,30 @@ mod tests {
         assert_eq!(icon_of_png(&png), None);
         assert_eq!(icon_of_png(b"\x89PNG\r\n\x1a\n"), None);
         assert_eq!(icon_of_png(b"GIF89a"), None);
+    }
+
+    /// A value that comes while an older one is applied is applied after
+    /// it, by the same thread; without one nothing happens.
+    #[test]
+    fn the_last_value_stays() {
+        let l = Latest::default();
+        let mut seen = Vec::new();
+        l.apply(&1, |v: u32| seen.push(v));
+        assert!(seen.is_empty());
+        l.put(1, 10);
+        l.put(1, 11);
+        l.put(2, 20);
+        l.apply(&1, |v| {
+            seen.push(v);
+            if v == 11 {
+                l.put(1, 12);
+                // Another thread's turn: this one goes on with the value.
+                l.apply(&1, |_| panic!("applied twice"));
+            }
+        });
+        assert_eq!(seen, [11, 12]);
+        l.apply(&1, |_| panic!("applied again"));
+        l.apply(&2, |v| seen.push(v));
+        assert_eq!(seen, [11, 12, 20]);
     }
 }

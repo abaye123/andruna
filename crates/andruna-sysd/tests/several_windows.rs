@@ -444,6 +444,29 @@ fn ends_of_the_process_and_of_a_window() {
     t.never(from, "home resumed");
 }
 
+/// The user closes a window before the document showed anything: the
+/// document ends with it, and opens again in a new one.
+#[test]
+fn a_window_closed_before_its_first_frame() {
+    let Some(t) = T::new("several-early", false) else {
+        return;
+    };
+    let from = t.now();
+    t.env.key(t.home, keycode::S);
+    t.after(from, "document slow created ");
+    let slow = *t.windows().iter().find(|w| **w != t.home).unwrap();
+    let wm = t.env.supervisor.windows();
+    assert!(wm.first_frame(slow, Duration::ZERO).is_none(), "too late");
+    t.click_close(slow);
+    t.closes(slow, STEP);
+    t.after(from, "document slow destroyed");
+    t.never(from, "document slow focus true");
+    assert_eq!(t.windows(), [t.home]);
+    t.lives();
+    assert_ne!(t.opens(keycode::S, "document slow"), slow);
+    t.lives();
+}
+
 /// A WebView is in the window of the document that has it.
 #[test]
 fn a_web_view_is_in_its_document_s_window() {

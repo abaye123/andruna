@@ -2196,7 +2196,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return;
             }
             mWindowAttributes.remove(run);
-            mTimer.execute(() -> mTitles.closed(run));
+            mTitles.closed(run);
         }
         Slog.w(TAG, "window " + run + " closed before its activities finished");
     }
@@ -2793,7 +2793,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return;
             }
             mWindowAttributes.remove(run);
-            mTimer.execute(() -> mTitles.closed(run));
+            mTitles.closed(run);
             last = !mWindows.any(run.pid);
         }
         if (last) {
@@ -2853,7 +2853,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             changed.removeAll(gone);
             mProcesses.removePid(pid);
             mWindows.ended(pid);
-            mTimer.execute(() -> mTitles.ended(pid));
+            mTitles.ended(pid);
             mWindowAttributes.keySet().removeIf(w -> w.pid == pid);
         }
         reconcile(changed);
@@ -2876,11 +2876,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         boolean further;
         synchronized (this) {
             for (ActivityRecord r : new ArrayList<>(mActivities.values())) {
-                if (r.app != null && r.run().equals(run)
+                // Those that wait for a further window have no app yet.
+                if ((r.app != null || run.window != AppWindows.FIRST) && r.run().equals(run)
                         && mWindows.close(run.pid, run.window)) {
                     ActivityRecord root = taskRoot(r);
                     // A window above the root's: the task goes on in that one.
-                    if (root != null && root.app != null && root.run().equals(run)) {
+                    if (root != null && (root.app != null || run.window != AppWindows.FIRST)
+                            && root.run().equals(run)) {
                         removed.add(new Intent(root.intent));
                     }
                     changed.addAll(mTasks.members(r));
@@ -2892,7 +2894,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 }
             }
             // One that never got an activity: nothing answers for it later.
-            further = run.window != AppWindows.FIRST
+            further = (run.window != AppWindows.FIRST
+                    || mWindows.others(run.pid, run.window))
                     && mWindows.usable(run.pid, run.window);
         }
         if (further) {
@@ -3048,8 +3051,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ProcessRun run = r.run();
         String text = label;
         android.graphics.Bitmap picture = icon;
-        // In the order of the changes, and not under the lock.
-        mTimer.execute(() -> mTitles.report(run, text, png(picture)));
+        mTitles.report(run, text, picture == null ? null : () -> png(picture));
     }
 
     /** {@code icon} as a small PNG, or null. */

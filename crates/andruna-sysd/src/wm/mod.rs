@@ -79,7 +79,7 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use andruna_compositor::channel::{DEFAULT_CAPACITY, InputChannel, InputPublisher};
-use andruna_compositor::chrome::{ChromeText, LocationUse};
+use andruna_compositor::chrome::{ChromeText, LocationLight, LocationUse};
 use andruna_compositor::compositor::{
     Compositor, Event, Splash, SplashColors, StartingWindow, SurfaceId, WindowId, WindowSpec,
 };
@@ -443,6 +443,8 @@ pub struct WindowManager {
     /// remembered).
     window_settings: Mutex<Option<WindowSettings>>,
     placements: placements::Placements,
+    /// The location indicators by package, for windows that open later.
+    location_lights: Mutex<HashMap<String, LocationLight>>,
     on_location_choice: Mutex<Option<Arc<LocationChoiceHandler>>>,
     /// "Report a problem" on a task window ([`report`]).
     reports: report::Reports,
@@ -533,6 +535,7 @@ impl WindowManager {
             toast_monitors: Mutex::new(HashMap::new()),
             window_settings: Mutex::new(None),
             placements: Default::default(),
+            location_lights: Mutex::new(HashMap::new()),
             on_location_choice: Mutex::new(None),
             reports: Default::default(),
             starting: Mutex::new(HashMap::new()),
@@ -573,6 +576,7 @@ impl WindowManager {
     /// task windows show the location indicator while it does (ADR 0145).
     /// Nothing happens without a window.
     pub fn location_used(&self, package: &str, u: LocationUse) {
+        self.keep_location(package, u);
         let mut hardened = false;
         for window in self.windows_of(package) {
             if self.brokered(window) {
@@ -2195,7 +2199,10 @@ impl WindowManager {
                 pipes: Some((to_app, from_app)),
                 link: None,
                 spec: wire,
-                location: None,
+                location: spec
+                    .further
+                    .and_then(|_| self.location_now(&spec.package))
+                    .map(to_proto::location_use),
                 joystick: joystick.as_ref().map(to_proto::joystick),
                 icon: None,
             },

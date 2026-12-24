@@ -31,6 +31,10 @@ public class DocumentActivity extends Base {
     @SuppressWarnings("deprecation")
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (document().equals("slow")) {
+            // Its window is there long before its first frame.
+            android.os.SystemClock.sleep(1500);
+        }
         Bitmap icon = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
         icon.eraseColor(0xff2060c0);
         setTaskDescription(new ActivityManager.TaskDescription("Document " + document(), icon));

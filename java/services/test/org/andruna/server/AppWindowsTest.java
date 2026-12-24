@@ -214,17 +214,17 @@ public final class AppWindowsTest {
 
     private static void titles() {
         List<String> lines = new ArrayList<>();
-        TaskTitles t = new TaskTitles(lines::add);
+        TaskTitles t = new TaskTitles(lines::add, Runnable::run);
         ProcessRun one = new ProcessRun(new ProcessKey(P, P), PID);
         ProcessRun two = one.inWindow(2);
         t.report(one, null, null);
         same(lines, List.of(), "the app's own title is not told");
-        t.report(two, " \u05d0\nb ", new byte[] {1, 2, 3});
-        t.report(two, " \u05d0\nb ", new byte[] {1, 2, 3});
+        t.report(two, " \u05d0\nb ", () -> new byte[] {1, 2, 3});
+        t.report(two, " \u05d0\nb ", () -> new byte[] {1, 2, 3});
         same(lines, List.of("task-title " + P + " " + P + " 7/2 d7900a62 AQID"), "once");
         t.report(two, "", null);
         same(lines.get(1), "task-title " + P + " " + P + " 7/2 - -", "the app's own again");
-        t.report(two, "x".repeat(TaskTitles.MAX_LABEL + 9), new byte[TaskTitles.MAX_ICON + 1]);
+        t.report(two, "x".repeat(TaskTitles.MAX_LABEL + 9), () -> new byte[TaskTitles.MAX_ICON + 1]);
         same(lines.get(2), "task-title " + P + " " + P + " 7/2 "
                 + "78".repeat(TaskTitles.MAX_LABEL) + " -", "limits");
         t.closed(two);
@@ -234,6 +234,36 @@ public final class AppWindowsTest {
         t.ended(PID);
         t.report(one, "a", null);
         same(lines.size(), 5, "told again after the process ended");
+
+        // Many changes: the icon of the last one is made, once, and nothing
+        // is told of a window that went meanwhile.
+        lines.clear();
+        List<Runnable> later = new ArrayList<>();
+        int[] made = {0};
+        TaskTitles many = new TaskTitles(lines::add, later::add);
+        for (int i = 0; i < 100; i++) {
+            many.report(one, "t" + i, () -> {
+                made[0]++;
+                return new byte[] {1};
+            });
+        }
+        many.report(two, "gone", null);
+        many.closed(two);
+        same(later.size(), 2, "one task for each window");
+        later.forEach(Runnable::run);
+        same(made[0], 1, "one icon made");
+        same(lines, List.of("task-title " + P + " " + P + " 7 743939 AQ=="), "the last title");
+        // A change while the icon is made is told after it.
+        later.clear();
+        lines.clear();
+        many.report(one, "a", () -> {
+            many.report(one, "b", null);
+            return null;
+        });
+        later.get(0).run();
+        same(lines.size(), 0, "not the older one");
+        later.get(1).run();
+        same(lines, List.of("task-title " + P + " " + P + " 7 62 -"), "the newer one");
     }
 
     public static void main(String[] args) {

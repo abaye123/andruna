@@ -42,7 +42,7 @@ use crate::documents::Documents;
 use crate::pending_resets::PendingResets;
 use crate::process_limits::ProcessLimits;
 use crate::processes::{Added, Asked, InUseBy, ProcessKey, Processes, Run};
-use crate::task_windows::WindowRun;
+use crate::task_windows::{Latest, WindowRun};
 
 use crate::events::Events;
 use crate::exits::{self, End, StopCause};
@@ -182,6 +182,8 @@ pub struct Supervisor {
     /// The framework processes nobody needs, by process id (ADR 0187,
     /// stage 8).
     cached: Mutex<HashSet<u32>>,
+    /// Titles and icons of task windows on their way (ADR 0270).
+    task_titles: Latest<WindowRun, (Option<String>, Option<Vec<u8>>)>,
     /// The PC is short of memory.
     low_memory: AtomicBool,
     /// The CA stores apps trust (`system\cacerts` and
@@ -453,6 +455,7 @@ impl Supervisor {
             microphone: Mutex::default(),
             closed: Condvar::new(),
             cached: Mutex::new(HashSet::new()),
+            task_titles: Latest::default(),
             low_memory: AtomicBool::new(false),
             cacerts: std::sync::OnceLock::new(),
             ca_stores: Mutex::new(None),
@@ -1360,7 +1363,10 @@ impl Supervisor {
             }
             return;
         };
-        let asked = self.windows.hide_for_close(id) && server.close_request(w).is_ok();
+        // The system server hears of it in any case: a task that has not
+        // shown anything yet ends too, and nothing waits for the window.
+        let shown = self.windows.hide_for_close(id);
+        let asked = server.close_request(w).is_ok() && shown;
         if asked && self.windows.wait_closed(id, CLOSE_LIMIT) {
             info!(
                 "task_window_app_closed",
@@ -1731,6 +1737,11 @@ impl Supervisor {
             }
             return;
         }
+        // In the order of the lines too: the last title stays.
+        if let framework::Request::TaskTitle { run, label, icon } = &r {
+            self.task_titles
+                .put(run.clone(), (label.clone(), icon.clone()));
+        }
         let me = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()
             .name("window-service".into())
@@ -1876,8 +1887,8 @@ impl Supervisor {
                         info!(
                             "task_empty",
                             package = run.key.package,
-                            pid = run.pid,
-                            window = run.number
+                            window = run.number,
+                            pid = run.pid
                         );
                         for w in emptied.windows {
                             sup.windows.close(w);
@@ -1889,11 +1900,13 @@ impl Supervisor {
                         }
                     }
                     framework::Request::OpenWindow { run } => sup.open_further_window(&run),
-                    framework::Request::TaskTitle { run, label, icon } => {
-                        if let Some(w) = sup.windows.window_of_run(&run) {
-                            sup.windows
-                                .set_task_title(w, label.as_deref(), icon.as_deref());
-                        }
+                    framework::Request::TaskTitle { run, .. } => {
+                        sup.task_titles.apply(&run, |(label, icon)| {
+                            if let Some(w) = sup.windows.window_of_run(&run) {
+                                sup.windows
+                                    .set_task_title(w, label.as_deref(), icon.as_deref());
+                            }
+                        });
                     }
                     framework::Request::ComponentsChanged { package } => {
                         info!("components_changed", package = package);

@@ -2,6 +2,9 @@
 //! one is meant, where a further one opens, what is left when one goes, and
 //! the title and icon its task gives it.
 
+use std::time::Instant;
+
+use andruna_compositor::chrome::{LOCATION_GRACE, LocationUse};
 use andruna_compositor::compositor::WindowId;
 use andruna_compositor::config::Placement;
 use andruna_ipc::window::ToApp;
@@ -172,6 +175,35 @@ impl WindowManager {
         true
     }
 
+    /// Remembers what [`WindowManager::location_used`] heard.
+    pub(super) fn keep_location(&self, package: &str, u: LocationUse) {
+        let mut lights = self
+            .location_lights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if u == LocationUse::Stopped {
+            lights.remove(package);
+        } else {
+            lights
+                .entry(package.to_string())
+                .or_default()
+                .record(Instant::now(), u);
+        }
+    }
+
+    /// What turns on the location indicator of a further window for as long
+    /// as those of `package`'s other windows show; `None` when they do not.
+    pub(super) fn location_now(&self, package: &str) -> Option<LocationUse> {
+        let lights = self
+            .location_lights
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let left = lights.get(package)?.remaining(Instant::now())?;
+        Some(LocationUse::Position {
+            hold: left.saturating_sub(LOCATION_GRACE),
+        })
+    }
+
     /// The task in `window` is called `label` and has the icon `png`;
     /// without them the window has the app's.
     pub fn set_task_title(&self, window: WindowId, label: Option<&str>, png: Option<&[u8]>) {
@@ -222,6 +254,24 @@ mod tests {
             further,
             ..Default::default()
         }
+    }
+
+    /// A further window opens with the indicator of the app's others.
+    #[test]
+    fn a_further_window_takes_over_the_location_indicator() {
+        let wm = WindowManager::new();
+        assert_eq!(wm.location_now(APP), None);
+        wm.location_used(APP, LocationUse::Status);
+        assert_eq!(wm.location_now(APP), None, "a check turns nothing on");
+        let hold = std::time::Duration::from_secs(20);
+        wm.location_used(APP, LocationUse::Position { hold });
+        let Some(LocationUse::Position { hold: left }) = wm.location_now(APP) else {
+            panic!("no indicator");
+        };
+        assert!(left <= hold && left > hold / 2, "{left:?}");
+        assert_eq!(wm.location_now("org.example.other"), None);
+        wm.location_used(APP, LocationUse::Stopped);
+        assert_eq!(wm.location_now(APP), None);
     }
 
     /// Windows of two processes: each line finds its own window, the
