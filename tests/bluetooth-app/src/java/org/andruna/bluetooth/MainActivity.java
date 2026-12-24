@@ -7,6 +7,8 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothGatt;
 import android.bluetooth.BluetoothGattCallback;
 import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothGattServer;
+import android.bluetooth.BluetoothGattServerCallback;
 import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
@@ -26,6 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -34,7 +37,9 @@ import java.util.concurrent.TimeUnit;
  * Bluetooth features and the adapter (null on a PC without a radio), checks
  * that bonded devices and scanning are refused without the permissions,
  * asks for BLUETOOTH_SCAN and BLUETOOTH_CONNECT, then reports the adapter's
- * name and address, the bonded devices, an 8 s LE scan (devices, the AD
+ * name and address, the bonded devices, the headphones and speakers among
+ * them (the A2DP and headset profiles), that a GATT server's service is
+ * refused at once, an 8 s LE scan (devices, the AD
  * structures of one, a scan filtered to that device), and a GATT
  * connection to the first bonded LE device, when there is one: its state,
  * services and, if it has one, the battery level.
@@ -111,6 +116,34 @@ public class MainActivity extends Activity {
         new Thread(this::afterPermissions).start();
     }
 
+    /** The answer to a service that an app wants to offer other devices. */
+    void gattServer() {
+        CountDownLatch added = new CountDownLatch(1);
+        int[] status = {-1};
+        long t = SystemClock.elapsedRealtime();
+        BluetoothGattServer server = getSystemService(BluetoothManager.class)
+                .openGattServer(this, new BluetoothGattServerCallback() {
+                    @Override
+                    public void onServiceAdded(int s, BluetoothGattService service) {
+                        status[0] = s;
+                        added.countDown();
+                    }
+                });
+        boolean atOnce = SystemClock.elapsedRealtime() - t < 5_000;
+        if (server != null) {
+            server.addService(new BluetoothGattService(
+                    UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb"),
+                    BluetoothGattService.SERVICE_TYPE_PRIMARY));
+            try {
+                added.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            server.close();
+        }
+        report("gatt_server at_once=" + atOnce + " added=" + status[0]);
+    }
+
     void afterPermissions() {
         BluetoothAdapter a = adapter();
         try {
@@ -124,6 +157,9 @@ public class MainActivity extends Activity {
                     le = d;
                 }
             }
+            profile(a, "a2dp", BluetoothProfile.A2DP, bonded);
+            profile(a, "headset", BluetoothProfile.HEADSET, bonded);
+            gattServer();
             scan(a);
             if (le != null) {
                 gatt(le);
@@ -135,6 +171,45 @@ public class MainActivity extends Activity {
         }
         report("done");
         finish();
+    }
+
+    /** What the profile's proxy says of the bonded devices, as an app for headphones asks. */
+    void profile(BluetoothAdapter a, String name, int profile, List<BluetoothDevice> bonded) {
+        BluetoothProfile[] proxy = new BluetoothProfile[1];
+        CountDownLatch connected = new CountDownLatch(1);
+        a.getProfileProxy(this, new BluetoothProfile.ServiceListener() {
+            @Override
+            public void onServiceConnected(int p, BluetoothProfile b) {
+                proxy[0] = b;
+                connected.countDown();
+            }
+
+            @Override
+            public void onServiceDisconnected(int p) {
+            }
+        }, profile);
+        try {
+            connected.await(10, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        if (proxy[0] == null) {
+            report("profile " + name + " no proxy");
+            return;
+        }
+        List<BluetoothDevice> all = proxy[0].getDevicesMatchingConnectionStates(new int[] {
+                BluetoothProfile.STATE_CONNECTED, BluetoothProfile.STATE_DISCONNECTED});
+        List<BluetoothDevice> on = proxy[0].getConnectedDevices();
+        boolean agrees = bonded.containsAll(all) && all.containsAll(on)
+                && (a.getProfileConnectionState(profile) == BluetoothProfile.STATE_CONNECTED)
+                        == !on.isEmpty();
+        for (BluetoothDevice d : all) {
+            agrees &= (proxy[0].getConnectionState(d) == BluetoothProfile.STATE_CONNECTED)
+                    == on.contains(d);
+        }
+        report("profile " + name + " devices=" + all.size() + " connected=" + on.size()
+                + " agrees=" + agrees);
+        a.closeProfileProxy(profile, proxy[0]);
     }
 
     void scan(BluetoothAdapter a) {
@@ -225,10 +300,10 @@ public class MainActivity extends Activity {
                 List<BluetoothGattService> list = g.getServices();
                 report("gatt services=" + list.size());
                 BluetoothGattService battery = g.getService(
-                        java.util.UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb"));
+                        UUID.fromString("0000180f-0000-1000-8000-00805f9b34fb"));
                 if (battery != null) {
                     BluetoothGattCharacteristic level = battery.getCharacteristic(
-                            java.util.UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb"));
+                            UUID.fromString("00002a19-0000-1000-8000-00805f9b34fb"));
                     if (level != null && g.readCharacteristic(level)) {
                         read.await(30, TimeUnit.SECONDS);
                     }
