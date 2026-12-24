@@ -63,7 +63,14 @@ fn clang(args: &[String]) {
     );
 }
 
-fn build() -> Option<Built> {
+/// The test programs, built once: the tests run at the same time and share
+/// the files.
+fn build() -> Option<&'static Built> {
+    static BUILT: std::sync::OnceLock<Option<Built>> = std::sync::OnceLock::new();
+    BUILT.get_or_init(build_once).as_ref()
+}
+
+fn build_once() -> Option<Built> {
     if !andruna_xlate::available() {
         eprintln!("skipped: arm64 translation is not in this build");
         return None;
@@ -214,9 +221,9 @@ fn run(b: &Built, lib: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, Stri
 #[test]
 fn arm64_library_matches_x86_64_build() {
     let Some(b) = build() else { return };
-    let (cx, ox, ex) = run(&b, &b.x64, &[], &[]);
+    let (cx, ox, ex) = run(b, &b.x64, &[], &[]);
     assert_eq!(cx, 0, "x86_64 run failed:\n{ox}\n{ex}");
-    let (ca, oa, ea) = run(&b, &b.arm64, &[], &[]);
+    let (ca, oa, ea) = run(b, &b.arm64, &[], &[]);
     println!("--- arm64 (translated) ---\n{oa}");
     assert_eq!(ca, 0, "arm64 run failed:\n{oa}\n{ea}");
     assert!(oa.contains("signal: caught 11 at 0x10"), "{oa}");
@@ -258,7 +265,7 @@ fn arm64_library_matches_x86_64_build() {
 #[test]
 fn unhandled_arm64_stack_overflow_is_reported() {
     let Some(b) = build() else { return };
-    let (c, o, e) = run(&b, &b.arm64, &["overflow"], &[]);
+    let (c, o, e) = run(b, &b.arm64, &["overflow"], &[]);
     let want = andruna_lx::signal::signal_exit_code(11) as i32;
     assert_eq!(c, want, "{o}\n{e}");
     assert!(e.contains("stack overflow: the thread's"), "{e}");
@@ -271,7 +278,7 @@ fn unhandled_arm64_stack_overflow_is_reported() {
 #[test]
 fn unhandled_arm64_fault_ends_by_its_signal() {
     let Some(b) = build() else { return };
-    let (c, o, e) = run(&b, &b.arm64, &["fault"], &[]);
+    let (c, o, e) = run(b, &b.arm64, &["fault"], &[]);
     let want = andruna_lx::signal::signal_exit_code(11) as i32;
     assert_eq!(c, want, "{o}\n{e}");
     assert!(!o.contains("not reached"), "{o}");
@@ -285,7 +292,7 @@ fn unhandled_arm64_fault_ends_by_its_signal() {
 #[test]
 fn a_fault_in_a_called_host_function_names_the_arm64_caller() {
     let Some(b) = build() else { return };
-    let (c, o, e) = run(&b, &b.arm64, &["host-fault"], &[]);
+    let (c, o, e) = run(b, &b.arm64, &["host-fault"], &[]);
     let want = andruna_lx::signal::signal_exit_code(11) as i32;
     assert_eq!(c, want, "{o}\n{e}");
     assert!(!o.contains("not reached"), "{o}");
@@ -308,7 +315,7 @@ fn a_fault_in_a_called_host_function_names_the_arm64_caller() {
 #[test]
 fn arm64_library_runs_with_precise_faults() {
     let Some(b) = build() else { return };
-    let (c, o, e) = run(&b, &b.arm64, &[], &[("ANDRUNA_XLATE_PRECISE", "1")]);
+    let (c, o, e) = run(b, &b.arm64, &[], &[("ANDRUNA_XLATE_PRECISE", "1")]);
     assert_eq!(c, 0, "{o}\n{e}");
     assert!(o.contains("signal: caught 11 at 0x10"), "{o}");
     assert!(o.contains("signal: host faults 2000 of 2000"), "{o}");
@@ -323,7 +330,7 @@ fn benchmark_translated_against_native() {
     let Some(b) = build() else { return };
     let rounds = std::env::var("XLT_ROUNDS").unwrap_or_else(|_| "2000".into());
     let secs = |lib: &Path, parts: &str, env: &[(&str, &str)]| -> (f64, String) {
-        let (c, o, e) = run(&b, lib, &["bench", &rounds, parts], env);
+        let (c, o, e) = run(b, lib, &["bench", &rounds, parts], env);
         assert_eq!(
             c, 0,
             "{o}
@@ -373,7 +380,7 @@ fn second_run_translates_ahead() {
     let first_call = |env: &[(&str, &str)]| -> f64 {
         let mut e = vec![("ANDRUNA_XLATE_CACHE_DIR", cache_s.as_str())];
         e.extend_from_slice(env);
-        let (c, o, err) = run(&b, &b.arm64, &["firstcall", "500"], &e);
+        let (c, o, err) = run(b, &b.arm64, &["firstcall", "500"], &e);
         assert_eq!(c, 0, "{o}\n{err}");
         let line = o
             .lines()
