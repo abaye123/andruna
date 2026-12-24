@@ -1273,7 +1273,9 @@ fn states_follow_the_window(owner: &str) {
     assert_eq!(t.said_by(&home, from), ["pause", "stop"]);
 
     // Its instance is released: the same screen comes back as a new
-    // instance with what the old one saved, and gets the result.
+    // instance with what the old one saved, and gets the result. The app
+    // tells the system server of the stop only after its onStop.
+    t.idle(w);
     t.key(w, keycode::G);
     t.wait("detail", "released true");
     assert_eq!(t.wait("home", "destroy finishing=false"), home);
