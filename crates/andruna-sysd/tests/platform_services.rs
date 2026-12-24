@@ -185,6 +185,9 @@ fn media_apps_get_what_they_ask_at_start() {
         // The system's shared libraries and features, the OpenGL ES
         // version as getDeviceConfigurationInfo gives it.
         "system libraries [org.apache.http.legacy] webview true gles 30000 same true",
+        // The touchscreen, keyboard and navigation of a process without a
+        // window: finger or none as the PC has it, never undefined.
+        "system input touch true same true navigation 1 keyboard 2",
         // The boot class path is the system's: readable, not writable, so
         // ART loads it by path for an app of target 36.
         "bootpath /apex/com.android.art/javalib/core-oj.jar readable true writable false loader true",

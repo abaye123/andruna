@@ -176,8 +176,13 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
         // for Hebrew).
         c.setLocales(LocaleList.getDefault());
         c.uiMode = Configuration.UI_MODE_TYPE_NORMAL | Configuration.UI_MODE_NIGHT_NO;
-        // A PC has a keyboard; touch and navigation come with the task
-        // window's configuration (ADR 0031).
+        // A PC has a keyboard and no navigation keys. The task window's
+        // configuration says the same with more care (ADR 0031); this one is
+        // for a process without a window, which gets no undefined values on
+        // Android either.
+        c.touchscreen = SystemFeatures.touchscreen();
+        c.navigation = Configuration.NAVIGATION_NONAV;
+        c.navigationHidden = Configuration.NAVIGATIONHIDDEN_NO;
         c.keyboard = Configuration.KEYBOARD_QWERTY;
         c.keyboardHidden = Configuration.KEYBOARDHIDDEN_NO;
         c.hardKeyboardHidden = Configuration.HARDKEYBOARDHIDDEN_NO;
