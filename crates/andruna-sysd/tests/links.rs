@@ -416,6 +416,15 @@ fn a_sign_in_page_returns_to_the_app() {
     assert_eq!(t.wait("direct", &newintent(&link("direct", 2))), direct);
     assert_eq!(t.wait("direct", "resume"), direct);
 
+    // A window without the focus is asked to come forward before the link
+    // counts as delivered, and does so beside it: later than the next step,
+    // that would bring the minimized window back.
+    t.until("the window came forward", |t| {
+        let lines = t.log_lines();
+        let count = |what: &str| lines.iter().filter(|l| l.contains(what)).count();
+        count("event=focus_task") == count("line=\"@andruna focus ")
+    });
+
     // Minimized: the window comes back with the link.
     assert!(t.supervisor.windows().minimize_package(PACKAGE));
     t.until("the window is minimized", |t| t.minimized(w));
