@@ -66,7 +66,8 @@ struct Credit {
 
 #[derive(Debug)]
 pub(super) struct Channel {
-    pipe: SeqPacket,
+    /// None when the connection is over: the other side then sees its end.
+    pipe: Mutex<Option<Arc<SeqPacket>>>,
     /// The other process, as Windows says.
     pid: u32,
     /// Where what arrives goes.
@@ -180,7 +181,7 @@ impl Channel {
     ) -> SysResult<QueueRef> {
         let tx = new_queue();
         let c = Arc::new(Channel {
-            pipe,
+            pipe: Mutex::new(Some(Arc::new(pipe))),
             pid,
             rx: rx.clone(),
             tx: Arc::downgrade(&tx),
@@ -201,8 +202,9 @@ impl Channel {
             .name("lx-local-rd".into())
             .stack_size(256 * 1024)
             .spawn(move || {
-                while !c.over.load(Ordering::SeqCst) {
-                    let more = c.pipe.wait_message().is_ok();
+                while let Some(p) = c.pipe() {
+                    let more = p.wait_message().is_ok();
+                    drop(p);
                     c.pump();
                     if !more {
                         c.finish();
@@ -215,6 +217,10 @@ impl Channel {
 
     pub(super) fn pid(&self) -> u32 {
         self.pid
+    }
+
+    fn pipe(&self) -> Option<Arc<SeqPacket>> {
+        lock(&self.pipe).clone()
     }
 
     /// Writes a message to the pipe, whole; the caller holds the lock of the
@@ -235,7 +241,8 @@ impl Channel {
     /// There is always room, unless the other side does not take what it
     /// should.
     fn say(&self, frame: &[u8]) -> bool {
-        self.pipe.send(frame, Send::NonBlock).is_ok()
+        self.pipe()
+            .is_some_and(|p| p.send(frame, Send::NonBlock).is_ok())
     }
 
     /// The app here read a message, or part of the last one.
@@ -265,13 +272,13 @@ impl Channel {
         {
             let mut part = lock(&self.reading);
             for _ in 0..FRAMES {
-                if self.over.load(Ordering::SeqCst) {
+                let Some(p) = self.pipe() else {
                     break;
-                }
-                match self.pipe.has_message() {
+                };
+                match p.has_message() {
                     Ok(false) => break,
                     Ok(true) => {
-                        let ok = self.pipe.recv(None).is_ok_and(|m| {
+                        let ok = p.recv(None).is_ok_and(|m| {
                             Frame::parse(&m).is_some_and(|f| self.take(&mut part, f, &mut unused))
                         });
                         if !ok {
@@ -403,7 +410,10 @@ impl Channel {
         if let Some(tx) = self.tx.upgrade() {
             lock(&tx).closed = true;
         }
-        self.pipe.shutdown();
+        // Closed when nobody uses it any more, which this ends too.
+        if let Some(p) = lock(&self.pipe).take() {
+            p.shutdown();
+        }
         waitq::notify();
     }
 

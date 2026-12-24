@@ -188,6 +188,23 @@ fn child() {
             }
             // How a write to one who does not listen any more ends.
             ["write"] => format!("{:?}", send(last, b"x", &[], None)),
+            // As many names as it can have, twice.
+            ["names", n] => {
+                let mut had = Vec::new();
+                for _ in 0..2 {
+                    let mut all = Vec::new();
+                    let e = loop {
+                        let s = sock(SOCK_STREAM);
+                        match bind(s, addr(&format!("{n}-{}", all.len()))) {
+                            Ok(()) => all.push(s),
+                            Err(e) => break e,
+                        }
+                    };
+                    had.push((all.len(), e));
+                    all.into_iter().for_each(close);
+                }
+                format!("{had:?}")
+            }
             ["die"] => std::process::abort(),
             _ => panic!("unknown line {line}"),
         };
@@ -590,6 +607,32 @@ fn shutting_down_the_reader_ends_the_others_writes() {
     assert_eq!(send(c, b"x", &[], None), Ok(1));
     close(c);
     close(l);
+}
+
+#[test]
+fn one_process_has_so_many_names_and_waiting_connections() {
+    let mut o = Other::start();
+    let n = format!("@{}", name("many"));
+    let e = Errno::ENOMEM;
+    let want = format!("{:?}", [(256, e), (256, e)]);
+    assert_eq!(o.ask(&format!("names {n}")), want);
+    o.ok(&format!("bind {SOCK_STREAM} {n}"));
+    o.ok("listen 4096");
+    let mut all = Vec::new();
+    let e = loop {
+        let c = sock(SOCK_STREAM | SOCK_NONBLOCK);
+        match connect(c, addr(&n)) {
+            Ok(()) => all.push(c),
+            Err(e) => break e,
+        }
+    };
+    assert_eq!((all.len(), e), (128, Errno::EAGAIN));
+    // Its end is the end of all of them.
+    o.say("die");
+    for c in all {
+        until("the end", || now(c) == Ok(Vec::new()));
+        close(c);
+    }
 }
 
 /// Names come and go in both processes at once: one has it at a time, and a

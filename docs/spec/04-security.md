@@ -185,6 +185,11 @@ through lx's system call dispatch, the path guest code takes);
   Windows (the guest sees `ETIMEDOUT` after about a second). No package
   gets a loopback exemption: it would open every local server on the PC
   to every app.
+- **Named local sockets** (`AF_UNIX`, abstract or by path) connect the
+  processes of one package only. Behind a name is a Windows pipe in the
+  AppContainer's own directory, so another app neither finds it nor can
+  take the name; who the peer is, Windows says
+  ([ADR 0272](../decisions/0272-named-local-sockets-of-an-app.md)).
 - **Listening sockets** need no firewall rule: an app listening on
   `0.0.0.0` or `::` brings up no Windows Defender Firewall prompt;
   inbound connections are decided by the container's capabilities.

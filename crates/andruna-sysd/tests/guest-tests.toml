@@ -36,6 +36,7 @@ apps = [
     "shortcuts",
     "special_access",
     "local_network",
+    "local_sockets_app",
     "tasks",
     "while_in_use",
     "site_links",

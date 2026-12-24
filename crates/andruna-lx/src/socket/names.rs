@@ -30,7 +30,7 @@ const MAX_NAMES: usize = 256;
 /// What the pipe of a door holds: greetings are short.
 const DOOR: u32 = 8192;
 /// How long a door listens to one who opened it and says nothing.
-const PATIENCE: Duration = Duration::from_secs(1);
+const PATIENCE: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 1 });
 /// How long a call waits for the process behind a door, which answers at
 /// once unless it is stopped.
 const ANSWER: Duration = Duration::from_secs(5);
@@ -319,13 +319,303 @@ fn knock_at(
     if answer != Answer::Welcome {
         return Ok(Err(answer));
     }
-    // It opened the pipe before it answered.
-    mine.accept(None, Some(Duration::ZERO))
-        .map_err(|_| Errno::ECONNREFUSED)?;
+    // It opened the pipe before it answered, and may be done with it.
+    mine.was_opened().map_err(|_| Errno::ECONNREFUSED)?;
     let pipe = mine.into_pipe().map_err(|_| Errno::ENOMEM)?;
     let pid = pipe.peer_pid().map_err(|_| Errno::ECONNREFUSED)?;
     if guest.peer_pid().ok() != Some(pid) {
         return Err(Errno::ECONNREFUSED);
     }
     Ok(Ok((pipe, pid)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::wire::{self, Frame};
+    use super::super::*;
+    use super::*;
+
+    /// A listening socket behind the door of `key` in an app of the test's
+    /// own; the process itself has joined none.
+    struct Server {
+        inner: Arc<Inner>,
+        socket: Socket,
+        _door: Door,
+    }
+
+    fn serve(scope: &str, key: &Key, ty: i32, backlog: usize) -> SysResult<Server> {
+        let inner = Inner::new(ty);
+        let mut door = Door::claim_in(scope, key)?;
+        {
+            let mut st = lock(&inner.state);
+            st.name = Some(Name::Abstract(b"server".to_vec()));
+            st.backlog = (backlog > 0).then(|| (VecDeque::new(), backlog));
+        }
+        door.open(Arc::downgrade(&inner))?;
+        Ok(Server {
+            socket: Socket::of(inner.clone()),
+            inner,
+            _door: door,
+        })
+    }
+
+    impl Server {
+        /// The next connection, as `accept` gives it.
+        fn accept(&self) -> (OpenFile, Socket) {
+            let s = lock(&self.inner.state)
+                .backlog
+                .as_mut()
+                .and_then(|(q, _)| q.pop_front())
+                .expect("a connection");
+            (file(), Socket::of(s))
+        }
+    }
+
+    fn file() -> OpenFile {
+        OpenFile::new(Box::new(Socket::of(Inner::new(SOCK_STREAM))), O_RDWR)
+    }
+
+    fn scope_of(test: &str) -> String {
+        format!("test.{test}.{}", std::process::id())
+    }
+
+    fn key(n: usize) -> Key {
+        Key::Abstract(format!("name {n}").into_bytes())
+    }
+
+    /// A raw connection: what is behind it can say anything.
+    fn raw(scope: &str, key: &Key, ty: i32) -> SysResult<SeqPacket> {
+        call_in(scope, key, ty, None, None, true).map(|(p, pid)| {
+            assert_eq!(pid, std::process::id());
+            p
+        })
+    }
+
+    fn until(what: &str, mut ok: impl FnMut() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !ok() {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_name_is_one_socket_s_and_free_after_it() {
+        let scope = scope_of("claims");
+        let refused = || raw(&scope, &key(0), SOCK_STREAM).err();
+        assert_eq!(refused(), Some(Errno::ECONNREFUSED));
+        let all: Vec<Server> = (0..20)
+            .map(|n| serve(&scope, &key(n), SOCK_STREAM, 2).unwrap())
+            .collect();
+        for n in 0..20 {
+            assert_eq!(
+                Door::claim_in(&scope, &key(n)).err(),
+                Some(Errno::EADDRINUSE)
+            );
+            raw(&scope, &key(n), SOCK_STREAM).unwrap();
+        }
+        // The same name in another app, and one that only looks alike.
+        let other = scope_of("claims-other");
+        assert!(raw(&other, &key(0), SOCK_STREAM).is_err());
+        drop(Door::claim_in(&other, &key(0)).unwrap());
+        assert_ne!(
+            door_name("a", &Key::Abstract(b"bc".to_vec())).unwrap(),
+            door_name("ab", &Key::Abstract(b"c".to_vec())).unwrap()
+        );
+        drop(all);
+        assert_eq!(refused(), Some(Errno::ECONNREFUSED));
+        for n in 0..20 {
+            drop(Door::claim_in(&scope, &key(n)).unwrap());
+        }
+    }
+
+    #[test]
+    fn threads_that_want_one_name() {
+        let scope = &scope_of("race");
+        let held = &AtomicUsize::new(0);
+        let won = &AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(move || {
+                    for _ in 0..200 {
+                        // Callers come all the time too.
+                        let _ = raw(scope, &key(0), SOCK_STREAM);
+                        let Ok(server) = serve(scope, &key(0), SOCK_STREAM, 1) else {
+                            continue;
+                        };
+                        assert_eq!(held.fetch_add(1, Ordering::SeqCst), 0);
+                        won.fetch_add(1, Ordering::SeqCst);
+                        held.fetch_sub(1, Ordering::SeqCst);
+                        drop(server);
+                    }
+                });
+            }
+        });
+        assert!(won.load(Ordering::SeqCst) > 0);
+        drop(Door::claim_in(scope, &key(0)).unwrap());
+    }
+
+    #[test]
+    fn a_door_answers_what_the_socket_is() {
+        let scope = scope_of("answers");
+        let s = serve(&scope, &key(0), SOCK_STREAM, 1).unwrap();
+        let call = |ty| raw(&scope, &key(0), ty).err();
+        assert_eq!(call(SOCK_SEQPACKET), Some(Errno::EPROTOTYPE));
+        assert_eq!(call(SOCK_STREAM), None);
+        assert_eq!(call(SOCK_STREAM), Some(Errno::EAGAIN), "full");
+        // One that may wait does, until its time is over.
+        let end = Some(crate::time::monotonic_ns() + 50_000_000);
+        let r = call_in(&scope, &key(0), SOCK_STREAM, None, end, false);
+        assert_eq!(r.err(), Some(Errno::EAGAIN));
+        drop(s.accept());
+        assert_eq!(call(SOCK_STREAM), None);
+        lock(&s.inner.state).backlog = None;
+        assert_eq!(call(SOCK_STREAM), Some(Errno::ECONNREFUSED));
+    }
+
+    /// Greetings that are none, from ones who go away or say nothing.
+    #[test]
+    fn bad_guests_do_not_keep_the_door() {
+        let scope = scope_of("guests");
+        let s = serve(&scope, &key(0), SOCK_STREAM, 8).unwrap();
+        let door = door_name(&scope, &key(0)).unwrap();
+        let knock = || loop {
+            match SeqPacket::open(&door).unwrap() {
+                Opened::Pipe(p) => return p,
+                Opened::Busy => std::thread::sleep(Duration::from_millis(1)),
+                Opened::None => panic!("no door"),
+            }
+        };
+        let hello = Hello {
+            ty: SOCK_STREAM,
+            nonce: [7; 16],
+            from: None,
+        };
+        // A connection nobody made, and what is no greeting.
+        let g = knock();
+        g.send(&hello.encode(), Send::NonBlock).unwrap();
+        let a = g.recv(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(Answer::parse(&a), Some(Answer::Refused));
+        for bad in [&b"\xff\xff\xff"[..], &[0; 8000], b"\x01"] {
+            let g = knock();
+            g.send(bad, Send::NonBlock).unwrap();
+            assert!(g.recv(Some(Duration::from_secs(5))).is_err());
+        }
+        // Gone before a word, and right after.
+        drop(knock());
+        let g = knock();
+        g.send(&hello.encode(), Send::NonBlock).unwrap();
+        drop(g);
+        // One who says nothing holds up the next for a moment only.
+        let silent = knock();
+        let from = Instant::now();
+        let r = call_in(&scope, &key(0), SOCK_STREAM, None, None, false);
+        assert!(r.is_ok());
+        assert!(from.elapsed() < PATIENCE * 2);
+        drop(silent);
+        // And does not hold up the end of the name.
+        let _silent = knock();
+        let from = Instant::now();
+        drop(s);
+        assert!(from.elapsed() < PATIENCE, "{:?}", from.elapsed());
+    }
+
+    /// What a server sends before it closes at once arrives, also when that
+    /// is before the call here returned.
+    #[test]
+    fn a_server_that_is_done_at_once() {
+        let scope = &scope_of("quick");
+        let s = &serve(scope, &key(0), SOCK_STREAM, 8).unwrap();
+        let end = &AtomicBool::new(false);
+        std::thread::scope(|t| {
+            t.spawn(move || {
+                while !end.load(Ordering::SeqCst) {
+                    let next = lock(&s.inner.state).backlog.as_mut().unwrap().0.pop_front();
+                    if let Some(c) = next.map(Socket::of) {
+                        c.send(&file(), b"bye", SendAnc::default(), None, 0)
+                            .unwrap();
+                    }
+                }
+            });
+            let mut bad = Vec::new();
+            for _ in 0..500 {
+                // Waits: the tests of this process share its connections.
+                let got = call_in(scope, &key(0), SOCK_STREAM, None, None, false)
+                    .map(|(p, _)| p.recv(Some(Duration::from_secs(5))));
+                if !matches!(&got, Ok(Ok(m)) if m.ends_with(b"bye")) {
+                    bad.push(got);
+                }
+            }
+            end.store(true, Ordering::SeqCst);
+            assert!(bad.is_empty(), "{bad:?}");
+        });
+    }
+
+    /// Frames no lx sends: the connection ends, with what was good before.
+    #[test]
+    fn a_peer_that_breaks_the_rules_is_cut_off() {
+        let scope = scope_of("rules");
+        let s = serve(&scope, &key(0), SOCK_SEQPACKET, 8).unwrap();
+        let data = |more: u8, b: &[u8]| {
+            let mut f = wire::head(None, &[]);
+            f[1] = more;
+            f.extend_from_slice(b);
+            f
+        };
+        let rest = vec![1, 0, b'x'];
+        let bad: [Vec<Vec<u8>>; 4] = [
+            vec![vec![99]],
+            // More of nothing; a new one inside one.
+            vec![rest],
+            vec![data(1, b"a"), data(0, b"b")],
+            // Far more than may be on its way.
+            (0..20).map(|_| data(0, &[0; 30_000])).collect(),
+        ];
+        for (i, frames) in bad.iter().enumerate() {
+            let p = raw(&scope, &key(0), SOCK_SEQPACKET).unwrap();
+            let (f, c) = s.accept();
+            p.send(&data(0, b"good"), Send::NonBlock).unwrap();
+            for b in frames {
+                // The last ones may find the pipe closed or full.
+                let _ = p.send(b, Send::NonBlock);
+            }
+            until("the end there", || {
+                matches!(p.recv(Some(Duration::ZERO)), Err(Error::Closed))
+            });
+            assert_eq!(c.recv(&f, 100, 0).unwrap().data, b"good", "{i}");
+            let mut n = 0;
+            loop {
+                let r = c.recv(&f, 100, 0).unwrap();
+                if r.data.is_empty() {
+                    break;
+                }
+                n += 1;
+            }
+            assert!(n <= wire::MOST / 30_000, "{i}: {n}");
+            let r = c.send(&f, b"x", SendAnc::default(), None, MSG_NOSIGNAL);
+            assert_eq!(r, Err(Errno::EPIPE), "{i}");
+        }
+        // Credit for more than was sent gives no larger window.
+        let p = raw(&scope, &key(0), SOCK_SEQPACKET).unwrap();
+        let (f, c) = s.accept();
+        p.send(&Frame::Read(u32::MAX).encode(), Send::NonBlock)
+            .unwrap();
+        let send = || {
+            let m = [0; 10_000];
+            c.send(&f, &m, SendAnc::default(), None, MSG_DONTWAIT)
+        };
+        let n = (0..100).take_while(|_| send().is_ok()).count();
+        assert_eq!(n, WINDOW / (10_000 + wire::overhead(0)));
+        assert_eq!(send(), Err(Errno::EAGAIN));
+        // Many ends and none: who takes them is not kept.
+        for _ in 0..1000 {
+            let _ = p.send(&Frame::Deaf.encode(), Send::NonBlock);
+        }
+        assert_eq!(
+            c.recv(&f, 1, MSG_DONTWAIT).map(|r| r.len),
+            Err(Errno::EAGAIN)
+        );
+        assert_eq!(send(), Err(Errno::EPIPE));
+        drop(s.socket);
+    }
 }

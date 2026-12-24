@@ -1689,9 +1689,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sequenced-packet socket pairs (ADR 0260), but refuses an end of a stream
   or datagram pair (`ParcelFileDescriptor.createSocketPair`), and
   descriptors sent over a passed socket (`SCM_RIGHTS`) are dropped. Proper:
-  a framed channel with half-close and handles, shared with named sockets
-  between an app's processes. (crates/andruna-lx/src/hostsock.rs,
-  crates/andruna-binder-device)
+  bridge them over the framed channel of named sockets (ADR 0272), which has
+  half-close and handles. (crates/andruna-lx/src/hostsock.rs,
+  crates/andruna-lx/src/socket/channel.rs, crates/andruna-binder-device)
+- **Kinds of descriptors between an app's processes** - over a named local
+  socket (ADR 0272) internet, stream and datagram sockets, directories,
+  eventfds, epoll and timers are `EOPNOTSUPP`, and a file's position is not
+  shared after it was passed. Proper: duplicated Winsock sockets
+  (`WSADuplicateSocket`), directories by handle, eventfds on a shared section,
+  and socket ends over a channel of their own.
+  (crates/andruna-lx/src/passed.rs)
+- **Threads of named local sockets** (ADR 0272) - each name has a thread that
+  waits at its door, and each connection one per side. Proper: one completion
+  port per process. (crates/andruna-lx/src/socket/names.rs, channel.rs)
+- **A caller asks a full socket again** - when the queue of a listening or
+  datagram socket in another process is full, `connect` and a first `sendto`
+  look again every 5 to 40 ms. Proper: the door keeps the caller and answers
+  when there is room. (crates/andruna-lx/src/socket/names.rs)
+- **Datagram sockets that are connected** hear every sender, and a stream
+  whose peer closed with unread data ends without `ECONNRESET`, within a
+  process and between two. (crates/andruna-lx/src/socket.rs)
 - **Window size before the manifest** - a task window opens before the
   system server reports the activity's orientation and resizability, so a
   window at its preset size can resize once when they arrive. Proper: read

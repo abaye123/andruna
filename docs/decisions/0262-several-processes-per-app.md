@@ -4,7 +4,8 @@
 `android:process` is the maintainer's wish, and the points that were open are
 decided (2026-12-24, below). Built so far: the keys (stage 2) and the
 processes of services, receivers, providers and jobs (stage 3) and of
-activities (stage 4). Isolated services still run in the main process.
+activities (stage 4), and named sockets between them (stages 6 and 7,
+[ADR 0272](0272-named-local-sockets-of-an-app.md)). Isolated services still run in the main process.
 
 ## Context
 An Android app can give a component a process of its own
@@ -47,8 +48,10 @@ name of the process everywhere, in sysd and in the system server.
    (built).**
 5. Isolated services: an id of 99000 to 99999, an AppContainer of their own,
    no permissions, nothing allowed by default.
-6. Stream sockets between processes.
-7. Descriptors over sockets, sequenced packets and datagrams.
+6. Stream sockets between processes, by name (built,
+   [ADR 0272](0272-named-local-sockets-of-an-app.md)).
+7. Descriptors over sockets, sequenced packets and datagrams (built for
+   sockets with a name; a stream or datagram pair is not passed by Binder).
 
 ## Stage 3, as built
 - **Starts.** The system server asks for a process by its key

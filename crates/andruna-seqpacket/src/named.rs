@@ -168,6 +168,15 @@ impl Instance {
         }
     }
 
+    /// Whether a process has opened the pipe, also one that has closed it
+    /// again: what it sent is there to be read.
+    pub fn was_opened(&self) -> Result<(), Error> {
+        match self.accept_one(None, Some(Duration::ZERO)) {
+            Err(Error::Closed) => Ok(()),
+            r => r,
+        }
+    }
+
     fn accept_one(&self, stop: Option<&Stop>, timeout: Option<Duration>) -> Result<(), Error> {
         let done = event()?;
         let mut ov = OVERLAPPED {
@@ -320,6 +329,20 @@ mod tests {
     }
 
     #[test]
+    fn a_client_that_is_gone_leaves_what_it_sent() {
+        let i = Instance::claim(&name("left"), 4096).unwrap().unwrap();
+        assert!(matches!(i.was_opened(), Err(Error::Timeout)));
+        let c = opened(&name("left"));
+        c.send(b"bye", Send::NonBlock).unwrap();
+        drop(c);
+        i.was_opened().unwrap();
+        let s = i.into_pipe().unwrap();
+        assert_eq!(s.peer_pid().unwrap(), std::process::id());
+        assert_eq!(s.recv(None).unwrap(), b"bye");
+        assert!(matches!(s.recv(None), Err(Error::Closed)));
+    }
+
+    #[test]
     fn a_wait_for_a_client_ends() {
         let n = name("stop");
         let i = Instance::claim(&n, 4096).unwrap().unwrap();
@@ -333,7 +356,10 @@ mod tests {
             i.accept(None, Some(Duration::from_millis(20))),
             Err(Error::Timeout)
         ));
-        drop(opened(&n));
+        let c = opened(&n);
+        assert!(matches!(i.was_opened(), Ok(())));
+        drop(c);
+        i.disconnect();
         let stop = std::sync::Arc::new(Stop::new().unwrap());
         let s = stop.clone();
         let t = std::thread::spawn(move || i.accept(Some(&s), None).is_err());
