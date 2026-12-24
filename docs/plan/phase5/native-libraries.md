@@ -221,9 +221,10 @@ benchmark), not in these starts.
   app that needs one fails to load with "library not found").
   libjnigraphics came with ADR 0121, libmediandk, libsync, libamidi and
   libcamera2ndk with ADR 0198, libvulkan with ADR 0265.
-- libandroid: AFont, AActivityManager and APermissionManager are
-  absent (AStorageManager, AObb, AThermal, APerformanceHint and
-  ASharedMemory came with ADR 0198); the NDK sensor manager has no sensors. AChoreographer,
+- libandroid: AActivityManager is absent (AStorageManager, AObb, AThermal,
+  APerformanceHint and ASharedMemory came with ADR 0198, the system fonts
+  and APermissionManager with an amendment of ADR 0113); the NDK sensor
+  manager has no sensors. AChoreographer,
   ASurfaceTexture, ASurfaceControl and ASurfaceTransaction came with ADR
   0121.
 - The class loader's `uses-native-library` libraries are not linked.

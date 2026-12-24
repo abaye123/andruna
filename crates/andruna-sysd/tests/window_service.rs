@@ -120,7 +120,7 @@ fn task_window_notices_for_the_window_service() {
     assert_eq!((resized.width, resized.height), (400, 600 - caption - bar));
 
     // The window's InputChannel for addToDisplay.
-    let pipe = wm.input_channel(w).expect("input channel");
+    let pipe = wm.input_channel(w, 1).expect("input channel");
     assert!(andruna_seqpacket::is_seqpacket(pipe.as_raw_handle()));
     drop(pipe);
 

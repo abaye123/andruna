@@ -734,6 +734,16 @@ pub fn deliver_pending() {
 /// restore (`rt_sigsuspend` passes the mask from before the call).
 fn deliver_with(t: &Arc<ThreadSignals>, saved_mask: Option<SigSet>) -> bool {
     let mut ran = false;
+    while let Some((info, _)) = next_with_handler(t) {
+        frame::raise(&info, saved_mask.unwrap_or_else(|| t.blocked()));
+        ran = true;
+    }
+    ran
+}
+
+/// Takes the signals `t` can receive now, up to the first with a handler;
+/// the others take their default action or are ignored.
+fn next_with_handler(t: &Arc<ThreadSignals>) -> Option<(SigInfo, KernelSigaction)> {
     while let Some(info) = dequeue(t, t.blocked(), None) {
         let sig = info.si_signo;
         let a = action(sig);
@@ -749,13 +759,44 @@ fn deliver_with(t: &Arc<ThreadSignals>, saved_mask: Option<SigSet>) -> bool {
                 }
                 terminate(sig);
             }
-            _ => {
-                frame::raise(&info, saved_mask.unwrap_or_else(|| t.blocked()));
-                ran = true;
-            }
+            _ => return Some((info, a)),
         }
     }
-    ran
+    None
+}
+
+/// Whether a signal is queued anywhere in the process: a cheap check
+/// before [`start_handler`].
+pub fn waiting() -> bool {
+    QUEUED.load(Ordering::SeqCst) != 0
+}
+
+/// Delivers the calling thread's queued signals at the end of a system call
+/// without an exception, for a caller whose stack has no room for one. If a
+/// signal has a handler, makes `ctx`, the registers the thread continues
+/// with, those of the handler. The other signals follow when it returns.
+///
+/// `b` describes the stack in `ctx`. Returns the bounds for the TEB when the
+/// thread goes on at `ctx`, or `None` if no signal has a handler.
+///
+/// # Safety
+///
+/// `ctx` is a complete context record of the calling thread, which runs on
+/// another stack than the one in `ctx`; the TEB describes the stack it is
+/// on.
+pub unsafe fn start_handler(
+    ctx: &mut windows::Win32::System::Diagnostics::Debug::CONTEXT,
+    b: crate::stack::Bounds,
+) -> Option<crate::stack::Bounds> {
+    let t = current_if_any().unwrap_or_else(current);
+    let (info, act) = next_with_handler(&t)?;
+    // SAFETY: forwarded from this function's contract.
+    let (b, started) = unsafe { frame::start(ctx, b, &info, act, t.blocked()) };
+    if !started {
+        // As Linux does when it cannot write the frame.
+        terminate(SIGSEGV);
+    }
+    Some(b)
 }
 
 fn sender_info(sig: i32, code: i32) -> SigInfo {

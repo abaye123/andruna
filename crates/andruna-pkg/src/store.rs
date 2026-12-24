@@ -297,8 +297,9 @@ fn dir_size(p: &Path) -> u64 {
 
 /// Removes a directory tree, first moving its files aside so that a
 /// partial delete never leaves a half package under its real name. Files
-/// are moved one by one, not the directory ([`crate::tree`]).
-fn remove_tree(p: &Path) {
+/// are moved one by one, not the directory ([`crate::tree`]). Files that
+/// another program holds are waited for until `until`, and stay then.
+fn remove_tree(p: &Path, until: Instant) {
     match std::fs::symlink_metadata(p) {
         Err(_) => return,
         // An app can make a link of its data directory: the link goes, not
@@ -311,11 +312,22 @@ fn remove_tree(p: &Path) {
     }
     let trash = p.with_file_name(format!(".trash-{}", random_hex(8)));
     // What cannot be moved is deleted in place.
-    let _ = Moves::new().move_tree_around_held(p, &trash);
+    let _ = Moves::new().move_tree_around_held(p, &trash, until);
     let _ = std::fs::remove_dir_all(&trash);
     let _ = std::fs::remove_dir_all(p);
     if p.exists() {
         tree::remove_empty_dirs(p);
+    }
+}
+
+/// Removes the directory of an uninstalled package, whose files are gone.
+/// One that another program holds (a terminal in it) stays, empty but for
+/// [`REMOVED_MARKER`]: without that it counts as an installed package's. An
+/// install moves the marker out with the previous files.
+fn remove_app_dir(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+    if dir.exists() {
+        let _ = std::fs::write(dir.join(REMOVED_MARKER), b"");
     }
 }
 
@@ -411,7 +423,16 @@ pub const REMOVED_MARKER: &str = ".removed";
 /// the data is to be deleted. It is there from before the package goes until
 /// the data is gone. The app cannot reach it. Of an installed package it
 /// says nothing: that uninstall did not happen.
+///
+/// It lists the files ([`tree::Listing`]). An older Andruna does not know
+/// it: when there are others, or one was written since, the package was
+/// installed again there, the data is what the user kept of it, and nothing
+/// is deleted.
 const REMOVED_DATA: &str = ".removed-";
+
+/// How long the files of a directory that is removed are waited for while
+/// another program holds some of them.
+const HELD_WAIT: Duration = Duration::from_secs(3);
 
 /// The phrase of the error when another program holds a package's files
 /// open (sysd reports it as busy).
@@ -768,15 +789,17 @@ impl Store {
     /// Removes what uninstalls left behind because another program held
     /// the files open ([`REMOVED_MARKER`]), where it lets go of them now.
     /// Returns the packages whose directories still wait. Done at every
-    /// start, and before an install of such a package.
+    /// start, which waits for no program, and before an install of such a
+    /// package.
     pub fn finish_removals(&self) -> Vec<String> {
+        let now = Instant::now();
         let mut waiting = Vec::new();
         let Ok(rd) = std::fs::read_dir(self.app_root()) else {
             return waiting;
         };
         for e in rd.flatten() {
             let package = e.file_name().to_string_lossy().into_owned();
-            if manifest::is_valid_package_name(&package) && !self.finish_removal(&package) {
+            if manifest::is_valid_package_name(&package) && !self.finish_removal(&package, now) {
                 waiting.push(package);
             }
         }
@@ -788,7 +811,7 @@ impl Store {
             let name = e.file_name().to_string_lossy().into_owned();
             if let Some(package) = name.strip_prefix(REMOVED_DATA)
                 && manifest::is_valid_package_name(package)
-                && !self.finish_data_removal(package)
+                && !self.finish_data_removal(package, now)
                 && !waiting.iter().any(|w| w == package)
             {
                 waiting.push(package.to_string());
@@ -803,17 +826,23 @@ impl Store {
     }
 
     /// Deletes the data of an uninstalled `package` that [`REMOVED_DATA`]
-    /// marks, but for files another program holds; whether nothing is left
-    /// (also when there was nothing to delete).
-    fn finish_data_removal(&self, package: &str) -> bool {
+    /// marks, but for files another program holds longer than until `until`;
+    /// whether no file is left of it (also when there was nothing to
+    /// delete).
+    fn finish_data_removal(&self, package: &str, until: Instant) -> bool {
         let marker = self.removed_data_marker(package);
         if !marker.is_file() {
             return true;
         }
         let data = self.data_dir(package);
         if self.get(package).is_none() {
-            remove_tree(&data);
-            if std::fs::symlink_metadata(&data).is_ok() {
+            let left = tree::Listing::of(&data);
+            let Ok(text) = std::fs::read(&marker) else {
+                return left.is_empty();
+            };
+            // One that says nothing says nothing of these files.
+            let marked: tree::Listing = serde_json::from_slice(&text).unwrap_or_default();
+            if marked.covers(&left) && !self.remove_marked_data(package, until) {
                 return false;
             }
         }
@@ -821,24 +850,50 @@ impl Store {
         true
     }
 
+    /// Deletes the data of `package`; whether no file is left. A directory
+    /// that is held can be: it is empty.
+    fn remove_marked_data(&self, package: &str, until: Instant) -> bool {
+        let data = self.data_dir(package);
+        remove_tree(&data, until);
+        tree::Listing::of(&data).is_empty()
+    }
+
+    /// Writes [`REMOVED_DATA`] for `package`, whole or not at all.
+    fn mark_data(&self, package: &str) -> std::io::Result<()> {
+        let listing = serde_json::to_vec(&tree::Listing::of(&self.data_dir(package)))?;
+        let marker = self.removed_data_marker(package);
+        // One that a crash leaves goes with the trash.
+        let new = marker.with_file_name(format!(".trash-{}", random_hex(8)));
+        let done = std::fs::File::create(&new)
+            .and_then(|mut f| {
+                std::io::Write::write_all(&mut f, &listing)?;
+                f.sync_all()
+            })
+            .and_then(|()| tree::rename_file(&new, &marker));
+        if done.is_err() {
+            let _ = std::fs::remove_file(&new);
+        }
+        done
+    }
+
     /// [`Store::finish_removals`] for one package directory: whether
-    /// nothing of an uninstalled `package` is left (also when there was
+    /// no file of an uninstalled `package` is left (also when there was
     /// nothing to remove).
-    fn finish_removal(&self, package: &str) -> bool {
+    fn finish_removal(&self, package: &str, until: Instant) -> bool {
         let dir = self.app_dir(package);
         if !dir.join(REMOVED_MARKER).is_file() || self.get(package).is_some() {
             return true;
         }
         let trash = self.app_root().join(format!(".trash-{}", random_hex(8)));
         let mut moves = Moves::new();
-        let stayed = moves.move_tree_around_held(&dir, &trash);
+        let stayed = moves.move_tree_around_held(&dir, &trash, until);
         moves.commit();
         let _ = std::fs::remove_dir_all(&trash);
         match stayed {
             Ok(s) if s.iter().all(|r| r.as_os_str() == REMOVED_MARKER) => {
                 // The marker was moved with the rest, or stayed alone.
-                let _ = std::fs::remove_dir_all(&dir);
-                !dir.exists()
+                remove_app_dir(&dir);
+                true
             }
             _ => {
                 tree::remove_empty_dirs(&dir);
@@ -1569,7 +1624,9 @@ impl Store {
         // answers for permissions change in `db` meanwhile, and `put` keeps
         // those.
         let replacing = self.replace_files(&package)?;
-        if self.get(&package).is_none() && !self.finish_removal(&package) {
+        if self.get(&package).is_none()
+            && !self.finish_removal(&package, Instant::now() + HELD_WAIT)
+        {
             let dir = self.app_dir(&package);
             let held: Vec<PathBuf> = tree::files(&dir)
                 .unwrap_or_default()
@@ -1582,7 +1639,7 @@ impl Store {
                 &held,
             ));
         }
-        if !self.finish_data_removal(&package) {
+        if !self.finish_data_removal(&package, Instant::now() + HELD_WAIT) {
             let dir = self.data_dir(&package);
             return Err(held_error(
                 &format!("cannot install {package}: the data of its removed version remains"),
@@ -2169,7 +2226,9 @@ impl Store {
         let mut moves = Moves::new();
         let mut stayed = Vec::new();
         if app_dir.exists() {
-            let moved = moves.move_tree_around_held(&app_dir, &trash).and_then(|s| {
+            let until = Instant::now() + HELD_WAIT;
+            let moved = moves.move_tree_around_held(&app_dir, &trash, until);
+            let moved = moved.and_then(|s| {
                 if !s.is_empty() {
                     std::fs::write(app_dir.join(REMOVED_MARKER), b"")?;
                 }
@@ -2189,23 +2248,24 @@ impl Store {
             }
         }
         let marker = self.removed_data_marker(package);
-        if keep_data {
+        let marked = if keep_data {
             // One of an uninstall that was cut off would delete the data.
-            if let Err(e) = std::fs::remove_file(&marker)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
-                moves.undo();
-                let _ = std::fs::remove_file(app_dir.join(REMOVED_MARKER));
-                let _ = std::fs::remove_dir_all(&trash);
-                return Err(Error::new(
-                    Code::Io,
-                    format!("cannot keep the data of {package}: {e}"),
-                ));
+            match std::fs::remove_file(&marker) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(("keep", e)),
+                _ => Ok(()),
             }
         } else {
-            // Without it the data is deleted below all the same, but what is
-            // held stays.
-            let _ = std::fs::write(&marker, b"");
+            // Without it the next app of that name would get what is held.
+            self.mark_data(package).map_err(|e| ("remove", e))
+        };
+        if let Err((what, e)) = marked {
+            moves.undo();
+            let _ = std::fs::remove_file(app_dir.join(REMOVED_MARKER));
+            let _ = std::fs::remove_dir_all(&trash);
+            return Err(Error::new(
+                Code::Io,
+                format!("cannot {what} the data of {package}: {e}"),
+            ));
         }
         let on_desktop = match self.db.remove(package) {
             // As it is now: the user can have changed it since `rec`.
@@ -2220,7 +2280,7 @@ impl Store {
         };
         moves.commit();
         if stayed.is_empty() {
-            let _ = std::fs::remove_dir_all(&app_dir);
+            remove_app_dir(&app_dir);
         } else {
             tree::remove_empty_dirs(&app_dir);
         }
@@ -2241,9 +2301,8 @@ impl Store {
         }
         self.cfg.hooks.removed(&rec, keep_data);
         let _ = std::fs::remove_dir_all(&trash);
-        if !keep_data {
-            remove_tree(&self.data_dir(package));
-            self.finish_data_removal(package);
+        if !keep_data && self.remove_marked_data(package, Instant::now() + HELD_WAIT) {
+            let _ = std::fs::remove_file(&marker);
         }
         Ok(rec)
     }

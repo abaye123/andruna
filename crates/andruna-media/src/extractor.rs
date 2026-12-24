@@ -15,6 +15,9 @@
 //! Samples come in decode order, interleaved across the selected tracks by
 //! time, as Android's extractor gives them. Seeking goes to the sync
 //! sample at or before the time asked for.
+//!
+//! MediaMetadataRetriever uses an extractor of its own for what the file
+//! says of itself and for pictures ([`crate::retriever`]).
 
 use std::sync::{Arc, Mutex};
 
@@ -28,9 +31,11 @@ use windows::Win32::System::Com::{
 use windows::core::{GUID, HRESULT, HSTRING, Interface, implement};
 
 use crate::errno;
+use crate::filemeta;
 use crate::mformat::{self as mf, Format};
 use crate::mtype;
 use crate::pump::{Event, Pump, Reader, Source};
+use crate::retriever::{self, Picture, Which};
 use crate::worker::Worker;
 
 /// MediaExtractor.SAMPLE_FLAG_SYNC.
@@ -46,7 +51,7 @@ pub struct Sample {
 }
 
 /// What a container reader does.
-trait Demux {
+pub(crate) trait Demux {
     fn formats(&self) -> Vec<Format>;
     fn duration_us(&self) -> Option<i64>;
     fn select(&mut self, track: usize, on: bool) -> Result<(), i32>;
@@ -62,12 +67,20 @@ pub const OP_UNSELECT: u32 = 2;
 pub const OP_SEEK: u32 = 3;
 pub const OP_ADVANCE: u32 = 4;
 pub const OP_PEEK: u32 = 5;
+/// Reads what the file says of itself ([`Extractor::metadata`]).
+pub const OP_METADATA: u32 = 6;
+/// Plus an `OPTION_*`: decodes the picture at a time.
+pub const OP_PICTURE: u32 = 8;
+/// Decodes the nth picture.
+pub const OP_NTH_PICTURE: u32 = 12;
 
 /// What guest code reads without an operation.
 #[derive(Default)]
 struct View {
     formats: Vec<Vec<u8>>,
     file: Vec<u8>,
+    metadata: Vec<u8>,
+    picture: Picture,
     sample: Option<Sample>,
     at_end: bool,
 }
@@ -77,6 +90,8 @@ struct WorkerState {
     demux: Option<Box<dyn Demux>>,
     current: Option<Sample>,
     fetched: bool,
+    metadata: Option<Format>,
+    picture: Option<Picture>,
 }
 
 /// One MediaExtractor.
@@ -99,6 +114,8 @@ impl Extractor {
             demux: None,
             current: None,
             fetched: false,
+            metadata: None,
+            picture: None,
         })?;
         Ok(Extractor {
             pump,
@@ -124,6 +141,12 @@ impl Extractor {
                         file.set_long(mf::DURATION, us);
                     }
                     v.file = file.encode();
+                }
+                if let Some(m) = s.metadata.take() {
+                    v.metadata = m.encode();
+                }
+                if op >= OP_PICTURE {
+                    v.picture = s.picture.take().unwrap_or_default();
                 }
                 v.sample = if s.fetched { s.current.clone() } else { None };
                 v.at_end = s.fetched && s.current.is_none();
@@ -166,6 +189,28 @@ impl Extractor {
             .unwrap_or_else(|e| e.into_inner())
             .file
             .clone()
+    }
+
+    /// What the file says of itself (after `OP_METADATA`): texts by the
+    /// numbers of MediaMetadataRetriever's keys, and its picture.
+    pub fn metadata(&self) -> Vec<u8> {
+        self.view
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .metadata
+            .clone()
+    }
+
+    /// The picture decoded last (after `OP_PICTURE`), empty when there was
+    /// none or [`Extractor::drop_picture`] was called.
+    pub fn with_picture<R>(&self, f: impl FnOnce(&Picture) -> R) -> R {
+        f(&self.view.lock().unwrap_or_else(|e| e.into_inner()).picture)
+    }
+
+    /// Frees the picture: an app may keep its retriever, and one of 4K has
+    /// 33 MB.
+    pub fn drop_picture(&self) {
+        self.view.lock().unwrap_or_else(|e| e.into_inner()).picture = Picture::default();
     }
 
     /// The current sample (after `OP_PEEK`), `None` at the end or before.
@@ -230,6 +275,30 @@ fn run(s: &mut WorkerState, op: u32, a: i64, _b: i64) -> i32 {
                 s.fetched = true;
             }
             OP_PEEK => {}
+            OP_METADATA => {
+                let mut head = [0; 256];
+                let n = s.src.read_at(0, &mut head)?;
+                let found = filemeta::read_with_picture(&mut Reader::new(s.src.clone()));
+                s.metadata = Some(retriever::metadata(
+                    &head[..n],
+                    s.src.len(),
+                    &d.formats(),
+                    d.duration_us(),
+                    &found,
+                ));
+                return Ok(());
+            }
+            OP_PICTURE..=OP_NTH_PICTURE => {
+                let which = if op == OP_NTH_PICTURE {
+                    Which::Nth(usize::try_from(a).map_err(|_| errno::EINVAL)?)
+                } else {
+                    Which::At(a, op - OP_PICTURE)
+                };
+                s.fetched = false;
+                s.current = None;
+                s.picture = Some(retriever::picture(d.as_mut(), which)?);
+                return Ok(());
+            }
             _ => return Err(errno::EINVAL),
         }
         if !s.fetched {
@@ -624,13 +693,21 @@ impl Demux for MfDemux {
     }
 
     fn seek(&mut self, time_us: i64) -> Result<(), i32> {
-        let v = PROPVARIANT::from(time_us.saturating_mul(10));
-        // SAFETY: a seek in 100 ns units (GUID_NULL).
-        unsafe {
-            self.reader
-                .SetCurrentPosition(&GUID::zeroed(), &v)
-                .map_err(mf_err)?;
-        }
+        let go = |t: i64| {
+            let v = PROPVARIANT::from(t.saturating_mul(10));
+            // SAFETY: a seek in 100 ns units (GUID_NULL).
+            unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &v) }.map_err(mf_err)
+        };
+        // Media Foundation refuses times after the end of some files;
+        // Android goes to the last sync sample. Only then: the length a file
+        // says can be less than what is in it.
+        let time_us = match (go(time_us), self.duration) {
+            (Err(_), Some(end)) if end > 0 && end < time_us => {
+                go(end)?;
+                end
+            }
+            (r, _) => r.map(|()| time_us)?,
+        };
         self.ended.iter_mut().for_each(|e| *e = false);
         self.reposition = None;
         self.last_us = time_us;

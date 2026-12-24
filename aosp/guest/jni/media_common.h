@@ -74,6 +74,11 @@ std::unique_ptr<Source> httpSource(JNIEnv* env, const std::string& url,
 std::unique_ptr<Source> uriSource(JNIEnv* env, const std::string& uri,
                                   const std::vector<std::pair<std::string, std::string>>& headers);
 
+// Request headers from the arrays of their names and values, as
+// setDataSource gets them.
+std::vector<std::pair<std::string, std::string>> headerPairs(JNIEnv* env, jobjectArray keys,
+                                                             jobjectArray values);
+
 // Runs an extractor operation, serving its reads from `src`.
 int32_t extractorRun(uint64_t handle, uint32_t op, int64_t arg, Source* src);
 
@@ -126,6 +131,7 @@ std::shared_ptr<InputSurface> persistentInputSurface(JNIEnv* env, jobject surfac
 int registerMediaCodec(JNIEnv* env);
 int registerMediaCodecList(JNIEnv* env);
 int registerMediaExtractor(JNIEnv* env);
+int registerMediaMetadataRetriever(JNIEnv* env);
 int registerMediaMuxer(JNIEnv* env);
 int registerMediaRecorder(JNIEnv* env);
 

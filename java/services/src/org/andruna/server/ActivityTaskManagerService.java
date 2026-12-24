@@ -1901,6 +1901,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                             TimeUnit.MILLISECONDS);
                 }
                 gone = mTasks.stack(packageName, pid, window).isEmpty();
+                focusInput(run);
             }
         } finally {
             Binder.restoreCallingIdentity(ident);
@@ -1909,6 +1910,25 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (gone) {
             closeIfEmpty(run, false);
         }
+    }
+
+    /** Says which activity in the window {@code run} the keys are for; with the lock held. */
+    private void focusInput(ProcessRun run) {
+        ActivityRecord top = null;
+        for (ActivityRecord r : mTasks.stack(run.key.packageName, run.pid, run.window)) {
+            if (r.life.alive()) {
+                top = r;
+            }
+        }
+        InputFocus.Ready ready = InputFocus.Ready.NO;
+        if (top != null) {
+            ready = switch (top.life.state()) {
+                case RESUMED, PAUSING, PAUSED -> InputFocus.Ready.YES;
+                case RESUMING -> InputFocus.Ready.AS_BEFORE;
+                default -> InputFocus.Ready.NO;
+            };
+        }
+        WindowSession.INPUT_FOCUS.top(run, top != null ? top.token : null, ready);
     }
 
     /** {@link #reconcile} for every window with activities of {@code packageName}. */
@@ -2262,6 +2282,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return;
             }
             mWindowAttributes.remove(run);
+            WindowSession.INPUT_FOCUS.closed(run);
             mTitles.closed(run);
         }
         Slog.w(TAG, "window " + run + " closed before its activities finished");
@@ -2859,6 +2880,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return;
             }
             mWindowAttributes.remove(run);
+            WindowSession.INPUT_FOCUS.closed(run);
             mTitles.closed(run);
             last = !mWindows.any(run.pid);
         }
@@ -2921,6 +2943,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             mWindows.ended(pid);
             mTitles.ended(pid);
             mWindowAttributes.keySet().removeIf(w -> w.pid == pid);
+            WindowSession.INPUT_FOCUS.ended(pid);
         }
         reconcile(changed);
     }

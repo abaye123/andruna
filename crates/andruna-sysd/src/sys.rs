@@ -1417,18 +1417,28 @@ fn process_ids() -> io::Result<Vec<u32>> {
 /// of Andruna, which run as this user.
 pub fn processes_in_container(sid: &crate::appcontainer::Sid) -> io::Result<Vec<OwnProcess>> {
     let mut out = Vec::new();
+    let at_first = |pid| crate::appcontainer::pid_sid(pid).ok().flatten();
     for pid in process_ids()? {
-        if pid == 0 || crate::appcontainer::pid_sid(pid).ok().flatten().as_ref() != Some(sid) {
+        if pid == 0 || at_first(pid).as_ref() != Some(sid) {
             continue;
         }
-        match open_process(pid) {
-            Ok(p) => out.push(p),
+        match open_in_container(pid, sid) {
+            Ok(p) => out.extend(p),
             // It ended meanwhile.
-            Err(_) if crate::appcontainer::pid_sid(pid).is_err() => {}
+            Err(_) if at_first(pid).as_ref() != Some(sid) => {}
             Err(e) => return Err(e),
         }
     }
     Ok(out)
+}
+
+/// The process `pid`, open so it can be ended, when it runs in the
+/// AppContainer `sid`. Asked of the open process: before that, `pid` can
+/// become another program's.
+fn open_in_container(pid: u32, sid: &crate::appcontainer::Sid) -> io::Result<Option<OwnProcess>> {
+    let p = open_process(pid)?;
+    let its = crate::appcontainer::process_sid(p.process()).map_err(io::Error::other)?;
+    Ok((its.as_ref() == Some(sid)).then_some(p))
 }
 
 /// The process `pid`, open so it can be ended; its image is empty when
@@ -1538,6 +1548,17 @@ pub fn processes_of_user_in(dir: &std::path::Path) -> io::Result<Vec<OwnProcess>
 
 #[cfg(test)]
 mod tests {
+    /// A process whose id was an app's a moment ago is not the app's.
+    #[test]
+    fn a_process_outside_the_container_is_not_opened_for_it() {
+        use crate::appcontainer::{Salt, sandbox};
+        let salt = Salt::generate().unwrap();
+        let sid = sandbox("org.example.reused", &salt).unwrap().sid;
+        let own = std::process::id();
+        assert!(super::open_process(own).is_ok());
+        assert!(super::open_in_container(own, &sid).unwrap().is_none());
+    }
+
     #[test]
     fn dpapi_round_trips_and_needs_the_same_entropy() {
         let plain = b"made-up master token, not a real one";

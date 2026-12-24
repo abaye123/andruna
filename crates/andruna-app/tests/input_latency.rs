@@ -260,7 +260,7 @@ fn input_latency_of_an_app_owned_window() {
     ) {
         assert!(Instant::now() < end, "no configuration from the window");
     }
-    let value = host.create_input_channel().unwrap();
+    let value = host.create_input_channel(None).unwrap();
     let app_end = app_input::take_from_app(app_input::current_process(), value).unwrap();
     let (got_tx, got) = mpsc::channel();
     std::thread::spawn(move || receiver(app_end, got_tx));

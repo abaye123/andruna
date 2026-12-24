@@ -309,6 +309,7 @@ fn tasks_and_their_windows() {
     t.after(0, "page focus true");
     t.env.key(t.home, keycode::BACK);
     t.after(0, "page destroyed");
+    t.never(0, "page has the focus too early");
 
     let a = t.opens(keycode::A, "document a");
     let b = t.opens(keycode::B, "document b");
@@ -358,6 +359,29 @@ fn tasks_and_their_windows() {
     t.env.key(t.home, keycode::D);
     t.after(shared, "always resumed");
     assert_eq!(t.windows().len(), 8, "{:?}", &t.env.reports()[from..]);
+    t.lives();
+}
+
+/// What the user types while another screen opens in the window is for that
+/// one: neither for the one it replaces nor lost.
+#[test]
+fn keys_wait_for_the_screen_that_opens() {
+    let Some(t) = T::new("several-keys", false) else {
+        return;
+    };
+    let from = t.now();
+    t.env.key(t.home, keycode::W);
+    // The page takes a second to be created.
+    t.after(from, "home paused");
+    t.env.key(t.home, keycode::A);
+    t.env.key(t.home, keycode::BACK);
+    t.after(from, "page key KEYCODE_A");
+    t.after(from, "page destroyed");
+    t.after(from, "home resumed");
+    t.never(from, "page has the focus too early");
+    t.never(from, "home key KEYCODE_A");
+    // The one that comes back has the focus and takes keys again.
+    t.ask(t.home, keycode::L, "home tasks home=1");
     t.lives();
 }
 

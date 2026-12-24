@@ -418,7 +418,7 @@ impl AddressSpace {
     fn map_copy(&mut self, file: &OpenFile, m: &Request) -> SysResult<usize> {
         let fixed = m.flags & (MAP_FIXED | MAP_FIXED_NOREPLACE);
         let rw = PROT_READ | PROT_WRITE;
-        let start = self.map_private(m.addr, m.len, rw, fixed, Src::Copy(m.id))?;
+        let start = self.map_private(m.addr, m.len, rw, fixed, Src::Copy(m.id), false)?;
         let data_p = page_round_up(m.data).unwrap_or(m.len);
         let mut done = 0usize;
         while done < m.data {

@@ -551,6 +551,7 @@ impl WindowHost {
             // The window's InputChannels, created here (task T5,
             // `crate::window_input`).
             ToApp::InputChannel { .. }
+            | ToApp::FocusInputChannel { .. }
             | ToApp::ChildInput { .. }
             | ToApp::BindChildInput { .. }
             | ToApp::RemoveChildInput { .. }

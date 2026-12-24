@@ -184,6 +184,8 @@ pub struct Supervisor {
     cached: Mutex<HashSet<u32>>,
     /// Titles and icons of task windows on their way (ADR 0270).
     task_titles: Latest<WindowRun, (Option<String>, Option<Vec<u8>>)>,
+    /// Which activity's window has the focus, on its way to the window.
+    input_focus: Latest<WindowRun, Option<u64>>,
     /// The PC is short of memory.
     low_memory: AtomicBool,
     /// The CA stores apps trust (`system\cacerts` and
@@ -458,6 +460,7 @@ impl Supervisor {
             closed: Condvar::new(),
             cached: Mutex::new(HashSet::new()),
             task_titles: Latest::default(),
+            input_focus: Latest::default(),
             low_memory: AtomicBool::new(false),
             cacerts: std::sync::OnceLock::new(),
             ca_stores: Mutex::new(None),
@@ -1788,6 +1791,9 @@ impl Supervisor {
             self.task_titles
                 .put(run.clone(), (label.clone(), icon.clone()));
         }
+        if let framework::Request::InputFocus { run, channel } = &r {
+            self.input_focus.put(run.clone(), *channel);
+        }
         let me = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()
             .name("window-service".into())
@@ -1804,7 +1810,7 @@ impl Supervisor {
                     }
                     framework::Request::InputChannel { token, run } => {
                         let handle = sup
-                            .input_channel_for(&run)
+                            .input_channel_for(&run, token)
                             .inspect_err(|e| {
                                 warn!("input_channel_failed", package = run.key.package, error = e)
                             })
@@ -1904,6 +1910,15 @@ impl Supervisor {
                             let _ = sup.windows.unplace_child_input(w, id);
                         }
                     }
+                    framework::Request::InputFocus { run, .. } => {
+                        sup.input_focus.apply(&run, |channel| {
+                            if let Some(w) = sup.windows.window_of_run(&run)
+                                && let Err(e) = sup.windows.focus_input_channel(w, channel)
+                            {
+                                warn!("input_focus_failed", package = run.key.package, error = e);
+                            }
+                        });
+                    }
                     framework::Request::Focus { run } => {
                         sup.windows.take_foreground();
                         let done = sup
@@ -1995,13 +2010,13 @@ impl Supervisor {
     /// pipe duplicated into the system server, which opens it as
     /// `/dev/andruna-handle/<value>` (ADR 0089). The system server owns the
     /// duplicate from the answer on.
-    fn input_channel_for(&self, run: &WindowRun) -> io::Result<u64> {
+    fn input_channel_for(&self, run: &WindowRun, token: u64) -> io::Result<u64> {
         use std::os::windows::io::AsRawHandle;
         let package = run.package();
         let pipe = match self.windows.window_of_run(run) {
             Some(window) => self
                 .windows
-                .input_channel(window)
+                .input_channel(window, token)
                 .or_else(|e| self.closed_input_channel(run, e))?,
             None => self.closed_input_channel(run, io::Error::other("no task window"))?,
         };

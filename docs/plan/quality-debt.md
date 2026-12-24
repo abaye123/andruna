@@ -410,17 +410,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stage's shared objects, then bionic's rule in the default namespace too.
   (p5-native-libs, ADR 0112)
 - **libandroid coverage** - absent from libandroid.so (an app that needs one
-  fails to load): the system fonts (ASystemFontIterator, AFont,
-  AFontMatcher), AInputTransferToken and AInputReceiver, ADisplayLuts,
-  ANativeService, and the system's own AActivityManager,
-  APermissionManager and ADynamicInstrumentationManager. The resolver of a
+  fails to load): AInputTransferToken and AInputReceiver, ADisplayLuts,
+  ANativeService, ANpuManager, and the system's own AActivityManager and
+  ADynamicInstrumentationManager (the list that
+  crates/andruna-linker/tests/ndk_symbols.rs checks). The resolver of a
   given network (`android_res_*`) and socket tags answer ENOSYS.
   AStorageManager needs a "mount" service with OBB support; without it
   `AStorageManager_new` gives null. AChoreographer and ASurfaceTexture are
   libnativedisplay's exports found through libandroid (p5-native-graphics,
   ADR 0121), which needs libnativewindow.so and libnativedisplay.so through
-  link-only placeholders instead of holding them. Proper: the fonts on
-  libhwui's minikin, the rest of libandroid on the hwui stage's libraries
+  link-only placeholders instead of holding them; the system fonts are in
+  libhwui.so with minikin, and found the same way. Proper: the rest of
+  libandroid on the hwui stage's libraries
   (one stage with the framework's natives), libnativewindow and
   libnativedisplay folded in as on Android. (p5-native-libs, ADR 0113,
   ADR 0198)
@@ -495,6 +496,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   CPU memory: `AImage_getHardwareBuffer` is unsupported, and so are usages
   that need a graphic buffer. No DRM or crypto. Proper: one
   codec core for both, images on graphic buffers. (ADR 0198)
+- **MediaMetadataRetriever's pictures** - every picture makes a decoder and
+  decodes from the sync sample before it, and one by index also reads the
+  times of all samples first, so an app that takes many in a row waits for
+  the same work again. Without a time, the first sync sample is taken, not
+  the one a file marks as its thumbnail (Android's extractors choose the
+  largest of the first ones). Pixels that are not square stay so, pictures of
+  10 bits come out as 8, and HEIF images, the capture frame rate, the
+  languages of subtitles and XMP are not given. Proper: keep the decoder and
+  the sample times between calls, and a reader for HEIF. (ADR 0277)
 - **Libraries loaded at a reserved address are copied** - Windows maps files
   at 64 KiB steps, so a library that android_dlopen_ext loads into a caller's
   reservation is mostly read into private memory instead of mapped, and its
@@ -900,6 +910,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   of a new default output with the next volume change, not with the change
   itself. Proper: the audio port events (AudioPortEventHandler) in the
   system server. (java/services MediaRouterService)
+- **Touches while the screen changes** - the pointer goes to the newest
+  activity's window, also while that one is not laid out yet or finishes;
+  only keys and the focus follow the activity in front. Proper: hit testing
+  over the activities' windows that show, as Android's dispatcher.
+  (`crates/andruna-compositor/src/compositor.rs` `deliver_main`, ADR 0086)
 - **WindowId focus observers** - `View.getWindowId` gives the window's
   identity and its focus now; `WindowId.FocusObserver` is accepted and not
   called. Proper: the task window's and its dialogs' focus changes from
@@ -1490,15 +1505,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the app's `mprotect` makes it executable. Code written into memory that
   is executable already (mapped or kept `PROT_WRITE | PROT_EXEC`), and a
   call whose number is loaded in a way `is_call_context` does not know,
-  still reach the NT kernel. Each trapped call also costs an exception
-  instead of a call. Proper: keep writable and executable memory apart (a
-  page is one or the other, and is looked at when it is first executed
-  after a write); and for hot sites, a jump to a per-site stub instead of
-  the trap where the instruction's neighbours allow it. The scan is
+  still reach the NT kernel. Proper: keep writable and executable memory
+  apart (a page is one or the other, and is looked at when it is first
+  executed after a write). The scan is
   repeated at every load (up to tens of milliseconds for a large library
   whose `0f 05` pairs lie outside its `.eh_frame` functions); proper: keep
   each library's sites by build id beside its other installed data.
   (crates/andruna-linker/src/rawsys.rs, fix/raw-syscall-anker, ADR 0213)
+- **Exceptions on a goroutine's stack** - in x86_64 libraries made with Go
+  the system calls, the memory they map and the pointer to the running
+  goroutine no longer raise one (ADR 0213, amendment of 2026-12-24), but two
+  things still do, and Windows writes the
+  record over what lies below the goroutine's few KiB: a fault in Go code
+  (the runtime turns a nil pointer into a panic, which programs may recover
+  from), and a call that stays a trap because the instructions after it
+  cannot move. Go code that spins without a system call is also not
+  interrupted by the runtime's preemption signal, as signals are delivered
+  at system calls. Proper: a stack of its own for exceptions, which Windows
+  does not offer; or running such a library in the translator, whose guest
+  stacks no exception touches. (crates/andruna-linker/src/rawsys/direct.rs,
+  fix/go-calls-without-exceptions)
 - **Touchpad gestures pulled by a timer, not tested on a touchpad** - the
   compositor pulls DirectManipulation's updates with a window timer
   (Windows' resolution, about 64 Hz) while a touchpad gesture runs, and
@@ -1535,6 +1561,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   of `app\<package>` in sysd, the launcher and the tests.
   (crates/andruna-pkg/src/store.rs `uninstall`, `finish_removals`,
   `wait_for_held`; branch fix/gesher-items)
+
+- **Held data of an uninstalled app, and an older Andruna** - the marker
+  `data\.removed-<package>` lists the files that are to be deleted. An
+  Andruna from before it does not know it: an app installed again there
+  gets the held files. When this one runs again, it deletes only if no file
+  was added or written since; else all of it stays, as data the user may
+  have kept, and so do held files that the program holding them wrote
+  after the uninstall. Proper: the data of each install in a directory of
+  its own name, so that no later install can meet it.
+  (crates/andruna-pkg/src/store.rs `finish_data_removal`)
 
 ## Performance
 

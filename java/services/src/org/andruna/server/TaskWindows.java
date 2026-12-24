@@ -273,9 +273,10 @@ public final class TaskWindows {
      * Asks sysd for the task window's InputChannel (ADR 0086) and waits up
      * to {@code timeoutMs} for it: the value of the pipe handle sysd
      * duplicated into this process (opened with
-     * {@link InputChannels#fromHandle}, ADR 0089), or -1.
+     * {@link InputChannels#fromHandle}, ADR 0089), after the token that
+     * names the channel ({@link InputFocus}); null without one.
      */
-    public long requestInputChannel(ProcessRun run, long timeoutMs) {
+    public long[] requestInputChannel(ProcessRun run, long timeoutMs) {
         long token;
         synchronized (this) {
             token = mNextToken++;
@@ -290,18 +291,18 @@ public final class TaskWindows {
                     Slog.w(TAG, "no input channel for " + run + " in " + timeoutMs
                             + " ms");
                     mAbandoned.add(token);
-                    return -1;
+                    return null;
                 }
                 try {
                     wait(left);
                 } catch (InterruptedException e) {
                     mAbandoned.add(token);
-                    return -1;
+                    return null;
                 }
             }
             handle = mInputReplies.remove(token);
         }
-        return handle;
+        return handle > 0 ? new long[] {token, handle} : null;
     }
 
     private final Map<Long, long[]> mChildInputReplies = new HashMap<>();
