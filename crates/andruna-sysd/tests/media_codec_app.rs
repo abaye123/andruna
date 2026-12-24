@@ -7,7 +7,8 @@
 //! callback mode; the test checks the frames, their times and levels, the
 //! tone, the codec list, the honest failure for a type without a decoder,
 //! the extractor on a MediaDataSource, and MediaPlayer: playing to
-//! completion, seekTo, looping, and a MediaDataSource source.
+//! completion, seekTo, looping, a MediaDataSource source, the calls before
+//! it is prepared and while it prepares, and one player after another.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs, with this
 //! branch's libmedia_jni.so in the framework (cargo xtask guest-dev
@@ -346,6 +347,46 @@ fn an_app_decodes_and_plays_audio_and_video() {
     assert!(dsp.ends_with(" size 160x120"), "{dsp}");
     let dsd = find("ds player completed ");
     assert!((900..=3000).contains(&num(&dsd, "after")), "{dsd}");
+
+    // Before a player is prepared start, pause, stop and seekTo throw
+    // nothing; the app hears of each through an error event, as Android's
+    // player reports INVALID_OPERATION. Only a released player throws.
+    let errors = ["error -38/0"; 4].join(", ");
+    assert_eq!(find("player idle: "), format!("player idle: {errors}"));
+    assert_eq!(
+        find("player with a source: "),
+        format!("player with a source: {errors}")
+    );
+    assert_eq!(
+        find("player preparing: "),
+        "player preparing: calls end, start error -38/0, reset ends, then prepared"
+    );
+    assert_eq!(
+        find("player prepared after a reset: "),
+        "player prepared after a reset: given up: prepared"
+    );
+    assert_eq!(find("player started: "), "player started: completed");
+    assert_eq!(
+        find("player released: "),
+        "player released: thrown, thrown, thrown, thrown, then nothing"
+    );
+
+    // The next player starts by itself when the first is at its end, and is
+    // told so first; without a next one nothing follows.
+    assert_eq!(
+        find("next player refuses "),
+        "next player refuses IllegalArgumentException IllegalStateException \
+         IllegalArgumentException"
+    );
+    let next = find("next player: ");
+    assert!(
+        next.starts_with(
+            "next player: b info 2, a completed, playing true, b completed, nothing after "
+        ),
+        "{next}"
+    );
+    let ms = num(&next, "after");
+    assert!((1900..=5000).contains(&ms), "{next}");
 
     // To a SurfaceTexture's Surface: every frame arrives, at its gray.
     let surface = find("surface ");

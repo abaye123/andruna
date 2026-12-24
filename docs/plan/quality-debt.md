@@ -866,6 +866,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `selectTrack` is not supported; timed text and subtitles are not
   played. Proper: the extractor's tracks in MediaPlayer's parcel form.
   (aosp/guest/jni/media_player.cpp, ADR 0150)
+- **The next MediaPlayer begins after a short gap** - the player given to
+  `setNextMediaPlayer` starts once the sound before it has played out, and
+  decodes its first sound only then; Android's writes both into one output
+  without a gap. Proper: the next player's first sound decoded ahead and
+  written to the first one's stream. (aosp/guest/jni/media_player.cpp,
+  ADR 0150)
 - **OpenSL ES file players decode whole files** - OpenSL ES URI and file
   descriptor players still decode the whole file on the host before
   playing (ADR 0114). Proper: stream them on the extractor and decoders
@@ -1732,11 +1738,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   per request, stages 2 and 3, and a client library check that may run in
   CI if one becomes allowed.
 
-- **A MediaPlayer released from its own MediaDataSource** - `readAt` runs on
-  the player's thread, so a `release()` or `reset()` called inside it would
-  have that thread join itself; the join is refused and the media is closed
-  under the read. Proper fix: hand the end to the player's thread when the
-  caller is that thread. Where: `stopThreads` in
+- **A MediaPlayer released from its own MediaDataSource** - while it plays,
+  `readAt` runs on the player's thread, so a `release()` or `reset()`
+  called inside it would have that thread join itself; the join is refused
+  and the media is closed under the read. Proper fix: hand the end to the
+  player's thread when the caller is that thread. Where: `stopThreads` in
   `aosp/guest/jni/media_player.cpp`.
 - **App ops** - notes are not kept (no usage history), and the watchers of
   active, started and noted ops are not told (those of modes are). Proper:
