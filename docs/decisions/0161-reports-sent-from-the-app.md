@@ -1,7 +1,10 @@
 # 0161 - Problem reports sent from the app
 
 **Status:** accepted by the maintainer, 2026-12-03; "no update checks" is
-amended by [ADR 0193](0193-automatic-updates.md) (Proposed)
+amended by [ADR 0193](0193-automatic-updates.md) (Proposed); since
+[ADR 0266](0266-report-center-and-installation-files.md) (proposed) the
+manager also asks the worker without a report being sent, the body may be
+384 KiB, and the limits are counted exactly by a Durable Object
 
 ## Context
 Until now a problem report left the PC only through the user: the manager

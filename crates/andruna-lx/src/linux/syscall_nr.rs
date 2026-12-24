@@ -192,6 +192,22 @@ pub enum Sysno {
     Getsid,
     Fchdir,
     CloseRange,
+    // File data without the caller's memory, at an offset, and its space.
+    Sendfile,
+    CopyFileRange,
+    Splice,
+    Preadv,
+    Pwritev,
+    Preadv2,
+    Pwritev2,
+    Fallocate,
+    Fadvise64,
+    Readahead,
+    Sync,
+    Syncfs,
+    SyncFileRange,
+    Mknodat,
+    Mknod,
 }
 
 /// One architecture's numbering.
@@ -386,6 +402,21 @@ pub const X86_64: Table = Table(&[
     (124, Sysno::Getsid),
     (81, Sysno::Fchdir),
     (436, Sysno::CloseRange),
+    (40, Sysno::Sendfile),
+    (326, Sysno::CopyFileRange),
+    (275, Sysno::Splice),
+    (295, Sysno::Preadv),
+    (296, Sysno::Pwritev),
+    (327, Sysno::Preadv2),
+    (328, Sysno::Pwritev2),
+    (285, Sysno::Fallocate),
+    (221, Sysno::Fadvise64),
+    (187, Sysno::Readahead),
+    (162, Sysno::Sync),
+    (306, Sysno::Syncfs),
+    (277, Sysno::SyncFileRange),
+    (259, Sysno::Mknodat),
+    (133, Sysno::Mknod),
 ]);
 
 pub const AARCH64: Table = Table(&[
@@ -542,6 +573,20 @@ pub const AARCH64: Table = Table(&[
     (156, Sysno::Getsid),
     (50, Sysno::Fchdir),
     (436, Sysno::CloseRange),
+    (71, Sysno::Sendfile),
+    (285, Sysno::CopyFileRange),
+    (76, Sysno::Splice),
+    (69, Sysno::Preadv),
+    (70, Sysno::Pwritev),
+    (286, Sysno::Preadv2),
+    (287, Sysno::Pwritev2),
+    (47, Sysno::Fallocate),
+    (223, Sysno::Fadvise64),
+    (213, Sysno::Readahead),
+    (81, Sysno::Sync),
+    (267, Sysno::Syncfs),
+    (84, Sysno::SyncFileRange),
+    (33, Sysno::Mknodat),
 ]);
 
 #[cfg(target_arch = "x86_64")]

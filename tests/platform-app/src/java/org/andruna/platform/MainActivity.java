@@ -26,19 +26,26 @@ import android.media.session.PlaybackState;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.os.Bundle;
+import android.os.FileUtils;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.ParcelFileDescriptor;
 import android.os.storage.StorageManager;
 import android.provider.MediaStore;
+import android.system.Os;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -180,6 +187,40 @@ public class MainActivity extends Activity {
                     + Arrays.equals(store, want) + " file " + Arrays.equals(file, want)
                     + " refused " + refused + " deleted " + deleted + " gone "
                     + !new File(path).exists());
+        });
+
+        // Files the system copies for the app (sendfile, splice), and the
+        // space a database asks for (fallocate).
+        step("files", () -> {
+            byte[] want = new byte[200000];
+            new Random(1).nextBytes(want);
+            File a = new File(getFilesDir(), "a");
+            File b = new File(getFilesDir(), "b");
+            Files.write(a.toPath(), want);
+            long moved;
+            try (FileInputStream in = new FileInputStream(a);
+                    FileOutputStream out = new FileOutputStream(b)) {
+                moved = in.getChannel().transferTo(0, want.length, out.getChannel());
+            }
+            boolean channel = moved == want.length
+                    && Arrays.equals(Files.readAllBytes(b.toPath()), want);
+            // A provider's stream can be a pipe.
+            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+            new Thread(() -> step("files pipe", () -> {
+                try (OutputStream out = new ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) {
+                    out.write(want);
+                }
+            })).start();
+            try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(pipe[0]);
+                    FileOutputStream out = new FileOutputStream(b)) {
+                moved = FileUtils.copy(in, out);
+            }
+            boolean piped = moved == want.length
+                    && Arrays.equals(Files.readAllBytes(b.toPath()), want);
+            try (RandomAccessFile f = new RandomAccessFile(b, "rw")) {
+                Os.posix_fallocate(f.getFD(), 0, 1 << 20);
+                report("files channel " + channel + " pipe " + piped + " space " + f.length());
+            }
         });
 
         // The platform's signature, as a media browser service validates callers.

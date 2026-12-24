@@ -3,14 +3,15 @@
 //! callbacks, its CONNECTIVITY_ACTION receiver, its queries and its job
 //! (`tests/connectivity-app`), and the Wi-Fi adapter to its WifiManager: the
 //! PC played here starts without one, and one is plugged in and removed
-//! (ADR 0124). Only the source of the state is this test's:
-//! it plays the changes Windows would report, so the PC's own network is
-//! never touched. What Windows really reports is read by the unit tests of
+//! (ADR 0124, ADR 0267). Only the source of the state and the radio are this
+//! test's: they play the changes Windows would report, so the PC's own
+//! network is never touched and its adapter not even read. What Windows really reports is read by the unit tests of
 //! `network::win`.
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,6 +25,7 @@ use andruna_sysd::wifi;
 use andruna_sysd::{Activity, Layout, Supervisor};
 
 mod common;
+use common::wifi::{Air, PlayedRadio};
 
 const PACKAGE: &str = "org.andruna.connectivity";
 
@@ -48,6 +50,7 @@ impl Drop for KillOnDrop {
 struct Script {
     state: Mutex<Snapshot>,
     changed: Mutex<Option<Arc<Signal>>>,
+    radio: PlayedRadio,
 }
 
 impl Source for Script {
@@ -73,14 +76,32 @@ impl Script {
         self.raise();
     }
 
-    /// The Wi-Fi adapter is `link`, with the address `ipv4`; one
-    /// notification.
-    fn set_wifi(&self, link: wifi::Link, ipv4: Option<&str>) {
+    /// The Wi-Fi adapter is on no network and its radio is `air`: both
+    /// ways the state takes, Windows' interface table and its Wi-Fi service.
+    fn set_wifi(&self, air: Air) {
         self.state.lock().unwrap().wifi = wifi::WifiState {
-            link,
-            ipv4: ipv4.map(|a| a.parse().unwrap()),
+            link: match air {
+                Air::NoAdapter => wifi::Link::Absent,
+                _ => wifi::Link::Disconnected,
+            },
+            ipv4: None,
         };
+        self.radio.set(air);
         self.raise();
+    }
+
+    /// The Wi-Fi adapter connects to `link`, the only network.
+    fn connect_wifi(&self, link: &Link) {
+        let ipv4 = link.addresses.iter().find_map(|(a, _)| match a {
+            IpAddr::V4(a) => Some(*a),
+            IpAddr::V6(_) => None,
+        });
+        self.state.lock().unwrap().wifi = wifi::WifiState {
+            link: wifi::Link::Connected,
+            ipv4,
+        };
+        self.radio.set(Air::Connected);
+        self.set(&[link], &[]);
     }
 
     fn raise(&self) {
@@ -169,13 +190,14 @@ impl Reports {
 
     /// WifiManager comes to answer `state` (WIFI_STATE_*) and `ip`. The
     /// feature is the one at the system server's start (none here), and
-    /// the network's name is never known.
+    /// the app has no location permission: name and access point are
+    /// redacted as Android does, with a network and without.
     fn wifi(&self, state: i32, ip: &str) {
         self.last(
             "wifi",
             &format!(
                 "feature=false state={state} enabled={} ip={ip} dhcp=true ssid=<unknown ssid> \
-                 bssid=null id=-1 scans=0",
+                 bssid=02:00:00:00:00:00 id=-1 scans=0",
                 state == 3
             ),
         );
@@ -269,6 +291,7 @@ fn network_changes_reach_apps() {
         vec!["servicemanager.ready=true".into()],
     ));
     let pc = Arc::new(Script::default());
+    supervisor.set_wifi(pc.radio.parts());
     supervisor.set_network_source(pc.clone());
     let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(r"..\..\tests\connectivity-app\connectivity.apk");
@@ -286,29 +309,36 @@ fn network_changes_reach_apps() {
     app.expect("job", &[]);
 
     // No Wi-Fi adapter: WifiManager exists and Wi-Fi is disabled; nothing
-    // can be turned on, scanned or added.
+    // can be turned on or scanned and no network added. Suggestions are
+    // kept for when there is one (ADR 0267), as with Wi-Fi switched off.
     app.wifi(1, "0.0.0.0");
     app.expect(
         "ops",
         &[
-            "enable=false scan=false add=-1 suggest=1 suggested=0 unsuggest=5 5ghz=false",
+            "enable=false scan=false add=-1 suggest=0 suggested=1 unsuggest=0 5ghz=false",
             "p2p=null,false aware=null,false rtt=null,false",
             "hotspot failed 2",
         ],
     );
-    // An adapter is plugged in, not connected: its radio is unknown. No
-    // network changes.
-    pc.set_wifi(wifi::Link::Disconnected, None);
+    // An adapter is plugged in, not connected: Wi-Fi is enabled as its radio
+    // is on, and disabled when the user turns that off. Only when Windows'
+    // Wi-Fi service does not answer is the state unknown. No network
+    // changes.
+    pc.set_wifi(Air::On);
+    app.wifi(3, "0.0.0.0");
+    pc.set_wifi(Air::Off);
+    app.wifi(1, "0.0.0.0");
+    pc.set_wifi(Air::Silent);
     app.wifi(4, "0.0.0.0");
+    pc.set_wifi(Air::On);
+    app.wifi(3, "0.0.0.0");
     app.expect("cb", &[]);
-    pc.set_wifi(wifi::Link::Connected, Some("192.168.1.7"));
-    app.wifi(3, "192.168.1.7");
 
     // Wi-Fi connects, before Windows' internet check. The request for it
     // was made before it existed; "once" unregisters itself.
     let mut wifi = link(1, Transport::Wifi, "wlan0", "192.168.1.7");
     wifi.level = Level::Local;
-    pc.set(&[&wifi], &[]);
+    pc.connect_wifi(&wifi);
     let t = Instant::now();
     app.expect(
         "cb",
@@ -328,6 +358,12 @@ fn network_changes_reach_apps() {
         ],
     );
     println!("connected: all callbacks within {:?}", t.elapsed());
+    app.wifi(3, "192.168.1.7");
+    // Its Wi-Fi service stops: a connected adapter is an enabled one.
+    pc.radio.set(Air::Silent);
+    std::thread::sleep(Duration::from_millis(300));
+    app.wifi(3, "192.168.1.7");
+    pc.radio.set(Air::Connected);
     app.expect("sent", &["WIFI CONNECTED none=false"]);
     app.state("100 [wifi] wlan0 2 WIFI CONNECTED metered=false all=1 bind=false,false");
     app.expect("job", &[]);
@@ -439,12 +475,14 @@ fn network_changes_reach_apps() {
     );
     app.state("null [null] null null metered=true all=0 bind=false,false");
     // The Wi-Fi adapter too.
-    pc.set_wifi(wifi::Link::Absent, None);
+    pc.set_wifi(Air::On);
+    app.wifi(3, "0.0.0.0");
+    pc.set_wifi(Air::NoAdapter);
     app.wifi(1, "0.0.0.0");
 
     // Wi-Fi comes back as another network.
     wifi.metered = false;
-    pc.set(&[&wifi], &[]);
+    pc.connect_wifi(&wifi);
     app.expect(
         "cb",
         &[

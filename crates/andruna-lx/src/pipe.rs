@@ -1,5 +1,6 @@
-//! Pipes (`pipe2`): a byte channel inside this process, and between
-//! processes once an end is passed to another one (ADR 0260).
+//! Pipes (`pipe2`, and with a name [`crate::fs::fifo`]): a byte channel
+//! inside this process, and between processes once an end is passed to
+//! another one (ADR 0260).
 //!
 //! Semantics follow Linux: 64 KiB capacity, writes of at most `PIPE_BUF`
 //! bytes are atomic, reads return what is there (0 at end of file once
@@ -25,17 +26,20 @@
 //!   and a thread of this process copies between the two
 //!   ([`crate::child`]): the data and the end-of-file arrive as on Linux,
 //!   but a write in the child completes once the copy thread has taken it,
-//!   so the capacity seen by the child is larger than 64 KiB.
+//!   so the capacity seen by the child is larger than 64 KiB. Of a named
+//!   pipe opened for both directions the child gets the write end.
+//! - An end of a named pipe opened for both directions cannot be passed to
+//!   another process.
 //! - `O_DIRECT` (packet mode) is refused with `EINVAL`.
 //! - Opening `/proc/self/fd/N` of a pipe again is not supported.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::errno::{Errno, SysResult};
 use crate::fd::{FDS, FileOps, OpenFile};
-use crate::linux::fcntl::{O_CLOEXEC, O_DIRECT, O_NONBLOCK, O_RDONLY, O_WRONLY};
+use crate::linux::fcntl::{O_ACCMODE, O_CLOEXEC, O_DIRECT, O_NONBLOCK, O_RDONLY, O_WRONLY};
 use crate::linux::poll::*;
 use crate::linux::stat::{S_IFIFO, StatData};
 use crate::sys::{OwnedHandle, hostpipe};
@@ -58,19 +62,53 @@ struct State {
     buf: VecDeque<u8>,
     readers: usize,
     writers: usize,
+    /// How many readers and writers there have been.
+    readers_ever: u64,
+    writers_ever: u64,
     /// The pumps that write here what another process sends: they stop
     /// waiting for it when no reader is left.
     sources: Vec<Weak<hostpipe::Reader>>,
 }
 
-#[derive(Debug)]
+impl State {
+    /// How many bytes fit. (`give_back` can fill a pipe over its capacity.)
+    fn free(&self) -> usize {
+        PIPE_CAPACITY.saturating_sub(self.buf.len())
+    }
+
+    /// Counts a new end.
+    fn open(&mut self, read: bool, write: bool) {
+        self.readers += usize::from(read);
+        self.readers_ever += u64::from(read);
+        self.writers += usize::from(write);
+        self.writers_ever += u64::from(write);
+    }
+}
+
+#[derive(Debug, Default)]
 struct Shared {
     state: Mutex<State>,
     /// Event generation for edge-triggered epoll.
     events: AtomicU64,
 }
 
+/// The open pipes with a name, by volume and file id. An open end keeps
+/// the file, so its id is not given to another.
+static NAMED: Mutex<BTreeMap<(u64, u64), Weak<Shared>>> = Mutex::new(BTreeMap::new());
+
 impl Shared {
+    /// The pipe of the file `id`, a new one when no end of it is open.
+    fn named(id: (u64, u64)) -> Arc<Self> {
+        let mut all = lock(&NAMED);
+        all.retain(|_, s| s.strong_count() > 0);
+        if let Some(s) = all.get(&id).and_then(Weak::upgrade) {
+            return s;
+        }
+        let s = Arc::<Self>::default();
+        all.insert(id, Arc::downgrade(&s));
+        s
+    }
+
     /// Reports a state change of the pipe.
     fn changed(&self) {
         self.events.fetch_add(1, Ordering::SeqCst);
@@ -78,10 +116,12 @@ impl Shared {
     }
 }
 
-/// One end of an lx pipe, counted among its readers or writers.
+/// One end of an lx pipe, or both of one with a name, counted among its
+/// readers or writers.
 #[derive(Debug)]
 struct Local {
     shared: Arc<Shared>,
+    read: bool,
     write: bool,
 }
 
@@ -95,15 +135,91 @@ enum Side {
     Host(Arc<OwnedHandle>),
 }
 
-/// One end of a pipe.
+/// The file of a pipe with a name.
+#[derive(Debug)]
+struct Name {
+    file: OwnedHandle,
+    path: Vec<u8>,
+    /// Opened with no writer there, how many there had been: until the
+    /// next one a reader is not told of a hang-up.
+    no_writer_since: Option<u64>,
+}
+
+/// One end of a pipe, or both of one with a name (`O_RDWR`).
 #[derive(Debug)]
 pub struct PipeEnd {
     side: Mutex<Side>,
+    read: bool,
     write: bool,
     ino: u64,
+    name: Option<Name>,
 }
 
 impl PipeEnd {
+    /// Opens a pipe with a name: `file` is its file, `id` the file's
+    /// volume and id, `flags` those of `open`. One direction waits for
+    /// the other, unless `O_NONBLOCK` is set.
+    pub(crate) fn open(
+        id: (u64, u64),
+        file: OwnedHandle,
+        path: Vec<u8>,
+        flags: u32,
+    ) -> SysResult<Self> {
+        let nonblock = flags & O_NONBLOCK != 0;
+        let (read, write) = match flags & O_ACCMODE {
+            O_RDONLY => (true, false),
+            O_WRONLY => (false, true),
+            _ => (true, true),
+        };
+        let shared = Shared::named(id);
+        // Who is there now can be gone before the wait below: this end is
+        // counted under the lock that looks.
+        let (there, readers, writers) = {
+            let mut s = lock(&shared.state);
+            if nonblock && !read && s.readers == 0 {
+                return Err(Errno::ENXIO);
+            }
+            let there = if read { s.writers > 0 } else { s.readers > 0 };
+            let before = (there, s.readers_ever, s.writers_ever);
+            s.open(read, write);
+            before
+        };
+        let local = Arc::new(Local {
+            shared,
+            read,
+            write,
+        });
+        local.shared.changed();
+        if !nonblock && read != write && !there {
+            waitq::wait_until(None, || {
+                let s = lock(&local.shared.state);
+                // One that came and went counts too.
+                let came = if read {
+                    s.writers_ever != writers
+                } else {
+                    s.readers_ever != readers
+                };
+                Ok(came.then_some(()))
+            })?;
+        }
+        Ok(Self {
+            side: Mutex::new(Side::Local(local)),
+            read,
+            write,
+            ino: id.1,
+            name: Some(Name {
+                file,
+                path,
+                no_writer_since: (read && !there).then_some(writers),
+            }),
+        })
+    }
+
+    /// The file of a pipe with a name.
+    pub(crate) fn file(&self) -> Option<windows::Win32::Foundation::HANDLE> {
+        self.name.as_ref().map(|n| n.file.raw())
+    }
+
     /// Whether this is the write end.
     pub fn is_write_end(&self) -> bool {
         self.write
@@ -131,6 +247,9 @@ impl PipeEnd {
     /// reads some of the data, the other the rest) works as on Linux: who
     /// gets which bytes is open.
     pub fn export(&self) -> SysResult<Arc<OwnedHandle>> {
+        if self.read && self.write {
+            return Err(Errno::EOPNOTSUPP);
+        }
         let mut side = lock(&self.side);
         let local = match &*side {
             Side::Host(h) => return Ok(h.clone()),
@@ -144,19 +263,77 @@ impl PipeEnd {
         *side = Side::Host(mine.clone());
         Ok(mine)
     }
+
+    /// Whether `other` is an end of the same pipe.
+    pub(crate) fn same_pipe(&self, other: &PipeEnd) -> SysResult<bool> {
+        Ok(Arc::ptr_eq(&self.local()?.shared, &other.local()?.shared))
+    }
+
+    /// Waits until something fits into the pipe; how much does.
+    pub(crate) fn room(&self, nonblock: bool) -> SysResult<usize> {
+        let l = self.local()?;
+        let r = waitq::wait_until(None, || {
+            let s = lock(&l.shared.state);
+            match s.free() {
+                _ if s.readers == 0 => Err(Errno::EPIPE),
+                0 if nonblock => Err(Errno::EAGAIN),
+                0 => Ok(None),
+                n => Ok(Some(n)),
+            }
+        });
+        if r == Err(Errno::EPIPE) {
+            raise_sigpipe();
+        }
+        r
+    }
+
+    /// Puts all of `data` in, for which there was [`Self::room`]; another
+    /// writer may have been quicker, so the pipe can get fuller than it
+    /// should.
+    pub(crate) fn put(&self, data: &[u8]) -> SysResult<()> {
+        let l = self.local()?;
+        {
+            let mut s = lock(&l.shared.state);
+            if s.readers > 0 {
+                s.buf.extend(data);
+                drop(s);
+                l.shared.changed();
+                return Ok(());
+            }
+        }
+        raise_sigpipe();
+        Err(Errno::EPIPE)
+    }
+
+    /// Reads what is there, up to the length of `buf` (0 at the end).
+    pub(crate) fn take(&self, buf: UserBuf, nonblock: bool) -> SysResult<usize> {
+        self.local()?.shared.read(buf, nonblock)
+    }
+
+    /// Puts bytes just taken back to the front.
+    pub(crate) fn give_back(&self, data: &[u8]) -> SysResult<()> {
+        if data.is_empty() {
+            return Ok(());
+        }
+        let l = self.local()?;
+        {
+            let mut s = lock(&l.shared.state);
+            for b in data.iter().rev() {
+                s.buf.push_front(*b);
+            }
+        }
+        l.shared.changed();
+        Ok(())
+    }
 }
 
 impl Local {
     /// One more end like `l`.
     fn another(l: &Local) -> Local {
-        let mut s = lock(&l.shared.state);
-        if l.write {
-            s.writers += 1;
-        } else {
-            s.readers += 1;
-        }
+        lock(&l.shared.state).open(l.read, l.write);
         Local {
             shared: l.shared.clone(),
+            read: l.read,
             write: l.write,
         }
     }
@@ -166,10 +343,10 @@ impl Drop for Local {
     fn drop(&mut self) {
         let sources = {
             let mut s = lock(&self.shared.state);
-            if self.write {
-                s.writers -= 1;
-            } else {
-                s.readers -= 1;
+            s.readers -= usize::from(self.read);
+            s.writers -= usize::from(self.write);
+            if s.readers == 0 && s.writers == 0 {
+                s.buf.clear();
             }
             if s.readers == 0 {
                 std::mem::take(&mut s.sources)
@@ -312,7 +489,7 @@ impl Shared {
                 if s.readers == 0 {
                     return Err(Errno::EPIPE);
                 }
-                let free = PIPE_CAPACITY - s.buf.len();
+                let free = s.free();
                 let left = len - done;
                 // Atomic writes wait for room for all of it.
                 let need = if left <= PIPE_BUF { left } else { 1 };
@@ -359,6 +536,10 @@ impl FileOps for PipeEnd {
     }
 
     fn stat(&self) -> SysResult<StatData> {
+        if let Some(file) = self.file() {
+            let info = crate::sys::file::info(file)?;
+            return Ok(crate::fs::file::stat_from_info(&info));
+        }
         Ok(StatData {
             // pipefs.
             dev: 0xc,
@@ -373,7 +554,10 @@ impl FileOps for PipeEnd {
     }
 
     fn path(&self) -> Option<Vec<u8>> {
-        Some(format!("pipe:[{}]", self.ino).into_bytes())
+        Some(match &self.name {
+            Some(n) => n.path.clone(),
+            None => format!("pipe:[{}]", self.ino).into_bytes(),
+        })
     }
 
     fn poll_generation(&self) -> u64 {
@@ -398,40 +582,35 @@ impl FileOps for PipeEnd {
             return POLLERR;
         };
         let s = lock(&l.shared.state);
+        let mut ev = 0;
+        if self.read {
+            if !s.buf.is_empty() {
+                ev |= POLLIN | POLLRDNORM;
+            }
+            let none = self.name.as_ref().and_then(|n| n.no_writer_since);
+            if s.writers == 0 && none != Some(s.writers_ever) {
+                ev |= POLLHUP;
+            }
+        }
         if self.write {
-            let mut ev = 0;
-            if PIPE_CAPACITY - s.buf.len() >= PIPE_BUF {
+            if s.free() >= PIPE_BUF {
                 ev |= POLLOUT | POLLWRNORM;
             }
             if s.readers == 0 {
                 ev |= POLLERR;
             }
-            ev
-        } else {
-            let mut ev = 0;
-            if !s.buf.is_empty() {
-                ev |= POLLIN | POLLRDNORM;
-            }
-            if s.writers == 0 {
-                ev |= POLLHUP;
-            }
-            ev
         }
+        ev
     }
 }
 
 /// The read and the write end of a new lx pipe.
 fn local_pair() -> (Local, Local) {
-    let shared = Arc::new(Shared {
-        state: Mutex::new(State {
-            readers: 1,
-            writers: 1,
-            ..State::default()
-        }),
-        events: AtomicU64::new(0),
-    });
-    let end = |write| Local {
+    let shared = Arc::<Shared>::default();
+    lock(&shared.state).open(true, true);
+    let end = |write: bool| Local {
         shared: shared.clone(),
+        read: !write,
         write,
     };
     (end(false), end(true))
@@ -440,8 +619,10 @@ fn local_pair() -> (Local, Local) {
 fn open_file(side: Side, write: bool, ino: u64, status: u32) -> Arc<OpenFile> {
     let end = PipeEnd {
         side: Mutex::new(side),
+        read: !write,
         write,
         ino,
+        name: None,
     };
     let mode = if write { O_WRONLY } else { O_RDONLY };
     Arc::new(OpenFile::new(Box::new(end), mode | status))
@@ -699,6 +880,49 @@ pub(crate) mod tests {
                 write(w);
                 broken(w)
             });
+            fs::close(w).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_reader_that_closes_early_ends_a_waiting_writer() {
+        use std::time::{Duration, Instant};
+        for round in 0..300u32 {
+            let [r, w] = pipe2(O_CLOEXEC).unwrap();
+            let remote = pass(r);
+            fs::close(r).unwrap();
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let d = done.clone();
+            let writer = std::thread::spawn(move || {
+                // More than the buffers on the way hold.
+                let data = vec![7u8; 1_000_000];
+                let f = FDS.get(w).unwrap();
+                let l = f.downcast::<PipeEnd>().unwrap().local().unwrap();
+                let r = l.shared.write(UserBuf::from_ref(&data), false);
+                d.store(true, std::sync::atomic::Ordering::SeqCst);
+                r
+            });
+            let mut b = [0u8; 5];
+            if round % 3 != 0 {
+                assert!(fs::read(remote, UserBuf::from_mut(&mut b)).unwrap() > 0);
+            }
+            if round % 2 == 0 {
+                std::thread::sleep(Duration::from_micros(u64::from(round % 700)));
+            }
+            fs::close(remote).unwrap();
+            let t = Instant::now();
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(
+                    t.elapsed() < Duration::from_secs(5),
+                    "round {round}: the writer waits on"
+                );
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            let got = writer.join().unwrap();
+            assert!(
+                matches!(got, Ok((_, true)) | Err(Errno::EPIPE)),
+                "round {round}: {got:?}"
+            );
             fs::close(w).unwrap();
         }
     }

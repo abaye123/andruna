@@ -62,12 +62,17 @@ public final class SystemServer {
         control.addPackageListener(ops::forgetPackage);
         control.setOpsListener(ops::modesMayHaveChanged);
         s.put(PermissionCheckerService.NAME, new PermissionCheckerService(ops));
-        s.put(UserManagerService.NAME, new UserManagerService());
+        s.put(UserManagerService.NAME, new UserManagerService(control));
         ContentService content = new ContentService();
         s.put(ContentService.NAME, content);
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
         s.put(StorageStatsService.NAME, new StorageStatsService());
-        ConnectivityService connectivity = new ConnectivityService(control);
+        // The PC's Wi-Fi through sysd (ADR 0267).
+        WifiLink wifiLink = new WifiLink();
+        WifiInfos wifiInfos = new WifiInfos(control, packages, wifiLink, ops);
+        WifiRequests wifiRequests = new WifiRequests(wifiLink);
+        ConnectivityService connectivity =
+                new ConnectivityService(control, wifiInfos, wifiRequests);
         s.put(ConnectivityService.NAME, connectivity);
         // Network service discovery on Windows' mDNS responder (ADR 0212).
         s.put(NsdService.NAME, new NsdService(control, connectivity));
@@ -77,7 +82,9 @@ public final class SystemServer {
         s.put(ThermalService.NAME, new ThermalService());
         s.put(RestrictionsService.NAME, new RestrictionsService(control));
         s.put(WebViewUpdateService.NAME, new WebViewUpdateService());
-        s.put(WifiService.NAME, new WifiService(control));
+        WifiService wifi = new WifiService(control, wifiLink, wifiInfos, wifiRequests);
+        control.addPackageListener(wifi::forgetPackage);
+        s.put(WifiService.NAME, wifi);
         // TrafficStats and NetworkStatsManager (ADR 0155).
         s.put(NetworkStatsService.NAME, new NetworkStatsService(control));
         // Apps' shortcuts; the dynamic ones are kept across runs in the system server's data.
@@ -112,13 +119,13 @@ public final class SystemServer {
         s.put(LocaleManagerService.NAME, locales);
         s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
         s.put(TextServicesService.NAME, new TextServicesService());
+        EmptyServices.addTo(s, control, packages);
         s.put(LegacyPermissionService.NAME, new LegacyPermissionService(control, packages));
         s.put(VibratorManagerService.NAME, new VibratorManagerService());
         BatteryService battery = new BatteryService(control);
         s.put(BatteryService.Properties.NAME, battery.properties());
         s.put(BatteryService.Stats.NAME, battery.stats());
         Broadcasts.setBatteryState(battery::stickyIntent);
-        s.put(MediaRouterService.NAME, new MediaRouterService());
         s.put(UsageStatsService.NAME, new UsageStatsService());
         s.put(TelephonyService.NAME, new TelephonyService());
         // Telephony state listeners, never notified (ADR 0147).
@@ -149,8 +156,9 @@ public final class SystemServer {
         s.put(WindowManagerService.NAME,
                 new WindowManagerService(display, control, hello, drags));
         s.put(ClipboardService.NAME, new ClipboardService(control, uriGrants));
-        AudioService audio = new AudioService();
+        AudioService audio = new AudioService(control.runs());
         s.put(AudioService.NAME, audio);
+        s.put(MediaRouterService.NAME, new MediaRouterService(audio));
         atm.setPickers(new Pickers(control, atm));
         atm.setPermissionRequests(new PermissionRequests(control, atm));
         atm.setConfirmCredential(new ConfirmCredential(control, atm, hello));
@@ -166,11 +174,20 @@ public final class SystemServer {
                 android.os.Environment.getDataSystemDirectory(), "android-ids.txt"));
         control.addRemovalListener(pkg -> java.util.Map.of("android-id",
                 androidIds.forgetPackage(pkg) ? 1 : 0));
-        ActivityManagerService am = new ActivityManagerService(control, packages, atm,
-                new SettingsProvider(control, androidIds, packages, content,
-                        new SystemSettings(new java.io.File(
-                                android.os.Environment.getDataSystemDirectory(),
-                                "system-settings.txt"))), uriGrants);
+        // The settings every device has say what the services say.
+        DeviceSettings.Sources device = new DeviceSettings.Sources();
+        device.location = () -> location.isLocationEnabledForUser(0);
+        device.wifi = wifi::on;
+        device.model = android.os.Build.MODEL;
+        device.autoTime = control::autoTime;
+        device.autoTimeZone = control::autoTimeZone;
+        SettingsProvider settings = new SettingsProvider(control, androidIds, packages, content,
+                new SystemSettings(new java.io.File(
+                        android.os.Environment.getDataSystemDirectory(),
+                        "system-settings.txt")),
+                new DeviceSettings(device));
+        ActivityManagerService am = new ActivityManagerService(control, packages, atm, settings,
+                uriGrants);
         AppServices appServices = new AppServices(packages, uriGrants);
         am.setAppServices(appServices);
         // The camera, the microphone and the location are for apps in use (ADR 0248).
@@ -336,6 +353,10 @@ public final class SystemServer {
         // are known by now, and a broadcast parses the packages to find its
         // receivers, which asks the registered permission manager.
         whenRegistered.add(() -> connectivity.setBroadcaster(am::sendConnectivityBroadcast));
+        connectivity.setImportance(am::importanceOf);
+        wifi.setImportance(am::importanceOf);
+        whenRegistered.add(() -> wifi.setBroadcaster(am::sendSystemBroadcast,
+                am::sendStickySystemBroadcast));
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);
         // What the user hears does not end.
@@ -350,11 +371,16 @@ public final class SystemServer {
         }));
         // Windows' 12 or 24 hour clock.
         control.setClockListener(hours -> main.post(() -> am.clockChanged(hours)));
+        // Whether Windows sets its clock and time zone by itself.
+        control.setAutoTimeListener(() -> main.post(() -> settings.globalChanged(
+                android.provider.Settings.Global.AUTO_TIME,
+                android.provider.Settings.Global.AUTO_TIME_ZONE)));
         // ACTION_LOCALE_CHANGED to an app whose own locales changed (ADR 0139).
         locales.setBroadcaster(am::sendSystemBroadcast);
         // The PC's Bluetooth radio through sysd (ADR 0135); without a radio
         // no bluetooth_manager runs, as on a device without Bluetooth.
         BluetoothRadio radio = new BluetoothRadio(control, packages);
+        device.bluetooth = radio::on;
         if (radio.present()) {
             BluetoothScanService scan = new BluetoothScanService(radio);
             BluetoothGattClientService gatt = new BluetoothGattClientService(radio);
@@ -378,6 +404,7 @@ public final class SystemServer {
         }
         am.setProcessDeaths(pid -> {
             sensors.processDied(pid);
+            audio.processDied(pid);
             if (nfc != null) {
                 nfc.processDied(pid);
             }

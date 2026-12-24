@@ -17,7 +17,7 @@ use std::sync::{Arc, RwLock};
 use crate::errno::{Errno, SysResult};
 use crate::fd_history::Op;
 use crate::linux::fcntl::*;
-use crate::linux::stat::StatData;
+use crate::linux::stat::{S_IFIFO, S_IFMT, StatData};
 use crate::util::{self, UserBuf};
 
 /// Highest number of descriptors (`RLIMIT_NOFILE`; Android raises the soft
@@ -72,6 +72,15 @@ pub trait FileOps: core::any::Any + Send + Sync + fmt::Debug {
     /// `ftruncate` (the description is writable).
     fn truncate(&self, _len: u64) -> SysResult<()> {
         Err(Errno::EINVAL)
+    }
+
+    /// `fallocate`: gives the bytes up to `end` their space, growing the
+    /// object when it is shorter (the description is writable).
+    fn allocate(&self, _end: u64) -> SysResult<()> {
+        Err(match self.stat()?.mode & S_IFMT {
+            S_IFIFO => Errno::ESPIPE,
+            _ => Errno::ENODEV,
+        })
     }
 
     /// `fsync` / `fdatasync`.

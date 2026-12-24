@@ -1,7 +1,8 @@
 # 0124 - The Wi-Fi module's classes and a wifi service on Windows' adapter
 
 **Status:** proposed, 2026-12-02; amended 2026-12-11 (a PC without a Wi-Fi
-adapter)
+adapter) and by ADR 0267 (the state from the radio, names, scans, networks and
+suggestions)
 
 ## Context
 framework-wifi (android.net.wifi) is its own jar on Android's boot class
@@ -72,9 +73,11 @@ when the feature was missing.
 - **The feature stays truthful:** `android.hardware.wifi` is declared only
   with an adapter. An app that asks first takes its path without Wi-Fi.
 - **Nothing is reported as done** (with an adapter too): `addNetwork`
-  answers -1, `addNetworkSuggestions` `ERROR_INTERNAL`, a local-only
-  hotspot fails with `ERROR_GENERIC`, the hotspot is off, and the lists of
-  suggestions and Passpoint configurations are empty. These calls took the
+  answers -1, a local-only hotspot fails with `ERROR_GENERIC`, the hotspot
+  is off, and the list of Passpoint configurations is empty. Suggestions
+  answered `ERROR_INTERNAL` and an empty list; since ADR 0267 they are kept
+  and listed, and success says no more than that, as on Android with Wi-Fi
+  switched off. ADR 0267 also lets apps for API 28 or lower add networks. These calls took the
   unsupported path before, whose 0 means success for the first three and
   whose null ended the app for the lists.
 - **An adapter that comes or goes is followed.** The Wi-Fi state is part of
@@ -91,6 +94,6 @@ when the feature was missing.
   exists and its adapter is null (ADR 0131).
 
 Tests: `crates/andruna-sysd/tests/live_connectivity.rs` plays a PC without
-an adapter, then one that is plugged in, connected and removed, from sysd's
-monitor to an app's WifiManager. The state's source is a script; a real USB
-adapter was not exercised.
+an adapter, then one that is plugged in, switched off, connected and
+removed, from sysd's monitor to an app's WifiManager. The state's source and
+the radio (ADR 0267) are played; a real USB adapter was not exercised.

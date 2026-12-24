@@ -17,7 +17,6 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.ParceledListSlice;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfoList;
-import android.content.pm.SystemFeaturesCache;
 import android.content.res.CompatibilityInfo;
 import android.os.Binder;
 import android.os.Build;
@@ -62,7 +61,8 @@ import java.util.Optional;
  * caller's own and other packages' exported ones, their processes started
  * through sysd (startService, stopService, stopServiceToken,
  * bindService, bindServiceInstance, unbindService, publishService,
- * unbindFinished: {@link AppServices}); getMyMemoryState (the process
+ * unbindFinished, getServices (the caller's own): {@link AppServices});
+ * getMyMemoryState (the process
  * state from its activities and services); getHistoricalProcessExitReasons
  * ({@link ExitRecords}); setRequestedOrientation;
  * frozenBinderTransactionDetected (no app is ever frozen). Other methods:
@@ -78,6 +78,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final SettingsProvider mSettings;
     private final Map<String, SystemProvider> mBrokerProviders = new HashMap<>();
     private final Coverage mCoverage;
+    private final SharedFeatures mSharedFeatures;
     private final FileDescriptor mSharedMemoryFd;
     /** Bound applications by start sequence, until finishAttachApplication. */
     private final ArrayMap<Long, ProcessRecord> mBinding = new ArrayMap<>();
@@ -273,8 +274,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         ApplicationSharedMemory.setInstance(shm);
         // The SDK features the system declares (SystemFeatures, as
         // PackageManagerService.hasSystemFeature answers).
-        shm.writeSystemFeaturesCache(
-                new SystemFeaturesCache(SystemFeatures.declared()).getSdkFeatureVersions());
+        mSharedFeatures = new SharedFeatures(shm);
         try {
             mSharedMemoryFd = shm.getReadOnlyFileDescriptor();
         } catch (IOException e) {
@@ -718,6 +718,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 null);
     }
 
+    /** As {@link #sendSystemBroadcast}; who registers later gets it too. */
+    void sendStickySystemBroadcast(Intent intent) {
+        mBroadcasts.addSticky(intent);
+        sendSystemBroadcast(intent);
+    }
+
     public void sendSystemBroadcast(Intent intent) {
         mBroadcasts.send(intent, null, null, 0, null, null, null, false,
                 android.os.Process.SYSTEM_UID, "android");
@@ -902,6 +908,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 mExits.died(startSeq, pid);
                 processEnded(proc);
             }, 0);
+            mSharedFeatures.update();
             app.bindApplication(ai.processName, ai,
                     null /* sdkSandboxClientAppVolumeUuid */, null /* sdkSandboxClientAppPackage */,
                     false /* isSdkInSandbox */,
@@ -1140,6 +1147,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             list.add(info);
         }
         return list;
+    }
+
+    /**
+     * getRunningServices: the caller's own services, as Android answers an
+     * app without REAL_GET_TASKS since API 26. Never null: apps go through
+     * the list without a check to see whether their service runs.
+     */
+    @Override
+    public List<ActivityManager.RunningServiceInfo> getServices(int maxNum, int flags) {
+        return mAppServices.running(Binder.getCallingUid(), maxNum);
     }
 
     /**
@@ -1891,6 +1908,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     @Override
     public int getCurrentUserId() {
         return Packages.USER;
+    }
+
+    /** The one user runs, unlocked, while Andruna does ({@link UserManagerService}). */
+    @Override
+    public boolean isUserRunning(int userId, int flags) {
+        return userId == Packages.USER && (flags & ActivityManager.FLAG_AND_LOCKED) == 0;
     }
 
     @Override

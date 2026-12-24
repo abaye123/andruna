@@ -363,6 +363,15 @@
   <data name="SettingsAlarmsWakeDescription" xml:space="preserve">
     <value>An alarm clock or an exact reminder of an app also goes off while the PC sleeps, as long as you are signed in to Windows. Windows' power settings may not allow it, for example on battery. A PC that is switched off does not start.</value>
   </data>
+  <data name="SettingsGraphicsHeader" xml:space="preserve">
+    <value>Graphics</value>
+  </data>
+  <data name="SettingsVulkanTitle" xml:space="preserve">
+    <value>Vulkan for apps</value>
+  </data>
+  <data name="SettingsVulkanDescription" xml:space="preserve">
+    <value>Games and other apps may draw with Vulkan when this PC's graphics driver supports it. Turn it off if an app shows a wrong picture, freezes or closes; most apps then draw in another way, but an app that needs Vulkan may not work. An app that is open gets the change the next time it starts.</value>
+  </data>
   <data name="SettingsCameraHeader" xml:space="preserve">
     <value>Camera</value>
   </data>
@@ -464,6 +473,33 @@
   </data>
   <data name="ChooserCancel" xml:space="preserve">
     <value>Cancel</value>
+  </data>
+  <data name="WifiJoinWindowTitle" xml:space="preserve">
+    <value>Connect to a Wi-Fi network</value>
+  </data>
+  <data name="WifiJoinHeadingOne" xml:space="preserve">
+    <value>Connect this computer to ⁨{1}⁩ for ⁨{0}⁩?</value>
+  </data>
+  <data name="WifiJoinHeadingMany" xml:space="preserve">
+    <value>⁨{0}⁩ wants to use a Wi-Fi network. Choose one to connect to</value>
+  </data>
+  <data name="WifiJoinLeaves" xml:space="preserve">
+    <value>This computer leaves the Wi-Fi network it is on now, and has no internet through it meanwhile. It goes back when the app is done or closes.</value>
+  </data>
+  <data name="WifiJoinStays" xml:space="preserve">
+    <value>This computer is on no Wi-Fi network now. It leaves this one when the app is done or closes.</value>
+  </data>
+  <data name="WifiJoinSecured" xml:space="preserve">
+    <value>Secured</value>
+  </data>
+  <data name="WifiJoinOpen" xml:space="preserve">
+    <value>Open: others nearby can see what is sent</value>
+  </data>
+  <data name="WifiJoinNotHeard" xml:space="preserve">
+    <value>Not in range at the moment</value>
+  </data>
+  <data name="WifiJoinHiddenName" xml:space="preserve">
+    <value>Hidden network</value>
   </data>
   <data name="AppSectionDefaults" xml:space="preserve">
     <value>Open by default</value>
@@ -1013,6 +1049,9 @@
   </data>
   <data name="LibraryOpenApp" xml:space="preserve">
     <value>Open &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="LibraryMoreActions" xml:space="preserve">
+    <value>More actions for &#x2068;{0}&#x2069;</value>
   </data>
   <data name="InstallDialogTitle" xml:space="preserve">
     <value>Install an app</value>
@@ -2151,22 +2190,19 @@
     <value>Anyone on the internet can read it.</value>
   </data>
   <data name="SendRedactionNote" xml:space="preserve">
-    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Andruna connects to the report service only now, when you choose Send.</value>
+    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Nothing of the report is sent before you choose to send it.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>Send</value>
-  </data>
-  <data name="SendSendingTitle" xml:space="preserve">
-    <value>Sending the report...</value>
   </data>
   <data name="SendDoneTitle" xml:space="preserve">
     <value>Report sent</value>
   </data>
   <data name="SendDoneMessage" xml:space="preserve">
-    <value>Thank you. You can follow it on GitHub.</value>
+    <value>Your report is number &#x2068;{0}&#x2069;. You will see here in Andruna when there is an answer.</value>
   </data>
   <data name="SendDoneDuplicateMessage" xml:space="preserve">
-    <value>Thank you. The same crash was already reported; your report was added to it.</value>
+    <value>This crash was already reported, and your report was added to number &#x2068;{0}&#x2069;. You will see here in Andruna when there is an answer.</value>
   </data>
   <data name="SendDoneLink" xml:space="preserve">
     <value>Issue #&#x2068;{0}&#x2069;</value>
@@ -2605,5 +2641,317 @@
   </data>
   <data name="PermGroupActivity" xml:space="preserve">
     <value>Recognize your physical activity</value>
+  </data>
+  <data name="SendStepPreparing" xml:space="preserve">
+    <value>Preparing the report...</value>
+  </data>
+  <data name="SendStepChecking" xml:space="preserve">
+    <value>Checking the installation files before sending</value>
+  </data>
+  <data name="SendStepReport" xml:space="preserve">
+    <value>Sending the report</value>
+  </data>
+  <data name="SendStepPictures" xml:space="preserve">
+    <value>Sending the pictures</value>
+  </data>
+  <data name="SendStepFiles" xml:space="preserve">
+    <value>Sending installation file &#x2068;{0}&#x2069; of &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="SendStepWaitingNetwork" xml:space="preserve">
+    <value>There is no connection to the report service. Sending goes on by itself, from where it stopped, once the connection is back.</value>
+  </data>
+  <data name="SendStepWaitingService" xml:space="preserve">
+    <value>The report service cannot take files right now. Trying again shortly.</value>
+  </data>
+  <data name="SendStepFinishing" xml:space="preserve">
+    <value>Making sure that everything arrived...</value>
+  </data>
+  <data name="SendStepStopping" xml:space="preserve">
+    <value>Stopping...</value>
+  </data>
+  <data name="SendStepAmount" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; (&#x2068;{1}&#x2069; of &#x2068;{2}&#x2069;)</value>
+  </data>
+  <data name="SendStepFiled" xml:space="preserve">
+    <value>Report &#x2068;{0}&#x2069; is already filed. If you stop now, it stays, and only what was not sent is missing.</value>
+  </data>
+  <data name="SendStepLeave" xml:space="preserve">
+    <value>You can go on using Andruna meanwhile.</value>
+  </data>
+  <data name="SendStop" xml:space="preserve">
+    <value>Stop</value>
+  </data>
+  <data name="SendTryNow" xml:space="preserve">
+    <value>Try now</value>
+  </data>
+  <data name="SendStoppedTitle" xml:space="preserve">
+    <value>Sending was stopped</value>
+  </data>
+  <data name="SendStoppedNothing" xml:space="preserve">
+    <value>Nothing was sent. The report is still here.</value>
+  </data>
+  <data name="SendStoppedUnknown" xml:space="preserve">
+    <value>The report was already on its way, so it may have arrived. Look for it in the report center before you send it again.</value>
+  </data>
+  <data name="SendFollowButton" xml:space="preserve">
+    <value>Follow in the report center</value>
+  </data>
+  <data name="ReportFilesSent" xml:space="preserve">
+    <value>The installation files arrived too.</value>
+  </data>
+  <data name="ReportFilesMissingTitle" xml:space="preserve">
+    <value>The report was sent, without all the installation files</value>
+  </data>
+  <data name="ReportFilesPartial" xml:space="preserve">
+    <value>These installation files arrived: &#x2068;{0}&#x2069;. These did not: &#x2068;{1}&#x2069;.</value>
+  </data>
+  <data name="ReportFilesUnreadable" xml:space="preserve">
+    <value>The app's installation files could not be read on this PC, so they were not sent.</value>
+  </data>
+  <data name="ReportFilesNoRoom" xml:space="preserve">
+    <value>The report service has no room for the installation files right now, so they were not sent.</value>
+  </data>
+  <data name="ReportFilesNotAccepted" xml:space="preserve">
+    <value>The report service does not take installation files right now, so they were not sent.</value>
+  </data>
+  <data name="ReportFilesFailed" xml:space="preserve">
+    <value>The installation files did not arrive.</value>
+  </data>
+  <data name="ReportFilesCancelled" xml:space="preserve">
+    <value>You stopped the installation files. What had arrived of them is deleted.</value>
+  </data>
+  <data name="ReportFilesStopped" xml:space="preserve">
+    <value>You stopped the installation files. The service did not confirm that what had arrived of them is deleted; anything left is deleted within 31 days at most.</value>
+  </data>
+  <data name="ReportFilesCheck" xml:space="preserve">
+    <value>Include the app's installation files (&#x2068;{0}&#x2069;)</value>
+  </data>
+  <data name="ReportFilesExplain" xml:space="preserve">
+    <value>They help find problems that happen only in this app. Only the files the app was installed from are sent, never what you did in it or its data. They are not public: only the developer of Andruna can get them, and they are deleted after &#x2068;{0}&#x2069; days. The public report shows only their names and sizes and a code that identifies them.</value>
+  </data>
+  <data name="ReportFilesTooLarge" xml:space="preserve">
+    <value>The installation files of this app are too large to attach (&#x2068;{0}&#x2069;; at most &#x2068;{1}&#x2069;).</value>
+  </data>
+  <data name="ReportCenterTitle" xml:space="preserve">
+    <value>Report center</value>
+  </data>
+  <data name="ReportCenterDescription" xml:space="preserve">
+    <value>The problems and ideas people reported about Andruna, and the answers to them. All of it is public.</value>
+  </data>
+  <data name="ReportCenterSearch" xml:space="preserve">
+    <value>Search, or a report's number</value>
+  </data>
+  <data name="ReportCenterWhich" xml:space="preserve">
+    <value>Which reports</value>
+  </data>
+  <data name="ReportCenterAll" xml:space="preserve">
+    <value>All reports</value>
+  </data>
+  <data name="ReportCenterMine" xml:space="preserve">
+    <value>My reports</value>
+  </data>
+  <data name="ReportCenterFollowed" xml:space="preserve">
+    <value>Followed</value>
+  </data>
+  <data name="ReportCenterState" xml:space="preserve">
+    <value>Open or closed</value>
+  </data>
+  <data name="ReportCenterStateOpen" xml:space="preserve">
+    <value>Open</value>
+  </data>
+  <data name="ReportCenterStateClosed" xml:space="preserve">
+    <value>Closed</value>
+  </data>
+  <data name="ReportCenterStateBoth" xml:space="preserve">
+    <value>Open and closed</value>
+  </data>
+  <data name="ReportCenterOpen" xml:space="preserve">
+    <value>open</value>
+  </data>
+  <data name="ReportCenterClosed" xml:space="preserve">
+    <value>closed</value>
+  </data>
+  <data name="ReportCenterMeta" xml:space="preserve">
+    <value>Number &#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;, &#x2068;{2}&#x2069;</value>
+  </data>
+  <data name="ReportCenterMetaUpdated" xml:space="preserve">
+    <value>Number &#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;, &#x2068;{2}&#x2069;, last change &#x2068;{3}&#x2069;</value>
+  </data>
+  <data name="ReportCenterNoReplies" xml:space="preserve">
+    <value>no replies</value>
+  </data>
+  <data name="ReportCenterOneReply" xml:space="preserve">
+    <value>1 reply</value>
+  </data>
+  <data name="ReportCenterReplies" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; replies</value>
+  </data>
+  <data name="ReportCenterMarkNews" xml:space="preserve">
+    <value>new</value>
+  </data>
+  <data name="ReportCenterMarkMine" xml:space="preserve">
+    <value>yours</value>
+  </data>
+  <data name="ReportCenterMarkFollowed" xml:space="preserve">
+    <value>followed</value>
+  </data>
+  <data name="ReportCenterMore" xml:space="preserve">
+    <value>Show more</value>
+  </data>
+  <data name="ReportCenterRefresh" xml:space="preserve">
+    <value>Refresh</value>
+  </data>
+  <data name="ReportCenterLoading" xml:space="preserve">
+    <value>Loading</value>
+  </data>
+  <data name="ReportCenterNew" xml:space="preserve">
+    <value>New report</value>
+  </data>
+  <data name="ReportCenterNone" xml:space="preserve">
+    <value>There are no reports here.</value>
+  </data>
+  <data name="ReportCenterNothingFound" xml:space="preserve">
+    <value>Nothing was found.</value>
+  </data>
+  <data name="ReportCenterNoneMine" xml:space="preserve">
+    <value>Reports you send from now on appear here. If you sent one before, search for its number under "All reports" and mark it as yours.</value>
+  </data>
+  <data name="ReportCenterNoneFollowed" xml:space="preserve">
+    <value>You do not follow any report here. Open a report and choose "Follow" to hear about answers.</value>
+  </data>
+  <data name="ReportCenterProblemTitle" xml:space="preserve">
+    <value>The reports could not be loaded</value>
+  </data>
+  <data name="ReportCenterRetry" xml:space="preserve">
+    <value>Try again</value>
+  </data>
+  <data name="ReportCenterOffline" xml:space="preserve">
+    <value>There is no connection to the report service. Check your internet connection.</value>
+  </data>
+  <data name="ReportCenterBlocked" xml:space="preserve">
+    <value>Your network's filter blocked the connection. Ask your filter provider to allow the report service.</value>
+  </data>
+  <data name="ReportCenterTooMany" xml:space="preserve">
+    <value>Too many requests came from this network. Try again later.</value>
+  </data>
+  <data name="ReportCenterTooManyMinutes" xml:space="preserve">
+    <value>Too many requests came from this network. Try again in &#x2068;{0}&#x2069; min.</value>
+  </data>
+  <data name="ReportCenterServer" xml:space="preserve">
+    <value>The report service has a problem right now. Try again later.</value>
+  </data>
+  <data name="ReportCenterUnsupported" xml:space="preserve">
+    <value>The report service does not offer this yet. Try again another day.</value>
+  </data>
+  <data name="ReportCenterUnknownIssue" xml:space="preserve">
+    <value>There is no such report, or it was deleted.</value>
+  </data>
+  <data name="ReportCenterNumber" xml:space="preserve">
+    <value>Report &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ReportCenterAuthorUser" xml:space="preserve">
+    <value>An Andruna user</value>
+  </data>
+  <data name="ReportCenterAuthorReporter" xml:space="preserve">
+    <value>The one who reported</value>
+  </data>
+  <data name="ReportCenterAuthorDeveloper" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069;, Andruna's developer</value>
+  </data>
+  <data name="ReportCenterAuthorOther" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069;, on GitHub</value>
+  </data>
+  <data name="ReportCenterPostHeader" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="ReportCenterFollow" xml:space="preserve">
+    <value>Follow</value>
+  </data>
+  <data name="ReportCenterUnfollow" xml:space="preserve">
+    <value>Stop following</value>
+  </data>
+  <data name="ReportCenterClaim" xml:space="preserve">
+    <value>This is my report</value>
+  </data>
+  <data name="ReportCenterUnclaim" xml:space="preserve">
+    <value>This is not my report</value>
+  </data>
+  <data name="ReportCenterOnGitHub" xml:space="preserve">
+    <value>Open on GitHub</value>
+  </data>
+  <data name="ReportCenterLocked" xml:space="preserve">
+    <value>This conversation is closed for replies.</value>
+  </data>
+  <data name="ReportCenterNotAReport" xml:space="preserve">
+    <value>Replies from Andruna are possible only on reports that were sent from it.</value>
+  </data>
+  <data name="ReportCenterNoRepliesYet" xml:space="preserve">
+    <value>The report service does not take replies right now. You can reply on GitHub.</value>
+  </data>
+  <data name="ReportCenterReplyHeader" xml:space="preserve">
+    <value>Your reply</value>
+  </data>
+  <data name="ReportCenterReplyPublic" xml:space="preserve">
+    <value>The reply is public: anyone on the internet can read it. It appears as written by "Andruna user", without your name. Do not write personal details.</value>
+  </data>
+  <data name="ReportCenterReplyPublicReporter" xml:space="preserve">
+    <value>The reply is public: anyone on the internet can read it. It appears as written by "Andruna user" who sent this report, without your name. Do not write personal details.</value>
+  </data>
+  <data name="ReportCenterReplySend" xml:space="preserve">
+    <value>Send the reply</value>
+  </data>
+  <data name="ReportCenterReplySent" xml:space="preserve">
+    <value>Your reply was posted, and you now follow this report.</value>
+  </data>
+  <data name="ReportCenterReplyFailed" xml:space="preserve">
+    <value>The reply was not sent</value>
+  </data>
+  <data name="ReportCenterReplyUnknown" xml:space="preserve">
+    <value>It is not known whether the reply arrived. Send it again: it is posted only once.</value>
+  </data>
+  <data name="ReportCenterLinkTitle" xml:space="preserve">
+    <value>Open this address in the browser?</value>
+  </data>
+  <data name="ReportCenterLinkNote" xml:space="preserve">
+    <value>The address was written in the report by someone else. Open it only if you trust it.</value>
+  </data>
+  <data name="ReportCenterLinkOpen" xml:space="preserve">
+    <value>Open</value>
+  </data>
+  <data name="ReportCenterPicture" xml:space="preserve">
+    <value>Show the picture from &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ReportCenterPictureFailed" xml:space="preserve">
+    <value>The picture could not be shown.</value>
+  </data>
+  <data name="ReportCenterDetails" xml:space="preserve">
+    <value>More details</value>
+  </data>
+  <data name="ReportCenterErrorTitle" xml:space="preserve">
+    <value>Something went wrong</value>
+  </data>
+  <data name="ReportNewsReply" xml:space="preserve">
+    <value>There is a new reply to report &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ReportNewsClosed" xml:space="preserve">
+    <value>Report &#x2068;{0}&#x2069; was closed</value>
+  </data>
+  <data name="ReportNewsReopened" xml:space="preserve">
+    <value>Report &#x2068;{0}&#x2069; was opened again</value>
+  </data>
+  <data name="ReportNewsSeveral" xml:space="preserve">
+    <value>There is news in &#x2068;{0}&#x2069; reports you follow</value>
+  </data>
+  <data name="ReportNewsOpen" xml:space="preserve">
+    <value>Show</value>
+  </data>
+  <data name="SettingsReportsHeader" xml:space="preserve">
+    <value>Reports</value>
+  </data>
+  <data name="SettingsFollowTitle" xml:space="preserve">
+    <value>Tell me about answers to reports I follow</value>
+  </data>
+  <data name="SettingsFollowDescription" xml:space="preserve">
+    <value>While Andruna is open, it asks the report service every few hours whether something changed. The service is not told which reports you follow.</value>
   </data>
 </root>

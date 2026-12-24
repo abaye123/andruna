@@ -107,10 +107,13 @@ mod kind {
     pub const DRAG_ACCEPT: u16 = 0x0352;
     pub const INSTALL_COPY: u16 = 0x0353;
     pub const INSTALL_SYNC: u16 = 0x0354;
+    pub const DRAG_START: u16 = 0x0355;
+    pub const DRAG_FINISH: u16 = 0x0356;
     pub const BLUETOOTH: u16 = 0x0340;
     pub const SENSOR: u16 = 0x0378;
     pub const NSD: u16 = 0x037E;
     pub const NFC: u16 = 0x0341;
+    pub const WIFI: u16 = 0x0342;
     pub const URI_HANDOFF: u16 = 0x0360;
     pub const PRINT_OPEN: u16 = 0x0361;
     pub const PRINT_PAGE: u16 = 0x0362;
@@ -134,6 +137,7 @@ mod kind {
     pub const GRANTS: u16 = 0x0387;
     pub const KEYSTORE_REPLY: u16 = 0x0388;
     pub const PERM_RESULTS: u16 = 0x0389;
+    pub const DRAG_STARTED: u16 = 0x03A5;
     pub const LOCATION_REPLY: u16 = 0x038B;
     pub const BLUETOOTH_REPLY: u16 = 0x038A;
     pub const URI_HANDLER: u16 = 0x038C;
@@ -142,6 +146,7 @@ mod kind {
     pub const SENSOR_REPLY: u16 = 0x038F;
     pub const NSD_REPLY: u16 = 0x039E;
     pub const NFC_REPLY: u16 = 0x0399;
+    pub const WIFI_REPLY: u16 = 0x03A6;
     pub const PASSKEY_REPLY: u16 = 0x0393;
     pub const ACCOUNT_REPLY: u16 = 0x0394;
     pub const CHOSEN: u16 = 0x0395;
@@ -160,6 +165,7 @@ mod kind {
     pub const BLUETOOTH_EVENT: u16 = 0x03C1;
     pub const NSD_EVENT: u16 = 0x03CE;
     pub const NFC_EVENT: u16 = 0x03D0;
+    pub const WIFI_EVENT: u16 = 0x03D1;
     pub const DOWNLOAD_EVENT: u16 = 0x03CF;
     pub const LOCATION_CHANGED: u16 = 0x03C2;
     pub const ACCOUNTS_CHANGED: u16 = 0x03C4;
@@ -785,6 +791,11 @@ pub enum Call {
     /// may not do it. The request may carry a token: it is a [`Secret`],
     /// never shown by `Debug`.
     Account { caller: Caller, request: Secret },
+    /// A request of the `wifi` and `connectivity` services for the caller
+    /// (ADR 0267): `request` is an `andruna_wifi::wire::Request`; answered
+    /// with [`Reply::Wifi`]. It may carry a network's password: it is a
+    /// [`Secret`], never shown by `Debug`.
+    Wifi { caller: Caller, request: Secret },
     /// What the `autofill` service asks about the caller's sign-in form
     /// (ADR 0208): `request` is a [`crate::passwords::Request`]; answered
     /// with [`Reply::Passwords`], an offer once the user chose.
@@ -922,6 +933,26 @@ pub enum Call {
     /// longer takes a drop (`dragRecipientEntered`, `dragRecipientExited`):
     /// what Windows shows at the pointer (ADR 0241). [`Reply::Done`].
     DragAccept { caller: Caller, drag: u64, on: bool },
+    /// The system server's: the caller drags something of its own
+    /// (`View.startDragAndDrop`, ADR 0274) with the pointer `pointer` of
+    /// the Android device `device`, which is down in its window:
+    /// [`Reply::DragStarted`]. The system server names the drag (`drag`,
+    /// at least [`OWN_DRAG`]): [`Notice::Drag`] tells of it from here on,
+    /// also before the answer. `shadow` is the app's surface with the
+    /// picture shown at the pointer (0: none), `hot` that picture's pixel
+    /// at the pointer, `per_mille` its opacity.
+    DragStart {
+        caller: Caller,
+        drag: u64,
+        device: i32,
+        pointer: i32,
+        shadow: u64,
+        hot: (i32, i32),
+        per_mille: u32,
+    },
+    /// The drag of [`Call::DragStart`] is over, its drop answered or not:
+    /// its picture goes. [`Reply::Done`], also when there is none.
+    DragFinish { caller: Caller, drag: u64 },
     /// Shows Windows' print dialog over the caller's window for the
     /// caller's print job `job` (ADR 0242): [`Reply::PrintSetup`] with the
     /// paper the user chose, or [`Reply::Done`] when they closed it.
@@ -949,8 +980,14 @@ pub enum Call {
     },
 }
 
-/// What happens to a drag from Windows over an app's window (ADR 0241). A
-/// position is in the app's pixels from the task window's corner.
+/// The numbers of apps' own drags ([`Call::DragStart`]) start here; those
+/// of drags from Windows, which sysd counts, stay below.
+pub const OWN_DRAG: u64 = 1 << 62;
+
+/// What happens to a drag over an app's window: one from Windows (ADR
+/// 0241), or the app's own (ADR 0274), which has no clip here: the system
+/// server knows it. A position is in the app's pixels from the task
+/// window's corner.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DragStep {
     /// The drag came over the window. The clip has no items: nothing is
@@ -1123,6 +1160,10 @@ pub enum Reply {
     PrintDrawn {
         drawn: bool,
     },
+    /// Where the pointer of [`Call::DragStart`] is, in the app's pixels
+    /// from its window's corner; `None`: there is no drag, the pointer is
+    /// not down.
+    DragStarted(Option<(i32, i32)>),
     Location(LocationAnswer),
     /// An `andruna_bluetooth::wire::Response`.
     Bluetooth(Vec<u8>),
@@ -1152,6 +1193,9 @@ pub enum Reply {
     },
     /// An [`crate::account::Response`].
     Account(Secret),
+    /// An `andruna_wifi::wire::Response`; names the networks around the
+    /// user, so it is a [`Secret`].
+    Wifi(Secret),
     /// A [`crate::passwords::Response`].
     Passwords(Secret),
     /// A [`crate::contacts::Response`].
@@ -1202,6 +1246,8 @@ pub enum Notice {
     Nsd(Vec<u8>),
     /// An `andruna_nfc::wire::Event` (ADR 0230).
     Nfc(Vec<u8>),
+    /// An `andruna_wifi::wire::Event` (ADR 0267).
+    Wifi(Vec<u8>),
     /// A download changed (ADR 0220).
     Download(DownloadEvent),
     /// The location sysd serves `package` changed without a new position
@@ -1756,6 +1802,11 @@ impl Message {
                     w.bytes(request.expose());
                     kind::ACCOUNT
                 }
+                Call::Wifi { caller, request } => {
+                    w.caller(caller);
+                    w.bytes(request.expose());
+                    kind::WIFI
+                }
                 Call::Passwords { caller, request } => {
                     w.caller(caller);
                     w.bytes(request.expose());
@@ -1861,6 +1912,30 @@ impl Message {
                     w.u64(*drag);
                     w.bool(*on);
                     kind::DRAG_ACCEPT
+                }
+                Call::DragStart {
+                    caller,
+                    drag,
+                    device,
+                    pointer,
+                    shadow,
+                    hot,
+                    per_mille,
+                } => {
+                    w.caller(caller);
+                    w.u64(*drag);
+                    w.i64(i64::from(*device));
+                    w.i64(i64::from(*pointer));
+                    w.u64(*shadow);
+                    w.i64(i64::from(hot.0));
+                    w.i64(i64::from(hot.1));
+                    w.u32(*per_mille);
+                    kind::DRAG_START
+                }
+                Call::DragFinish { caller, drag } => {
+                    w.caller(caller);
+                    w.u64(*drag);
+                    kind::DRAG_FINISH
                 }
                 Call::PrintOpen {
                     caller,
@@ -2046,6 +2121,14 @@ impl Message {
                     w.bool(*drawn);
                     kind::PRINT_DRAWN
                 }
+                Reply::DragStarted(at) => {
+                    w.bool(at.is_some());
+                    if let Some((x, y)) = at {
+                        w.i64(i64::from(*x));
+                        w.i64(i64::from(*y));
+                    }
+                    kind::DRAG_STARTED
+                }
                 Reply::Location(a) => {
                     w.bool(a.enabled);
                     w.bool(a.gnss);
@@ -2098,6 +2181,10 @@ impl Message {
                 Reply::Account(b) => {
                     w.bytes(b.expose());
                     kind::ACCOUNT_REPLY
+                }
+                Reply::Wifi(b) => {
+                    w.bytes(b.expose());
+                    kind::WIFI_REPLY
                 }
                 Reply::Passwords(b) => {
                     w.bytes(b.expose());
@@ -2154,6 +2241,10 @@ impl Message {
             Message::Notice(Notice::Nsd(b)) => {
                 w.bytes(b);
                 kind::NSD_EVENT
+            }
+            Message::Notice(Notice::Wifi(b)) => {
+                w.bytes(b);
+                kind::WIFI_EVENT
             }
             Message::Notice(Notice::Nfc(b)) => {
                 w.bytes(b);
@@ -2407,6 +2498,12 @@ impl Message {
             }),
             kind::ACCOUNT_REPLY => Message::Reply(Reply::Account(Secret::new(r.bytes()?))),
             kind::ACCOUNTS_CHANGED => Message::Notice(Notice::AccountsChanged),
+            kind::WIFI => Message::Call(Call::Wifi {
+                caller: r.caller()?,
+                request: Secret::new(r.bytes()?),
+            }),
+            kind::WIFI_REPLY => Message::Reply(Reply::Wifi(Secret::new(r.bytes()?))),
+            kind::WIFI_EVENT => Message::Notice(Notice::Wifi(r.bytes()?)),
             kind::PASSWORDS => Message::Call(Call::Passwords {
                 caller: r.caller()?,
                 request: Secret::new(r.bytes()?),
@@ -2486,6 +2583,19 @@ impl Message {
                 drag: r.u64()?,
                 on: r.bool()?,
             }),
+            kind::DRAG_START => Message::Call(Call::DragStart {
+                caller: r.caller()?,
+                drag: r.u64()?,
+                device: r.pixel()?,
+                pointer: r.pixel()?,
+                shadow: r.u64()?,
+                hot: (r.pixel()?, r.pixel()?),
+                per_mille: r.u32()?,
+            }),
+            kind::DRAG_FINISH => Message::Call(Call::DragFinish {
+                caller: r.caller()?,
+                drag: r.u64()?,
+            }),
             kind::DRAG => {
                 let drag = r.u64()?;
                 let package = r.str()?;
@@ -2558,6 +2668,11 @@ impl Message {
                 },
             })),
             kind::PRINT_DRAWN => Message::Reply(Reply::PrintDrawn { drawn: r.bool()? }),
+            kind::DRAG_STARTED => Message::Reply(Reply::DragStarted(if r.bool()? {
+                Some((r.pixel()?, r.pixel()?))
+            } else {
+                None
+            })),
             kind::SHARE_RESULT => Message::Reply(Reply::ShareResult {
                 shared: r.bool()?,
                 target: r.str()?,
@@ -3005,6 +3120,12 @@ mod tests {
             }),
             Message::Reply(Reply::Nsd(vec![0, 0, 0, 0])),
             Message::Notice(Notice::Nsd(vec![2, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])),
+            Message::Call(Call::Wifi {
+                caller: c.clone(),
+                request: Secret::new(vec![6, 7, 0, 0, 0]),
+            }),
+            Message::Reply(Reply::Wifi(Secret::new(vec![0, 0, 0, 0]))),
+            Message::Notice(Notice::Wifi(vec![5])),
             Message::Call(Call::Nfc {
                 caller: c.clone(),
                 request: vec![2, 1],

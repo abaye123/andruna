@@ -81,7 +81,8 @@
             <TextBlock Text="{l:Str Key=LibraryLoading}" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
         </StackPanel>
 
-        <!-- Clicking a tile or a row (or Enter on it) opens the app page; its Open button (reached with Tab) starts the app. -->
+        <!-- Clicking a tile or a row (or Enter on it) opens the app page; its Open button (reached with Tab) starts the app.
+             The More button, a right click, a long press or the menu key opens its menu. -->
         <GridView Grid.Row="3"
                   ItemsSource="{x:Bind Vm.Packages}"
                   Visibility="{x:Bind Vm.IsGridView, Mode=OneWay}"
@@ -103,8 +104,14 @@
                                        Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             <TextBlock Text="{x:Bind SizeOrStateText}" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"
                                        Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
-                            <Button Content="{l:Str Key=AppOpenButton}" Command="{x:Bind OpenCommand}" HorizontalAlignment="Center" MinWidth="96" Margin="0,4,0,0"
-                                    AutomationProperties.Name="{x:Bind OpenName}" ToolTipService.ToolTip="{x:Bind OpenName}" />
+                            <StackPanel Orientation="Horizontal" Spacing="4" HorizontalAlignment="Center" Margin="0,4,0,0">
+                                <Button Content="{l:Str Key=AppOpenButton}" Command="{x:Bind OpenCommand}" MinWidth="96"
+                                        AutomationProperties.Name="{x:Bind OpenName}" ToolTipService.ToolTip="{x:Bind OpenName}" />
+                                <Button Click="OnMoreClick" VerticalAlignment="Stretch" Padding="8,0"
+                                        AutomationProperties.Name="{x:Bind MoreName}" ToolTipService.ToolTip="{x:Bind MoreName}">
+                                    <FontIcon Glyph="&#xE712;" FontSize="16" />
+                                </Button>
+                            </StackPanel>
                         </StackPanel>
                     </Border>
                 </DataTemplate>
@@ -124,6 +131,7 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <Grid Width="40" Height="40" CornerRadius="8" VerticalAlignment="Center"
                               Background="{ThemeResource SubtleFillColorSecondaryBrush}">
@@ -139,6 +147,10 @@
                         </StackPanel>
                         <Button Grid.Column="2" Content="{l:Str Key=AppOpenButton}" Command="{x:Bind OpenCommand}" MinWidth="96" VerticalAlignment="Center"
                                 AutomationProperties.Name="{x:Bind OpenName}" ToolTipService.ToolTip="{x:Bind OpenName}" />
+                        <Button Grid.Column="3" Click="OnMoreClick" VerticalAlignment="Center" Padding="8,7"
+                                AutomationProperties.Name="{x:Bind MoreName}" ToolTipService.ToolTip="{x:Bind MoreName}">
+                            <FontIcon Glyph="&#xE712;" FontSize="16" />
+                        </Button>
                     </Grid>
                 </DataTemplate>
             </ListView.ItemTemplate>

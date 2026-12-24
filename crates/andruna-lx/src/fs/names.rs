@@ -19,7 +19,7 @@ use super::*;
 use crate::sys::file::LinkTarget;
 
 /// The `DELETE` access right.
-const DELETE: u32 = 0x0001_0000;
+pub(super) const DELETE: u32 = 0x0001_0000;
 
 pub const AT_REMOVEDIR: u32 = 0x200;
 pub const RENAME_NOREPLACE: u32 = 1;

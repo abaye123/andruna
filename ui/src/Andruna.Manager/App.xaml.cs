@@ -125,6 +125,9 @@ public partial class App : Application
     /// <summary>Automatic updates (ADR 0193), or null in a copy that was not installed.</summary>
     internal static UpdatePresenter? Updates { get; private set; }
 
+    /// <summary>Sending reports and following them (ADR 0266), or null without a report worker.</summary>
+    internal static ReportPresenter? Reports { get; private set; }
+
     /// <summary>A client of its own for the event stream (its connection does not keep sysd running).</summary>
     public static SysdClient NewEventsClient() => new(PipeName, callTimeout: TimeSpan.FromSeconds(5));
 
@@ -153,6 +156,7 @@ public partial class App : Application
 
         // Before the window: its pages show the updater's state.
         Updates = UpdatePresenter.Start(_dispatcher);
+        Reports = ReportPresenter.Start(_dispatcher, StartupSettings.CheckFollowedReports);
 
         HandleActivation(_activation, redirected: false);
 
@@ -397,11 +401,13 @@ public partial class App : Application
     /// <summary>
     /// Ends the process when there is no window, no dialog and the bridge has
     /// ended, unless an update waits for just that: it is installed then. A
-    /// download stops here, and the next start continues it.
+    /// download stops here, and the next start continues it. A report on its
+    /// way is sent first.
     /// </summary>
     public void ExitIfIdle()
     {
         if (_window is null && !DialogsShowing && !_bridgeRunning && !_dialogsRunning
+            && Reports is not { Flow.IsRunning: true }
             && Updates is not ({ IsAsking: true } or { Service.HoldsProcess: true }))
         {
             End();

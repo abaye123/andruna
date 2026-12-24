@@ -13,6 +13,9 @@ enabled = true
 
 [observability.logs]
 enabled = true
+# These would keep every request: the client's address, the key and, in the
+# address of an upload, its ticket. What the worker itself logs stays.
+invocation_logs = false
 
 # The worker answers on its workers.dev address. To use a domain of your
 # own instead, add a route, for example:
@@ -33,6 +36,35 @@ enabled = true
 # binding = "REPORT_PICTURES"
 # id = "<namespace id>"
 
+# Counts and remembers without races, and reads GitHub once for everybody
+# (ADR 0266): the report center, replies and installation files need it, and
+# the limits of reports are exact only with it. `wrangler deploy` creates it;
+# the free plan includes it.
+[[durable_objects.bindings]]
+name = "LEDGER"
+class_name = "Ledger"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Ledger"]
+
+# Daily: deletes installation files older than 30 days (the bucket's
+# lifecycle rule should have) and aborts the uploads nobody finished.
+[triggers]
+crons = ["17 3 * * *"]
+
+# Optional (ADR 0266): the PRIVATE bucket of the installation files. See
+# README.md, "Deployment", before turning this on. Without it the app does
+# not offer to attach installation files.
+# [[r2_buckets]]
+# binding = "REPORT_FILES"
+# bucket_name = "andruna-report-files"
+
 [vars]
 # The repository issues are filed in.
 GITHUB_REPO = "abaye123/andruna"
+# Installation files, in MB: per address and day, in all per day, and stored
+# in all (30 days). R2 stores 10 GB for free; more costs money every month.
+FILES_DAY_ADDRESS_MB = "1000"
+FILES_DAY_TOTAL_MB = "3000"
+FILES_STORED_MB = "9500"

@@ -21,6 +21,9 @@ does not answer, the pages say so instead of showing an empty list.
 - An app that goes on working without a window, for example one that plays
   music, says "Running in the background".
 - Choose an app to open its page.
+- **More actions** (the button with three dots, or a right click on the app)
+  opens a menu with **Open**, **Report a problem** and
+  **Uninstall**.
 
 ## App page
 
@@ -94,6 +97,12 @@ within five minutes. If Windows Hello is not set up, choosing is enough.
   there is no list and no question to save.
 - Sign-in pages that an app shows as a web page are not filled yet.
 
+## Report center
+
+The public reports about Andruna and the answers to them, your own reports
+and the ones you follow, and a place to reply
+([Reporting a problem](reporting-problems.md#the-report-center)).
+
 ## Diagnostics
 
 - Whether the Andruna service runs.
@@ -112,6 +121,8 @@ within five minutes. If Windows Hello is not set up, choosing is enough.
 - **Language**: as Windows, Hebrew or English. A change asks you to restart
   Andruna; in Hebrew the whole window is laid out from right to left.
 - **Theme**: as Windows, light or dark.
+- **Vulkan for apps**: on. Turn it off if games show a wrong picture, freeze
+  or close; it applies the next time an app starts.
 - **About**: the version, the processor architecture, the service state,
   and **Third-party notices** (the licenses of the components Andruna
   includes).

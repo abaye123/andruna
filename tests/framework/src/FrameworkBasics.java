@@ -193,13 +193,11 @@ public class FrameworkBasics {
             check("ApplicationSharedMemory", false, e);
         }
 
-        // Audio (ADR 0106, ADR 0114): AOSP's stream to usage table; with an
-        // audio output a buffer size and a tone generator that plays, without
-        // one (a machine with no output endpoint) no buffer size and a tone
-        // generator that fails to initialize. (An AudioTrack needs the app's
-        // AttributionSource, which this process without an application does
-        // not have: tests/audio-app covers it.)
-        boolean output = false;
+        // Audio (ADR 0114): AOSP's stream to usage table, a buffer size and a
+        // tone generator that plays, on a machine without an output into
+        // nothing. (An AudioTrack needs the app's AttributionSource, which
+        // this process without an application does not have: tests/audio-app
+        // and tests/playback-app cover it.)
         try {
             android.media.AudioAttributes alarm = new android.media.AudioAttributes.Builder()
                     .setLegacyStreamType(android.media.AudioManager.STREAM_ALARM).build();
@@ -211,9 +209,7 @@ public class FrameworkBasics {
             int min = android.media.AudioTrack.getMinBufferSize(22050,
                     android.media.AudioFormat.CHANNEL_OUT_MONO,
                     android.media.AudioFormat.ENCODING_PCM_16BIT);
-            output = min > 0;
-            check("AudioTrack.getMinBufferSize", min > 0 || min == android.media.AudioTrack.ERROR,
-                    min);
+            check("AudioTrack.getMinBufferSize", min > 0, min);
         } catch (Throwable e) {
             check("AudioTrack.getMinBufferSize", false, e);
         }
@@ -222,9 +218,7 @@ public class FrameworkBasics {
                     new android.media.ToneGenerator(android.media.AudioManager.STREAM_SYSTEM, 10);
             boolean started = g.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 30);
             g.release();
-            check("ToneGenerator", output && started, "created, started " + started);
-        } catch (RuntimeException e) {
-            check("ToneGenerator", !output && "Init failed".equals(e.getMessage()), e);
+            check("ToneGenerator", started, "created, started " + started);
         } catch (Throwable e) {
             check("ToneGenerator", false, e);
         }

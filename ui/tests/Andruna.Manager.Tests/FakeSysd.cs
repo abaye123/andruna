@@ -781,6 +781,18 @@ internal static class TestWire
                 }
 
                 break;
+            case DialogBody.WifiJoin j:
+                type = SysdWire.DialogType.WifiJoin;
+                b.AddRange(BitConverter.GetBytes((uint)j.Networks.Count));
+                foreach (var n in j.Networks)
+                {
+                    Str(n.Name);
+                    b.Add(n.Secured ? (byte)1 : (byte)0);
+                    b.Add(n.Bars);
+                }
+
+                b.Add(j.Leaves ? (byte)1 : (byte)0);
+                break;
             case DialogBody.SavePassword s:
                 type = SysdWire.DialogType.SavePassword;
                 Str(s.User);

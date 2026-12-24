@@ -27,6 +27,7 @@
 //! All `unsafe` code is in [`sys`].
 
 pub mod android;
+pub mod app_drag;
 pub mod channel;
 pub mod child_input;
 pub mod chrome;

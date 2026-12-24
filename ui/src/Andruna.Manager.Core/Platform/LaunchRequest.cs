@@ -4,7 +4,7 @@ namespace Andruna.Manager.Core.Platform;
 /// What the manager was started (or activated again) for, from its command
 /// line:
 /// <list type="bullet">
-/// <item><c>--page library|google|passwords|settings|updates|notices|diagnostics|report</c>: open that page (default: library).</item>
+/// <item><c>--page library|google|passwords|settings|updates|notices|diagnostics|report|reports</c>: open that page (default: library).</item>
 /// <item><c>--app &lt;package&gt;</c>: the page of one installed app.</item>
 /// <item><c>--install &lt;file&gt;</c>, or a package file as the only argument (the file association): the install dialog.</item>
 /// <item><c>--diagnostics &lt;package&gt;</c>: the diagnostics page for one app (from the crash dialog).</item>
@@ -15,6 +15,9 @@ namespace Andruna.Manager.Core.Platform;
 /// </summary>
 public sealed record LaunchRequest(string Page, string? Package = null, string? InstallFile = null, bool Background = false)
 {
+    /// <summary>The app's page asks at once whether to uninstall the app (Uninstall in the library's menu).</summary>
+    public bool AskUninstall { get; init; }
+
     /// <summary>
     /// From the crash dialog's "Send report" (ADR 0161): the crash to report;
     /// the report page opens with it, for <see cref="Package"/>.

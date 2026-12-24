@@ -22,7 +22,11 @@ export const REASONS = {
 export const ARCHITECTURES = ["X64", "Arm64", "X86", "Arm"];
 export const LANGUAGES = ["en", "he"];
 
-export const MAX_BODY_BYTES = 256 * 1024;
+/**
+ * Room for the longest texts with every character written as `\uXXXX`, six
+ * bytes each, as the first versions of the app send Hebrew.
+ */
+export const MAX_BODY_BYTES = 384 * 1024;
 export const MAX_DESCRIPTION = 2000;
 export const MAX_CRASH = 4000;
 export const MAX_LOG = 50000;
@@ -87,6 +91,8 @@ export function proseText(text) {
     .replace(/</g, "&lt;")
     .replace(/@/g, "@" + ZWSP)
     .replace(/#/g, "#" + ZWSP)
+    // GitHub reads GH-12 as #12 (its hyphen is escaped by now).
+    .replace(/\b(GH)(?=\\-\d)/gi, "$1" + ZWSP)
     .replace(/(https?|ftp|file|mailto)(:)/gi, "$1" + ZWSP + "$2")
     .replace(/www\./gi, (w) => w.slice(0, 3) + ZWSP + ".")
     .split("\n")

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- A NativeActivity drawing with the NDK's graphics paths (ADR 0121);
-     ${MODE} is cpu, egl or sc. -->
+     ${MODE} is cpu, egl, sc or vk (ADR 0265). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.andruna.nativegraphics">
     <application android:label="Native graphics" android:hasCode="false">

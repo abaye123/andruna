@@ -27,8 +27,8 @@ use core::ffi::c_void;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Memory::{
     CreateFileMappingW, FlushViewOfFile, MEM_PRESERVE_PLACEHOLDER, MEM_REPLACE_PLACEHOLDER,
-    MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile3, PAGE_PROTECTION_FLAGS, UnmapViewOfFile2,
-    VIRTUAL_FREE_TYPE, VirtualFree,
+    MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile3, PAGE_PROTECTION_FLAGS, PAGE_READWRITE,
+    UnmapViewOfFile2, VIRTUAL_FREE_TYPE, VirtualFree,
 };
 use windows::Win32::System::Threading::GetCurrentProcess;
 
@@ -51,6 +51,18 @@ pub fn create(h: HANDLE, protect: PAGE_PROTECTION_FLAGS) -> SysResult<OwnedHandl
     // with default security. Size 0 is the file's size.
     let s = unsafe { CreateFileMappingW(h, None, protect, 0, 0, None) }.map_err(Errno::from)?;
     Ok(OwnedHandle::from_raw(s))
+}
+
+/// Makes the file `h` (open for reading and writing) `len` bytes long if it
+/// is shorter: a section that long takes the space from the disk. The file
+/// never gets shorter.
+pub fn extend_file(h: HANDLE, len: u64) -> SysResult<()> {
+    let (high, low) = ((len >> 32) as u32, len as u32);
+    // SAFETY: as in `create`, with the section's size given.
+    let s = unsafe { CreateFileMappingW(h, None, PAGE_READWRITE, high, low, None) }
+        .map_err(Errno::from)?;
+    drop(OwnedHandle::from_raw(s));
+    Ok(())
 }
 
 /// Maps `size` bytes of `section` from `offset` into the placeholder at

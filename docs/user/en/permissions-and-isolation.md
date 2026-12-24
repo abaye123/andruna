@@ -56,6 +56,13 @@ install dialog and on the app's page.
 - **Nearby devices (Bluetooth).** Asked for the same way. Andruna's
   service uses the PC's Bluetooth for the app; apps cannot switch it on
   or off.
+- **Wi-Fi networks.** An app sees the names of Wi-Fi networks only if you
+  allowed it your location, as on Android; Windows' location setting applies
+  too. An app that sets up a lamp or a vacuum robot may ask to connect the PC
+  to the device's own network. Andruna always asks you first and names the
+  app and the network. Meanwhile the PC has no internet over Wi-Fi; it goes
+  back to your network when the app is done or closes. Apps never get your
+  Wi-Fi passwords.
 - **Camera.** Asked for the same way. Andruna's service opens the camera
   for the app, so Windows' camera privacy setting applies too.
 - **Only while you use the app.** An app gets the camera, the microphone and

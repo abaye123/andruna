@@ -42,11 +42,13 @@ apps = [
 ]
 # What apps ask of the system: services, devices, media, input, graphics.
 services = [
+    "answers_app",
     "audio_capture",
     "bluetooth_app",
     "ca_store_app",
     "camera_app",
     "camera2_app",
+    "class_natives",
     "clipboard_files",
     "contacts_app",
     "download_app",
@@ -70,8 +72,10 @@ services = [
     "notification",
     "notification_actions",
     "nsd_app",
+    "own_drag",
     "pdf_app",
     "platform_services",
+    "playback",
     "sensors_app",
     "shared_media_app",
     "speech_app",
@@ -79,6 +83,7 @@ services = [
     "texture_frames",
     "toast_app",
     "uri_grants",
+    "wifi_app",
     "window_activity_app_owned",
     "window_interaction",
 ]
@@ -87,6 +92,7 @@ services = [
 [excluded]
 audio_app = "needs an audio output to play to and record from; the runners have no sound device"
 audio_giant_stopwatch = "needs an audio output to record from; the runners have no sound device"
+vulkan_window = "needs a graphics card with a Vulkan driver, which the runners lack"
 
 # Use tests/common, but nothing of the guest: ci.yml runs them in full.
 [no_guest]

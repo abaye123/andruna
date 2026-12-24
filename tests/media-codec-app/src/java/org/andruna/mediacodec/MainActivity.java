@@ -40,7 +40,9 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
@@ -74,7 +76,11 @@ import java.util.concurrent.TimeUnit;
  *       time to completion, seekTo after the end and playing from there,
  *       then looping (no completion while it loops, one after looping is
  *       turned off); and the clip on a MediaPlayer from a
- *       MediaDataSource.</li>
+ *       MediaDataSource;</li>
+ *   <li>what a MediaPlayer answers before it is prepared, while it prepares
+ *       from a source that does not answer yet, and once it is
+ *       released;</li>
+ *   <li>one MediaPlayer after the other (setNextMediaPlayer).</li>
  * </ol>
  *
  * Each report is logged at warning level (which sysd keeps), prefixed
@@ -127,6 +133,8 @@ public class MainActivity extends Activity {
         releases(video);
         player(false);
         player(true);
+        playerStates();
+        playerNext();
     }
 
     MediaExtractor open() throws IOException {
@@ -919,6 +927,142 @@ public class MainActivity extends Activity {
         }
         p.release();
         ht.quitSafely();
+    }
+
+    /** A MediaPlayer's events, in the order they come. */
+    static class Events {
+        final BlockingQueue<String> all = new LinkedBlockingQueue<>();
+
+        void listen(String name, MediaPlayer p) {
+            p.setOnPreparedListener(mp -> all.add(name + "prepared"));
+            p.setOnCompletionListener(mp -> all.add(name + "completed"));
+            p.setOnErrorListener((mp, what, extra) -> all.add(name + "error " + what + "/" + extra));
+            p.setOnInfoListener((mp, what, extra) -> all.add(name + "info " + what));
+        }
+
+        /** The next event, but for the first picture's. */
+        String next(int ms) throws InterruptedException {
+            String e;
+            do {
+                e = all.poll(ms, TimeUnit.MILLISECONDS);
+            } while (e != null && e.endsWith("info " + MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START));
+            return e == null ? "nothing" : e;
+        }
+    }
+
+    /** What the app hears of a call: an exception, or the event that follows. */
+    static String heard(Events events, Runnable call) throws InterruptedException {
+        try {
+            call.run();
+        } catch (IllegalStateException e) {
+            return "thrown";
+        }
+        return events.next(5000);
+    }
+
+    static String heardOfAll(Events events, MediaPlayer p) throws InterruptedException {
+        return heard(events, p::start) + ", " + heard(events, p::pause) + ", "
+                + heard(events, p::stop) + ", " + heard(events, () -> p.seekTo(100));
+    }
+
+    /** Runs `call` on another thread: whether it ended within 5 s. */
+    static boolean ends(Runnable call) throws InterruptedException {
+        Thread t = new Thread(call);
+        t.start();
+        t.join(5000);
+        return !t.isAlive();
+    }
+
+    void playerStates() throws Exception {
+        byte[] clip = clipBytes();
+        Events events = new Events();
+        MediaPlayer p = new MediaPlayer();
+        events.listen("", p);
+        report("player idle: " + heardOfAll(events, p));
+        // A source as slow as a far server: it answers when it is let go.
+        CountDownLatch answer = new CountDownLatch(1);
+        BytesSource slow = new BytesSource(clip) {
+            @Override
+            public int readAt(long position, byte[] buffer, int offset, int size) {
+                try {
+                    answer.await();
+                } catch (InterruptedException e) {
+                    return -1;
+                }
+                return super.readAt(position, buffer, offset, size);
+            }
+        };
+        p.setDataSource(slow);
+        report("player with a source: " + heardOfAll(events, p));
+        p.prepareAsync();
+        boolean ended = ends(() -> {
+            p.isPlaying();
+            p.setVolume(1f, 1f);
+            p.setLooping(false);
+            p.getCurrentPosition();
+        });
+        String start = ended ? heard(events, p::start) : "not asked";
+        // Another player gives up while its source has not answered.
+        MediaPlayer q = new MediaPlayer();
+        events.listen("given up: ", q);
+        q.setDataSource(slow);
+        q.prepareAsync();
+        boolean reset = ends(q::reset);
+        answer.countDown();
+        report("player preparing: calls " + (ended ? "end" : "wait") + ", start " + start
+                + ", reset " + (reset ? "ends" : "waits") + ", then " + events.next(10000));
+        // It is as new.
+        q.setDataSource(new BytesSource(clip));
+        q.prepare();
+        report("player prepared after a reset: " + events.next(5000));
+        q.release();
+        p.start();
+        report("player started: " + events.next(10000));
+        p.release();
+        report("player released: " + heardOfAll(events, p) + ", then " + events.next(200));
+    }
+
+    MediaPlayer prepared(Events events, String name) throws IOException, InterruptedException {
+        MediaPlayer p = new MediaPlayer();
+        events.listen(name, p);
+        p.setDataSource(new BytesSource(clipBytes()));
+        p.prepare();
+        events.next(5000);
+        return p;
+    }
+
+    void playerNext() throws Exception {
+        Events events = new Events();
+        MediaPlayer a = prepared(events, "a "), b = prepared(events, "b ");
+        MediaPlayer idle = new MediaPlayer();
+        report("next player refuses "
+                + thrown(() -> {
+                    a.setNextMediaPlayer(a);
+                    return null;
+                }) + " "
+                + thrown(() -> {
+                    a.setNextMediaPlayer(idle);
+                    return null;
+                }) + " "
+                + thrown(() -> {
+                    idle.setNextMediaPlayer(a);
+                    return null;
+                }));
+        idle.release();
+        // A pair that names each other, as players of endless music do.
+        a.setNextMediaPlayer(b);
+        b.setNextMediaPlayer(a);
+        long t0 = SystemClock.uptimeMillis();
+        a.start();
+        String first = events.next(10000), second = events.next(10000);
+        boolean playing = b.isPlaying() && !a.isPlaying();
+        b.setNextMediaPlayer(null);
+        String third = events.next(10000);
+        long ms = SystemClock.uptimeMillis() - t0;
+        report("next player: " + first + ", " + second + ", playing " + playing + ", " + third + ", "
+                + events.next(1500) + " after " + ms);
+        a.release();
+        b.release();
     }
 
     byte[] clipBytes() throws IOException {

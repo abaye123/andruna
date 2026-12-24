@@ -219,12 +219,13 @@ pub(crate) fn subscribe(e: &Arc<Event>) {
         .push(Arc::downgrade(e));
 }
 
+/// The active endpoints of `flow`, the default one first.
 fn describe(e: &IMMDeviceEnumerator, flow: Flow) -> Vec<Device> {
     let default = wasapi::default_device(e, flow)
         .and_then(|d| wasapi::device_id(&d))
         .ok();
     let input = flow == Flow::Capture;
-    wasapi::active_devices(e, flow)
+    let mut l: Vec<_> = wasapi::active_devices(e, flow)
         .unwrap_or_default()
         .iter()
         .filter_map(|d| {
@@ -242,10 +243,14 @@ fn describe(e: &IMMDeviceEnumerator, flow: Flow) -> Vec<Device> {
                 key,
             })
         })
-        .collect()
+        .collect();
+    l.sort_by_key(|d| !d.is_default);
+    l
 }
 
-/// The active endpoints, outputs first; cached until the next change.
+/// The active endpoints, outputs first and each direction's default one
+/// first in it (the system server's AudioService reads it so); cached until
+/// the next change.
 pub fn list() -> Vec<Device> {
     static CACHE: Mutex<Option<(u32, Vec<Device>)>> = Mutex::new(None);
     let g = generation();
@@ -323,10 +328,13 @@ mod tests {
     #[test]
     fn lists_endpoints() {
         // The machine's endpoints, when it has an audio service.
-        for d in list() {
+        let l = list();
+        for d in &l {
             assert!(d.id > 0);
             assert!(d.rate >= 8000, "{d:?}");
             assert!(d.channels >= 1, "{d:?}");
         }
+        // Outputs before inputs, each direction's default one first.
+        assert!(l.is_sorted_by_key(|d| (d.input, !d.is_default)), "{l:?}");
     }
 }

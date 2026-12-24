@@ -1,8 +1,10 @@
 package org.andruna.server;
 
 import android.content.Intent;
+import android.net.ConnectionInfo;
 import android.net.ConnectivityManager;
 import android.net.IConnectivityManager;
+import android.net.INetworkActivityListener;
 import android.net.InetAddresses;
 import android.net.IpPrefix;
 import android.net.LinkAddress;
@@ -13,6 +15,7 @@ import android.net.NetworkInfo;
 import android.net.NetworkRequest;
 import android.net.ProxyInfo;
 import android.net.RouteInfo;
+import android.net.wifi.WifiNetworkSpecifier;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.Handler;
@@ -61,6 +64,11 @@ import org.andruna.server.gen.UnsupportedIConnectivityManager;
  * released or its app's binder dies. CONNECTIVITY_ACTION is sticky and
  * reaches manifest receivers only of apps that target API 23 or lower.
  *
+ * <p>A request with a {@link WifiNetworkSpecifier} gets a device's own
+ * Wi-Fi network, for that app alone ({@link WifiRequests}, ADR 0267). A
+ * Wi-Fi network's capabilities carry its {@code WifiInfo}, with the name
+ * only for a callback that asks for it and an app that may know it.
+ *
  * <p>Implemented: getActiveNetwork, getActiveNetworkForUid,
  * getActiveNetworkInfo, getActiveNetworkInfoForUid, getNetworkInfo,
  * getNetworkInfoForUid, getAllNetworkInfo, getNetworkForType,
@@ -86,9 +94,14 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
         final String packageName;
         final Messenger messenger;
         final IBinder binder;
+        /** NetworkCallback's flags. */
+        final int flags;
+        /** A request for a device's Wi-Fi network; else null. */
+        volatile WifiRequests.Request wifi;
 
         Registered(NetworkRequest request, int uid, String packageName, Messenger messenger,
-                IBinder binder) {
+                IBinder binder, int flags) {
+            this.flags = flags;
             this.request = request;
             this.uid = uid;
             this.packageName = packageName;
@@ -106,6 +119,10 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
     }
 
     private final Control mControl;
+    private final WifiInfos mWifiInfos;
+    private final WifiRequests mWifi;
+    /** The importance of a process ({@code ActivityManager}); null before it is known. */
+    private volatile java.util.function.IntUnaryOperator mImportance;
     private final Coverage mCoverage;
     private final Handler mHandler;
     /** The registered callbacks by request id. */
@@ -122,8 +139,11 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
     private List<NetworkState> mPending;
     private List<NetworkState> mPendingOthers;
 
-    public ConnectivityService(Control control) {
+    ConnectivityService(Control control, WifiInfos wifiInfos, WifiRequests wifi) {
         mControl = control;
+        mWifiInfos = wifiInfos;
+        mWifi = wifi;
+        control.setJoinedListener(wifi::onNetwork);
         mCoverage = new Coverage(NAME, getClass(), IConnectivityManager.Stub.class);
         mCallbacks = new NetworkCallbacks<>(
                 (r, n) -> r.request.networkCapabilities.satisfiedByNetworkCapabilities(
@@ -150,6 +170,10 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
             List<NetworkState> others = control.otherNetworks();
             mHandler.post(() -> update(n, others));
         });
+    }
+
+    void setImportance(java.util.function.IntUnaryOperator ofPid) {
+        mImportance = ofPid;
     }
 
     /** The package of an app's uid; null for the system. */
@@ -247,6 +271,11 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
                 if (n.id == network.getNetId()) {
                     return n;
                 }
+            }
+            // One joined for an app is nobody else's.
+            NetworkState own = mWifi.networkOf(caller());
+            if (own != null && own.id == network.getNetId()) {
+                return own;
             }
         }
         return null;
@@ -386,6 +415,10 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
                 }
             }
         }
+        NetworkState own = mWifi.networkOf(app);
+        if (own != null) {
+            ids.add(own.id);
+        }
         Network[] out = new Network[ids.size()];
         int i = 0;
         for (int id : ids) {
@@ -452,7 +485,28 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
     public NetworkCapabilities getNetworkCapabilities(Network network, String callingPackageName,
             String callingAttributionTag) {
         NetworkState n = byId(network);
-        return n != null ? capabilities(n) : null;
+        int uid = Binder.getCallingUid();
+        // As Android's: without what tells the location.
+        return n != null ? capabilities(n, uid, packageOf(uid), false) : null;
+    }
+
+    /** The capabilities an app gets, with a Wi-Fi network's WifiInfo. */
+    private NetworkCapabilities capabilities(NetworkState n, int uid, String packageName,
+            boolean location) {
+        NetworkCapabilities c = capabilities(n);
+        if (n.transports.size() != 1 || !n.transports.get(0).equals("wifi")) {
+            return c;
+        }
+        NetworkCapabilities.Builder b = new NetworkCapabilities.Builder(c)
+                .setTransportInfo(mWifiInfos.of(uid, packageName, n, location));
+        NetworkState own = mWifi.networkOf(packageName);
+        if (own != null && own.id == n.id) {
+            // A device's own network: no app takes it for the internet.
+            b.removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            b.removeCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
+            b.removeCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL);
+        }
+        return b.build();
     }
 
     /** The network's addresses, routes and DNS servers, with Windows' proxy. */
@@ -552,7 +606,79 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
                 kind = NetworkCallbacks.Kind.REQUEST;
                 break;
         }
-        return register(caps, types[reqType], kind, legacyType, messenger, binder, timeoutMs);
+        // With the internet it asks for what no device's network has, and
+        // waits, as on Android.
+        if (kind == NetworkCallbacks.Kind.REQUEST
+                && caps.getNetworkSpecifier() instanceof WifiNetworkSpecifier
+                && !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+            return requestWifi(caps, types[reqType], legacyType, messenger, binder, timeoutMs,
+                    callbackFlags);
+        }
+        return register(caps, types[reqType], kind, legacyType, messenger, binder, timeoutMs,
+                callbackFlags);
+    }
+
+    /** A request for a device's own Wi-Fi network (ADR 0267). */
+    private NetworkRequest requestWifi(NetworkCapabilities caps, NetworkRequest.Type type,
+            int legacyType, Messenger messenger, IBinder binder, int timeoutMs, int flags) {
+        int uid = Binder.getCallingUid();
+        if (Permissions.check(android.Manifest.permission.CHANGE_NETWORK_STATE, uid)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            throw new SecurityException("ConnectivityService: uid " + uid
+                    + " does not have android.permission.CHANGE_NETWORK_STATE.");
+        }
+        BrokerCodec.Caller caller = Broker.caller(mControl, null);
+        java.util.function.IntUnaryOperator importance = mImportance;
+        boolean seen = importance != null && importance.applyAsInt(caller.pid)
+                <= android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE;
+        WifiNetworkSpecifier specifier = (WifiNetworkSpecifier) caps.getNetworkSpecifier();
+        Registered r = newRequest(caps, type, legacyType, messenger, binder, flags);
+        if (!linked(r)) {
+            return r.request;
+        }
+        if (!seen) {
+            // Android refuses an app the user does not see.
+            Slog.i(TAG, "Wi-Fi request of uid " + uid + " refused: not in the foreground");
+            mHandler.post(() -> timedOut(r));
+            return r.request;
+        }
+        if (timeoutMs > 0) {
+            mHandler.postDelayed(() -> timedOut(r), r, timeoutMs);
+        }
+        WifiRequests.Request w = mWifi.start(caller, specifier, new WifiRequests.Sink() {
+            @Override
+            public void available(NetworkState n) {
+                mHandler.post(() -> send(r, NetworkCallbacks.What.AVAILABLE, n));
+            }
+
+            @Override
+            public void changed(NetworkState before, NetworkState now) {
+                mHandler.post(() -> {
+                    if (!before.sameCapabilities(now)) {
+                        send(r, NetworkCallbacks.What.CAPABILITIES, now);
+                    }
+                    if (!before.sameLink(now)) {
+                        send(r, NetworkCallbacks.What.LINK, now);
+                    }
+                });
+            }
+
+            @Override
+            public void lost(NetworkState n) {
+                mHandler.post(() -> send(r, NetworkCallbacks.What.LOST, n));
+            }
+
+            @Override
+            public void unavailable() {
+                mHandler.post(() -> timedOut(r));
+            }
+        });
+        r.wifi = w;
+        if (!registered(r)) {
+            // Released meanwhile, before it was known here.
+            mWifi.release(w);
+        }
+        return r.request;
     }
 
     @Override
@@ -560,7 +686,8 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
             IBinder binder, int callbackFlags, String callingPackageName,
             String callingAttributionTag, int declaredMethodsFlag) {
         return register(new NetworkCapabilities(need), NetworkRequest.Type.LISTEN,
-                NetworkCallbacks.Kind.LISTEN, ConnectivityManager.TYPE_NONE, messenger, binder, 0);
+                NetworkCallbacks.Kind.LISTEN, ConnectivityManager.TYPE_NONE, messenger, binder, 0,
+                callbackFlags);
     }
 
     @Override
@@ -597,6 +724,10 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
                 // It died before it was linked.
             }
         }
+        WifiRequests.Request w = r.wifi;
+        if (w != null) {
+            mWifi.release(w);
+        }
         mHandler.removeCallbacksAndMessages(r);
         mHandler.post(() -> mCallbacks.remove(r));
         return true;
@@ -608,12 +739,10 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
         }
     }
 
-    private NetworkRequest register(NetworkCapabilities caps, NetworkRequest.Type type,
-            NetworkCallbacks.Kind kind, int legacyType, Messenger messenger, IBinder binder,
-            int timeoutMs) {
+    private Registered newRequest(NetworkCapabilities caps, NetworkRequest.Type type,
+            int legacyType, Messenger messenger, IBinder binder, int flags) {
         int uid = Binder.getCallingUid();
         String packageName = packageOf(uid);
-        Registered r;
         synchronized (mRequests) {
             int own = 0;
             for (Registered o : mRequests.values()) {
@@ -623,17 +752,32 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
                 throw new ServiceSpecificException(ConnectivityManager.Errors.TOO_MANY_REQUESTS);
             }
             int id = mNextRequestId++;
-            r = new Registered(new NetworkRequest(caps, legacyType, id, type), uid,
-                    packageName, messenger, binder);
+            Registered r = new Registered(new NetworkRequest(caps, legacyType, id, type), uid,
+                    packageName, messenger, binder, flags);
             mRequests.put(id, r);
+            return r;
         }
-        if (binder != null) {
+    }
+
+    /** Whether the app is still there; its request ends with it. */
+    private static boolean linked(Registered r) {
+        if (r.binder != null) {
             try {
-                binder.linkToDeath(r, 0);
+                r.binder.linkToDeath(r, 0);
             } catch (RemoteException e) {
                 r.binderDied();
-                return r.request;
+                return false;
             }
+        }
+        return true;
+    }
+
+    private NetworkRequest register(NetworkCapabilities caps, NetworkRequest.Type type,
+            NetworkCallbacks.Kind kind, int legacyType, Messenger messenger, IBinder binder,
+            int timeoutMs, int flags) {
+        Registered r = newRequest(caps, type, legacyType, messenger, binder, flags);
+        if (!linked(r)) {
+            return r.request;
         }
         mHandler.post(() -> {
             if (!registered(r)) {
@@ -659,6 +803,11 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
         b.putParcelable(p.getClass().getSimpleName(), p);
     }
 
+    private NetworkCapabilities capabilities(Registered r, NetworkState n) {
+        return capabilities(n, r.uid, r.packageName,
+                (r.flags & ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) != 0);
+    }
+
     /** Sends a callback as ConnectivityManager's CallbackHandler reads it. */
     private void send(Registered r, NetworkCallbacks.What what, NetworkState n) {
         if (!registered(r)) {
@@ -670,7 +819,7 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
             case AVAILABLE:
                 // The request's timeout no longer runs.
                 mHandler.removeCallbacksAndMessages(r);
-                put(b, capabilities(n));
+                put(b, capabilities(r, n));
                 put(b, linkProperties(n, r.packageName));
                 sendMessage(r, ConnectivityManager.CALLBACK_AVAILABLE, b);
                 break;
@@ -678,7 +827,7 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
                 sendMessage(r, ConnectivityManager.CALLBACK_LOST, b);
                 break;
             case CAPABILITIES:
-                put(b, capabilities(n));
+                put(b, capabilities(r, n));
                 sendMessage(r, ConnectivityManager.CALLBACK_CAP_CHANGED, b);
                 break;
             case LINK:
@@ -765,5 +914,36 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
     @Override
     public ProxyInfo getGlobalProxy() {
         return proxyInfo(mControl.proxyOf(caller()));
+    }
+
+    /**
+     * Android answers false while the radio of the network sleeps to save
+     * power, for an app to wait with work that can wait. The PC's adapters
+     * have no such state to report: always active, as on Android for a
+     * network whose activity is not tracked.
+     */
+    @Override
+    public boolean isDefaultNetworkActive() {
+        return true;
+    }
+
+    /** The network is always active, so it never becomes active. */
+    @Override
+    public void registerNetworkActivityListener(INetworkActivityListener l) {}
+
+    @Override
+    public void unregisterNetworkActivityListener(INetworkActivityListener l) {}
+
+    /** Android tells the owner of a connection only to a VPN app it goes through; there is none. */
+    @Override
+    public int getConnectionOwnerUid(ConnectionInfo connectionInfo) {
+        return Process.INVALID_UID;
+    }
+
+    /** Android's: no limit on a network that is not metered, else its default configuration. */
+    @Override
+    public int getMultipathPreference(Network network) {
+        NetworkState n = byId(network);
+        return n != null && !n.metered ? ConnectivityManager.MULTIPATH_PREFERENCE_UNMETERED : 0;
     }
 }

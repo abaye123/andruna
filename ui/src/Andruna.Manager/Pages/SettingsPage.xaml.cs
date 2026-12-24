@@ -23,9 +23,11 @@ public sealed partial class SettingsPage : Page
             Loc.Strings,
             new WindowSizeStore(App.Paths.System),
             new CameraSettingsStore(App.Paths.System),
-            new AlarmSettingsStore(App.Paths.System));
+            new AlarmSettingsStore(App.Paths.System),
+            new GraphicsSettingsStore(App.Paths.System));
         Vm.ThemeChanged += (_, theme) => App.MainWindow?.ApplyTheme(theme);
         Vm.UpdatesChanged += (_, settings) => App.Updates?.Follow(settings);
+        Vm.FollowedReportsChanged += (_, on) => App.Reports?.SetChecking(on);
         InitializeComponent();
 
         // The service state stays current while the page is shown, and only then.
@@ -42,6 +44,9 @@ public sealed partial class SettingsPage : Page
     public UpdateViewModel? Updates { get; } = App.Updates?.Vm;
 
     public bool HasUpdates => Updates is not null;
+
+    /// <summary>Without a report service there is nothing to follow.</summary>
+    public bool HasReports => App.Reports is not null;
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
