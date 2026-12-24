@@ -401,6 +401,23 @@ jobs:
         with:
           target: ${{ env.TARGET }}
 
+      # /dev/binder's own test: its program is one C file, built here against
+      # the farm's sysroot.
+      - uses: actions/download-artifact@v4
+        if: matrix.shard == 'services'
+        with: { name: guest-sysroot-x64, path: . }
+
+      - name: Guest programs on /dev/binder
+        if: matrix.shard == 'services'
+        timeout-minutes: 15
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { python -m pip install ninja }
+          python aosp/tools/build_guest.py --arch x64 binder-tests
+          if ($LASTEXITCODE -ne 0) { throw "the binder test program was not built" }
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          cargo test -p andruna-binder-device --release --target $env:TARGET --test guest -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "the binder guest test failed" }
+
       - name: andruna-launch
         run: |
           cargo build -p andruna-launch --release --target $env:TARGET
