@@ -13,6 +13,7 @@ use crate::stream::{Kdf, SealWriter};
 use crate::walk::{Choice, Visitor, Walked, walk};
 use crate::{Error, Observer, Result, Stage, check, chosen, win};
 
+const ERROR_SHARING_VIOLATION: i32 = 32;
 const DELETE: u32 = 0x0001_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 
@@ -94,7 +95,16 @@ impl Temporary {
     }
 
     /// Puts the complete file in the place of `target`.
-    pub(crate) fn commit(mut self, target: &Path) -> Result<()> {
+    pub(crate) fn commit(self, target: &Path) -> Result<()> {
+        self.commit_by(target, &win::rename_open)
+    }
+
+    /// [`Temporary::commit`], with what renames the open file.
+    pub(crate) fn commit_by(
+        mut self,
+        target: &Path,
+        rename_open: &dyn Fn(&File, &Path) -> std::io::Result<()>,
+    ) -> Result<()> {
         if let Some(f) = self.file.take() {
             f.sync_all().map_err(chosen)?;
             let mut delays = HELD_DELAYS_MS.iter();
@@ -103,7 +113,7 @@ impl Temporary {
                 // mark is off for the rename alone, not while a program
                 // that holds the target is waited for.
                 let _ = win::delete_on_close(&f, false);
-                match win::rename_open(&f, target) {
+                match rename_open(&f, target) {
                     Ok(()) => {
                         self.path = PathBuf::new();
                         return Ok(());
@@ -112,10 +122,14 @@ impl Temporary {
                         let _ = win::delete_on_close(&f, true);
                         match delays.next() {
                             Some(ms) => std::thread::sleep(Duration::from_millis(*ms)),
-                            None => {
+                            None if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => {
                                 self.file = Some(f);
                                 return Err(chosen(e));
                             }
+                            // "Access denied" is also how some file systems
+                            // (of shares, of USB sticks) may refuse to
+                            // rename an open file.
+                            None => break,
                         }
                     }
                     // Not every file system renames an open file.

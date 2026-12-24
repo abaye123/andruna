@@ -7,6 +7,8 @@ use std::sync::{Condvar, Mutex};
 
 use andruna_ipc::host::SignInStep as Step;
 
+use crate::backup::{Held, NotNow};
+
 use super::*;
 
 const MICROG_CERT: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11";
@@ -21,6 +23,18 @@ struct Fixture {
     stops: Arc<AtomicU32>,
     microg: Arc<Mutex<Vec<bool>>>,
     changed: Arc<AtomicU32>,
+    /// microG's data is being saved or restored.
+    busy: Arc<AtomicBool>,
+}
+
+fn hold_data(busy: &Arc<AtomicBool>) -> Result<Held, NotNow> {
+    match busy.load(Ordering::SeqCst) {
+        false => Ok(Box::new(())),
+        true => Err(NotNow {
+            why: "in use".into(),
+            since: std::time::SystemTime::now(),
+        }),
+    }
 }
 
 fn identity(package: &str) -> Option<Identity> {
@@ -42,6 +56,8 @@ fn fixture(name: &str) -> Fixture {
     let stops = Arc::new(AtomicU32::new(0));
     let data = dir.join("data");
     let s2 = stops.clone();
+    let busy = Arc::new(AtomicBool::new(false));
+    let busy2 = busy.clone();
     let google = GoogleServices::new(
         &dir.join("system"),
         Authenticator {
@@ -51,6 +67,7 @@ fn fixture(name: &str) -> Fixture {
         Hooks {
             identity: Box::new(identity),
             data_dir: Box::new(move |p: &str| data.join(p)),
+            hold_data: Box::new(move |_| hold_data(&busy2)),
             stop: Box::new(move |_: &str| {
                 s2.fetch_add(1, Ordering::SeqCst);
             }),
@@ -70,6 +87,7 @@ fn fixture(name: &str) -> Fixture {
         stops,
         microg,
         changed,
+        busy,
     }
 }
 
@@ -169,6 +187,7 @@ fn the_master_token_is_stored_encrypted_and_read_back_by_microg_only() {
         Hooks {
             identity: Box::new(identity),
             data_dir: Box::new(|p: &str| PathBuf::from(p)),
+            hold_data: Box::new(|_| Ok(Box::new(()))),
             stop: Box::new(|_: &str| {}),
         },
     );
@@ -270,6 +289,7 @@ fn a_package_is_the_authenticator_by_name_and_certificate() {
         Hooks {
             identity: Box::new(identity),
             data_dir: Box::new(|p: &str| PathBuf::from(p)),
+            hold_data: Box::new(|_| Ok(Box::new(()))),
             stop: Box::new(|_: &str| {}),
         },
     );
@@ -410,6 +430,32 @@ fn a_token_that_ended_is_dropped_also_from_the_file() {
     )
     .unwrap();
     assert_eq!((kept(APP_A), kept(APP_B)), (0, 1));
+    let _ = std::fs::remove_dir_all(&f.dir);
+}
+
+/// While microG's data is saved or restored, as when the user installed it
+/// as an app: nothing half done.
+#[test]
+fn microgs_data_is_left_alone_while_it_is_claimed() {
+    let f = fixture("claimed");
+    add(&f.google).unwrap();
+    let (fake, s) = screen(&f, true);
+    let cookie = cookie(&fake.profile);
+    let state = checkin_files(&f.dir.join("data").join(MICROG_PACKAGE)).remove(0);
+    std::fs::create_dir_all(state.parent().unwrap()).unwrap();
+    std::fs::write(&state, "<map />").unwrap();
+    f.busy.store(true, Ordering::SeqCst);
+    assert!(f.google.sign_out().is_err());
+    assert!(!f.google.state().email.is_empty());
+    let d = signin::MicrogSignIn::new(s, Arc::downgrade(&f.google));
+    assert!(d.start().is_err());
+    d.clear_left_over(&f.dir.join("none"), &f.dir.join("done"));
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(state.exists() && cookie.exists() && !f.dir.join("done").exists());
+    assert_eq!(fake.starts.load(Ordering::SeqCst), 0);
+    f.busy.store(false, Ordering::SeqCst);
+    assert!(f.google.sign_out().is_ok());
+    assert!(!state.exists());
     let _ = std::fs::remove_dir_all(&f.dir);
 }
 
@@ -746,6 +792,7 @@ fn an_app_uninstalled_during_the_question_gets_no_account() {
                     Some(i)
                 }),
                 data_dir: Box::new(|_: &str| PathBuf::new()),
+                hold_data: Box::new(|_| Ok(Box::new(()))),
                 stop: Box::new(|_: &str| {}),
             },
         );
@@ -884,6 +931,8 @@ struct FakeScreen {
     stops: AtomicU32,
     minimized: AtomicBool,
     profile: PathBuf,
+    /// One more for each time the data is held now.
+    held: Arc<()>,
 }
 
 impl FakeScreen {
@@ -914,7 +963,12 @@ fn screen_with(
         ..Default::default()
     });
     let (a, b, c, d) = (fake.clone(), fake.clone(), fake.clone(), fake.clone());
+    let (e, busy) = (fake.clone(), f.busy.clone());
     let s = signin::Screen {
+        hold_data: Box::new(move || {
+            hold_data(&busy)?;
+            Ok(Box::new(e.held.clone()))
+        }),
         start: Box::new(move || {
             let n = u64::from(a.starts.fetch_add(1, Ordering::SeqCst)) + 1;
             if opens {
@@ -983,12 +1037,19 @@ fn closing_microgs_screen_cancels_and_throws_the_profile_away() {
     // The profile of an earlier sign-in is gone before the screen opens.
     assert!(!old.exists());
     let during = cookie(&fake.profile);
+    // No backup of microG's data begins until the profile is gone.
+    assert_eq!(Arc::strong_count(&fake.held), 2);
     // The user closes the window.
     fake.close();
     let st = wait_for(&f, |s| s.sign_in == SignInState::Idle);
     assert_eq!(st.outcome, SignInOutcome::Cancelled);
     assert_eq!(st.tier, tiers::NONE);
     assert!(!during.exists(), "the sign-in's cookies are deleted");
+    let until = Instant::now() + Duration::from_secs(20);
+    while Arc::strong_count(&fake.held) > 1 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(Arc::strong_count(&fake.held), 1);
     assert!(fake.stops.load(Ordering::SeqCst) >= 2);
     let _ = std::fs::remove_dir_all(&f.dir);
 }

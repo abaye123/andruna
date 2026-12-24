@@ -762,6 +762,21 @@ fn a_backup_that_waits_for_its_target_is_still_deleted_with_the_process() {
     assert_eq!(fs::read_dir(&pc.0).unwrap().count(), 2);
 }
 
+/// A file system that refuses to rename an open file, whatever it calls that:
+/// the file gets there by its name.
+#[test]
+fn a_backup_goes_where_no_open_file_can_be_renamed() {
+    let pc = Pc::new("no-open-rename");
+    for code in [5, 50, 87] {
+        let target = pc.put(pc.0.join("target"), b"earlier");
+        let refuse = |_: &fs::File, _: &Path| Err(std::io::Error::from_raw_os_error(code));
+        let temporary = Temporary::create(&target).unwrap();
+        temporary.commit_by(&target, &refuse).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"", "{code}");
+        assert_eq!(fs::read_dir(&pc.0).unwrap().count(), 2, "{code}");
+    }
+}
+
 /// The swap fails and cannot be undone at once: the error is not one that
 /// leaves the present data in its place, and the data comes back later.
 #[test]

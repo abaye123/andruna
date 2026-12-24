@@ -1857,8 +1857,23 @@ impl Supervisor {
         &self,
         package: &str,
     ) -> Result<crate::backup::DataUse, crate::documents::DocError> {
-        self.backups.use_data(package).map_err(|(_, m)| {
-            crate::documents::DocError::Io(std::io::Error::new(std::io::ErrorKind::ResourceBusy, m))
+        self.backups.use_data(&self.layout, package).map_err(|n| {
+            crate::documents::DocError::Io(std::io::Error::new(
+                std::io::ErrorKind::ResourceBusy,
+                n.why,
+            ))
+        })
+    }
+
+    /// [`Supervisor::use_app_data`] for the services that have work there.
+    fn data_holder(self: &Arc<Self>) -> crate::backup::HoldData {
+        let me = Arc::downgrade(self);
+        Box::new(move |package| {
+            // Without the supervisor no backup runs.
+            let Some(s) = me.upgrade() else {
+                return Ok(Box::new(()));
+            };
+            Ok(Box::new(s.backups.use_data(&s.layout, package)?))
         })
     }
 
@@ -2110,6 +2125,7 @@ impl Supervisor {
                     data_dir: Box::new(move |package: &str| {
                         crate::appcontainer::data_dir(&layout, package)
                     }),
+                    hold_data: self.data_holder(),
                     stop: Box::new(move |package: &str| {
                         if let Some(s) = me2.upgrade() {
                             s.stop_and_wait(package);
@@ -2277,7 +2293,9 @@ impl Supervisor {
             Arc::downgrade(self),
             Arc::downgrade(self),
         );
+        let hold = self.data_holder();
         let screen = signin::Screen {
+            hold_data: Box::new(move || hold(MICROG_PACKAGE)),
             start: Box::new(move || {
                 let s = a.upgrade().ok_or("sysd is stopping")?;
                 // A window of the stopped process may still be closing.
@@ -2449,7 +2467,7 @@ impl Supervisor {
     pub fn downloads(self: &Arc<Self>) -> &Arc<crate::downloads::Downloads> {
         self.downloads.get_or_init(|| {
             let (me, lan) = (Arc::downgrade(self), Arc::downgrade(self));
-            let (way, data) = (Arc::downgrade(self), Arc::downgrade(self));
+            let way = Arc::downgrade(self);
             crate::downloads::Downloads::new(
                 self.shared_storage(),
                 self.layout.root.join("system").join("downloads"),
@@ -2462,14 +2480,7 @@ impl Supervisor {
                     lan.upgrade().is_some_and(|s| s.use_local_network(package))
                 }),
                 Box::new(move |package| way.upgrade().ok_or(111)?.download_way(package)),
-                Box::new(move |package| {
-                    // Without sysd's supervisor no backup runs.
-                    let Some(s) = data.upgrade() else {
-                        return Some(Box::new(()));
-                    };
-                    let held = s.use_app_data(package).ok()?;
-                    Some(Box::new(held))
-                }),
+                self.data_holder(),
             )
         })
     }

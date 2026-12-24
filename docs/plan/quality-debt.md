@@ -2283,6 +2283,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Windows gave to another file of the same directory; the restore then says
   that the file is damaged. Proper: restore the long names first.
   (crates/andruna-backup/src/restore.rs)
+- **exFAT is not tested** - a volume of it needs an administrator to mount.
+  A test refuses the rename of the open file as such a file system may; the
+  backup is then renamed by its name. (crates/andruna-backup/src/tests.rs)
 - **A full drive is tested with a writer that says so** - not with a small
   volume, which needs an administrator to mount.
   (crates/andruna-backup/src/tests.rs)

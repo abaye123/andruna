@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use andruna_backup::archive::{MAX_KEYS, Meta};
@@ -95,7 +95,8 @@ pub struct Backups {
 
 #[derive(Default)]
 struct Claims {
-    claimed: HashMap<String, Purpose>,
+    /// For what, and since when.
+    claimed: HashMap<String, (Purpose, SystemTime)>,
     /// How many [`DataUse`]s of a package there are.
     used: HashMap<String, usize>,
 }
@@ -133,6 +134,20 @@ impl Drop for DataUse {
     }
 }
 
+/// Why an app's data cannot be worked in now.
+#[derive(Clone, Debug)]
+pub struct NotNow {
+    pub why: String,
+    /// Nothing but the job, or the settling, changed the data after this.
+    pub since: SystemTime,
+}
+
+/// What keeps an app's data from being saved or restored while it is held.
+pub type Held = Box<dyn std::any::Any + Send>;
+
+/// Holds the data of a package ([`Backups::use_data`]).
+pub type HoldData = Box<dyn Fn(&str) -> Result<Held, NotNow> + Send + Sync>;
+
 /// Counts as activity: sysd does not exit under a job when the manager
 /// closes.
 struct Active(Arc<Activity>);
@@ -168,7 +183,7 @@ impl Backups {
         let until = Instant::now() + USE_WAIT;
         let mut claims = self.claims();
         loop {
-            if let Some(has) = claims.claimed.get(package) {
+            if let Some((has, _)) = claims.claimed.get(package) {
                 return Err((ErrorCode::Busy, claimed(package, *has)));
             }
             // An uninstall does not wait for a download of the app.
@@ -188,7 +203,9 @@ impl Backups {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        claims.claimed.insert(package.to_string(), purpose);
+        claims
+            .claimed
+            .insert(package.to_string(), (purpose, SystemTime::now()));
         Ok(Claim {
             backups: self.clone(),
             package: package.to_string(),
@@ -198,21 +215,35 @@ impl Backups {
     /// Whether the data of `package` is being saved or restored: the app
     /// must not start.
     pub fn is_working_on(&self, package: &str) -> bool {
-        self.claims().claimed.get(package) == Some(&Purpose::Backup)
+        let claims = self.claims();
+        matches!(claims.claimed.get(package), Some((Purpose::Backup, _)))
     }
 
     /// For work of sysd's own in the data directory of `package`; refused
-    /// while a job saves or restores it.
-    pub fn use_data(self: &Arc<Self>, package: &str) -> Result<DataUse, Refusal> {
-        let mut claims = self.claims();
-        if claims.claimed.get(package) == Some(&Purpose::Backup) {
-            return Err((ErrorCode::Busy, claimed(package, Purpose::Backup)));
-        }
-        *claims.used.entry(package.to_string()).or_default() += 1;
-        Ok(DataUse {
-            backups: self.clone(),
-            package: package.to_string(),
-        })
+    /// while a job saves or restores it, and while the data is aside after
+    /// a restore that was cut off and cannot be settled at once: what would
+    /// be written then goes when it is.
+    pub fn use_data(self: &Arc<Self>, layout: &Layout, package: &str) -> Result<DataUse, NotNow> {
+        let held = {
+            let mut claims = self.claims();
+            if let Some((Purpose::Backup, since)) = claims.claimed.get(package) {
+                return Err(NotNow {
+                    why: claimed(package, Purpose::Backup),
+                    since: *since,
+                });
+            }
+            *claims.used.entry(package.to_string()).or_default() += 1;
+            DataUse {
+                backups: self.clone(),
+                package: package.to_string(),
+            }
+        };
+        // Counted first, so that no job begins under it.
+        settle_now(layout, package).map_err(|why| NotNow {
+            why,
+            since: SystemTime::now(),
+        })?;
+        Ok(held)
     }
 
     fn update(&self, id: u64, f: impl FnOnce(&mut Job)) {
@@ -779,13 +810,12 @@ fn data_root(layout: &Layout) -> PathBuf {
 /// the app's data is not whole, so the app must not start and nothing may
 /// change its data. Not while a job restores the package.
 pub fn settle(layout: &Layout, package: &str) -> Result<(), Refusal> {
-    // A start and an uninstall can find the same one.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let root = data_root(layout);
+    // Its directory is the last thing that settling removes.
     if !swap::is_unsettled(&root, package) {
         return Ok(());
     }
+    let _one = SETTLING.lock().unwrap_or_else(|e| e.into_inner());
     let r = swap::settle(&root, package);
     log_settled(package, &r);
     r.map(|_| ()).map_err(|e| {
@@ -794,6 +824,33 @@ pub fn settle(layout: &Layout, package: &str) -> Result<(), Refusal> {
             format!("a restore of {package} was cut off and cannot be ended now: {e}"),
         )
     })
+}
+
+/// A start, an uninstall and a download can find the same one.
+static SETTLING: Mutex<()> = Mutex::new(());
+
+/// [`settle`] without any wait, for work that is tried again.
+fn settle_now(layout: &Layout, package: &str) -> Result<(), String> {
+    let root = data_root(layout);
+    if !swap::is_unsettled(&root, package) {
+        return Ok(());
+    }
+    let _one = match SETTLING.try_lock() {
+        Ok(g) => g,
+        Err(TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(TryLockError::WouldBlock) => {
+            return Err(format!("a restore of {package} is being settled"));
+        }
+    };
+    match swap::settle_within(&root, package, Duration::ZERO) {
+        Ok(found) => {
+            log_settled(package, &Ok(found));
+            Ok(())
+        }
+        Err(e) => Err(format!(
+            "a restore of {package} was cut off and cannot be ended now: {e}"
+        )),
+    }
 }
 
 fn log_settled(package: &str, r: &std::io::Result<Settled>) {
@@ -884,7 +941,8 @@ mod tests {
     fn work_in_an_apps_data_and_a_backup_of_it_keep_each_other_out() {
         const APP: &str = "com.example.a";
         let b = Arc::new(Backups::default());
-        let (one, two) = (b.use_data(APP).ok(), b.use_data(APP).ok());
+        let l = Layout::new(PathBuf::from("C:/no such directory of a test"));
+        let (one, two) = (b.use_data(&l, APP).ok(), b.use_data(&l, APP).ok());
         assert!(one.is_some() && two.is_some());
         let refused = |b: &Arc<Backups>| b.claim(APP, Purpose::Backup).err().unwrap().0;
         assert_eq!(refused(&b), ErrorCode::AppDataInUse);
@@ -893,7 +951,7 @@ mod tests {
         // Another app's is free, and an uninstall does not wait.
         assert!(b.claim("com.example.b", Purpose::Backup).is_ok());
         let change = b.claim(APP, Purpose::Change).ok().unwrap();
-        assert!(b.use_data(APP).is_ok());
+        assert!(b.use_data(&l, APP).is_ok());
         drop(change);
         // A short use is waited for.
         let ends = std::thread::spawn(move || {
@@ -902,9 +960,10 @@ mod tests {
         });
         let claim = b.claim(APP, Purpose::Backup).ok().unwrap();
         ends.join().unwrap();
-        assert_eq!(b.use_data(APP).err().unwrap().0, ErrorCode::Busy);
+        let refused = b.use_data(&l, APP).err().unwrap();
+        assert!(refused.since <= SystemTime::now());
         drop(claim);
-        assert!(b.use_data(APP).is_ok());
+        assert!(b.use_data(&l, APP).is_ok());
         assert!(b.claims().used.is_empty());
     }
 

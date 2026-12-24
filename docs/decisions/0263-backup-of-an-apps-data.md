@@ -30,13 +30,14 @@ Keystore keys on the device.
 - **Nothing runs meanwhile.** The job claims the package: starts, updates,
   "Clear data" and uninstall answer Busy, and every process in the app's
   container is ended. sysd's own work in the app's data keeps out too: a
-  running download refuses the job, a new one waits for its end. A wrong
-  password or file does not end the app.
+  running download or Google sign-in refuses the job, a new download and
+  the removal of an old one's file wait for its end. A wrong password or
+  file does not end the app.
 - **All or nothing.** The whole file is decrypted, checked and written to
   `data\.restore-<package>` before anything present is touched. A journal
   and two renames swap the directories. A cut-off swap is settled when sysd
   starts; if that failed, before the app starts and before an install,
-  update or uninstall looks at the data. Until then all of these are
+  update, uninstall or download uses the data. Until then all of these are
   refused, with an error of its own that does not say the data was kept. A backup goes to a temporary file that Windows deletes with
   the process, and is renamed when it is flushed.
 - **The file** (`.andbackup`, version 1): Argon2id (64 MiB, 3 passes, 4

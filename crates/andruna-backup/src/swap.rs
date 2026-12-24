@@ -127,8 +127,8 @@ fn remove(p: &Path) -> io::Result<()> {
 }
 
 /// Renames a directory to a name that is free.
-fn rename_dir(from: &Path, to: &Path) -> io::Result<()> {
-    let until = Instant::now() + RENAME_WAIT;
+fn rename_dir(from: &Path, to: &Path, wait: Duration) -> io::Result<()> {
+    let until = Instant::now() + wait;
     loop {
         if exists(to)? {
             return Err(io::ErrorKind::AlreadyExists.into());
@@ -205,10 +205,10 @@ impl Staging {
         Journal::Swap { had_data }.write(&self.dir).map_err(at())?;
         step(Step::Journaled)?;
         if had_data {
-            rename_dir(&data, &self.dir.join(OLD)).map_err(at())?;
+            rename_dir(&data, &self.dir.join(OLD), RENAME_WAIT).map_err(at())?;
         }
         step(Step::Aside)?;
-        rename_dir(&self.new_dir(), &data).map_err(at())?;
+        rename_dir(&self.new_dir(), &data, RENAME_WAIT).map_err(at())?;
         step(Step::InPlace)?;
         Journal::Done.write(&self.dir).map_err(at())?;
         step(Step::Done)
@@ -224,6 +224,12 @@ pub fn is_unsettled(data_root: &Path, package: &str) -> bool {
 /// Ends a restore of `package` that was cut off. Not while one goes on. An
 /// error: the app's data is not whole, and it must not start.
 pub fn settle(data_root: &Path, package: &str) -> io::Result<Settled> {
+    settle_within(data_root, package, RENAME_WAIT)
+}
+
+/// [`settle`], where each directory that something has open is waited for
+/// `wait` long.
+pub fn settle_within(data_root: &Path, package: &str, wait: Duration) -> io::Result<Settled> {
     let dir = staging_dir(data_root, package);
     if !exists(&dir)? {
         return Ok(Settled::Nothing);
@@ -239,15 +245,15 @@ pub fn settle(data_root: &Path, package: &str) -> io::Result<Settled> {
         }
         Some(Journal::Swap { had_data }) => {
             if !exists(&new)? && exists(&data)? && (exists(&old)? || !had_data) {
-                rename_dir(&data, &new)?;
+                rename_dir(&data, &new, wait)?;
             }
             if exists(&old)? {
                 // Made by something that wrote for the app just now.
                 if exists(&data)? {
                     remove(&stray)?;
-                    rename_dir(&data, &stray)?;
+                    rename_dir(&data, &stray, wait)?;
                 }
-                rename_dir(&old, &data)?;
+                rename_dir(&old, &data, wait)?;
             }
             // First: without it, what else is there is only a copy.
             std::fs::remove_file(dir.join(JOURNAL))?;

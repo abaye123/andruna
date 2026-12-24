@@ -123,6 +123,7 @@ fn apps_get_only_their_own_tokens_over_the_broker_channel() {
         Hooks {
             identity: Box::new(identity),
             data_dir: Box::new(move |p: &str| data.join(p)),
+            hold_data: Box::new(|_| Ok(Box::new(()))),
             stop: Box::new(|_: &str| {}),
         },
     );

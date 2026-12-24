@@ -3,6 +3,9 @@ use super::*;
 use std::io::{BufRead, BufReader};
 use std::net::{TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, channel};
+use std::time::SystemTime;
+
+use crate::backup::NotNow;
 
 #[test]
 fn urls_parse_as_android_takes_them() {
@@ -206,13 +209,26 @@ fn handle(mut c: TcpStream, answer: &(dyn Fn(&str, &[String]) -> Answer + Send +
     let _ = c.flush();
 }
 
+type Busy = Arc<Mutex<Option<SystemTime>>>;
+
+fn hold_data(busy: &Busy) -> HoldData {
+    let busy = busy.clone();
+    Box::new(move |_| match *lock(&busy) {
+        None => Ok(Box::new(())),
+        Some(since) => Err(NotNow {
+            why: "in use".into(),
+            since,
+        }),
+    })
+}
+
 struct Fixture {
     dir: PathBuf,
     downloads: Arc<Downloads>,
     events: Receiver<DownloadEvent>,
     shown: Receiver<Change>,
-    /// The app's data is being saved or restored.
-    busy: Arc<AtomicBool>,
+    /// Since when the app's data is being saved or restored.
+    busy: Busy,
 }
 
 impl Drop for Fixture {
@@ -232,8 +248,7 @@ fn fixture_with(name: &str, way: DownloadWay) -> Fixture {
     let shared = dir.join("apps");
     let (ntx, shown) = channel();
     let ntx = Mutex::new(ntx);
-    let busy = Arc::new(AtomicBool::new(false));
-    let busy2 = busy.clone();
+    let busy = Busy::default();
     let downloads = Downloads::new(
         Box::new(move |p, path| Ok(Place::new(shared.join(p).join("sdcard"), path))),
         dir.join("cache"),
@@ -242,10 +257,7 @@ fn fixture_with(name: &str, way: DownloadWay) -> Fixture {
         }),
         Box::new(|_| false),
         way,
-        Box::new(move |_| {
-            let h: Box<dyn std::any::Any + Send> = Box::new(());
-            (!busy2.load(Ordering::SeqCst)).then_some(h)
-        }),
+        hold_data(&busy),
     );
     let (tx, events) = channel();
     let tx = Mutex::new(tx);
@@ -306,7 +318,7 @@ fn a_download_waits_while_the_apps_data_is_claimed() {
     let f = fixture("claimed");
     let port = serve(|_, _| Answer::Body("text/plain", b"abc".to_vec()));
     let url = format!("http://127.0.0.1:{port}/a");
-    f.busy.store(true, Ordering::SeqCst);
+    *lock(&f.busy) = Some(SystemTime::now());
     let r = request(1, url.clone(), DownloadArea::Shared, "Download/a.txt");
     assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
     let r = request(2, url.clone(), DownloadArea::Shared, "Download/b.txt");
@@ -318,7 +330,7 @@ fn a_download_waits_while_the_apps_data_is_claimed() {
     assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
     assert_eq!(until_end(&f, 3).pop().unwrap().status, status::SUCCESS);
     assert_eq!(f.downloads.cancel(&caller(), 2, 0), Reply::Done);
-    f.busy.store(false, Ordering::SeqCst);
+    *lock(&f.busy) = None;
     assert_eq!(until_end(&f, 1).pop().unwrap().status, status::SUCCESS);
     let at = f.dir.join("apps").join("com.example.store").join("sdcard");
     assert_eq!(
@@ -326,6 +338,77 @@ fn a_download_waits_while_the_apps_data_is_claimed() {
         b"abc"
     );
     assert!(!at.join("Download").join("b.txt").exists());
+}
+
+/// The provider forgets a download that is removed while the app's data is
+/// saved or restored; its file goes after that, also when sysd ended before.
+#[test]
+fn a_file_removed_while_the_data_is_claimed_goes_after_it() {
+    let f = fixture("removed-late");
+    let dir = sdcard(&f).join("Download");
+    let put = |n: &str| {
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(n), b"old").unwrap();
+    };
+    let gone = |n: &str| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while dir.join(n).exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        !dir.join(n).exists()
+    };
+    let delete = |d: &Arc<Downloads>, n: &str| {
+        let r = d.delete(&caller(), DownloadArea::Shared, &format!("Download/{n}"));
+        assert_eq!(r, Reply::Done);
+    };
+    for n in ["a", "b", "c", "other"] {
+        put(n);
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    *lock(&f.busy) = Some(SystemTime::now());
+    delete(&f.downloads, "a");
+    delete(&f.downloads, "a");
+    delete(&f.downloads, "b");
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(files(&f), ["a", "b", "c", "other"]);
+    *lock(&f.busy) = None;
+    assert!(gone("a") && gone("b"));
+    assert_eq!(files(&f), ["c", "other"]);
+
+    // A restore put other data in place meanwhile: what came with it is not
+    // the removed file.
+    *lock(&f.busy) = Some(SystemTime::now());
+    delete(&f.downloads, "c");
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::rename(sdcard(&f), sdcard(&f).with_file_name("old")).unwrap();
+    put("c");
+    *lock(&f.busy) = None;
+    // Any later removal does what is due.
+    delete(&f.downloads, "none");
+    assert!(f.downloads.removals.list().files.is_empty());
+    assert_eq!(files(&f), ["c"]);
+
+    // The next sysd does it.
+    std::thread::sleep(Duration::from_millis(50));
+    let forever = Busy::new(Mutex::new(Some(SystemTime::now())));
+    let shared = f.dir.join("apps");
+    let another = |busy: &Busy| {
+        let shared = shared.clone();
+        Downloads::new(
+            Box::new(move |p, path| Ok(Place::new(shared.join(p).join("sdcard"), path))),
+            f.dir.join("next").join("cache"),
+            Box::new(|_| {}),
+            Box::new(|_| false),
+            Box::new(|_| Ok(Via::Windows)),
+            hold_data(busy),
+        )
+    };
+    let first = another(&forever);
+    delete(&first, "c");
+    drop(first);
+    assert_eq!(files(&f), ["c"]);
+    let _next = another(&Busy::default());
+    assert!(gone("c"));
 }
 
 #[test]

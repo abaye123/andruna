@@ -715,6 +715,23 @@ fn a_download_and_a_backup_do_not_meet_in_the_apps_data() {
     assert!(!file(2).exists());
     drop(claim);
     wait("the second download", &|| whole(2));
+
+    // After a restore that was cut off and cannot be settled, what is
+    // written now would go when it is: the download waits for that.
+    let staging = f.root.join("data").join(format!(".restore-{NOTES}"));
+    fs::create_dir_all(&staging).unwrap();
+    fs::rename(f.data(NOTES), staging.join("old")).unwrap();
+    fs::write(staging.join("journal"), "?").unwrap();
+    begin(3);
+    go_on.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!f.data(NOTES).exists());
+    // It settles it itself: no start of the app is needed.
+    fs::write(staging.join("journal"), "swap 1\n").unwrap();
+    wait("the third download", &|| whole(3));
+    assert!(!staging.exists());
+    assert_eq!(fs::read(f.app_file(NOTES, "files/a")).unwrap(), b"a");
+    assert!(whole(1) && whole(2));
 }
 
 /// Fails each install after the package's files are in place.

@@ -68,6 +68,7 @@ fn service(store: &Arc<Store>, dir: &Path, user: &Arc<User>) -> Arc<Accounts> {
                 })
             }),
             data_dir: Box::new(|p: &str| PathBuf::from(p)),
+            hold_data: Box::new(|_| Ok(Box::new(()))),
             stop: Box::new(|_| {}),
         },
     );

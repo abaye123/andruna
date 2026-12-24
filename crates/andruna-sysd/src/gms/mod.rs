@@ -95,6 +95,9 @@ pub struct Hooks {
     pub identity: IdentityLookup,
     /// A package's data directory (the guest tree mounted as `/`).
     pub data_dir: Box<dyn Fn(&str) -> PathBuf + Send + Sync>,
+    /// Keeps a package's data from being saved or restored (ADR 0263): the
+    /// user may have installed microG as an app of their own.
+    pub hold_data: crate::backup::HoldData,
     /// Stops a package's process and waits for it to end.
     pub stop: Box<dyn Fn(&str) + Send + Sync>,
 }
@@ -609,7 +612,14 @@ impl GoogleServices {
     /// The tier stays as it is (ADR 0182): microG starts again, without an
     /// account, when an app uses it. Every step is tried; the first
     /// failure is returned after the others ran.
+    ///
+    /// While microG's data is being saved or restored nothing is done: the
+    /// check-in state could not be deleted.
     pub fn sign_out(&self) -> Result<GoogleAccountState, String> {
+        let _data = (self.hooks.hold_data)(&self.authenticator.package).map_err(|n| {
+            warn!("google_sign_out_refused", why = n.why);
+            n.why
+        })?;
         let mut first: Option<String> = None;
         let mut fail = |what: &str, e: &dyn std::fmt::Display| {
             warn!("google_sign_out_step_failed", step = what, error = e);
