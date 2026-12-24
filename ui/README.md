@@ -36,6 +36,7 @@ line to the running instance and exits.
 | `--app <package>` | The page of one installed app |
 | `--diagnostics <package>` | Diagnostics with that app selected |
 | `--page report`, `--report <package>` | The report page, for that app |
+| `--page reports` | The report center (ADR 0266) |
 | `--capture <id>`, `protected` or `none`, with `--report` | sysd's picture of the app's window, or why there is none (ADR 0261) |
 | `--install <file>`, or a package file alone | The install dialog (the `.apk` file association) |
 | `--background` | No window: only the notification bridge and the system dialogs |
@@ -139,7 +140,11 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   app's log and the system's log (`ReportLogs.cs`), "See exactly what is
   sent" with every field after redaction, the public-issue warning, Send.
   Sending is an HTTPS POST of the report to `services/report-worker` (30 s
-  timeout) and then one of its pictures. The result shows the issue number
+  timeout), then one of its pictures, then the app's installation files in
+  parts when the user ticked them and the service takes them
+  ([ADR 0266](../docs/decisions/0266-report-center-and-installation-files.md);
+  `Core/Reports/ReportSendFlow.cs`, one for the whole program: it names each
+  step, waits for a lost connection and goes on without the window). The result shows the issue number
   and link, and offers to save pictures that did not get through; a failure
   (network, timeout, 429, a refused key or report, 5xx, or a non-JSON
   answer such as a filter's block page) is explained. "Save report to file"
@@ -152,9 +157,19 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   pictures. An exception anywhere in the flow is shown on the page; it
   never reaches the dispatcher. For screenshots, Debug builds read
   `ANDRUNA_MANAGER_DEBUG_REPORT_TEXT` (a description),
-  `ANDRUNA_MANAGER_DEBUG_REPORT_SHOW` (`preview`, `end`, `hide` or
-  `sent-without-pictures`), and `ANDRUNA_MANAGER_DEBUG_WIDTH` (at least
+  `ANDRUNA_MANAGER_DEBUG_REPORT_SHOW` (`preview`, `end`, `hide`, `files`,
+  `sending` or `sent-without-pictures`; in the report center `mine`, `issue`
+  or `reply`), and `ANDRUNA_MANAGER_DEBUG_WIDTH` (at least
   640) and `ANDRUNA_MANAGER_DEBUG_HEIGHT` for the window's size.
+  With `ANDRUNA_MANAGER_ROOT` and no `ANDRUNA_REPORT_ENDPOINT` a Debug build
+  has no report worker, so tests never reach the real one.
+- **Report center** (ADR 0266): the public issues, read through the worker
+  (`Core/Reports/ReportService.cs`), the user's own and the followed ones
+  (`FollowStore.cs`, `diagnostics\my-reports.json`), and replies.
+  `SafeMarkdown.cs` turns what strangers wrote into plain text with a few
+  attributes, `Pages/MarkdownView.cs` shows it. `FollowWatcher.cs` looks for
+  news every 2 hours or so; the menu gets a badge and the window a banner
+  (`Notifications/ReportPresenter.cs`).
 - **Settings** (M-5, M-6): language (Windows, Hebrew, English), theme
   (Windows, light, dark), app windows (the default window size, phone
   portrait unless changed, and "Remember last size per app", ADR 0109;

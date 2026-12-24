@@ -36,6 +36,9 @@ public sealed record ManagerSettings
 
     /// <summary>A downloaded update the user chose to install "when Andruna closes" is installed then.</summary>
     public bool AutoInstallUpdates { get; init; } = true;
+
+    /// <summary>Look now and then, while Andruna is open, whether a followed report changed (ADR 0266).</summary>
+    public bool CheckFollowedReports { get; init; } = true;
 }
 
 /// <summary>

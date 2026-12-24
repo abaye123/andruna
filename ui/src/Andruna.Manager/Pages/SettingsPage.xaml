@@ -300,6 +300,28 @@
                 </Grid>
             </Border>
 
+            <StackPanel Visibility="{x:Bind local:Ui.Visible(HasReports)}">
+                <TextBlock Text="{l:Str Key=SettingsReportsHeader}" Style="{StaticResource SectionHeaderStyle}" />
+                <Border Style="{StaticResource CardStyle}">
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE8BD;" FontSize="20" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Str Key=SettingsFollowTitle}" TextWrapping="Wrap" />
+                            <TextBlock Text="{l:Str Key=SettingsFollowDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent=""
+                                      IsOn="{x:Bind Vm.CheckFollowedReports, Mode=TwoWay}" AutomationProperties.AutomationId="CheckFollowedReports"
+                                      AutomationProperties.Name="{l:Str Key=SettingsFollowTitle}" />
+                    </Grid>
+                </Border>
+            </StackPanel>
+
             <TextBlock Text="{l:Str Key=SettingsAboutHeader}" Style="{StaticResource SectionHeaderStyle}" />
             <Border Style="{StaticResource CardStyle}">
                 <Grid ColumnSpacing="16">
