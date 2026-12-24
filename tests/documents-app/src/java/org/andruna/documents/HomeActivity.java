@@ -70,6 +70,9 @@ public class HomeActivity extends Base {
                 report(s.toString());
                 return true;
             }
+            case KeyEvent.KEYCODE_G:
+                report("saved " + getSharedPreferences("saved", MODE_PRIVATE).getAll().keySet());
+                return true;
             case KeyEvent.KEYCODE_F: {
                 ActivityManager.AppTask t = task("a");
                 if (t != null) t.moveToFront();

@@ -62,6 +62,8 @@ desktop windowing each task has a window.
   is ended only when that was its last window; otherwise the window alone goes
   after the same 3 s, and `window-closed` tells the system server. One
   that has not shown anything yet goes at once, and its task ends with it.
+  The process is not ended for it while another window still closes, whose
+  activities may be saving. A start waits for those that close.
 - **Ending.** Stopping, updating or uninstalling an app closes all its
   windows. When a process of a task ends, its windows go; activities the task
   has in another process stay in theirs.

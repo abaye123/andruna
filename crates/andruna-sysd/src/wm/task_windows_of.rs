@@ -151,6 +151,12 @@ impl WindowManager {
         Self::others(g.tasks.iter(), window).any(|t| !t.closing) || Self::awaits(&g, window)
     }
 
+    /// Whether the process of `window` has another one that the user closed
+    /// and whose activities still end.
+    pub fn others_closing(&self, window: &WindowRun) -> bool {
+        Self::others(self.state().tasks.iter(), window).any(|t| t.closing)
+    }
+
     /// Whether the process of `window` has another one that stays.
     pub fn has_others(&self, window: &WindowRun) -> bool {
         let g = self.state();
@@ -328,6 +334,8 @@ mod tests {
         wm.reserve(&run(APP, 7, 2)).unwrap();
         wm.open_task(&spec(APP, Some((7, 2)))).unwrap();
         assert!(wm.begin_close(&run(APP, 7, 1)), "the other one stays");
+        assert!(!wm.others_closing(&run(APP, 7, 1)));
+        assert!(wm.others_closing(&run(APP, 7, 2)));
         assert!(!wm.give_up(&run(APP, 7, 2)).last(), "one is still closing");
         assert!(wm.give_up(&run(APP, 7, 1)).last());
 

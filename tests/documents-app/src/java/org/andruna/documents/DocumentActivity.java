@@ -22,6 +22,32 @@ public class DocumentActivity extends Base {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | flags);
     }
 
+    /** Has work that is saved when it stops, which takes a while. */
+    private boolean mEdited;
+    /** Takes a while to end. */
+    private boolean mSlowEnd;
+
+    @Override
+    protected void onStop() {
+        if (mEdited) {
+            report("saving");
+            android.os.SystemClock.sleep(700);
+            getSharedPreferences("saved", MODE_PRIVATE).edit()
+                    .putBoolean(document(), true).commit();
+            report("saved");
+        }
+        super.onStop();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (mSlowEnd) {
+            report("ending");
+            android.os.SystemClock.sleep(700);
+        }
+        super.onDestroy();
+    }
+
     private String document() {
         return getIntent().getData().getSchemeSpecificPart();
     }
@@ -51,6 +77,17 @@ public class DocumentActivity extends Base {
                 startActivity(new Intent(this, PageActivity.class));
                 return true;
             case KeyEvent.KEYCODE_C:
+                finishAndRemoveTask();
+                return true;
+            case KeyEvent.KEYCODE_S:
+                startActivity(of(this, "slow", 0));
+                return true;
+            case KeyEvent.KEYCODE_U:
+                mEdited = true;
+                report("edited");
+                return true;
+            case KeyEvent.KEYCODE_Z:
+                mSlowEnd = true;
                 finishAndRemoveTask();
                 return true;
             case KeyEvent.KEYCODE_X:
