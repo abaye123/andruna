@@ -1,0 +1,152 @@
+# The short way for a small fix on a branch: formatting, clippy, the tests of
+# the crates the branch changed, the manager's tests when it changed ui/, and
+# the guest tests of the `quick` list (crates/andruna-sysd/tests/guest-tests.toml),
+# on x64 only. It never replaces ci.yml and framework.yml, which run on what
+# is merged into main and on what is released.
+
+name: quick
+
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: Guest tests to run as well, by name with commas between them.
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: quick-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  ANDRUNA_LLVM_MINGW: C:\tools\llvm-mingw
+  TARGET: x86_64-pc-windows-gnullvm
+
+jobs:
+  farm:
+    name: guest farm
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/guest-farm.yml
+    with:
+      stages: framework,boot-image,input,hwui,gles,angle
+      arches: x64
+
+  changed:
+    name: changed crates
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Cache crates
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
+
+      - name: Cache llvm-mingw
+        uses: actions/cache@v4
+        with:
+          path: C:\tools\llvm-mingw
+          key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+
+      - name: llvm-mingw
+        run: cargo xtask toolchain
+
+      - name: arm64 translator JIT
+        uses: ./.github/actions/xlate-jit
+
+      - name: Format and lists
+        run: |
+          cargo fmt --all --check
+          if ($LASTEXITCODE -ne 0) { throw "cargo fmt" }
+          python tests/guest_tests_test.py
+          if ($LASTEXITCODE -ne 0) { throw "guest_tests.py is wrong" }
+          python tests/guest_tests.py check
+          if ($LASTEXITCODE -ne 0) { throw "a guest test is in no list" }
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --target $env:TARGET -- -D warnings
+
+      - name: Tests of what the branch changed
+        run: |
+          $files = @(git diff --name-only origin/main...HEAD)
+          if ($LASTEXITCODE -ne 0) { throw "git diff failed" }
+          $crates = @($files | ForEach-Object { if ($_ -match '^crates/([^/]+)/') { $Matches[1] } } | Sort-Object -Unique |
+            Where-Object { Test-Path "crates/$_/Cargo.toml" })
+          "changed crates: $(if ($crates) { $crates -join ', ' } else { 'none' })"
+          if ($crates) {
+            $p = $crates | ForEach-Object { '-p', $_ }
+            cargo test @p --target $env:TARGET
+            if ($LASTEXITCODE -ne 0) { throw "cargo test" }
+          }
+          if ($files -match '^ui/') {
+            dotnet test ui/tests/Andruna.Manager.Tests -nologo
+            if ($LASTEXITCODE -ne 0) { throw "dotnet test" }
+          }
+
+  guest:
+    name: critical guest tests
+    needs: farm
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      ANDRUNA_GLES_DEVICE: warp
+      ANDRUNA_WINDOW_OWNER: app
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache crates
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
+
+      - name: arm64 translator JIT
+        uses: ./.github/actions/xlate-jit
+
+      - uses: ./.github/actions/guest-x64
+        with:
+          target: ${{ env.TARGET }}
+
+      - name: Guest tests
+        timeout-minutes: 30
+        env:
+          TESTS: quick,${{ inputs.tests }}
+        run: |
+          cargo build -p andruna-launch --release --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw "andruna-launch was not built" }
+          $env:ANDRUNA_APP_EXE = "$PWD\target\$env:TARGET\release\andruna-app.exe"
+          python tests/guest_tests.py run $env:TESTS --release --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw "guest tests failed" }
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: guest-tests-quick
+          path: out/guest-tests

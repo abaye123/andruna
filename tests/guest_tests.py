@@ -12,6 +12,7 @@ usage: python tests/guest_tests.py check
            the list and the workflows disagree
        python tests/guest_tests.py run <shard> [cargo options]
        python tests/guest_tests.py run <test>,<test> [cargo options]
+           (`quick` among the names: the list of quick.yml)
            builds the tests and runs them one after another, all of them
            also when one fails; the output of each goes to
            out/guest-tests/<test>.txt, the logs and pictures of a failed one
@@ -113,6 +114,9 @@ def problems(sources, lists, workflows):
             out.append(f"{n} is in `may_skip`, but in no shard")
         if not skip.get("line", "").strip() or not skip.get("why", "").strip():
             out.append(f"{n} is in `may_skip` without the line or without a reason")
+    for n in lists.get("quick", {}).get("tests", []):
+        if n not in own and not any(n in names for names in shards.values()):
+            out.append(f"{n} is in `quick`, but framework.yml does not run it")
     for n, text in sorted(sources.items()):
         if n not in places and NEEDS.search(text):
             out.append(f"tests/{n}.rs uses the guest, but guest-tests.toml does not name it")
@@ -250,9 +254,20 @@ def verdict(code, output, may_skip):
     return "ok", "; ".join([f"{passed} passed", *skips, *steps])
 
 
+def chosen(lists, which):
+    """The tests of a shard, or those named; `quick` is that list, and may
+    stand among the names."""
+    if which in lists["shards"]:
+        return lists["shards"][which]
+    names = []
+    for w in which.split(","):
+        names += lists["quick"]["tests"] if w == "quick" else [w.strip()] if w.strip() else []
+    return list(dict.fromkeys(names))
+
+
 def run(which, options):
     lists = tomllib.loads(read(LIST))
-    names = lists["shards"].get(which) or which.split(",")
+    names = chosen(lists, which)
     shutil.rmtree(OUT, ignore_errors=True)
     os.makedirs(OUT)
     t = time.time()

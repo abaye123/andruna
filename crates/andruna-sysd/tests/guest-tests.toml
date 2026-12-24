@@ -104,6 +104,24 @@ e = [
     "while_in_use",
 ]
 
+# What quick.yml runs for a small fix, in about three minutes: that apps
+# install, start, draw, take input, show a page, reach the network and end.
+# Each is in its own place above (or a step of framework.yml) as well.
+[quick]
+tests = [
+    "app_processes",
+    "hello_app",
+    "java_network",
+    "lifecycle",
+    "links",
+    "notification",
+    "system_services",
+    "touch_keyboard",
+    "webview_activity",
+    "window_activity_app_owned",
+    "window_interaction",
+]
+
 # Run nowhere in CI, each with what a runner lacks.
 [excluded]
 audio_app = "needs an audio output to play to and record from; the runners have no sound device"

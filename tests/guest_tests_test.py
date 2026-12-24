@@ -49,6 +49,21 @@ class Problems(unittest.TestCase):
         self.one("without the line", lists={**LISTS, "may_skip": {"listed": {"line": "no x"}}})
 
 
+class Quick(unittest.TestCase):
+    def test_a_quick_test_runs_in_full_too(self):
+        lists = {**LISTS, "quick": {"tests": ["listed", "own"]}}
+        self.assertEqual(g.problems(SOURCES, lists, WORKFLOWS), [])
+        found = g.problems(SOURCES, {**LISTS, "quick": {"tests": ["out"]}}, WORKFLOWS)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("`quick`", found[0])
+
+    def test_which_tests_run(self):
+        lists = {**LISTS, "quick": {"tests": ["x", "y"]}}
+        self.assertEqual(g.chosen(lists, "a"), ["listed"])
+        self.assertEqual(g.chosen(lists, "quick,"), ["x", "y"])
+        self.assertEqual(g.chosen(lists, "quick,z, y"), ["x", "y", "z"])
+
+
 class Built(unittest.TestCase):
     def test_a_step_that_runs_a_built_test(self):
         self.assertEqual(g.steps("  python tests/guest_tests.py one --test own -- --nocapture |"), ["own"])
