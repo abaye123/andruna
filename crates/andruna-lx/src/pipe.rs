@@ -885,6 +885,49 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_reader_that_closes_early_ends_a_waiting_writer() {
+        use std::time::{Duration, Instant};
+        for round in 0..300u32 {
+            let [r, w] = pipe2(O_CLOEXEC).unwrap();
+            let remote = pass(r);
+            fs::close(r).unwrap();
+            let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let d = done.clone();
+            let writer = std::thread::spawn(move || {
+                // More than the buffers on the way hold.
+                let data = vec![7u8; 1_000_000];
+                let f = FDS.get(w).unwrap();
+                let l = f.downcast::<PipeEnd>().unwrap().local().unwrap();
+                let r = l.shared.write(UserBuf::from_ref(&data), false);
+                d.store(true, std::sync::atomic::Ordering::SeqCst);
+                r
+            });
+            let mut b = [0u8; 5];
+            if round % 3 != 0 {
+                assert!(fs::read(remote, UserBuf::from_mut(&mut b)).unwrap() > 0);
+            }
+            if round % 2 == 0 {
+                std::thread::sleep(Duration::from_micros(u64::from(round % 700)));
+            }
+            fs::close(remote).unwrap();
+            let t = Instant::now();
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                assert!(
+                    t.elapsed() < Duration::from_secs(5),
+                    "round {round}: the writer waits on"
+                );
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            let got = writer.join().unwrap();
+            assert!(
+                matches!(got, Ok((_, true)) | Err(Errno::EPIPE)),
+                "round {round}: {got:?}"
+            );
+            fs::close(w).unwrap();
+        }
+    }
+
+    #[test]
     fn an_end_that_stays_open_here_works_on() {
         let [r, w] = pipe2(O_CLOEXEC).unwrap();
         // Passed, but the receiver never came to use it.
