@@ -301,8 +301,9 @@ public final class WindowSession extends UnsupportedIWindowSession
 
     @Override
     public void cancelDragAndDrop(IBinder dragToken, boolean skipAnimation) {
-        if (mDrags != null) {
-            mDrags.cancel(callingPackage(), dragToken);
+        ProcessRun run = callingRun();
+        if (mDrags != null && run != null) {
+            mDrags.cancel(run.key.packageName, dragToken);
         }
     }
 
