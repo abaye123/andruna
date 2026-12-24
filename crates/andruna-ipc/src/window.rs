@@ -140,7 +140,7 @@ mod kind {
     pub const JOYSTICK: u16 = 0x0221;
     pub const START_DRAG: u16 = 0x0222;
     pub const END_DRAG: u16 = 0x0223;
-    pub const ACCESSIBILITY: u16 = 0x0224;
+    pub const ACCESSIBILITY: u16 = 0x0225;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -163,7 +163,7 @@ mod kind {
     pub const REPORT_PROBLEM: u16 = 0x0293;
     pub const DRAG_STARTED: u16 = 0x0294;
     pub const DRAG: u16 = 0x0295;
-    pub const ACCESSIBILITY_REQUEST: u16 = 0x0296;
+    pub const ACCESSIBILITY_REQUEST: u16 = 0x0297;
 }
 
 // ---------------------------------------------------------------------------
