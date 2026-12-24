@@ -328,6 +328,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                "android-ids"),
               ("org.andruna.server.SystemSettingsTest", [*STATE, "org/andruna/server/SystemSettings.java"],
                "system-settings"),
+              ("org.andruna.server.DeviceSettingsTest", ["org/andruna/server/DeviceSettings.java"],
+               None),
               ("org.andruna.server.MediaIndexTest",
                [*STATE, "org/andruna/server/MediaWire.java", "org/andruna/server/MediaIndex.java"],
                "media-index"),

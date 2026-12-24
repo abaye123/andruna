@@ -1026,6 +1026,7 @@ impl Supervisor {
         self.wire_locales();
         let _ = server.locales_changed(&crate::locales::current());
         let _ = server.clock_changed(crate::locales::clock());
+        let _ = server.auto_time_changed(crate::auto_time::current());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.main_host(framework::SYSTEM_PACKAGE) {
                 h.kill(StopCause::StartFailed);
@@ -3984,13 +3985,20 @@ impl Supervisor {
         crate::proxy::watch();
     }
 
-    /// Passes changes of the user's languages on (ADR 0139).
+    /// Passes changes of the user's languages (ADR 0139), and of what
+    /// Windows sets by itself (ADR 0203), on.
     fn wire_locales(self: &Arc<Self>) {
         if self.locales_wired.swap(true, Ordering::SeqCst) {
             return;
         }
         let me = Arc::downgrade(self);
         let on_clock = me.clone();
+        let on_auto_time = me.clone();
+        crate::auto_time::watch(move |a| {
+            if let Some(s) = on_auto_time.upgrade().and_then(|sup| sup.system_server()) {
+                let _ = s.auto_time_changed(a);
+            }
+        });
         crate::locales::watch(
             move |tags| {
                 if let Some(sup) = me.upgrade() {

@@ -1984,10 +1984,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   its app's own task window, so a floating button is gone when that window
   is minimized; and the system settings apps write (screen brightness and
   timeout, ringtones, font scale) are kept and read back, but Andruna
-  follows none of them, and a setting nobody wrote has no value where a
-  phone has a default. Proper: overlay windows of their own, the settings
-  that make sense per app window applied to it, and the platform's defaults.
+  follows none of them. Proper: overlay windows of their own, and the
+  settings that make sense per app window applied to it.
   (WindowSession.java, SettingsProvider.java, ADR 0203)
+- **Settings that follow the PC change without a word** - an observer of
+  `location_mode`, `wifi_on` or `bluetooth_on` is not told when Windows
+  changes them; who reads them gets the value of now. Apps listen to the
+  broadcasts of these services. Proper: `SettingsProvider.globalChanged`
+  from each service, as for `auto_time`. (DeviceSettings.java, ADR 0203)
 - **Memory of an app's process from the system** -
   `ActivityManager.getProcessMemoryInfo` answers one record for each
   process asked for, with 0 in every figure: the system server is another

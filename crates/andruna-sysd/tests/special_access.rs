@@ -90,8 +90,20 @@ fn the_user_allows_and_takes_back_what_an_app_may_do() {
         "now overlay=true write=true files=true mic=false",
     );
     eprintln!("{all:#?}");
+    // Windows' own switches: Settings > Time & language > Date & time.
+    let auto = andruna_sysd::auto_time::current();
+    let auto = format!(
+        "defaults time {} zone {}",
+        u8::from(auto.time),
+        u8::from(auto.zone)
+    );
     for want in [
-        "timeout -1",
+        auto.as_str(),
+        "defaults setup 1 provisioned 1 airplane 0 accessibility 0 keyboard [] name true animation 1.0",
+        "defaults brightness 102 mode 0 font true",
+        "defaults location true bluetooth true",
+        "unset null -1",
+        "timeout 60000",
         "start overlay=false write=false files=false mic=false again=false",
         "resolves overlay true",
         "resolves write true",
@@ -115,7 +127,7 @@ fn the_user_allows_and_takes_back_what_an_app_may_do() {
             "{want:?} missing in {all:#?}"
         );
     }
-    wait_for(&world, 0, "changed true 60000");
+    wait_for(&world, 0, "changed true 120000");
     wait_for(
         &world,
         0,
@@ -174,7 +186,7 @@ fn the_user_allows_and_takes_back_what_an_app_may_do() {
     supervisor.start(PACKAGE).expect("start a third time");
     let got = wait_for(&world, from, "watching");
     for want in [
-        "timeout 60000",
+        "timeout 120000",
         "start overlay=true write=false files=true mic=false again=true",
         "media kept.jpg 5 image/jpeg note",
         "media deleted gone",
