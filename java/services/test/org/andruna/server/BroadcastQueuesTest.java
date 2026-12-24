@@ -156,7 +156,7 @@ public final class BroadcastQueuesTest {
         }
 
         @Override
-        public void start(String name) {
+        public void start(String name, BroadcastQueues.Receiver<Proc> first) {
             starts.add(name);
             log.add("start " + name);
         }
@@ -359,6 +359,17 @@ public final class BroadcastQueuesTest {
         w.queues.forget(n -> n.startsWith("a"));
         w.pump();
         same(w.events(), List.of("4 a/r DIED", "4 a:p/r DIED"), "both processes");
+
+        // A stop ends what was sent before it, not what was sent since.
+        w = new World();
+        Target before = new Target("a/r");
+        w.send("5", false, false, false, List.of(before));
+        same(w.events(), List.of("start a"), "for the first");
+        w.send("6", "a/r");
+        w.queues.stopped(x -> x == before);
+        w.queues.started("a", true);
+        w.pump();
+        same(w.events(), List.of("5 a/r DIED", "start a"), "a start of its own");
     }
 
     private static void replacePending() {

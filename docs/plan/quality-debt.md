@@ -2618,6 +2618,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   accessibility stays on until it starts and ends again. Proper: look for its
   process. (crates/andruna-sysd/src/wm/accessibility.rs)
 
+## A stop of an app (ADR 0262)
+
+- **Jobs and alarms outlive the user's stop** - they start the app again when
+  they are due; only the jobs that run or are due at the stop end. Android's
+  force stop cancels them all. (java/services JobSchedulerService.java,
+  AlarmManagerService.java)
+- **A job with queued work comes back after a stop** - a running one whose
+  `JobWorkItem`s are not completed stays, and is started again at once.
+  Proper: a stop drops the work. (java/services JobSchedulerService.finish)
+- **A lost `package-stopped` line** - when it cannot be sent, the system
+  server goes on with the older number, and sysd refuses its background
+  starts of the package until the next stop. Proper: a refusal carries the
+  current number. (crates/andruna-sysd/src/processes.rs `tell_stops`)
+- **Tests miss reports once `sysd.log` is full** - it is rotated at 1 MiB, and
+  the tests' `Env` reads only the current file: a report before the rotation
+  is not found. Proper: read the rotated file too.
+  (crates/andruna-sysd/tests/common/apps.rs `log_lines`)
+
 ## Several windows per app (ADR 0270)
 
 - **A task's icon only as a picture** - `TaskDescription` with a resource id or

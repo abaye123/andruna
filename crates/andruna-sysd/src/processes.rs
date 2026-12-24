@@ -14,8 +14,14 @@
 //! starter says [`Processes::begin`] before it looks at anything, and
 //! [`Processes::stop`] counts from then on. What was begun before the stop
 //! either does not get as far as a process or is told by
-//! [`Processes::add`] that it must go again, and what the system server
-//! asked for before the stop, or asks for while it goes on, is refused.
+//! [`Processes::add`] that it must go again.
+//!
+//! What the system server asks for can be on its way for a while. So the
+//! stops of all packages are numbered, it is told each one's number before a
+//! process ends ([`Processes::tell_stops`]), and it says with a request
+//! which number was the last it knew of when the work came up: a request
+//! from before the last stop of its package is refused, however late it
+//! comes.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -137,9 +143,13 @@ impl Left {
     }
 }
 
-/// When a start was asked for, counted in stops of its package.
+/// When a start was asked for: the number of the last stop, of any package,
+/// before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Asked(u64);
+pub struct Asked(pub u64);
+
+/// Hears the number and the cause of a stop of a package.
+pub type StopListener = Box<dyn Fn(&str, u64, StopCause) + Send + Sync>;
 
 /// What became of a process that was started.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,14 +162,11 @@ pub enum Added {
     Stopped(StopCause),
 }
 
-/// The stops of a package.
+/// The last stop of a package.
 #[derive(Clone, Copy, Debug)]
-struct Stops {
-    count: u64,
-    /// Of the last one.
+struct Stop {
+    number: u64,
     cause: StopCause,
-    /// How many go on just now.
-    active: u32,
 }
 
 /// The app processes that run and the ends of the last ones.
@@ -170,9 +177,12 @@ pub struct Processes<H = HostProcess> {
     /// Being started: its lines can come before [`Processes::add`].
     starting: HashSet<ProcessKey>,
     /// The starts that are under way, from before anything was looked at,
-    /// with the stops of their package at that time.
+    /// with the last stop at that time.
     begun: HashMap<ProcessKey, u64>,
-    stops: HashMap<String, Stops>,
+    /// How many stops there were, of all packages.
+    stop_count: u64,
+    stops: HashMap<String, Stop>,
+    on_stop: Option<StopListener>,
 }
 
 impl<H> Default for Processes<H> {
@@ -182,35 +192,43 @@ impl<H> Default for Processes<H> {
             ended: HashMap::new(),
             starting: HashSet::new(),
             begun: HashMap::new(),
+            stop_count: 0,
             stops: HashMap::new(),
+            on_stop: None,
         }
     }
 }
 
 impl<H: Hosted> Processes<H> {
-    fn stops_of(&self, package: &str) -> u64 {
-        self.stops.get(package).map_or(0, |s| s.count)
+    /// A start is asked for now.
+    pub fn asked(&self) -> Asked {
+        Asked(self.stop_count)
     }
 
-    /// A start of a process of `package` is asked for now.
-    pub fn asked(&self, package: &str) -> Asked {
-        Asked(self.stops_of(package))
+    /// `listener` hears of every stop from here on, in their order and
+    /// before a process ends for it; the answer is the last one before.
+    pub fn tell_stops(&mut self, listener: StopListener) -> u64 {
+        self.on_stop = Some(listener);
+        self.stop_count
     }
 
     /// A start of `key` begins; [`Self::begun_ended`] follows. `asked` is
     /// when the system server asked for it: false, and nothing begins, when
-    /// the package was stopped since or is being stopped. `None` for a
-    /// start by the user, which comes after the stops before it.
+    /// the package was stopped since. `None` for a start by the user, which
+    /// comes after the stops before it.
     pub fn begin(&mut self, key: &ProcessKey, asked: Option<Asked>) -> bool {
-        let stops = self.stops_of(&key.package);
-        if let Some(Asked(at)) = asked {
-            let active = self.stops.get(&key.package).is_some_and(|s| s.active > 0);
-            if active || at != stops {
-                return false;
-            }
+        if let (Some(Asked(at)), Some(s)) = (asked, self.stops.get(&key.package))
+            && s.number > at
+        {
+            return false;
         }
-        self.begun.insert(key.clone(), stops);
+        self.begun.insert(key.clone(), self.stop_count);
         true
+    }
+
+    /// When the start of `key` that goes on began.
+    pub fn begun_at(&self, key: &ProcessKey) -> Asked {
+        Asked(self.begun.get(key).copied().unwrap_or(self.stop_count))
     }
 
     /// The start of `key` came to its end, well or not.
@@ -223,25 +241,17 @@ impl<H: Hosted> Processes<H> {
     pub fn stopped_start(&self, key: &ProcessKey) -> Option<StopCause> {
         let at = *self.begun.get(key)?;
         let stops = self.stops.get(&key.package)?;
-        (stops.count > at).then_some(stops.cause)
+        (stops.number > at).then_some(stops.cause)
     }
 
-    /// `package` is stopped: the starts that go on come to nothing. Until
-    /// [`Self::stop_ended`], the system server gets no process of it.
+    /// `package` is stopped: the starts that go on come to nothing.
     pub fn stop(&mut self, package: &str, cause: StopCause) {
-        let s = self.stops.entry(package.to_string()).or_insert(Stops {
-            count: 0,
-            cause,
-            active: 0,
-        });
-        s.count += 1;
-        s.cause = cause;
-        s.active += 1;
-    }
-
-    pub fn stop_ended(&mut self, package: &str) {
-        if let Some(s) = self.stops.get_mut(package) {
-            s.active = s.active.saturating_sub(1);
+        self.stop_count += 1;
+        let number = self.stop_count;
+        self.stops
+            .insert(package.to_string(), Stop { number, cause });
+        if let Some(told) = &self.on_stop {
+            told(package, number, cause);
         }
     }
 
@@ -695,7 +705,7 @@ mod tests {
         let (main, side) = (host("a.b", "a.b", 1, 1), host("a.b", "a.b:c", 2, 2));
         let other = host("c.d", "c.d", 3, 3);
         p.add(main.clone(), false);
-        assert!(p.begin(&side.key, Some(p.asked("a.b"))));
+        assert!(p.begin(&side.key, Some(p.asked())));
         assert!(p.begin(&other.key, None));
         p.starts(&side.key);
         assert!(p.stopped_start(&side.key).is_none() && !p.has_stopped_start("a.b"));
@@ -715,7 +725,6 @@ mod tests {
         assert!(!p.has_stopped_start("a.b") && p.is_running("a.b"));
         p.remove(&side);
         p.remove(&main);
-        p.stop_ended("a.b");
         assert!(!p.is_running("a.b"));
     }
 
@@ -731,29 +740,55 @@ mod tests {
     }
 
     #[test]
-    fn what_was_asked_for_before_a_stop_or_during_it_does_not_start() {
+    fn what_was_asked_for_before_a_stop_does_not_start() {
         let mut p = Processes::<Fake>::default();
         let (key, other) = (
             ProcessKey::new("a.b", "a.b:c"),
             ProcessKey::new("c.d", "c.d"),
         );
-        let (before, theirs) = (p.asked("a.b"), p.asked("c.d"));
+        let before = p.asked();
         p.stop("a.b", StopCause::Stopped);
+        let between = p.asked();
         p.stop("a.b", StopCause::PermissionRevoked);
-        let during = p.asked("a.b");
-        assert!(!p.begin(&key, Some(before)) && !p.begin(&key, Some(during)));
+        assert!(!p.begin(&key, Some(before)) && !p.begin(&key, Some(between)));
         assert!(!p.is_running("a.b"));
-        assert!(p.begin(&other, Some(theirs)));
-        // One of the two stops goes on.
-        p.stop_ended("a.b");
-        assert!(!p.begin(&key, Some(during)));
-        p.stop_ended("a.b");
-        assert!(!p.begin(&key, Some(before)));
-        assert!(p.begin(&key, Some(p.asked("a.b"))));
+        // The other package was not stopped.
+        assert!(p.begin(&other, Some(before)));
+        // Whoever knew of both stops asks after them.
+        let after = p.asked();
+        assert!(p.begin(&key, Some(after)));
+        p.begun_ended(&key);
+        // Another package's stop makes nothing of it old.
+        p.stop("c.d", StopCause::Stopped);
+        assert!(p.stopped_start(&other).is_some());
+        assert!(p.begin(&key, Some(after)) && p.stopped_start(&key).is_none());
         p.begun_ended(&key);
         // The user opens the app while it is stopped: that is after it.
         p.stop("a.b", StopCause::Stopped);
         assert!(p.begin(&key, None) && p.stopped_start(&key).is_none());
+    }
+
+    #[test]
+    fn stops_are_told_in_order_with_their_numbers() {
+        let mut p = Processes::<Fake>::default();
+        p.stop("a.b", StopCause::Stopped);
+        let told = Arc::new(std::sync::Mutex::new(vec![]));
+        let t = told.clone();
+        // A new system server knows the count, not what came before.
+        let known = p.tell_stops(Box::new(move |package, number, cause| {
+            t.lock().unwrap().push((package.to_string(), number, cause));
+        }));
+        assert_eq!(known, 1);
+        assert!(p.begin(&ProcessKey::new("a.b", "a.b"), Some(Asked(known))));
+        p.stop("c.d", StopCause::DataCleared);
+        p.stop("a.b", StopCause::Stopped);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                ("c.d".to_string(), 2, StopCause::DataCleared),
+                ("a.b".to_string(), 3, StopCause::Stopped),
+            ]
+        );
     }
 
     #[test]

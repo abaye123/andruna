@@ -127,8 +127,8 @@ final class BroadcastQueues<P> {
          */
         P running(String name);
 
-        /** Starts the process {@code name}; {@link #started} answers. */
-        void start(String name);
+        /** Starts the process {@code name} for {@code first}; {@link #started} answers. */
+        void start(String name, Receiver<P> first);
 
         /**
          * Sends the broadcast to one receiver in {@code process}. True when
@@ -270,7 +270,10 @@ final class BroadcastQueues<P> {
         }
     }
 
-    /** {@link Host#start} is answered: the process runs, or did not start. */
+    /**
+     * {@link Host#start} is answered: the process runs, or did not start.
+     * {@code ok} without a process: what waits now is looked at again.
+     */
     synchronized void started(String name, boolean ok) {
         Queue<P> q = mQueues.get(name);
         if (q == null || !q.starting) {
@@ -311,6 +314,16 @@ final class BroadcastQueues<P> {
                 end(q.active, End.DIED);
             }
             drop(q, d -> true, End.DIED);
+        }
+    }
+
+    /** What is for the receivers {@code which} says is over: their package was stopped. */
+    synchronized void stopped(java.util.function.Predicate<Receiver<P>> which) {
+        for (Queue<P> q : new ArrayList<>(mQueues.values())) {
+            if (q.active != null && which.test(q.active.target())) {
+                end(q.active, End.DIED);
+            }
+            drop(q, d -> which.test(d.target()), End.DIED);
         }
     }
 
@@ -400,7 +413,7 @@ final class BroadcastQueues<P> {
                 d.tries++;
                 mStarts++;
                 q.starting = true;
-                return () -> mHost.start(q.name);
+                return () -> mHost.start(q.name, d.target());
             }
         }
         return null;

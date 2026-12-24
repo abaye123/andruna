@@ -808,6 +808,18 @@ impl Supervisor {
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
+        // From here on it hears of every stop, before a process ends for it.
+        let told = Arc::downgrade(&server);
+        let known = self
+            .processes()
+            .tell_stops(Box::new(move |package, number, cause| {
+                if let Some(told) = told.upgrade()
+                    && let Err(e) = told.package_stopped(package, number, cause)
+                {
+                    warn!("package_stop_not_told", package = package, error = e);
+                }
+            }));
+        let _ = server.stops_known(known);
         let _ = self
             .network()
             .with_current(|w, n, o| server.network_now(w, n, o));
@@ -900,15 +912,7 @@ impl Supervisor {
         // runs on its own thread: a start waits for the system server,
         // whose output thread this is.
         let me = Arc::downgrade(self);
-        server.set_start_handler(Box::new(move |key, activity| {
-            // In the order of the lines: a stop after this one is a stop of
-            // what is asked for here, however long the start waits.
-            let Some(asked) = me
-                .upgrade()
-                .map(|s: Arc<Self>| s.processes().asked(&key.package))
-            else {
-                return;
-            };
+        server.set_start_handler(Box::new(move |key, activity, asked| {
             let (me, key, activity) = (me.clone(), key.clone(), activity.to_string());
             let _ = std::thread::Builder::new()
                 .name("pending-start".into())
@@ -925,7 +929,7 @@ impl Supervisor {
                             package = package,
                             error = e.message
                         );
-                        sup.tell_start_failed(&key, &e);
+                        sup.tell_start_failed(&key, asked, &e);
                         if e.window_shown {
                             // The caller is an app: nobody else tells the
                             // user, who saw the window open.
@@ -938,7 +942,6 @@ impl Supervisor {
         server.set_process_handler(Box::new(move |r| {
             let me = me.clone();
             let mut windowed = false;
-            let mut asked = None;
             // Marked at once: a start asked for after this line waits for
             // the process to end instead of finding it running.
             let ending = match &r {
@@ -977,12 +980,7 @@ impl Supervisor {
                     });
                     None
                 }
-                framework::ProcessRequest::Start { key, .. } => {
-                    // In the order of the lines too: a stop after this one
-                    // is a stop of what is asked for here.
-                    asked = me.upgrade().map(|s| s.processes().asked(&key.package));
-                    None
-                }
+                framework::ProcessRequest::Start { .. } => None,
             };
             // Off the system server's output thread: a start waits for
             // sysd's startup and the process, an end for the process.
@@ -993,10 +991,10 @@ impl Supervisor {
                     match r {
                         framework::ProcessRequest::Start {
                             key,
+                            asked,
                             reason,
                             isolated,
                         } => {
-                            let Some(asked) = asked else { return };
                             if let Err(e) = sup.start_process(&key, &reason, asked, isolated) {
                                 warn!(
                                     "background_start_failed",
@@ -1005,7 +1003,7 @@ impl Supervisor {
                                     error = e.message,
                                     process = key
                                 );
-                                sup.tell_start_failed(&key, &e);
+                                sup.tell_start_failed(&key, asked, &e);
                             }
                         }
                         framework::ProcessRequest::Kill { .. } => {
@@ -3788,7 +3786,7 @@ impl Supervisor {
             &StartOrigin::new(&format!("system_server:{reason}")),
             true,
         );
-        let asked = self.processes().asked(package);
+        let asked = self.processes().asked();
         self.start_with(package, None, true, Some(asked))
     }
 
@@ -3958,11 +3956,11 @@ impl Supervisor {
 
     /// Tells the system server that a process it asked for does not come,
     /// so that what waits for it goes on.
-    fn tell_start_failed(&self, key: &ProcessKey, e: &Failure) {
+    fn tell_start_failed(&self, key: &ProcessKey, asked: Asked, e: &Failure) {
         let Some(fw) = self.framework() else { return };
         let server = fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(s) = server
-            && let Err(err) = s.start_failed(key, &e.message)
+            && let Err(err) = s.start_failed(key, asked, &e.message)
         {
             warn!(
                 "start_failed_not_told",
@@ -4673,7 +4671,8 @@ impl Supervisor {
             .and_then(|_| server.task_windows(&pkg.name, self.several_windows(&pkg.name)))
             .and_then(|_| {
                 let runs_as = isolated.as_ref().map_or(uid, |i| i.uid);
-                server.launch(seq, key, runs_as, activity, background)
+                let begun = self.processes().begun_at(key);
+                server.launch(seq, key, runs_as, activity, background, begun)
             })
             .map_err(|e| fail(format!("cannot reach the system server: {e}")))?;
         let own_code = andruna_ipc::host::Mount {
@@ -5370,7 +5369,10 @@ impl Supervisor {
         let (hosts, starting) = {
             let mut p = self.processes();
             p.stop(package, cause);
-            (p.hosts_of(package), p.has_stopped_start(package))
+            let hosts = p.hosts_of(package);
+            // At once, so that a start from here on waits for their end.
+            hosts.iter().for_each(|h| h.stopping(cause));
+            (hosts, p.has_stopped_start(package))
         };
         std::thread::scope(|t| {
             let Some((first, others)) = hosts.split_first() else {
@@ -5385,16 +5387,13 @@ impl Supervisor {
             }
             self.stop_host(first, cause);
         });
-        let mut p = self.processes();
         if starting {
-            p = self
+            let _ = self
                 .exited
-                .wait_timeout_while(p, STOP_GRACE * 2, |p| p.has_stopped_start(package))
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+                .wait_timeout_while(self.processes(), STOP_GRACE * 2, |p| {
+                    p.has_stopped_start(package)
+                });
         }
-        p.stop_ended(package);
-        drop(p);
         if hosts.is_empty() && !starting {
             return Err(Failure::new(
                 ErrorCode::NotRunning,

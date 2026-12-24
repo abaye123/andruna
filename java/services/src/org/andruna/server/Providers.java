@@ -27,7 +27,10 @@ final class Providers {
     /** The app processes. */
     interface Processes {
         /** The process, started when it does not run; null when it did not come in time. */
-        ProcessRecord start(ProcessKey process, long timeoutMs);
+        ProcessRecord start(ProcessKey process, long timeoutMs, long asked);
+
+        /** The stops of packages; {@code asked} above is its {@link PackageStops#now}. */
+        PackageStops stops();
 
         /** The attached process {@code pid}, or null. */
         ProcessRecord of(int pid);
@@ -102,6 +105,10 @@ final class Providers {
 
     /** The provider of {@code authority} for a caller, or null when there is none. */
     ContentProviderHolder get(String authority, int uid, int pid, String callingPackage) {
+        long asked = mProcesses.stops().now();
+        if (mProcesses.stops().fromStopped(pid)) {
+            return null;
+        }
         ProviderInfo pi = mGrants.provider(authority);
         if (pi == null) {
             return null;
@@ -115,6 +122,10 @@ final class Providers {
         ProcessRecord caller = mProcesses.of(pid);
         synchronized (mPublished) {
             Published p = mPublished.get(authority);
+            if (p != null && mProcesses.stops().fromStopped(p.pid)) {
+                mPublished.remove(authority);
+                p = null;
+            }
             if (p != null && p.pid == pid) {
                 return p.holder;
             }
@@ -128,7 +139,7 @@ final class Providers {
             }
         }
         long end = System.currentTimeMillis() + PUBLISH_TIMEOUT_MS;
-        ProcessRecord process = mProcesses.start(home, PUBLISH_TIMEOUT_MS);
+        ProcessRecord process = mProcesses.start(home, PUBLISH_TIMEOUT_MS, asked);
         if (process == null) {
             return null;
         }
