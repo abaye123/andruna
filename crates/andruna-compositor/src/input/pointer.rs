@@ -150,7 +150,7 @@ impl PointerTracker {
     }
 
     /// The `ACTION_CANCEL` of the gesture in progress, which goes on here:
-    /// the app loses it to a drag (ADR 0262). `None` without one.
+    /// the app loses it to a drag (ADR 0274). `None` without one.
     pub fn held(&self, time_ns: i64, meta: i32) -> Option<MotionEvent> {
         self.is_down().then(|| {
             let mut e = self.event(ACTION_CANCEL, time_ns, meta, self.active_pointers());

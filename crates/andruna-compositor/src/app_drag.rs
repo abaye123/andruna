@@ -1,4 +1,4 @@
-//! A drag the window's app started (`View.startDragAndDrop`, ADR 0262).
+//! A drag the window's app started (`View.startDragAndDrop`, ADR 0274).
 //!
 //! From the start on, the gesture that drags is no longer the app's: the
 //! app got its `ACTION_CANCEL`, and each further event of that gesture

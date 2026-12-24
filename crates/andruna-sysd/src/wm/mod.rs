@@ -401,7 +401,7 @@ pub struct WindowManager {
 
     /// The driver's requests to app-owned windows waiting for answers.
     requests: app_drive::Requests,
-    /// What the apps drag themselves (ADR 0262).
+    /// What the apps drag themselves (ADR 0274).
     drags: app_drag::AppDrags,
 
     /// The window watcher and sysd's location indicators of app-owned

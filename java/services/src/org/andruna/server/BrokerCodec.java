@@ -74,7 +74,7 @@ public final class BrokerCodec {
     public static final int DRAG = 0x0351;
     public static final int DRAG_ACCEPT = 0x0352;
     /**
-     * The caller drags something of its own (ADR 0262): {@link Message#drag} its number,
+     * The caller drags something of its own (ADR 0274): {@link Message#drag} its number,
      * at least {@link #OWN_DRAG}, {@link Message#device} and {@link Message#pointer} the
      * pointer that drags, {@link Message#shadow} the surface shown at it (0: none) with
      * its pixel {@link Message#x}, {@link Message#y} there, {@link Message#perMille} its

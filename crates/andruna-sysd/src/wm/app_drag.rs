@@ -1,4 +1,4 @@
-//! What an app drags itself (`View.startDragAndDrop`, ADR 0262), in the
+//! What an app drags itself (`View.startDragAndDrop`, ADR 0274), in the
 //! compositor of its task window.
 //!
 //! The system server asks for the drag ([`crate::drag::Windows`]); sysd

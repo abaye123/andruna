@@ -31,7 +31,7 @@ import java.util.function.Function;
  * {@code DragEvent}s of Android's window manager. {@link DragTargets} has
  * the rules.
  *
- * <p>What an app drags itself ({@code View.startDragAndDrop}, ADR 0262)
+ * <p>What an app drags itself ({@code View.startDragAndDrop}, ADR 0274)
  * starts here ({@link #perform}) and stays in its task window: sysd's
  * compositor, or the app's, takes the gesture and shows the app's picture at
  * the pointer.

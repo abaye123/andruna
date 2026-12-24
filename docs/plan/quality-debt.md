@@ -2277,7 +2277,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: a timer in sysd on `while-in-use`, which revokes and ends the
   process as Android does. (crates/andruna-sysd/src/permissions.rs)
 
-## Drags from Windows and in an app (ADR 0241, 0262)
+## Drags from Windows and in an app (ADR 0241, 0274)
 
 - **No drags out of an app or between apps** - what an app drags stays in its
   windows, also with `DRAG_FLAG_GLOBAL`. Proper: an OLE drag source in sysd

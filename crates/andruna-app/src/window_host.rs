@@ -509,7 +509,7 @@ impl WindowHost {
                 c.close(w)?
             }
             ToApp::ImeCommitted { id } => c.ime_committed(id)?,
-            // What the app drags itself (ADR 0262).
+            // What the app drags itself (ADR 0274).
             ToApp::StartDrag {
                 id,
                 device,

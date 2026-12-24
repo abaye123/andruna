@@ -1,4 +1,4 @@
-# 0262 - What an app drags in its own windows
+# 0274 - What an app drags in its own windows
 
 **Status:** proposed.
 

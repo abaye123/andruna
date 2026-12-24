@@ -1,4 +1,4 @@
-//! What an app drags itself (ADR 0262), with the background driver's
+//! What an app drags itself (ADR 0274), with the background driver's
 //! touches (ADR 0164): the app loses the gesture and hears nothing more of
 //! it, its picture follows the finger above everything the app shows, also
 //! when the app let go of that surface, the pointer's way is reported, and

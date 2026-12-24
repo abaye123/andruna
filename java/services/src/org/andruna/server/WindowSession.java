@@ -51,7 +51,7 @@ import java.util.Map;
  * <p>Implemented: addToDisplay, addToDisplayAsUser, relayout, relayoutAsync,
  * finishDrawing, remove, setOnBackInvokedCallbackInfo, onRectangleOnScreenRequested
  * (nothing acts on it); for drags from Windows (ADR 0241) and an app's own
- * (ADR 0262) performDrag, cancelDragAndDrop, reportDropResult,
+ * (ADR 0274) performDrag, cancelDragAndDrop, reportDropResult,
  * dragRecipientEntered and dragRecipientExited; getWindowId. Other methods: Android's
  * unsupported path.
  */

@@ -113,7 +113,7 @@ pub struct Broker {
     /// Pictures taken for apps (ADR 0240).
     pictures: Option<Arc<crate::pictures::Pictures>>,
     /// Drags over apps' windows: from Windows (ADR 0241) and the apps' own
-    /// (ADR 0262).
+    /// (ADR 0274).
     drags: Option<Arc<crate::drag::Drags>>,
     /// The channel served now: the last one opened.
     current: Mutex<Option<Arc<SeqPacket>>>,
@@ -367,7 +367,7 @@ impl Broker {
     }
 
     /// Tells the system server of drags from Windows (ADR 0241) and starts
-    /// the apps' own (ADR 0262).
+    /// the apps' own (ADR 0274).
     pub fn with_drags(mut self, drags: Arc<crate::drag::Drags>) -> Self {
         self.drags = Some(drags);
         self

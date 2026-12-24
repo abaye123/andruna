@@ -1,5 +1,5 @@
 //! What an app drags inside its own windows (`View.startDragAndDrop`, ADR
-//! 0262), with both owners of its task window (ADR 0172): a long press and
+//! 0274), with both owners of its task window (ADR 0172): a long press and
 //! a move of the background driver's finger (ADR 0164), the app's picture
 //! at the finger, and Android's `DragEvent`s for the app's views.
 //!

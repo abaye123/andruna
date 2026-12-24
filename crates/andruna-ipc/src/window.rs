@@ -559,7 +559,7 @@ pub enum ToApp {
     RemoveSurface {
         surface: u64,
     },
-    /// The app starts a drag (`View.startDragAndDrop`, ADR 0262) with the
+    /// The app starts a drag (`View.startDragAndDrop`, ADR 0274) with the
     /// pointer `pointer` of the Android device `device`, which is down;
     /// answered by [`FromApp::DragStarted`]. `shadow` is the child surface
     /// (ADR 0120) with the picture shown at the pointer (0: none), `hot`

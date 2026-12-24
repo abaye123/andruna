@@ -6,7 +6,7 @@ import java.util.function.Predicate;
 
 /**
  * One drag over one app's windows, from outside (ADR 0241) or its own (ADR
- * 0262), by the rules of Android's DragState and DragDropController: which
+ * 0274), by the rules of Android's DragState and DragDropController: which
  * windows hear what, and whose answers count.
  *
  * <ul>

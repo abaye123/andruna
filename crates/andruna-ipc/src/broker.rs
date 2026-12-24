@@ -926,7 +926,7 @@ pub enum Call {
     /// what Windows shows at the pointer (ADR 0241). [`Reply::Done`].
     DragAccept { caller: Caller, drag: u64, on: bool },
     /// The system server's: the caller drags something of its own
-    /// (`View.startDragAndDrop`, ADR 0262) with the pointer `pointer` of
+    /// (`View.startDragAndDrop`, ADR 0274) with the pointer `pointer` of
     /// the Android device `device`, which is down in its window:
     /// [`Reply::DragStarted`]. The system server names the drag (`drag`,
     /// at least [`OWN_DRAG`]): [`Notice::Drag`] tells of it from here on,
@@ -977,7 +977,7 @@ pub enum Call {
 pub const OWN_DRAG: u64 = 1 << 62;
 
 /// What happens to a drag over an app's window: one from Windows (ADR
-/// 0241), or the app's own (ADR 0262), which has no clip here: the system
+/// 0241), or the app's own (ADR 0274), which has no clip here: the system
 /// server knows it. A position is in the app's pixels from the task
 /// window's corner.
 #[derive(Clone, Debug, PartialEq, Eq)]

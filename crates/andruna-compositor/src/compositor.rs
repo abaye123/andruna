@@ -409,7 +409,7 @@ const STARTING_REVEAL_TIMER: usize = 6;
 pub const STARTING_REVEAL_MS: u32 = 20_000;
 /// Pulls a touchpad gesture's updates while it runs.
 const TOUCHPAD_TIMER: usize = 7;
-/// Reports the last move of the app's drag (ADR 0262).
+/// Reports the last move of the app's drag (ADR 0274).
 const DRAG_TIMER: usize = 8;
 /// About a frame; Windows' timers round it up to their resolution.
 const TOUCHPAD_UPDATE_MS: u32 = 8;
@@ -704,7 +704,7 @@ impl Compositor {
     }
 
     /// The gesture in progress on `w` becomes a drag of its app
-    /// (`View.startDragAndDrop`, ADR 0262): the app's window gets its
+    /// (`View.startDragAndDrop`, ADR 0274): the app's window gets its
     /// `ACTION_CANCEL`, the shadow shows above all of the app's content
     /// and follows the pointer, and [`Event::Drag`] says where that is,
     /// until [`Compositor::end_drag`]. Returns the pointer's place in the
@@ -973,7 +973,7 @@ struct Win {
     commit_wait: Option<(u32, i64)>,
     /// Where the current pointer gesture goes.
     gesture: crate::child_input::Target,
-    /// The app's drag (ADR 0262), with its shadow while that shows.
+    /// The app's drag (ADR 0274), with its shadow while that shows.
     drag: Option<(AppDrag, Option<SurfaceId>)>,
     /// Whether the Windows window has the keyboard focus, and which of
     /// the task's windows gets it.
@@ -1803,7 +1803,7 @@ fn send_occluders(w: &mut Win, force: bool) {
 /// Puts the window's surfaces in their visual order: by z order, each
 /// with its backing at the bottom, then its child surfaces below it, the
 /// surface itself, its child surfaces above it (ADR 0120). The shadow of a
-/// drag is above everything (ADR 0262).
+/// drag is above everything (ADR 0274).
 fn restack(w: &Win) -> io::Result<()> {
     let mut tops: Vec<&Surf> = w.surfaces.iter().filter(|v| v.child.is_none()).collect();
     tops.sort_by_key(|v| v.z);

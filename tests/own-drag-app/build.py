@@ -1,6 +1,6 @@
 """Builds owndrag.apk from src/ with tests/headless-activity/build.py's steps
 (aapt2, javac, d8, zipalign, apksigner with a key made for the run). The app
-drags things inside its own windows (ADR 0262). The APK is committed so
+drags things inside its own windows (ADR 0274). The APK is committed so
 crates/andruna-sysd/tests/own_drag.rs needs no SDK; rerun this script only to
 change the app.
 

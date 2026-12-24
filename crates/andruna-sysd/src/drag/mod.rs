@@ -19,7 +19,7 @@
 //! takes the drop, else the sign that nothing does; and without a taker the
 //! drop is not made at all, as OLE does it.
 //!
-//! What an app drags itself (`View.startDragAndDrop`, ADR 0262) stays in its
+//! What an app drags itself (`View.startDragAndDrop`, ADR 0274) stays in its
 //! window and goes the same way to the system server, which asked for it
 //! ([`Drags::start`]) and knows what is dragged: here are only the pointer's
 //! steps, from the window's compositor ([`Windows`]).

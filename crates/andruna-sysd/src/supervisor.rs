@@ -1778,7 +1778,7 @@ impl Supervisor {
     }
 
     /// Drags over apps' windows, whoever owns those: from Windows (ADR
-    /// 0241) and the apps' own (ADR 0262).
+    /// 0241) and the apps' own (ADR 0274).
     pub fn drags(self: &Arc<Self>) -> &Arc<crate::drag::Drags> {
         self.drags.get_or_init(|| {
             let drags = crate::drag::Drags::new(self.documents.clone());
