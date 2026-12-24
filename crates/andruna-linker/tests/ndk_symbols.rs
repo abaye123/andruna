@@ -1,9 +1,11 @@
 //! The NDK's symbol lists: every function AOSP's `libmediandk.map.txt` names
 //! is exported by the libmediandk.so Andruna ships (ADR 0198), so that an
 //! app linked against the NDK's stub of any API level up to the pinned one
-//! finds what it needs. And RenderScript's libraries (ADR 0222) export
-//! what libRS.map and libRS's dispatch table name (also needs
-//! frameworks/rs in third_party/aosp, `cargo xtask fetch`).
+//! finds what it needs. libandroid.so and the libraries it needs define what
+//! `libandroid.map.txt` names, but for a list of what is not built (ADR 0113).
+//! And RenderScript's libraries (ADR 0222) export what libRS.map and libRS's
+//! dispatch table name. (The last two also need frameworks/base and
+//! frameworks/rs in third_party/aosp, `cargo xtask fetch`.)
 //!
 //! Needs stages framework and framework-java (`cargo xtask fetch-guest`);
 //! without them the test reports that and passes, unless
@@ -140,6 +142,71 @@ fn libmediandk_exports_the_ndk_symbol_list() {
         "{} of {} symbols missing: {missing:?}",
         missing.len(),
         want.len()
+    );
+}
+
+/// What `libandroid.map.txt` names for apps and Andruna does not build
+/// (docs/plan/quality-debt.md, "libandroid coverage"): how the names begin.
+/// An app that calls one without asking whether it is there calls address 0.
+const LIBANDROID_NOT_BUILT: &[&str] = &[
+    // The system's own.
+    "AActivityManager_",
+    "ARunningAppProcessInfo_",
+    "ADynamicInstrumentationManager_",
+    // Embedded surfaces' input and the display's color tables.
+    "AInputReceiver",
+    "AInputTransferToken_",
+    "ADisplayLuts",
+    "ASurfaceTransaction_setLuts",
+    // Services without ART, and the memory of neural processors.
+    "ANativeService_",
+    "ANpu",
+];
+
+/// An app finds a function of the NDK's libandroid in libandroid.so or in a
+/// library it needs (libnativewindow, libnativedisplay, libhwui).
+#[test]
+fn libandroid_and_what_it_needs_define_the_ndk_symbol_list() {
+    let arch = if cfg!(target_arch = "x86_64") {
+        "x64"
+    } else {
+        "arm64"
+    };
+    let map = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../third_party/aosp/frameworks/base/native/android/libandroid.map.txt");
+    let art = out().join(format!("guest/{arch}/art-root/lib64"));
+    let hwui = out().join(format!("guest/{arch}/hwui/out"));
+    let (Some(map), Some(so), Some(_)) = (
+        read(&map),
+        read(&art.join("libandroid.so")),
+        read(&hwui.join("libhwui.so")),
+    ) else {
+        return;
+    };
+    let map = String::from_utf8(map).expect("UTF-8");
+    // The second version is the platform's, with C++ names.
+    let (apps, _) = map
+        .split_once("LIBANDROID_PLATFORM")
+        .expect("the platform's version");
+    let want = wanted(apps);
+    assert!(want.len() > 400, "only {} names in the list", want.len());
+    let mut have = exported(&so);
+    for name in needed(&so) {
+        if let Some(path) = [&art, &hwui]
+            .map(|d| d.join(&name))
+            .iter()
+            .find(|p| p.is_file())
+        {
+            have.extend(exported(&std::fs::read(path).expect("readable")));
+        }
+    }
+    let built = |n: &str| !LIBANDROID_NOT_BUILT.iter().any(|p| n.starts_with(p));
+    let missing: Vec<&String> = want.difference(&have).filter(|n| built(n)).collect();
+    assert!(missing.is_empty(), "not defined: {missing:?}");
+    let known: Vec<&String> = want.intersection(&have).filter(|n| !built(n)).collect();
+    assert!(
+        known.is_empty(),
+        "defined, but in the list of what is not built: {known:?}"
     );
 }
 
