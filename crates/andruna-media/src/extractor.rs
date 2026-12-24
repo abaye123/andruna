@@ -202,9 +202,15 @@ impl Extractor {
     }
 
     /// The picture decoded last (after `OP_PICTURE`), empty when there was
-    /// none.
+    /// none or [`Extractor::drop_picture`] was called.
     pub fn with_picture<R>(&self, f: impl FnOnce(&Picture) -> R) -> R {
         f(&self.view.lock().unwrap_or_else(|e| e.into_inner()).picture)
+    }
+
+    /// Frees the picture: an app may keep its retriever, and one of 4K has
+    /// 33 MB.
+    pub fn drop_picture(&self) {
+        self.view.lock().unwrap_or_else(|e| e.into_inner()).picture = Picture::default();
     }
 
     /// The current sample (after `OP_PEEK`), `None` at the end or before.
@@ -687,19 +693,21 @@ impl Demux for MfDemux {
     }
 
     fn seek(&mut self, time_us: i64) -> Result<(), i32> {
-        // Media Foundation refuses times after the end of some files;
-        // Android goes to the last sync sample.
-        let time_us = match self.duration {
-            Some(end) if end > 0 => time_us.min(end),
-            _ => time_us,
+        let go = |t: i64| {
+            let v = PROPVARIANT::from(t.saturating_mul(10));
+            // SAFETY: a seek in 100 ns units (GUID_NULL).
+            unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &v) }.map_err(mf_err)
         };
-        let v = PROPVARIANT::from(time_us.saturating_mul(10));
-        // SAFETY: a seek in 100 ns units (GUID_NULL).
-        unsafe {
-            self.reader
-                .SetCurrentPosition(&GUID::zeroed(), &v)
-                .map_err(mf_err)?;
-        }
+        // Media Foundation refuses times after the end of some files;
+        // Android goes to the last sync sample. Only then: the length a file
+        // says can be less than what is in it.
+        let time_us = match (go(time_us), self.duration) {
+            (Err(_), Some(end)) if end > 0 && end < time_us => {
+                go(end)?;
+                end
+            }
+            (r, _) => r.map(|()| time_us)?,
+        };
         self.ended.iter_mut().for_each(|e| *e = false);
         self.reposition = None;
         self.last_us = time_us;

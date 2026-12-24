@@ -329,7 +329,8 @@ gfn! {
 gfn! {
     /// `int64_t andruna_extractor_picture(uint64_t, void* dst, uint64_t
     /// cap)`: copies the picture decoded last, rows of R, G, B, A; its
-    /// length, `-ENOSPC` when it does not fit, `-ENODATA` without one.
+    /// length, `-ENOSPC` when it does not fit, `-ENODATA` without one. It
+    /// can be copied once.
     ///
     /// # Safety
     ///
@@ -339,7 +340,7 @@ gfn! {
             let Some(x) = extractor(h) else {
                 return i64::from(errno::EINVAL);
             };
-            x.with_picture(|p| {
+            let n = x.with_picture(|p| {
                 if p.rgba.is_empty() {
                     return i64::from(errno::ENODATA);
                 }
@@ -349,7 +350,11 @@ gfn! {
                 // SAFETY: `cap` writable bytes, checked above.
                 unsafe { std::ptr::copy_nonoverlapping(p.rgba.as_ptr(), dst, p.rgba.len()) };
                 p.rgba.len() as i64
-            })
+            });
+            if n > 0 {
+                x.drop_picture();
+            }
+            n
         })
     }
 }

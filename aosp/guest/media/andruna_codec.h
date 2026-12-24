@@ -158,7 +158,7 @@ ANDRUNA_CODEC_WEAK int32_t andruna_extractor_sample(uint64_t handle,
 // Copies the current sample: its length, -ENOSPC, or -ENODATA at the end.
 ANDRUNA_CODEC_WEAK int64_t andruna_extractor_sample_data(uint64_t handle, void* dst, uint64_t cap);
 // Copies the picture decoded last, rows of R, G, B, A: its length, -ENOSPC,
-// or -ENODATA when there is none.
+// or -ENODATA when there is none. The host frees it then.
 ANDRUNA_CODEC_WEAK int64_t andruna_extractor_picture(uint64_t handle, void* dst, uint64_t cap);
 ANDRUNA_CODEC_WEAK int32_t andruna_extractor_close(uint64_t handle);
 
