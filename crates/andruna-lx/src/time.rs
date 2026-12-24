@@ -260,20 +260,28 @@ mod tests {
     #[test]
     fn sleep_is_not_short() {
         let start = monotonic_ns();
-        nanosleep(&Timespec {
+        // A signal another test sends to the process may end a sleep early:
+        // it goes on for the time left.
+        let mut left = Timespec {
             tv_sec: 0,
             tv_nsec: 1_500_000,
-        })
-        .unwrap();
+        };
+        while let Err(e) = nanosleep(&left) {
+            let Interrupted::Signal(rest) = e else {
+                panic!("{e:?}");
+            };
+            left = rest;
+        }
         assert!(monotonic_ns() - start >= 1_500_000);
 
         let deadline = clock_gettime(CLOCK_MONOTONIC).unwrap().as_nanos() + 3_000_000;
-        clock_nanosleep(
+        while let Err(e) = clock_nanosleep(
             CLOCK_MONOTONIC,
             TIMER_ABSTIME,
             &Timespec::from_nanos(deadline),
-        )
-        .unwrap();
+        ) {
+            assert!(matches!(e, Interrupted::Signal(_)), "{e:?}");
+        }
         assert!(monotonic_ns() >= deadline);
         // A deadline in the past returns at once.
         clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &Timespec::default()).unwrap();
