@@ -7,7 +7,9 @@
 //! allowed "only this time" and records 500 ms on each of the three
 //! through sysd's capture channel, then 2 s of float stereo AudioRecord and
 //! 2 s of MediaRecorder into an M4A file (ADR 0176); when that process
-//! ends, the grant ends with it. Without an audio input the second run
+//! ends, the grant ends with it. Between the two another app
+//! (tests/mute-app) mutes the microphone and ends: its mute ends with it,
+//! and the second run records sound (ADR 0273). Without an audio input the second run
 //! expects Android's errors (AudioRecord uninitialized, MediaRecorder's
 //! prepare throwing IOException), never silence.
 //!
@@ -18,6 +20,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use andruna_ipc::{DialogBody, choice};
@@ -29,6 +32,8 @@ use andruna_sysd::{Activity, Layout, Supervisor};
 mod common;
 
 const PACKAGE: &str = "org.andruna.capture";
+/// The app that mutes the microphone and ends.
+const MUTER: &str = "org.andruna.mute";
 const MIC: &str = "android.permission.RECORD_AUDIO";
 
 fn framework_missing(what: &str) {
@@ -120,6 +125,40 @@ fn num(line: &str, key: &str) -> i64 {
         .find_map(|w| w.strip_prefix(&format!("{key}=")))
         .and_then(|v| v.split(':').next()?.parse().ok())
         .unwrap_or_else(|| panic!("no {key}= in `{line}`"))
+}
+
+/// Another app mutes the microphone, for every app, and ends without turning
+/// it on again: that ends its mute.
+fn muted_by_an_app_that_ends(sup: &Arc<Supervisor>, log_file: &Path) {
+    let (pid, _) = sup.start(MUTER).expect("start");
+    let t = Instant::now();
+    let line = loop {
+        let log = std::fs::read_to_string(log_file).unwrap_or_default();
+        if let Some((_, l)) = log.split_once("mute-app: ") {
+            break l.lines().next().unwrap_or_default().to_string();
+        }
+        assert!(t.elapsed() < Duration::from_secs(120), "no word of {MUTER}");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(line.starts_with("muted false then true"), "{line}");
+    let muted = sup
+        .system_server()
+        .expect("a system server")
+        .microphone_muted();
+    let becomes = |want: bool| {
+        let t = Instant::now();
+        while muted.load(Ordering::SeqCst) != want {
+            assert!(t.elapsed() < Duration::from_secs(30), "not muted={want}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    becomes(true);
+    sup.stop(MUTER).expect("stop");
+    assert!(
+        sup.wait_exit(MUTER, pid, Duration::from_secs(30)).is_some(),
+        "{MUTER} did not end"
+    );
+    becomes(false);
 }
 
 #[test]
@@ -225,6 +264,13 @@ fn record_audio_is_asked_for_and_capture_goes_through_sysd() {
     let rec = store.get(PACKAGE).unwrap();
     assert!(!rec.runtime.is_granted(MIC));
     assert_eq!(rec.runtime.denials(MIC), 1);
+
+    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\mute-app\mute.apk");
+    assert_eq!(
+        store.install(&[apk]).expect("install").record.package,
+        MUTER
+    );
+    muted_by_an_app_that_ends(&sup, &log_file);
 
     // Allowed only this time: the three APIs record through sysd.
     println!("second run (Only this time):");

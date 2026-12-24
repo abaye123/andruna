@@ -107,7 +107,7 @@ public final class AudioService extends Binder {
     private final Map<Integer, Player> mPlayers = new HashMap<>();
     /** Sends a broadcast from the system (set by SystemServer). */
     private volatile Consumer<Intent> mBroadcaster;
-    private final CallAudio mCalls = new CallAudio(this::broadcast);
+    private final CallAudio mCalls;
     /** The last media volume and mute seen (for the change broadcasts). */
     private int mLastMusic = -1;
     private boolean mLastMute;
@@ -118,7 +118,8 @@ public final class AudioService extends Binder {
     static final float DUCK = 0.2f;
     static final String TAG = "AudioService";
 
-    public AudioService() {
+    AudioService(ProcessRuns runs) {
+        mCalls = new CallAudio(this::broadcast, runs);
         attachInterface(null, DESCRIPTOR);
         mCoverage = new Coverage(NAME, getClass(), IAudioService.Stub.class);
         for (Field f : IAudioService.Stub.class.getDeclaredFields()) {
@@ -830,6 +831,11 @@ public final class AudioService extends Binder {
     public void setMicrophoneMute(Parcel data, Parcel reply) {
         mCalls.setMicrophoneMute(data.readBoolean());
         returnVoid(reply);
+    }
+
+    /** The app process {@code pid} ended. */
+    void processDied(int pid) {
+        mCalls.processDied(pid);
     }
 
     public void isMicrophoneMuted(Parcel data, Parcel reply) {

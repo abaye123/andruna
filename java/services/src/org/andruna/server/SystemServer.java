@@ -149,7 +149,7 @@ public final class SystemServer {
         s.put(WindowManagerService.NAME,
                 new WindowManagerService(display, control, hello, drags));
         s.put(ClipboardService.NAME, new ClipboardService(control, uriGrants));
-        AudioService audio = new AudioService();
+        AudioService audio = new AudioService(control.runs());
         s.put(AudioService.NAME, audio);
         s.put(MediaRouterService.NAME, new MediaRouterService(audio));
         atm.setPickers(new Pickers(control, atm));
@@ -393,6 +393,7 @@ public final class SystemServer {
         }
         am.setProcessDeaths(pid -> {
             sensors.processDied(pid);
+            audio.processDied(pid);
             if (nfc != null) {
                 nfc.processDied(pid);
             }

@@ -39,7 +39,7 @@ final class CallAudio {
             new RemoteCallbackList<>();
     /** The mode the listeners were told last. */
     private int mMode = AudioSystem.MODE_NORMAL;
-    private boolean mMicrophoneMuted;
+    private final MicrophoneMute mMicrophone;
     /** The device each app chose for its call, by uid. */
     private final Map<Integer, Route> mRoutes = new HashMap<>();
     private final RemoteCallbackList<ICommunicationDeviceDispatcher> mDeviceListeners =
@@ -51,8 +51,9 @@ final class CallAudio {
     private AudioManager mEndpoints;
     private boolean mScoByApp;
 
-    CallAudio(Consumer<Intent> broadcaster) {
+    CallAudio(Consumer<Intent> broadcaster, ProcessRuns runs) {
         mBroadcaster = broadcaster;
+        mMicrophone = new MicrophoneMute(pid -> runs.of(pid) != null);
     }
 
     /** AudioService.checkAudioSettingsPermission: without it a call does nothing. */
@@ -173,24 +174,40 @@ final class CallAudio {
 
     /**
      * AudioManager.setMicrophoneMute: sysd, which captures for the apps,
-     * delivers silence to all of them until it is turned off.
+     * delivers silence to all of them until an app turns it on again or the
+     * one that muted it ends.
      */
     void setMicrophoneMute(boolean on) {
         if (!mayChange("setMicrophoneMute")) {
             return;
         }
-        synchronized (this) {
-            if (on == mMicrophoneMuted) {
+        synchronized (mMicrophone) {
+            if (!mMicrophone.set(Binder.getCallingPid(), on)) {
                 return;
             }
-            mMicrophoneMuted = on;
-            Control.reply("microphone " + (on ? "muted" : "open"));
+            tellMicrophone();
         }
         mBroadcaster.accept(new Intent(AudioManager.ACTION_MICROPHONE_MUTE_CHANGED));
     }
 
-    synchronized boolean microphoneMuted() {
-        return mMicrophoneMuted;
+    /** With the lock of {@link #mMicrophone}: sysd hears the changes in their order. */
+    private void tellMicrophone() {
+        Control.reply("microphone " + (mMicrophone.muted() ? "muted" : "open"));
+    }
+
+    boolean microphoneMuted() {
+        return mMicrophone.muted();
+    }
+
+    /** The app process {@code pid} ended: so does its mute. */
+    void processDied(int pid) {
+        synchronized (mMicrophone) {
+            if (!mMicrophone.ended(pid)) {
+                return;
+            }
+            tellMicrophone();
+        }
+        mBroadcaster.accept(new Intent(AudioManager.ACTION_MICROPHONE_MUTE_CHANGED));
     }
 
     // ---- the device

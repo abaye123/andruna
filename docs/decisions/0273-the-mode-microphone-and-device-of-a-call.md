@@ -23,9 +23,14 @@ on Android.
   0134). While it is muted, sysd replaces every captured frame with silence
   before it leaves for the app, whichever interface the app records with.
   It applies to all apps, also to captures that already run, until an app
-  turns the microphone on again or the system server ends. Windows' own
-  microphone and other programs are not touched.
-  `ACTION_MICROPHONE_MUTE_CHANGED` goes out.
+  turns the microphone on again. Windows' own microphone and other programs
+  are not touched. `ACTION_MICROPHONE_MUTE_CHANGED` goes out.
+- **The mute ends with the app that set it**, as the mode does. This differs
+  from a phone, where it stays until some app turns the microphone on. A phone
+  offers ways to notice that; Andruna shows no sign of a mute yet (quality
+  debt), so a user whose calling app crashed would have a silent microphone
+  in every other app and nothing to find the reason by. When two apps muted
+  it, it stays until both ended. It ends with the system server too.
 - **The mode** is that of the process that set one last. A process that ends
   or sets the normal mode gives it back to the one before. Apps can set
   ringing and communication; the modes of a phone call, of its redirection
@@ -44,8 +49,9 @@ on Android.
   on a phone whose headset takes no calls: connecting, then disconnected.
 
 ## Consequences
-- An app that mutes the microphone and ends without turning it on leaves it
-  muted for the other apps, as on a phone.
+- While an app that muted the microphone runs, also in the background, the
+  other apps record silence, as on a phone, and only that app's own screen
+  says why.
 - An app that offers a choice between speaker and headset offers what
   Windows plays to now. Its other choices are refused, not ignored.
 - Android gives the mode of an app that neither plays nor records for a call
@@ -53,5 +59,6 @@ on Android.
   mode (quality debt).
 - Verified in `crates/andruna-sysd/tests/system_services.rs` through the
   public API, and with a microphone in `audio_capture.rs` (every sample of
-  a muted recording is 0, and there is sound again after it) and
+  a muted recording is 0, and there is sound again after it; another app
+  records sound after the one that muted the microphone ended) and
   `capture_honest.rs` (muted while a capture runs).
