@@ -50,6 +50,38 @@ pub enum Request {
     Mtu {
         conn: u32,
     },
+    /// Classic discovery (ADR 0268): [`Event::Found`] for each device, then
+    /// [`Event::DiscoveryDone`]. Nothing follows `on: false`.
+    Discovery {
+        on: bool,
+    },
+    /// Pairs with a device; Windows asks the user. [`Event::Bond`] follows.
+    /// `-EBUSY` while another waits.
+    Pair {
+        address: u64,
+    },
+    /// The services of a device: [`Response::Uuids`] with what Windows
+    /// knows, or, `fresh`, the device is asked and [`Event::Uuids`] follows.
+    Uuids {
+        address: u64,
+        fresh: bool,
+    },
+    /// An RFCOMM socket for the caller: [`Response::Socket`]. `service` or
+    /// `channel` is 0.
+    SocketConnect {
+        address: u64,
+        service: u128,
+        channel: u8,
+        secure: bool,
+    },
+    /// One that waits for connections. Both may be 0: any channel, and no
+    /// service record.
+    SocketListen {
+        service: u128,
+        channel: u8,
+        secure: bool,
+        name: String,
+    },
 }
 
 /// The adapter's state.
@@ -64,6 +96,8 @@ pub struct BondedDevice {
     pub low_energy: bool,
     pub class_of_device: u32,
     pub connected: bool,
+    /// [`crate::Bonded::audio`].
+    pub audio: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +143,9 @@ pub enum Response {
         gatt_status: i32,
     },
     Mtu(u16),
+    Uuids(Vec<u128>),
+    /// The app's end of the socket's pipe, a handle of the system server.
+    Socket(u64),
 }
 
 /// sysd's events.
@@ -135,6 +172,25 @@ pub enum Event {
     Adapter {
         state: u8,
     },
+    /// Classic discovery heard a device.
+    Found {
+        address: u64,
+        name: String,
+        class_of_device: u32,
+        /// `i16::MIN` when Windows did not say.
+        rssi: i16,
+    },
+    DiscoveryDone,
+    /// How a [`Request::Pair`] ended.
+    Bond {
+        address: u64,
+        bonded: bool,
+    },
+    /// What a device answered; empty when it did not.
+    Uuids {
+        address: u64,
+        uuids: Vec<u128>,
+    },
 }
 
 #[derive(Default)]
@@ -158,6 +214,17 @@ impl W {
     }
     fn u64(&mut self, v: u64) -> &mut Self {
         self.0.extend_from_slice(&v.to_le_bytes());
+        self
+    }
+    fn uuid(&mut self, v: u128) -> &mut Self {
+        self.0.extend_from_slice(&v.to_be_bytes());
+        self
+    }
+    fn uuids(&mut self, l: &[u128]) -> &mut Self {
+        self.u32(l.len() as u32);
+        for u in l {
+            self.uuid(*u);
+        }
         self
     }
     fn str(&mut self, s: &str) -> &mut Self {
@@ -211,6 +278,15 @@ impl R<'_> {
         a.copy_from_slice(b);
         Ok(u64::from_le_bytes(a))
     }
+    fn uuid(&mut self) -> Result<u128, Malformed> {
+        let mut a = [0u8; 16];
+        a.copy_from_slice(self.take(16)?);
+        Ok(u128::from_be_bytes(a))
+    }
+    fn uuids(&mut self) -> Result<Vec<u128>, Malformed> {
+        let n = self.count(16)?;
+        (0..n).map(|_| self.uuid()).collect()
+    }
     fn str(&mut self) -> Result<String, Malformed> {
         let n = self.u16()? as usize;
         String::from_utf8(self.take(n)?.to_vec()).map_err(|_| Malformed)
@@ -262,6 +338,26 @@ impl Request {
                 .bool(*with_response)
                 .bytes(value),
             Self::Mtu { conn } => w.u8(9).u32(*conn),
+            Self::Discovery { on } => w.u8(10).bool(*on),
+            Self::Pair { address } => w.u8(11).u64(*address),
+            Self::Uuids { address, fresh } => w.u8(12).u64(*address).bool(*fresh),
+            Self::SocketConnect {
+                address,
+                service,
+                channel,
+                secure,
+            } => w
+                .u8(13)
+                .u64(*address)
+                .uuid(*service)
+                .u8(*channel)
+                .bool(*secure),
+            Self::SocketListen {
+                service,
+                channel,
+                secure,
+                name,
+            } => w.u8(14).uuid(*service).u8(*channel).bool(*secure).str(name),
         };
         w.0
     }
@@ -290,6 +386,24 @@ impl Request {
                 value: r.bytes()?,
             },
             9 => Self::Mtu { conn: r.u32()? },
+            10 => Self::Discovery { on: r.bool()? },
+            11 => Self::Pair { address: r.u64()? },
+            12 => Self::Uuids {
+                address: r.u64()?,
+                fresh: r.bool()?,
+            },
+            13 => Self::SocketConnect {
+                address: r.u64()?,
+                service: r.uuid()?,
+                channel: r.u8()?,
+                secure: r.bool()?,
+            },
+            14 => Self::SocketListen {
+                service: r.uuid()?,
+                channel: r.u8()?,
+                secure: r.bool()?,
+                name: r.str()?,
+            },
             _ => return Err(Malformed),
         };
         r.end()?;
@@ -325,7 +439,8 @@ impl Response {
                         .str(&d.name)
                         .bool(d.low_energy)
                         .u32(d.class_of_device)
-                        .bool(d.connected);
+                        .bool(d.connected)
+                        .u8(d.audio);
                 }
             }
             Self::Services(list) => {
@@ -354,6 +469,12 @@ impl Response {
             Self::Mtu(m) => {
                 w.u32(0).u16(*m);
             }
+            Self::Uuids(l) => {
+                w.u32(0).uuids(l);
+            }
+            Self::Socket(h) => {
+                w.u32(0).u64(*h);
+            }
         }
         w.0
     }
@@ -375,7 +496,7 @@ impl Response {
                 name: r.str()?,
             },
             Request::Bonded => {
-                let n = r.count(16)?;
+                let n = r.count(17)?;
                 let mut v = Vec::with_capacity(n);
                 for _ in 0..n {
                     v.push(BondedDevice {
@@ -384,6 +505,7 @@ impl Response {
                         low_energy: r.bool()?,
                         class_of_device: r.u32()?,
                         connected: r.bool()?,
+                        audio: r.u8()?,
                     });
                 }
                 Self::Bonded(v)
@@ -431,6 +553,8 @@ impl Response {
                 gatt_status: r.u32()? as i32,
             },
             Request::Mtu { .. } => Self::Mtu(r.u16()?),
+            Request::Uuids { fresh: false, .. } => Self::Uuids(r.uuids()?),
+            Request::SocketConnect { .. } | Request::SocketListen { .. } => Self::Socket(r.u64()?),
             _ => Self::Status(0),
         };
         r.end()?;
@@ -464,6 +588,20 @@ impl Event {
                 value,
             } => w.u8(3).u32(*conn).u16(*handle).bytes(value),
             Self::Adapter { state } => w.u8(4).u8(*state),
+            Self::Found {
+                address,
+                name,
+                class_of_device,
+                rssi,
+            } => w
+                .u8(5)
+                .u64(*address)
+                .str(name)
+                .u32(*class_of_device)
+                .u16(*rssi as u16),
+            Self::DiscoveryDone => w.u8(6),
+            Self::Bond { address, bonded } => w.u8(7).u64(*address).bool(*bonded),
+            Self::Uuids { address, uuids } => w.u8(8).u64(*address).uuids(uuids),
         };
         w.0
     }
@@ -489,6 +627,21 @@ impl Event {
                 value: r.bytes()?,
             },
             4 => Self::Adapter { state: r.u8()? },
+            5 => Self::Found {
+                address: r.u64()?,
+                name: r.str()?,
+                class_of_device: r.u32()?,
+                rssi: r.u16()? as i16,
+            },
+            6 => Self::DiscoveryDone,
+            7 => Self::Bond {
+                address: r.u64()?,
+                bonded: r.bool()?,
+            },
+            8 => Self::Uuids {
+                address: r.u64()?,
+                uuids: r.uuids()?,
+            },
             _ => return Err(Malformed),
         };
         r.end()?;
@@ -568,6 +721,7 @@ pub fn golden() -> Vec<(&'static str, Vec<u8>)> {
                 low_energy: false,
                 class_of_device: 0x1d0108,
                 connected: true,
+                audio: 7,
             }])
             .encode(),
         ),
@@ -615,6 +769,77 @@ pub fn golden() -> Vec<(&'static str, Vec<u8>)> {
             .encode(),
         ),
         ("event.adapter", Event::Adapter { state: OFF }.encode()),
+        (
+            "request.discovery",
+            Request::Discovery { on: true }.encode(),
+        ),
+        (
+            "request.pair",
+            Request::Pair {
+                address: 0x4045_da41_2088,
+            }
+            .encode(),
+        ),
+        (
+            "request.uuids",
+            Request::Uuids {
+                address: 0x4045_da41_2088,
+                fresh: true,
+            }
+            .encode(),
+        ),
+        (
+            "request.socket_connect",
+            Request::SocketConnect {
+                address: 0x4045_da41_2088,
+                service: crate::sdp::uuid32(0x1101),
+                channel: 0,
+                secure: true,
+            }
+            .encode(),
+        ),
+        (
+            "request.socket_listen",
+            Request::SocketListen {
+                service: crate::sdp::uuid32(0x1101),
+                channel: 0,
+                secure: false,
+                name: "Chat \u{5e9}".into(),
+            }
+            .encode(),
+        ),
+        (
+            "response.uuids",
+            Response::Uuids(vec![crate::sdp::uuid32(0x1101), crate::sdp::uuid32(0x110b)]).encode(),
+        ),
+        ("response.socket", Response::Socket(0x1a4).encode()),
+        (
+            "event.found",
+            Event::Found {
+                address: 0x4045_da41_2088,
+                name: "Scale \u{5de}".into(),
+                class_of_device: 0x1f00,
+                rssi: -61,
+            }
+            .encode(),
+        ),
+        ("event.discovery_done", Event::DiscoveryDone.encode()),
+        (
+            "event.bond",
+            Event::Bond {
+                address: 0x4045_da41_2088,
+                bonded: true,
+            }
+            .encode(),
+        ),
+        (
+            "event.uuids",
+            Event::Uuids {
+                address: 0x4045_da41_2088,
+                uuids: vec![crate::sdp::uuid32(0x1101)],
+            }
+            .encode(),
+        ),
     ]
 }
 
@@ -643,6 +868,24 @@ mod tests {
                 value: vec![1, 2, 3],
             },
             Request::Mtu { conn: 3 },
+            Request::Discovery { on: false },
+            Request::Pair { address: 1 },
+            Request::Uuids {
+                address: 1,
+                fresh: false,
+            },
+            Request::SocketConnect {
+                address: 1,
+                service: 0,
+                channel: 30,
+                secure: false,
+            },
+            Request::SocketListen {
+                service: 2,
+                channel: 0,
+                secure: true,
+                name: String::new(),
+            },
         ];
         for q in reqs {
             assert_eq!(Request::decode(&q.encode()), Ok(q));

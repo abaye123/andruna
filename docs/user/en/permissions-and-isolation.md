@@ -55,7 +55,8 @@ install dialog and on the app's page.
   of its own on its page.
 - **Nearby devices (Bluetooth).** Asked for the same way. Andruna's
   service uses the PC's Bluetooth for the app; apps cannot switch it on
-  or off.
+  or off. An app may ask to pair a device; Windows then asks you in its own
+  window, and you can remove the device in Windows' settings.
 - **Wi-Fi networks.** An app sees the names of Wi-Fi networks only if you
   allowed it your location, as on Android; Windows' location setting applies
   too. An app that sets up a lamp or a vacuum robot may ask to connect the PC

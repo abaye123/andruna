@@ -105,6 +105,21 @@ public final class Broker {
         }
     }
 
+    /**
+     * Opens a pipe end that is a stream to the app it goes to (a Bluetooth
+     * socket, ADR 0268), only to be passed on.
+     */
+    static FileDescriptor openStream(long handle) throws IOException {
+        if (handle <= 0) {
+            throw new IOException("no handle");
+        }
+        try {
+            return Os.open(HANDLE_DIR + "stream-" + handle, O_PATH | OsConstants.O_CLOEXEC, 0);
+        } catch (ErrnoException e) {
+            throw new IOException("cannot hold handle " + handle + ": " + e.getMessage(), e);
+        }
+    }
+
     /** Closes a handle sysd duplicated into this process that nobody opened. */
     private static void closeHandle(long handle) {
         try {

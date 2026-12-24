@@ -384,8 +384,9 @@ public final class SystemServer {
         if (radio.present()) {
             BluetoothScanService scan = new BluetoothScanService(radio);
             BluetoothGattClientService gatt = new BluetoothGattClientService(radio);
-            BluetoothManagerService bluetooth = new BluetoothManagerService(radio,
-                    new BluetoothAdapterService(radio, scan, gatt));
+            BluetoothAdapterService adapter = new BluetoothAdapterService(radio, scan, gatt);
+            adapter.setBroadcaster(am.broadcasts()::sendTo);
+            BluetoothManagerService bluetooth = new BluetoothManagerService(radio, adapter);
             bluetooth.setBroadcaster(am::sendSystemBroadcast);
             s.put(BluetoothManagerService.NAME, bluetooth);
         }

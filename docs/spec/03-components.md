@@ -205,7 +205,7 @@ On WoA this crate is not used: arm64 code runs natively.
 | Location | `Windows.Devices.Geolocation` |
 | Sensors | `Windows.Devices.Sensors` (only sensors the PC really has) |
 | Wi-Fi networks | Windows' WLAN API, with temporary profiles ([ADR 0267](../decisions/0267-wifi-networks-for-apps.md)) |
-| Bluetooth | WinRT Bluetooth LE and RFCOMM APIs |
+| Bluetooth | WinRT for LE, discovery and paired devices; Winsock for RFCOMM and service records ([ADR 0268](../decisions/0268-classic-bluetooth-for-apps.md)) |
 | Biometrics | Windows Hello |
 | Passkeys / Credential Manager | Windows WebAuthn |
 | WebView | WebView2, behind Android's WebView API |

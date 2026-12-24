@@ -45,6 +45,7 @@ services = [
     "answers_app",
     "audio_capture",
     "bluetooth_app",
+    "bluetooth_classic",
     "ca_store_app",
     "camera_app",
     "camera2_app",

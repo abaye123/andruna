@@ -3,11 +3,11 @@
 //! [`crate::transport`]).
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::os::windows::io::OwnedHandle;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -28,6 +28,33 @@ pub struct Server {
     broker: Arc<Broker>,
     name: String,
     identity: Box<Identity>,
+    kept: Arc<Mutex<Kept>>,
+}
+
+/// Handles that wait for a guest process to fetch them ([`Server::keep`]),
+/// the oldest first.
+#[derive(Default)]
+struct Kept(VecDeque<(u128, u32, u32, OwnedHandle)>);
+
+/// The kind of a pipe end that the guest reads as a stream (a Bluetooth
+/// socket, ADR 0268).
+pub const STREAM: u32 = 5;
+
+/// The most of them; more, and the oldest is given up.
+const MAX_KEPT: usize = 256;
+
+impl Kept {
+    fn put(&mut self, number: u128, uid: u32, kind: u32, h: OwnedHandle) {
+        if self.0.len() == MAX_KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back((number, uid, kind, h));
+    }
+
+    fn take(&mut self, number: u128, uid: u32) -> Option<(OwnedHandle, u32)> {
+        let i = self.0.iter().position(|k| k.0 == number && k.1 == uid)?;
+        self.0.remove(i).map(|k| (k.3, k.2))
+    }
 }
 
 impl std::fmt::Debug for Server {
@@ -100,6 +127,7 @@ impl Server {
             broker,
             name: name.to_string(),
             identity,
+            kept: Arc::default(),
         });
         let wide = sys::wide(name);
         let first = sys::create_pipe(&wide)?;
@@ -112,6 +140,32 @@ impl Server {
 
     pub fn broker(&self) -> &Arc<Broker> {
         &self.broker
+    }
+
+    /// Keeps `handle` for the processes of `uid` and returns the number under
+    /// which one of them can fetch it ([`op::TAKE`]), once. `kind` is told
+    /// along. The number is random: only who is told it can name it.
+    pub fn keep(&self, handle: OwnedHandle, uid: u32, kind: u32) -> io::Result<u128> {
+        use windows::Win32::Security::Cryptography::{
+            BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+        };
+        let mut b = [0u8; 16];
+        // SAFETY: `b` is writable for its length; no algorithm handle is
+        // needed with the system's generator.
+        unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }
+            .ok()
+            .map_err(io::Error::other)?;
+        let number = u128::from_le_bytes(b);
+        let mut k = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        k.put(number, uid, kind, handle);
+        Ok(number)
+    }
+
+    /// Gives up what [`Self::keep`] kept under `number`, if it is still
+    /// there.
+    pub fn forget(&self, number: u128) {
+        let mut k = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        k.0.retain(|k| k.0 != number);
     }
 
     pub fn pipe_name(&self) -> &str {
@@ -181,6 +235,8 @@ impl Server {
         let mut c = Client {
             broker: self.broker.clone(),
             id,
+            uid,
+            kept: self.kept.clone(),
             env,
             lanes: HashMap::new(),
             buffer: None,
@@ -210,6 +266,8 @@ impl Server {
 struct Client {
     broker: Arc<Broker>,
     id: ProcId,
+    uid: u32,
+    kept: Arc<Mutex<Kept>>,
     env: Arc<HostEnv>,
     lanes: HashMap<i32, Lane>,
     buffer: Option<(OwnedHandle, usize)>,
@@ -268,9 +326,23 @@ impl Client {
                 a: u64::from(self.broker.has_work(self.id, m.a as i32)),
                 ..Msg::default()
             }),
+            op::TAKE => self.take(u128::from(m.b) << 64 | u128::from(m.a)),
             _ => Err(EINVAL),
         };
         r.unwrap_or_else(err)
+    }
+
+    fn take(&self, number: u128) -> Result<Msg, i32> {
+        let kept = {
+            let mut k = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+            k.take(number, self.uid)
+        };
+        let (h, kind) = kept.ok_or(EBADF)?;
+        Ok(Msg {
+            a: self.give(&h)?,
+            b: u64::from(kind),
+            ..Msg::default()
+        })
     }
 
     fn hello(&self, m: Msg) -> Result<Msg, i32> {
@@ -485,5 +557,26 @@ fn serve_lane(
         if !waited {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_handle_is_for_one_uid_and_once() {
+        let event = || sys::create_event().unwrap();
+        let mut k = Kept::default();
+        k.put(5, 10_001, 3, event());
+        assert!(k.take(5, 10_002).is_none());
+        assert!(k.take(6, 10_001).is_none());
+        assert_eq!(k.take(5, 10_001).unwrap().1, 3);
+        assert!(k.take(5, 10_001).is_none());
+        for n in 0..=MAX_KEPT as u128 {
+            k.put(n, 10_001, 0, event());
+        }
+        assert!(k.take(0, 10_001).is_none(), "the oldest went");
+        assert!(k.take(1, 10_001).is_some());
     }
 }

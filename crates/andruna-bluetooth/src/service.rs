@@ -6,6 +6,7 @@
 //! system server's, numbered by it.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -13,16 +14,21 @@ use windows::Devices::Bluetooth::BluetoothAdapter;
 use windows::Devices::Radios::{Radio, RadioState};
 use windows::Foundation::TypedEventHandler;
 
+use crate::classic::{Classic, Discovery, Fail, Offer, Target};
 use crate::gatt::{self, Client};
+use crate::sockets::{Keep, Sockets};
 use crate::wire::{
     self, BondedDevice, Event, Request, Response, WireCharacteristic, WireDescriptor, WireService,
 };
-use crate::{Scanner, adapter, bonded};
+use crate::{Scanner, adapter};
 
 const ENODEV: i32 = -19;
 const ENOTCONN: i32 = -107;
 const EIO: i32 = -5;
 const EINVAL: i32 = -22;
+const EBUSY: i32 = -16;
+const EMFILE: i32 = -24;
+const ENETDOWN: i32 = -100;
 
 type Sink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
 
@@ -61,8 +67,26 @@ fn replace_if_waiting<C>(
     Some(next)
 }
 
+/// The classic radio and the way to give a guest process a handle.
+#[derive(Clone)]
+pub struct Parts {
+    pub classic: Arc<dyn Classic>,
+    pub keep: Keep,
+}
+
+/// Gives the system server a socket's pipe end; the handle there.
+pub type Give<'a> = &'a dyn Fn(&andruna_seqpacket::SeqPacket) -> std::io::Result<u64>;
+
+/// The discovery that runs, and its number.
+type Running = Mutex<(u64, Option<Box<dyn Send>>)>;
+
 pub struct Service {
     sink: Sink,
+    classic: Arc<dyn Classic>,
+    sockets: Sockets,
+    discovery: Arc<Running>,
+    /// Windows asks the user about one device at a time.
+    pairing: Arc<AtomicBool>,
     scanner: Mutex<Option<Scanner>>,
     clients: Mutex<HashMap<u32, Arc<Client>>>,
     /// The radio whose state changes are watched, and the token.
@@ -76,9 +100,13 @@ fn local_name() -> String {
 
 impl Service {
     /// `sink` gets each event's bytes (the broker's `Notice::Bluetooth`).
-    pub fn new(sink: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Arc<Service> {
+    pub fn new(parts: Parts, sink: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Arc<Service> {
         Arc::new(Service {
             sink: Arc::new(sink),
+            sockets: Sockets::new(parts.classic.clone(), parts.keep),
+            classic: parts.classic,
+            discovery: Arc::default(),
+            pairing: Arc::default(),
             scanner: Mutex::new(None),
             clients: Mutex::default(),
             radio: Mutex::new(None),
@@ -115,12 +143,13 @@ impl Service {
         }
     }
 
-    /// Answers one request (its bytes); the response's bytes.
-    pub fn handle(self: &Arc<Self>, request: &[u8]) -> Vec<u8> {
+    /// Answers one request (its bytes) for an app of `uid`; the response's
+    /// bytes. `give` passes a socket on to the system server.
+    pub fn handle(self: &Arc<Self>, uid: u32, request: &[u8], give: Give) -> Vec<u8> {
         let Ok(q) = Request::decode(request) else {
             return Response::Status(EINVAL).encode();
         };
-        self.answer(q).encode()
+        self.answer(uid, q, give).encode()
     }
 
     fn client(&self, conn: u32) -> Result<Arc<Client>, Response> {
@@ -188,9 +217,120 @@ impl Service {
             });
     }
 
-    fn answer(self: &Arc<Self>, q: Request) -> Response {
+    fn discover(&self, on: bool) -> crate::Result<()> {
+        let mut g = self.discovery.lock().unwrap_or_else(|e| e.into_inner());
+        g.0 += 1;
+        if !on {
+            g.1 = None;
+            return Ok(());
+        }
+        let (n, running, sink) = (g.0, self.discovery.clone(), self.sink.clone());
+        g.1 = Some(self.classic.discover(Box::new(move |d| {
+            // Not of one that another has replaced; the lock keeps that so
+            // until it is told.
+            let now = running.lock().unwrap_or_else(|e| e.into_inner());
+            if now.0 != n {
+                return;
+            }
+            let e = match d {
+                Discovery::Found(f) => Event::Found {
+                    address: f.address,
+                    name: f.name,
+                    class_of_device: f.class_of_device,
+                    rssi: f.rssi.unwrap_or(i16::MIN),
+                },
+                Discovery::Done => Event::DiscoveryDone,
+            };
+            sink(e.encode());
+        }))?);
+        Ok(())
+    }
+
+    fn pair(&self, address: u64) -> i32 {
+        if self.pairing.swap(true, Ordering::SeqCst) {
+            return EBUSY;
+        }
+        let (classic, sink) = (self.classic.clone(), self.sink.clone());
+        let busy = self.pairing.clone();
+        let r = std::thread::Builder::new()
+            .name("bt-pair".into())
+            .spawn(move || {
+                let bonded = classic.pair(address).unwrap_or(false);
+                busy.store(false, Ordering::SeqCst);
+                sink(Event::Bond { address, bonded }.encode());
+            });
+        if r.is_err() {
+            self.pairing.store(false, Ordering::SeqCst);
+            return EIO;
+        }
+        0
+    }
+
+    fn uuids(&self, address: u64, fresh: bool) -> Response {
+        if !fresh {
+            return self
+                .classic
+                .services(address, false)
+                .map_or(Response::Status(EIO), Response::Uuids);
+        }
+        let (classic, sink) = (self.classic.clone(), self.sink.clone());
+        let r = std::thread::Builder::new()
+            .name("bt-sdp".into())
+            .spawn(move || {
+                let uuids = classic.services(address, true).unwrap_or_default();
+                sink(Event::Uuids { address, uuids }.encode());
+            });
+        Response::Status(if r.is_ok() { 0 } else { EIO })
+    }
+
+    fn socket(r: Result<andruna_seqpacket::SeqPacket, Fail>, give: Give) -> Response {
+        match r {
+            Ok(end) => give(&end).map_or(Response::Status(EIO), Response::Socket),
+            Err(Fail::Off) => Response::Status(ENETDOWN),
+            Err(Fail::Busy) => Response::Status(EMFILE),
+            Err(_) => Response::Status(EIO),
+        }
+    }
+
+    fn answer(self: &Arc<Self>, uid: u32, q: Request, give: Give) -> Response {
         match q {
-            Request::Info => match adapter() {
+            Request::Discovery { on } => match self.discover(on) {
+                Ok(()) => Response::Status(0),
+                Err(_) => Response::Status(EIO),
+            },
+            Request::Pair { address } => Response::Status(self.pair(address)),
+            Request::Uuids { address, fresh } => self.uuids(address, fresh),
+            Request::SocketConnect {
+                address,
+                service,
+                channel,
+                secure,
+            } => {
+                let target = match (service, channel) {
+                    (0, 1..=30) => Target::Channel(channel),
+                    (s, 0) if s != 0 => Target::Service(s),
+                    _ => return Response::Status(EINVAL),
+                };
+                Self::socket(self.sockets.connect(uid, address, target, secure), give)
+            }
+            Request::SocketListen {
+                service,
+                channel,
+                secure,
+                name,
+            } => {
+                if channel > 30 {
+                    return Response::Status(EINVAL);
+                }
+                let offer = Offer {
+                    service: (service != 0).then_some(service),
+                    name,
+                    channel: (channel != 0).then_some(channel),
+                    secure,
+                };
+                Self::socket(self.sockets.listen(uid, &offer), give)
+            }
+            Request::Info => match self.classic.adapter() {
                 Ok(Some(a)) => {
                     self.watch_radio();
                     Response::Info {
@@ -210,7 +350,7 @@ impl Service {
                 },
                 Err(_) => Response::Status(EIO),
             },
-            Request::Bonded => match bonded() {
+            Request::Bonded => match self.classic.bonded() {
                 Ok(list) => Response::Bonded(
                     list.into_iter()
                         .map(|b| BondedDevice {
@@ -219,6 +359,7 @@ impl Service {
                             low_energy: b.low_energy,
                             class_of_device: b.class_of_device,
                             connected: b.connected,
+                            audio: b.audio,
                         })
                         .collect(),
                 ),
@@ -363,6 +504,11 @@ impl Service {
     /// Ends everything: the scan and every connection (the system server
     /// ended).
     pub fn reset(&self) {
+        {
+            let mut g = self.discovery.lock().unwrap_or_else(|e| e.into_inner());
+            g.0 += 1;
+            g.1 = None;
+        }
         *self.scanner.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.clients
             .lock()
@@ -455,5 +601,144 @@ mod tests {
         clients.lock().unwrap().insert(1, first.clone());
         assert!(replace_if_waiting(&clients, 1, &first, waiting, || None).is_none());
         assert!(Arc::ptr_eq(&clients.lock().unwrap()[&1], &first));
+    }
+
+    use crate::sdp::uuid32;
+    use crate::sockets::tests::fake::{Radio, echo};
+    use std::sync::mpsc::{Receiver, channel};
+    use std::time::Duration;
+
+    const SCALE: u64 = 0x0011_22aa_bbcc;
+    const APP: u32 = 10_100;
+
+    fn service(radio: &Radio) -> (Arc<Service>, Receiver<Event>) {
+        let (tx, rx) = channel();
+        let tx = Mutex::new(tx);
+        let parts = Parts {
+            classic: Arc::new(radio.clone()),
+            keep: Arc::new(|_, _| Ok((1, Box::new(())))),
+        };
+        let s = Service::new(parts, move |b| {
+            let _ = tx.lock().unwrap().send(Event::decode(&b).unwrap());
+        });
+        (s, rx)
+    }
+
+    fn ask(s: &Arc<Service>, q: Request) -> Response {
+        let give = |p: &andruna_seqpacket::SeqPacket| {
+            // SAFETY: the current process's pseudo handle, not closed.
+            let me = unsafe { windows::Win32::System::Threading::GetCurrentProcess() };
+            p.duplicate_into(me.0, false).map(|h| h as u64)
+        };
+        Response::decode(&q, &s.handle(APP, &q.encode(), &give)).unwrap()
+    }
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn discovery_tells_of_devices_and_of_its_end() {
+        for n in 0..3u64 {
+            let r = Radio::on();
+            for d in 0..n {
+                r.device(SCALE + d, "Scale", 0x1f00, false, 0);
+            }
+            let (s, rx) = service(&r);
+            assert_eq!(
+                ask(&s, Request::Discovery { on: true }),
+                Response::Status(0)
+            );
+            for d in 0..n {
+                let Event::Found { address, rssi, .. } = rx.recv_timeout(WAIT).unwrap() else {
+                    panic!("no device");
+                };
+                assert_eq!((address, rssi), (SCALE + d, -55));
+            }
+            assert_eq!(rx.recv_timeout(WAIT).unwrap(), Event::DiscoveryDone);
+        }
+    }
+
+    #[test]
+    fn a_discovery_that_was_stopped_or_replaced_is_silent() {
+        let r = Radio::on();
+        let (s, rx) = service(&r);
+        for on in [true, false, true] {
+            ask(&s, Request::Discovery { on });
+        }
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), Event::DiscoveryDone);
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err(), "once");
+        ask(&s, Request::Discovery { on: true });
+        s.reset();
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn pairing_asks_about_one_device_at_a_time() {
+        let r = Radio::on();
+        r.device(SCALE, "Scale", 0x1f00, false, 0);
+        let (s, rx) = service(&r);
+        for yes in [false, true] {
+            r.accept_pairing(yes);
+            let q = Request::Pair { address: SCALE };
+            assert_eq!(ask(&s, q.clone()), Response::Status(0));
+            assert_eq!(ask(&s, q), Response::Status(EBUSY));
+            let bonded = Event::Bond {
+                address: SCALE,
+                bonded: yes,
+            };
+            assert_eq!(rx.recv_timeout(WAIT).unwrap(), bonded);
+        }
+        assert_eq!(r.asked(), [SCALE, SCALE]);
+        let Response::Bonded(l) = ask(&s, Request::Bonded) else {
+            panic!("no list");
+        };
+        assert_eq!(l.len(), 1);
+    }
+
+    #[test]
+    fn services_of_a_device_and_sockets() {
+        let r = Radio::on();
+        r.device(SCALE, "Scale", 0x1f00, true, 0);
+        r.service(SCALE, uuid32(0x1101), 5, echo);
+        let (s, rx) = service(&r);
+        let uuids = |address, fresh| Request::Uuids { address, fresh };
+        let one = vec![uuid32(0x1101)];
+        assert_eq!(ask(&s, uuids(SCALE, false)), Response::Uuids(one.clone()));
+        assert_eq!(ask(&s, uuids(1, false)), Response::Uuids(vec![]));
+        assert_eq!(ask(&s, uuids(SCALE, true)), Response::Status(0));
+        let answered = Event::Uuids {
+            address: SCALE,
+            uuids: one,
+        };
+        assert_eq!(rx.recv_timeout(WAIT).unwrap(), answered);
+        let connect = |service, channel| Request::SocketConnect {
+            address: SCALE,
+            service,
+            channel,
+            secure: true,
+        };
+        // Neither, both, and no channel of RFCOMM.
+        for (u, c) in [(0, 0), (uuid32(0x1101), 5), (0, 31)] {
+            assert_eq!(ask(&s, connect(u, c)), Response::Status(EINVAL));
+        }
+        let listen = |channel| Request::SocketListen {
+            service: 0,
+            channel,
+            secure: true,
+            name: String::new(),
+        };
+        assert_eq!(ask(&s, listen(31)), Response::Status(EINVAL));
+        for q in [connect(uuid32(0x1101), 0), connect(0, 5), listen(0)] {
+            let Response::Socket(h) = ask(&s, q) else {
+                panic!("no socket");
+            };
+            // SAFETY: duplicated for this test, which owns it.
+            let h = unsafe {
+                std::os::windows::io::FromRawHandle::from_raw_handle(h as usize as *mut _)
+            };
+            let p = andruna_seqpacket::SeqPacket::from_handle(h).unwrap();
+            assert_ne!(p.recv(Some(WAIT)).unwrap()[..5], [0; 5]);
+        }
+        r.switch(false);
+        assert_eq!(ask(&s, listen(0)), Response::Status(ENETDOWN));
     }
 }

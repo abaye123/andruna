@@ -209,6 +209,16 @@ public final class BluetoothRadio {
         require(targetSdk(uid) >= Build.VERSION_CODES.S ? SCAN : ADMIN, uid, what);
     }
 
+    /** Whether {@code uid} may have what {@link #enforceConnect} guards. */
+    boolean mayConnect(int uid) {
+        return holds(targetSdk(uid) >= Build.VERSION_CODES.S ? CONNECT : LEGACY, uid);
+    }
+
+    /** Whether {@code uid} may hear that a scan starts and ends. */
+    boolean mayScan(int uid) {
+        return holds(targetSdk(uid) >= Build.VERSION_CODES.S ? SCAN : LEGACY, uid);
+    }
+
     /** Whether scan results may reach {@code uid} (location before API 31). */
     boolean mayReceiveScanResults(int uid) {
         int t = targetSdk(uid);

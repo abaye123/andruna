@@ -71,6 +71,8 @@ pub struct Broker {
     location_changes: Option<LocationWatch>,
     /// The Bluetooth service of the channel being served (ADR 0135).
     bluetooth: Mutex<Option<Arc<andruna_bluetooth::service::Service>>>,
+    /// What it is made of (ADR 0268).
+    bluetooth_parts: Option<andruna_bluetooth::service::Parts>,
     /// The sensor service of the channel being served (ADR 0167).
     sensors: Mutex<Option<Arc<andruna_sensors::service::Service>>>,
     /// The network service discovery of the channel being served (ADR
@@ -225,6 +227,7 @@ impl Broker {
             location: None,
             location_changes: None,
             bluetooth: Mutex::new(None),
+            bluetooth_parts: None,
             sensors: Mutex::new(None),
             nsd: Mutex::new(None),
             nfc: Mutex::new(None),
@@ -262,6 +265,29 @@ impl Broker {
     /// run withdraws those a crash left (ADR 0212).
     pub fn with_nsd_ledger(mut self, ledger: std::path::PathBuf) -> Self {
         self.nsd_ledger = Some(ledger);
+        self
+    }
+
+    /// Serves the PC's Bluetooth (ADR 0135, ADR 0268). `binder` passes the
+    /// connections that a listening socket takes to the app; without it
+    /// they are refused.
+    pub fn with_bluetooth(
+        mut self,
+        classic: Arc<dyn andruna_bluetooth::classic::Classic>,
+        binder: Option<Arc<andruna_binder::host::Server>>,
+    ) -> Self {
+        struct Kept(Arc<andruna_binder::host::Server>, u128);
+        impl Drop for Kept {
+            fn drop(&mut self) {
+                self.0.forget(self.1);
+            }
+        }
+        let keep: andruna_bluetooth::sockets::Keep = Arc::new(move |handle, uid| {
+            let b = binder.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
+            let number = b.keep(handle, uid, andruna_binder::host::STREAM)?;
+            Ok((number, Box::new(Kept(b.clone(), number))))
+        });
+        self.bluetooth_parts = Some(andruna_bluetooth::service::Parts { classic, keep });
         self
     }
 
@@ -670,14 +696,18 @@ impl Broker {
                 Some(h) => h(&caller, mode, satellite, max_age_ms, timeout_ms),
                 None => Reply::error(ErrorCode::Unsupported, "no location service"),
             },
-            Call::Bluetooth { caller: _, request } => {
+            Call::Bluetooth { caller, request } => {
                 let bt = self
                     .bluetooth
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 match bt {
-                    Some(bt) => Reply::Bluetooth(bt.handle(&request)),
+                    Some(bt) => Reply::Bluetooth(bt.handle(caller.uid, &request, &|p| {
+                        // The app's end of a socket goes to the system
+                        // server, which hands it to the app.
+                        p.duplicate_into(peer.raw(), false).map(|h| h as u64)
+                    })),
                     None => Reply::error(ErrorCode::Unsupported, "no Bluetooth service"),
                 }
             }
@@ -1036,10 +1066,12 @@ impl Broker {
         // The radio for this system server; its scans and connections end
         // with the channel.
         let s3 = sender.clone();
-        let bt = andruna_bluetooth::service::Service::new(move |event| {
-            s3.send(0, &Message::Notice(Notice::Bluetooth(event)));
-        });
-        *self.bluetooth.lock().unwrap_or_else(|e| e.into_inner()) = Some(bt);
+        *self.bluetooth.lock().unwrap_or_else(|e| e.into_inner()) =
+            self.bluetooth_parts.clone().map(|parts| {
+                andruna_bluetooth::service::Service::new(parts, move |event| {
+                    s3.send(0, &Message::Notice(Notice::Bluetooth(event)));
+                })
+            });
         // The PC's sensors for this system server; its connections end
         // with the channel.
         *self.sensors.lock().unwrap_or_else(|e| e.into_inner()) =

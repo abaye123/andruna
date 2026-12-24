@@ -9,13 +9,24 @@
 //! - [`Scanner`]: LE scanning (advertisements with their raw AD
 //!   structures, RSSI, address type, connectable).
 //! - [`gatt`]: the GATT client.
+//! - [`classic`], [`win`]: classic discovery, pairing and RFCOMM (ADR
+//!   0268), which apps use through [`sockets`].
 //!
 //! Windows' asynchronous calls are waited for (`join`) on the caller's
 //! thread; events arrive on Windows' threads and go to the callbacks given.
 
+/// The tests' synthetic radio is shared with other crates' tests.
+#[cfg(test)]
+extern crate self as andruna_bluetooth;
+
+pub mod audio;
+pub mod classic;
 pub mod gatt;
 mod scan;
+pub mod sdp;
 pub mod service;
+pub mod sockets;
+pub mod win;
 pub mod wire;
 
 pub use scan::{Advertisement, Scanner};
@@ -23,7 +34,9 @@ pub use scan::{Advertisement, Scanner};
 use windows::Devices::Bluetooth::{BluetoothAdapter, BluetoothDevice, BluetoothLEDevice};
 use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioState};
+use windows::Foundation::IReference;
 use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
+use windows::core::{GUID, HSTRING, Interface};
 
 /// An error of Windows' Bluetooth APIs, as text.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,28 +134,53 @@ pub struct Bonded {
     /// The classic device's class of device (0 for LE).
     pub class_of_device: u32,
     pub connected: bool,
+    /// The audio profiles Windows uses it with, and which are connected
+    /// ([`audio::A2DP`] and the like).
+    pub audio: u8,
 }
 
 /// The devices paired with Windows, classic and LE (a dual-mode device
 /// appears once, as classic).
 pub fn bonded() -> Result<Vec<Bonded>> {
+    /// The device that Windows takes several of its parts to be.
+    const CONTAINER: &str = "System.Devices.Aep.ContainerId";
     let mut out: Vec<Bonded> = Vec::new();
-    let classic = DeviceInformation::FindAllAsyncAqsFilter(
+    let more: windows_collections::IIterable<HSTRING> = vec![HSTRING::from(CONTAINER)].into();
+    let classic = DeviceInformation::FindAllAsyncAqsFilterAndAdditionalProperties(
         &BluetoothDevice::GetDeviceSelectorFromPairingState(true)?,
+        &more,
     )?
     .join()?;
+    // The container and the services of each.
+    let mut more_of = Vec::new();
     for i in 0..classic.Size()? {
         let info = classic.GetAt(i)?;
         let Ok(d) = BluetoothDevice::FromIdAsync(&info.Id()?)?.join() else {
             continue;
         };
+        let container = info
+            .Properties()
+            .and_then(|p| p.Lookup(&HSTRING::from(CONTAINER)))
+            .and_then(|v| v.cast::<IReference<GUID>>()?.Value());
+        more_of.push((
+            container.ok().map(|g| format!("{{{g:?}}}")),
+            win::known_services(&d).unwrap_or_default(),
+        ));
         out.push(Bonded {
             address: d.BluetoothAddress()?,
             name: d.Name()?.to_string(),
             low_energy: false,
             class_of_device: d.ClassOfDevice().and_then(|c| c.RawValue()).unwrap_or(0),
             connected: d.ConnectionStatus().map(|s| s.0 == 1).unwrap_or(false),
+            audio: 0,
         });
+    }
+    if !out.is_empty() {
+        let all = audio::Endpoints::read().ok();
+        for (b, (container, services)) in out.iter_mut().zip(&more_of) {
+            let endpoints = all.as_ref().map(|a| a.of(b.address, container.as_deref()));
+            b.audio = audio::profiles(services, endpoints.unwrap_or(0));
+        }
     }
     let le = DeviceInformation::FindAllAsyncAqsFilter(
         &BluetoothLEDevice::GetDeviceSelectorFromPairingState(true)?,
@@ -163,6 +201,7 @@ pub fn bonded() -> Result<Vec<Bonded>> {
             low_energy: true,
             class_of_device: 0,
             connected: d.ConnectionStatus().map(|s| s.0 == 1).unwrap_or(false),
+            audio: 0,
         });
     }
     out.sort_by_key(|b| b.address);

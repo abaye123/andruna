@@ -6,6 +6,7 @@ import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.IBluetooth;
 import android.bluetooth.IBluetoothProfileCallback;
+import android.bluetooth.IBluetoothSocketManager;
 import android.content.AttributionSource;
 import android.os.Binder;
 import android.os.Build;
@@ -23,14 +24,13 @@ import java.util.List;
 /**
  * The adapter's service (IBluetooth, ADR 0135), which {@code
  * bluetooth_manager} hands to {@code BluetoothAdapter}: the devices paired
- * with Windows, their names, types and classes, the audio profiles and the
- * LE scanner and GATT client services.
+ * with Windows, their names, types and classes, the audio profiles, the LE
+ * scanner and GATT client services, and classic discovery, pairing and
+ * RFCOMM sockets (ADR 0268).
  *
- * <p>Not supported, answered as by an adapter without them: classic
- * discovery ({@code startDiscovery} false), bonding from an app ({@code
- * createBond} false; pairing is Windows'), profiles other than A2DP and
- * headset ({@link BluetoothAudioProfiles}), LE advertising, RFCOMM and
- * L2CAP sockets (docs/plan/quality-debt.md).
+ * <p>Not supported, answered as by an adapter without them: profiles other
+ * than A2DP and headset ({@link BluetoothAudioProfiles}), LE advertising
+ * and L2CAP sockets (docs/plan/quality-debt.md).
  */
 public final class BluetoothAdapterService extends UnsupportedIBluetooth {
     static final String NAME = "bluetooth";
@@ -39,6 +39,8 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
     private final BluetoothScanService mScan;
     private final BluetoothGattClientService mGatt;
     private final BluetoothAudioProfiles mAudio;
+    private final BluetoothDevices mDevices;
+    private final BluetoothSockets mSockets;
     private final Coverage mCoverage;
 
     public BluetoothAdapterService(BluetoothRadio radio, BluetoothScanService scan,
@@ -47,7 +49,18 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
         mScan = scan;
         mGatt = gatt;
         mAudio = new BluetoothAudioProfiles(radio, this::bonded);
+        mDevices = new BluetoothDevices(radio, this::forgetBonded);
+        mSockets = new BluetoothSockets(radio);
         mCoverage = new Coverage(NAME, getClass(), IBluetooth.Stub.class);
+    }
+
+    /** Sends the broadcasts about devices. */
+    void setBroadcaster(BluetoothDevices.Broadcaster b) {
+        mDevices.setBroadcaster(b);
+    }
+
+    private static long address(BluetoothDevice device) {
+        return device != null ? BluetoothWire.parseAddress(device.getAddress()) : -1;
     }
 
     public Coverage coverage() {
@@ -67,10 +80,19 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
     private static final long BONDED_TTL_MS = 5_000;
     private List<BluetoothWire.Bonded> mBonded;
     private long mBondedAt;
+    /** Counts the times the list was given up, so that no older one is kept. */
+    private int mBondedChanges;
+
+    private synchronized void forgetBonded() {
+        mBonded = null;
+        mBondedChanges++;
+    }
 
     /** The devices paired with Windows (empty when sysd cannot say). */
     private List<BluetoothWire.Bonded> bonded() {
+        int changes;
         synchronized (this) {
+            changes = mBondedChanges;
             if (mBonded != null
                     && android.os.SystemClock.elapsedRealtime() - mBondedAt < BONDED_TTL_MS) {
                 return mBonded;
@@ -83,8 +105,10 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
             return Collections.emptyList();
         }
         synchronized (this) {
-            mBonded = r.bonded;
-            mBondedAt = android.os.SystemClock.elapsedRealtime();
+            if (changes == mBondedChanges) {
+                mBonded = r.bonded;
+                mBondedAt = android.os.SystemClock.elapsedRealtime();
+            }
         }
         return r.bonded;
     }
@@ -93,7 +117,7 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
         if (device == null) {
             return null;
         }
-        long a = BluetoothWire.parseAddress(device.getAddress());
+        long a = address(device);
         for (BluetoothWire.Bonded b : bonded()) {
             if (b.address == a) {
                 return b;
@@ -115,6 +139,9 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
     @Override
     public int getBondState(BluetoothDevice device, AttributionSource source) {
         mRadio.enforceConnect("getBondState");
+        if (mDevices.bonding(address(device))) {
+            return BluetoothDevice.BOND_BONDING;
+        }
         return bondedOf(device) != null ? BluetoothDevice.BOND_BONDED : BluetoothDevice.BOND_NONE;
     }
 
@@ -122,7 +149,11 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
     public String getRemoteName(BluetoothDevice device, AttributionSource source) {
         mRadio.enforceConnect("getRemoteName");
         BluetoothWire.Bonded b = bondedOf(device);
-        return b != null ? b.name : null;
+        if (b != null) {
+            return b.name;
+        }
+        BluetoothWire.Event f = mDevices.found(address(device));
+        return f != null && !f.name.isEmpty() ? f.name : null;
     }
 
     @Override
@@ -135,6 +166,9 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
         mRadio.enforceConnect("getRemoteType");
         BluetoothWire.Bonded b = bondedOf(device);
         if (b == null) {
+            if (mDevices.found(address(device)) != null) {
+                return BluetoothDevice.DEVICE_TYPE_CLASSIC;
+            }
             // Seen in a scan: an LE device.
             return mScan.seen(device) ? BluetoothDevice.DEVICE_TYPE_LE
                     : BluetoothDevice.DEVICE_TYPE_UNKNOWN;
@@ -146,13 +180,37 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
     public int getRemoteClass(BluetoothDevice device, AttributionSource source) {
         mRadio.enforceConnect("getRemoteClass");
         BluetoothWire.Bonded b = bondedOf(device);
-        return b != null ? b.classOfDevice : 0;
+        if (b != null) {
+            return b.classOfDevice;
+        }
+        BluetoothWire.Event f = mDevices.found(address(device));
+        return f != null ? f.classOfDevice : 0;
     }
 
     @Override
     public List<ParcelUuid> getRemoteUuids(BluetoothDevice device, AttributionSource source) {
         mRadio.enforceConnect("getRemoteUuids");
-        return new ArrayList<>();
+        long a = address(device);
+        return a < 0 ? new ArrayList<>() : mDevices.uuids(a, bondedOf(device) != null);
+    }
+
+    @Override
+    public boolean fetchRemoteUuids(BluetoothDevice device, int transport,
+            AttributionSource source) {
+        mRadio.enforceConnect("fetchRemoteUuids");
+        long a = address(device);
+        return a >= 0 && transport != BluetoothDevice.TRANSPORT_LE && mDevices.fetchUuids(a);
+    }
+
+    @Override
+    public boolean fetchRemoteUuidsWithSdp(BluetoothDevice device, int transport,
+            AttributionSource source) {
+        return fetchRemoteUuids(device, transport, source);
+    }
+
+    @Override
+    public IBluetoothSocketManager getSocketManager() {
+        return mSockets;
     }
 
     @Override
@@ -183,19 +241,29 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
     @Override
     public boolean startDiscovery(AttributionSource source) {
         mRadio.enforceScan("startDiscovery");
-        return false;
+        return mDevices.start();
     }
 
     @Override
     public boolean cancelDiscovery(AttributionSource source) {
         mRadio.enforceScan("cancelDiscovery");
+        if (!mRadio.on()) {
+            return false;
+        }
+        mDevices.cancel();
         return true;
     }
 
     @Override
     public boolean isDiscovering(AttributionSource source) {
         mRadio.enforceScan("isDiscovering");
-        return false;
+        return mDevices.discovering();
+    }
+
+    @Override
+    public long getDiscoveryEndMillis(AttributionSource source) {
+        mRadio.enforceConnect("getDiscoveryEndMillis");
+        return mDevices.discoveryEnd();
     }
 
     @Override
@@ -230,7 +298,9 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
     @Override
     public boolean createBond(BluetoothDevice device, int transport, AttributionSource source) {
         mRadio.enforceConnect("createBond");
-        return false;
+        long a = address(device);
+        // As Android: false for a device that is paired already.
+        return a >= 0 && mRadio.on() && bondedOf(device) == null && mDevices.bond(a);
     }
 
     @Override
