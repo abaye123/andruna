@@ -1304,7 +1304,8 @@ impl Supervisor {
     /// stopped and destroyed behind a hidden window, and the process goes on
     /// without it, for its other windows, for what it runs or cached; an
     /// app that never showed anything, or that the system server cannot
-    /// reach, is stopped at once when it was its last window.
+    /// reach, is stopped at once when it was its last window. Not while
+    /// another one still closes: its activities may be saving what they have.
     fn window_close_requested(self: &Arc<Self>, w: &WindowRun) {
         let package = w.package();
         let pid = Some(w.pid).filter(|pid| *pid != 0);
@@ -1338,6 +1339,10 @@ impl Supervisor {
         // Before the window hides: a start that follows waits until it is
         // closed, instead of bringing it forward and being lost with it.
         self.processes().set_closing(h.pid, true);
+        if server.is_some() && self.windows.others_closing(&w) {
+            self.close_one_window(server.as_deref(), &w, window);
+            return;
+        }
         if let Some(server) = server
             && window.is_some_and(|window| self.windows.hide_for_close(window))
         {
@@ -1354,7 +1359,6 @@ impl Supervisor {
             if self.windows.has_others(&w) {
                 // The app opened another one meanwhile.
                 self.window_ended(&server, &w, window);
-                self.close_done(package, h.pid);
             } else {
                 h.kill(StopCause::WindowClosed);
             }
@@ -1368,7 +1372,8 @@ impl Supervisor {
     }
 
     /// The user closed the window `w` of a process that has others (ADR
-    /// 0270): its activities end, and the process goes on whatever they do.
+    /// 0270), which stay or still close: its activities end, and the process
+    /// goes on whatever they do, until the last one closed.
     fn close_one_window(
         &self,
         server: Option<&SystemServer>,
@@ -1413,9 +1418,10 @@ impl Supervisor {
 
     /// Closes the window `w` without its app's word, and tells the system
     /// server, which ends what it has there. The process ends when the others
-    /// closed meanwhile: it had 3 s to end its activities.
+    /// closed meanwhile: it had 3 s to end its activities. With one that
+    /// stays and none that still closes, starts wait no longer.
     fn window_ended(&self, server: &SystemServer, w: &WindowRun, window: Option<WindowId>) {
-        let last = self.windows.give_up(w).last();
+        let left = self.windows.give_up(w);
         if let Some(id) = window {
             self.windows.close(id);
         }
@@ -1426,11 +1432,13 @@ impl Supervisor {
                 error = e
             );
         }
-        if last {
+        if left.last() {
             let host = self.processes().host_of_run(w);
             if let Some(h) = host {
                 h.kill(StopCause::WindowClosed);
             }
+        } else if !left.others_closing {
+            self.close_done(w.package(), w.pid);
         }
     }
 
@@ -1751,6 +1759,12 @@ impl Supervisor {
                 let emptied = self.windows.give_up(run);
                 if emptied.last() {
                     self.window_given_up(run);
+                } else if !emptied.others {
+                    // Only windows that the user closed are left: a start
+                    // waits for them. The end of the last one, here or in
+                    // `window_ended`, or of the process ends the wait, also
+                    // when the app opens another window meanwhile.
+                    self.processes().set_closing(run.pid, true);
                 }
                 emptied
             }
