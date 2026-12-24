@@ -14,6 +14,7 @@ pub mod camera_image;
 pub mod keyboard;
 pub mod printer;
 pub mod synthetic_camera;
+pub mod wifi;
 
 use std::path::{Path, PathBuf};
 
@@ -111,7 +112,13 @@ pub fn guest() -> Option<(PathBuf, PathBuf)> {
 /// WebView2's loader goes with it, where the installer puts it: the GNU
 /// builds open it beside the executable (andruna-webview's build script
 /// leaves it beside the built one), the MSVC builds link it statically.
+///
+/// It also gives this process's supervisors a PC without a Wi-Fi adapter:
+/// the system server asks for the radio's state when it starts, and a test
+/// must not depend on the PC's, or touch it. A test of Wi-Fi brings its own
+/// ([`andruna_sysd::Supervisor::set_wifi`]).
 pub fn host_config(root: &Path, art_root: &Path, map_boot_image: bool) -> Option<HostConfig> {
+    andruna_sysd::wifi_join::set_default(wifi::PlayedRadio::default().parts());
     let src = app_exe()?;
     let install = root.join("install");
     std::fs::create_dir_all(&install).unwrap();

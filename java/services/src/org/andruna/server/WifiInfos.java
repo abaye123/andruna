@@ -79,9 +79,14 @@ final class WifiInfos {
         }
     }
 
-    /** No network. */
-    static WifiInfo none() {
-        return new WifiInfo.Builder().setRssi(WifiInfo.INVALID_RSSI).setNetworkId(-1).build();
+    /**
+     * No network. Android redacts this too: an app that may not know the
+     * networks ({@code known} false) cannot tell from the access point.
+     */
+    static WifiInfo none(boolean known) {
+        WifiInfo.Builder b = new WifiInfo.Builder().setRssi(WifiInfo.INVALID_RSSI)
+                .setNetworkId(-1);
+        return (known ? b : b.setBssid(WifiInfo.DEFAULT_MAC_ADDRESS)).build();
     }
 
     /** What an app that may know it learns of its network; null for none. */

@@ -314,7 +314,7 @@ public final class WifiService extends UnsupportedIWifiManager {
         BrokerCodec.Caller caller = caller(callingPackage);
         NetworkState n = networkOf(caller.packageName);
         if (n == null) {
-            return WifiInfos.none();
+            return WifiInfos.none(mInfos.mayKnowNetworks(caller.uid));
         }
         WifiWire.Current c = mInfos.current(caller.uid, caller.packageName);
         int id = -1;

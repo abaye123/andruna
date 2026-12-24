@@ -522,7 +522,7 @@ impl Supervisor {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take()
-                .unwrap_or_else(|| crate::wifi_join::Parts::windows(&self.layout.root));
+                .unwrap_or_else(|| crate::wifi_join::default_parts(&self.layout.root));
             andruna_wifi::service::Service::new(
                 parts.radio,
                 crate::wifi_join::journal(&self.layout.root),

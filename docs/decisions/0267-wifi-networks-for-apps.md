@@ -69,7 +69,8 @@ depends on its Wi-Fi connection, so taking it away is the risk here.
   the dialog, only while the PC is on no Wi-Fi network and the app runs; a
   refused one is not asked about again until the app, in use, adds one.
 - **State.** Enabled or disabled as the radio is, disabled without an
-  adapter; `WIFI_STATE_CHANGED`, `NETWORK_STATE_CHANGED` and
+  adapter; when Windows' Wi-Fi service does not answer, enabled with a
+  connected adapter and unknown with another; `WIFI_STATE_CHANGED`, `NETWORK_STATE_CHANGED` and
   `SCAN_RESULTS_AVAILABLE` are sent.
 - **Data from the air is untrusted.** Names and information elements are
   parsed with bounds; the dialog shows control and direction characters as

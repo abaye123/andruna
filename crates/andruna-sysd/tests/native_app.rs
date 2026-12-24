@@ -436,6 +436,7 @@ fn run_case(
             .then(|| std::path::absolute(system).unwrap()),
         vec!["servicemanager.ready=true".into()],
     ));
+    supervisor.set_wifi(common::wifi::PlayedRadio::new(common::wifi::Air::On).parts());
 
     let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(r"..\..\tests\native-app")
@@ -709,17 +710,11 @@ fn run_case(
 
     // The JNI library's part.
     assert!(done, "{name}: missing events; seen {seen:#?}");
-    // The wifi service answers with the PC's adapter (ADR 0124): enabled
-    // (3) with its address when connected, unknown (4) when present but not
-    // connected, disabled (1) without one.
+    // The wifi service answers enabled (3) as the played radio is on (ADR
+    // 0267), with the address of the PC's Wi-Fi network when it is on one.
     let wifi = andruna_sysd::wifi::state();
     let want_wifi = format!(
-        "native-app: wifi state {} ip {}",
-        match wifi.link {
-            andruna_sysd::wifi::Link::Connected => 3,
-            andruna_sysd::wifi::Link::Disconnected => 4,
-            andruna_sysd::wifi::Link::Absent => 1,
-        },
+        "native-app: wifi state 3 ip {}",
         wifi.ipv4.map_or("0.0.0.0".to_string(), |a| a.to_string())
     );
     assert!(
