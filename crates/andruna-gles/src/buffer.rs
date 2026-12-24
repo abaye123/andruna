@@ -139,6 +139,16 @@ pub fn stride_for(width: u32, bpp: u32) -> u32 {
     row / bpp
 }
 
+/// Whether a buffer can be allocated and used in every way `usage` asks for:
+/// 0 or a negative errno. [`check`] lets the CPU have a buffer in memory whose
+/// usage names the GPU as well; what the GPU then does with it fails.
+pub fn supported(width: u32, height: u32, format: i32, usage: u64, layers: u32) -> c_int {
+    if dxgi_format(format).is_none() && usage & GPU_MASK != 0 {
+        return -EINVAL;
+    }
+    check(width, height, format, usage, layers)
+}
+
 /// The stride in pixels ([`RAW10`] and [`RAW12`]: in bytes) and the size of
 /// a buffer kept in memory; `None` for other formats and for what is too
 /// large.
@@ -279,7 +289,7 @@ pub fn allocate(
         bytes,
     };
     if let Some((stride, bytes)) = memory_layout(width, height, format) {
-        let memory = Store::Memory(zeroed(bytes)?);
+        let memory = Store::Memory(zeroed(bytes as usize)?);
         return Ok(insert(info(stride, bytes), memory));
     }
     let (fmt, bpp) = dxgi_format(format).ok_or(-EINVAL)?;
@@ -337,10 +347,10 @@ pub fn allocate(
 
 /// Memory for pixels. An app chooses the size, up to [`MAX_BYTES`]: what the
 /// PC cannot give is an error of its call, not the end of the process.
-fn zeroed(bytes: u32) -> Result<Vec<u8>, c_int> {
+fn zeroed(bytes: usize) -> Result<Vec<u8>, c_int> {
     let mut v = Vec::new();
-    v.try_reserve_exact(bytes as usize).map_err(|_| -ENOMEM)?;
-    v.resize(bytes as usize, 0);
+    v.try_reserve_exact(bytes).map_err(|_| -ENOMEM)?;
+    v.resize(bytes, 0);
     Ok(v)
 }
 
@@ -453,7 +463,7 @@ pub fn lock(id: u64, usage: u64, rect: [i32; 4]) -> Result<*mut u8, c_int> {
         Store::Memory(m) => m.as_mut_ptr(),
         Store::Texture(x) => {
             if x.shadow.is_empty() {
-                x.shadow = zeroed(b.info.bytes)?;
+                x.shadow = zeroed(b.info.bytes as usize)?;
             }
             if usage & CPU_READ_MASK != 0 && w > 0 && h > 0 {
                 read_back(x, b.info.stride, l, t, w, h)?;
@@ -712,7 +722,7 @@ gfn! {
 gfn! {
     /// `int andruna_gralloc_check(w, h, format, usage, layers)`
     unsafe fn g_check(w: u32, h: u32, format: i32, usage: u64, layers: u32) -> c_int {
-        crate::guard(-EINVAL, || check(w, h, format, usage, layers))
+        crate::guard(-EINVAL, || supported(w, h, format, usage, layers))
     }
 }
 
@@ -816,6 +826,23 @@ mod tests {
         assert_eq!(check(0), 0);
         assert_eq!(check(0x3 | GPU_TEXTURE), 0);
         assert_eq!(check(GPU_TEXTURE), -EINVAL);
+    }
+
+    #[test]
+    fn a_buffer_in_memory_is_not_supported_for_the_gpu() {
+        let yuv = |usage| supported(16, 16, YCBCR_420_888, usage, 1);
+        assert_eq!(yuv(0x3), 0);
+        assert_eq!(yuv(0x3 | GPU_TEXTURE), -EINVAL);
+        assert_eq!(supported(64, 1, BLOB, 0x3 | GPU_DATA_BUFFER, 1), -EINVAL);
+        assert_eq!(supported(16, 16, RGBA_8888, 0x3 | GPU_TEXTURE, 1), 0);
+        assert_eq!(supported(16, 16, RGBA_8888, PROTECTED, 1), -EINVAL);
+    }
+
+    #[test]
+    fn memory_there_is_not_is_an_error() {
+        // More than an allocation can ever have, so nothing is allocated.
+        assert_eq!(zeroed(isize::MAX as usize + 1), Err(-ENOMEM));
+        assert_eq!(zeroed(3), Ok(vec![0; 3]));
     }
 
     #[test]
