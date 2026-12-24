@@ -53,7 +53,8 @@ struct Composition {
     device: IDCompositionDevice,
     _target: IDCompositionTarget,
     visual: IDCompositionVisual,
-    height: u32,
+    /// The transform of the last present.
+    shown: Option<windows_numerics::Matrix3x2>,
 }
 
 /// A harness window (or a headless target).
@@ -72,6 +73,23 @@ unsafe impl Send for HarnessWindow {}
 // SAFETY: as above.
 unsafe impl Sync for HarnessWindow {}
 
+impl HarnessWindow {
+    /// Sets the visual's transform when it is not this one already.
+    fn arrange(&self, to: windows_numerics::Matrix3x2) {
+        let mut g = self.comp.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = g.as_mut()
+            && c.shown != Some(to)
+        {
+            // SAFETY: COM calls on live DirectComposition objects.
+            unsafe {
+                let _ = c.visual.SetTransform2(&to);
+                let _ = c.device.Commit();
+            }
+            c.shown = Some(to);
+        }
+    }
+}
+
 impl WindowTarget for HarnessWindow {
     fn size(&self) -> (u32, u32) {
         *self.size.lock().unwrap_or_else(|e| e.into_inner())
@@ -82,17 +100,24 @@ impl WindowTarget for HarnessWindow {
     }
 
     fn presented(&self, _width: u32, height: u32) {
-        let mut g = self.comp.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = g.as_mut()
-            && c.height != height
-        {
-            // SAFETY: COM calls on live DirectComposition objects.
-            unsafe {
-                let _ = c.visual.SetTransform2(&flip_transform(height));
-                let _ = c.device.Commit();
-            }
-            c.height = height;
-        }
+        self.arrange(flip_transform(height));
+    }
+
+    fn presented_top_down(&self, width: u32, height: u32, scale_to_window: bool) {
+        let (w, h) = self.size();
+        let (x, y) = if scale_to_window {
+            (w as f32 / width as f32, h as f32 / height as f32)
+        } else {
+            (1.0, 1.0)
+        };
+        self.arrange(windows_numerics::Matrix3x2 {
+            M11: x,
+            M12: 0.0,
+            M21: 0.0,
+            M22: y,
+            M31: 0.0,
+            M32: 0.0,
+        });
     }
 
     fn is_open(&self) -> bool {
@@ -299,7 +324,7 @@ fn ui_thread(
                 device,
                 _target: target,
                 visual,
-                height,
+                shown: Some(flip_transform(height)),
             }
         };
         *w.comp.lock().unwrap_or_else(|e| e.into_inner()) = Some(comp);

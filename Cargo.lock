@@ -217,6 +217,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "andruna-vulkan"
+version = "0.1.0-alpha.5"
+dependencies = [
+ "andruna-gles",
+ "andruna-linker",
+ "andruna-lx",
+ "windows",
+]
+
+[[package]]
 name = "andruna-webview"
 version = "0.1.0-alpha.5"
 dependencies = [
