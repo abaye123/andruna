@@ -1,7 +1,6 @@
 # 0280 - An app problem given to the user's own agent
 
-**Status:** proposed, 2026-12-24. Nothing of the manager's part is built; the
-texts in `docs/agents/` are drafts.
+**Status:** accepted, 2026-12-24. Stage 1 is built.
 
 ## Context
 A user whose app fails can report it ([ADR 0261](0261-one-report-flow-with-screenshots.md))
@@ -16,7 +15,9 @@ Today it has nothing to start from:
   nothing speaks to the driver's pipe, which is off as well
   ([ADR 0164](0164-background-driver.md)). `ANDRUNA_STRACE` and
   `ANDRUNA_TRACE` cannot reach an installed app: sysd reads
-  `ANDRUNA_APP_ENV` only with `--root`. Symbol archives are not published.
+  `ANDRUNA_APP_ENV` only with `--root`. Symbol archives
+  ([ADR 0063](0063-symbol-archive-and-crash-frame-format.md)) were kept and
+  not published.
 
 What an agent can do for a user is therefore a diagnosis from evidence and
 source. It cannot repair the installed Andruna.
@@ -30,8 +31,10 @@ source. It cannot repair the installed Andruna.
   payload the report page would send, as files (facts, description, crash,
   log), the missing functions, the pictures left on the page, and the
   guidance. The description, the ticks and the redaction are the page's:
-  one path decides what leaves Andruna's own files, and one preview shows
-  it. Reporter hash and request id stay out.
+  one path decides what leaves Andruna's own files. The files are made in
+  memory, the dialog shows all of them, and the same ones are written.
+  Reporter hash and request id stay out. The missing functions, which a
+  report does not have, go through the same redaction.
 - **Any agent.** The guidance is plain Markdown: `AGENTS.md`, a `CLAUDE.md`
   that only refers to it, and `diagnose.md`. They ship with the manager from
   `docs/agents/`, so they fit the installed version. Andruna starts no
@@ -39,8 +42,15 @@ source. It cannot repair the installed Andruna.
 - **Andruna sends nothing.** The dialog says that the agent sends what it
   reads to its provider, and that redaction knows forms of personal data
   and not everything an app may print.
+- **The symbol archives are published**, x64 and arm64, beside the installer
+  of each release, from 0.1.0-alpha.6 on, under the names
+  `installer/build.ps1` gives them
+  (`Andruna-<version>-symbols-<arch>.zip`). `diagnose.md` says how a frame
+  becomes a file and line with them. The agent asks before the download.
+- **Whole or not there.** The folder is written under another name and gets
+  its own when it is complete.
 - **App text is data.** What an app wrote is only in the evidence files,
-  without control characters. The guidance and the opening text hold
+  without control, format and other characters a person does not see. The guidance and the opening text hold
   nothing from the app, not even its label; the package name, which is
   validated, is in `facts.md`.
 - **The result is a diagnosis** that the user reads and sends as a report or
@@ -49,14 +59,15 @@ source. It cannot repair the installed Andruna.
 - **Fixes have a gate in the repository**: `docs/agents/contribute.md` and a
   pull request template ask for a report, a reproduction, a test that failed
   first and a person who answers for it, and stop while `CLA.md` says that
-  outside contributions are not accepted.
+  outside contributions are not accepted. A pull request without them is
+  closed by hand. There is no limit of open pull requests for one person.
 
 ## Later stages
 1. The manager attaches `diagnosis.md` to a report as a part of its own, with
    a label. This changes the report worker.
 2. A longer log, and a command that makes the folder without the page.
 3. A diagnostic run the user starts for one app (system call trace, more log
-   lines), and published symbol archives.
+   lines).
 4. Driving the app through the driver's pipe, with consent for one app and a
    limited time. Needs a security decision: every program of the user could
    then see and control that app.
@@ -69,7 +80,12 @@ source. It cannot repair the installed Andruna.
 - More reports and pull requests may come that sound right and are wrong.
 - The log is what a report carries (50,000 characters), so a cause long
   before the end can be missing.
-- The folders stay until the user deletes them, or removes Andruna's data.
+- A folder in which anything was added or changed, such as `diagnosis.md`,
+  stays until the user deletes it or removes Andruna's data. Of those that
+  are still as Andruna wrote them the newest 10 stay; older ones go when a
+  new one is made.
+- Each release has about 350 MB more to upload. The archives hold function
+  names and source paths of a public source, and paths of the build machine.
 - The privacy page and the page about reporting describe the button.
 
 ## Rejected

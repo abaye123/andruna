@@ -1,4 +1,6 @@
-<!-- Rules: AGENTS.md. With an agent: docs/agents/contribute.md. -->
+<!-- Rules: AGENTS.md. With an agent: docs/agents/contribute.md.
+     Without a report, a reproduction and a test (or why there can be none)
+     a pull request is closed. -->
 
 ## Problem
 

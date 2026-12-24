@@ -59,7 +59,7 @@ maintainer's to decide. Describe it in the report and wait for an answer.
 
 ## The pull request
 
-One problem, one pull request, one at a time. Fill in the template
-truthfully: "not tested" is an acceptable answer, a wrong "tested" is not.
+One problem, one pull request. One without a report, a reproduction or a
+test is closed. Fill in the template truthfully: "not tested" is an acceptable answer, a wrong "tested" is not.
 Never include a log you have not read, or files of an app.
 The person opens it, after reading all of it.

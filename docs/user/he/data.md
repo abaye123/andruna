@@ -14,7 +14,7 @@
 | `%LOCALAPPDATA%\Andruna\data\<package>` | הנתונים הפרטיים של כל אפליקציה: ההגדרות, החשבונות והקבצים שלה. אפליקציות אחרות לא יכולות לפתוח אותה; אתם ותוכנות שרצות תחת חשבון ה-Windows שלכם יכולים. היא אינה מוצפנת ([פרטיות](privacy.md)). |
 | `%LOCALAPPDATA%\Andruna\system` | רשימת האפליקציות המותקנות (`packages.json`), ההגדרות של האפליקציה Andruna (`manager.json`), המפתחות של האפליקציות (`keystore`, מוצפן) והסיסמאות השמורות שלכם (`passwords.dat`, מוצפן). |
 | `%LOCALAPPDATA%\Andruna\logs` | היומנים של השירות (`sysd.log`) ושל האפליקציות (`host.log`). כל קובץ מוחלף כשהוא מגיע ל-1 MB, ונשמרים ארבעה קבצים ישנים. |
-| `%LOCALAPPDATA%\Andruna\diagnostics` | ספירת הפונקציות החסרות של כל אפליקציה (ראו אבחון). |
+| `%LOCALAPPDATA%\Andruna\diagnostics` | ספירת הפונקציות החסרות של כל אפליקציה (ראו אבחון), דוחות בעיה ששמרתם (`reports`) והתיקיות שיצרתם בשביל סוכן AI (`agent`). |
 | `%LOCALAPPDATA%\Andruna\documents` | הרישום של אילו קבצים שלכם נתתם לאיזו אפליקציה. |
 | `%LOCALAPPDATA%\Andruna\cache` | קבצים זמניים ש-Andruna יכולה ליצור מחדש. |
 

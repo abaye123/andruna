@@ -108,6 +108,12 @@ account. **Report a problem** instead saves a report file and opens a
 pre-filled issue in your browser. Nothing is sent unless you choose to. See
 [reporting problems](docs/user/en/reporting-problems.md).
 
+With an AI agent of your own you can also look for the cause yourself:
+**Check with an AI agent** makes a folder with the redacted details and
+instructions
+([how](docs/user/en/reporting-problems.md#checking-a-problem-with-your-own-ai-agent),
+[what the agent is told](docs/agents/start.md)).
+
 ## Documentation
 
 | Document | Contents |
@@ -132,6 +138,7 @@ pre-filled issue in your browser. Nothing is sent unless you choose to. See
 Read [AGENTS.md](AGENTS.md) (rules for every contributor) and
 [Build, test and CI](docs/spec/08-build-test-ci.md). Contributions are
 accepted under the [Contributor License Agreement](CLA.md).
+Working with an agent: [docs/agents/contribute.md](docs/agents/contribute.md).
 
 ## License
 
