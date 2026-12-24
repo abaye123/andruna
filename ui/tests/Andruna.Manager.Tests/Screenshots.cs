@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using Andruna.Manager.Core.Dialogs;
 using Andruna.Manager.Core.Sysd;
 using Andruna.Manager.Core.ViewModels;
@@ -250,6 +251,8 @@ public class Screenshots
                     });
                 }
 
+                RenderReportCenter(language, suffix, settings, root, output);
+
                 // The narrowest window: page titles keep their line, the commands wrap below them.
                 foreach (var (name, args) in new (string, string[])[]
                          {
@@ -340,6 +343,108 @@ public class Screenshots
         // Ends the Google account's waits, so the test sysd stops at once.
         google.Dispose();
         Directory.Delete(work, recursive: true);
+    }
+
+    /// <summary>
+    /// Installation files with a report, and the report center (ADR 0266),
+    /// against a report worker played on the loopback address.
+    /// </summary>
+    private static void RenderReportCenter(string language, string suffix, string settings, string root, string output)
+    {
+        var hebrew = language == "hebrew";
+        var app = Path.Combine(root, "app", "com.example.notes");
+        Directory.CreateDirectory(app);
+        foreach (var (name, size) in new[] { ("base.apk", 24_000_000), ("split_config.x86_64.apk", 9_000_000) })
+        {
+            using var f = File.Create(Path.Combine(app, name));
+            f.SetLength(size);
+        }
+
+        using var worker = new FakeReportWorker { PartBytes = 1 << 20, PartDelay = TimeSpan.FromMilliseconds(150) };
+        string Row(int number, string title, int comments, string state = "open") =>
+            $$"""{"number":{{number}},"title":{{JsonSerializer.Serialize(title)}},"state":"{{state}}","comments":{{comments}},"created":"2026-12-20T09:00:00Z","updated":"2026-12-23T18:30:00Z","from_app":true""";
+        var body = """
+            _Sent from the Andruna app. The text was written by the user; personal data was replaced before sending._
+
+            ### What happened
+
+            > פתחתי פתק חדש, כתבתי בו, והטקסט לא נשמר.
+            > When I open it again it is empty.
+
+            ### Environment
+
+            | | |
+            | --- | --- |
+            | Andruna | 0.1.0-alpha.6 |
+            | Windows | 10.0.26100 |
+            | App | `com.example.notes` |
+
+            <details><summary>Log</summary>
+
+            ```
+            E/Notes: could not save
+            ```
+
+            </details>
+            """;
+        var titles = hebrew
+            ? new[] { "Problem with com.example.notes: פתק חדש לא נשמר", "Crash of org.example.maps: SIGSEGV", "Suggestion: ערכת נושא כהה לחלונות" }
+            : new[] { "Problem with com.example.notes: a new note is not saved", "Crash of org.example.maps: SIGSEGV", "Suggestion: a dark theme for windows" };
+        worker.Answer = r => r.Path.Split('?')[0] switch
+        {
+            "/issues" => (200, $$"""{"ok":true,"issues":[{{Row(42, titles[0], 2)}}},{{Row(41, titles[1], 1)}}},{{Row(39, titles[2], 0)}}}],"page":1,"more":true}"""),
+            "/issues/42" => (200, $$"""{"ok":true,"issue":{{Row(42, titles[0], 2)}},"url":"https://github.com/abaye123/andruna/issues/42","locked":false,"can_reply":true,"author":"user","name":null,"body":{{JsonSerializer.Serialize(body)}} }}"""),
+            "/issues/42/comments" => (200, $$"""{"ok":true,"comments":[{"id":1,"created":"2026-12-21T10:00:00Z","author":"user","name":null,"reporter":true,"body":{{JsonSerializer.Serialize(hebrew ? "זה קורה רק בפתקים ארוכים." : "It happens only with long notes.")}}},{"id":2,"created":"2026-12-23T18:30:00Z","author":"developer","name":"abaye123","reporter":false,"body":{{JsonSerializer.Serialize((hebrew ? "תודה! זה **תוקן**, והתיקון יהיה בגרסה הבאה. פרטים: " : "Thank you! This is **fixed** and will be in the next version. Details: ") + "https://github.com/abaye123/andruna/releases ![picture](https://img.example.org/after.png)")}}}],"page":1,"more":false}"""),
+            _ => null,
+        };
+        var follows = Path.Combine(root, "diagnostics", "my-reports.json");
+        void Kept(bool news)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(follows)!);
+            File.WriteAllText(follows, $$"""
+                { "issues": [
+                  { "number": 42, "title": {{JsonSerializer.Serialize(titles[0])}}, "mine": true, "followed": true, "secret": "{{new string('a', 64)}}", "added": "2026-12-20T09:00:00Z", "open": true, "comments": 2, "updated": "2026-12-23T18:30:00Z", "seen_comments": {{(news ? 1 : 2)}}, "seen_open": true },
+                  { "number": 39, "title": {{JsonSerializer.Serialize(titles[2])}}, "mine": false, "followed": true, "added": "2026-12-19T09:00:00Z", "open": true, "comments": 0, "seen_comments": 0, "seen_open": true } ] }
+                """);
+        }
+
+        foreach (var (name, show, args, news, width, height) in new (string, string, string[], bool, int, int)[]
+                 {
+                     ("report-files", "files", ["--report", "com.example.notes"], false, 1080, 900),
+                     ("report-files-narrow", "files", ["--report", "com.example.notes"], false, 640, 900),
+                     ("report-sending", "sending", ["--report", "com.example.notes"], false, 1080, 620),
+                     ("report-waiting", "sending", ["--report", "com.example.notes"], false, 1080, 620),
+                     ("report-files-sent", "sending", ["--report", "com.example.notes"], false, 1080, 620),
+                     ("center-list", string.Empty, ["--page", "reports"], false, 1080, 720),
+                     ("center-narrow", string.Empty, ["--page", "reports"], true, 640, 720),
+                     ("center-news", string.Empty, ["--page", "library"], true, 1080, 720),
+                     ("center-mine", "mine", ["--page", "reports"], true, 1080, 720),
+                     ("center-issue", "issue", ["--page", "reports"], true, 1080, 1100),
+                     ("center-reply", "reply", ["--page", "reports"], true, 1080, 900),
+                     ("center-offline", string.Empty, ["--page", "reports"], false, 1080, 720),
+                 })
+        {
+            Kept(news);
+            worker.Reset();
+            worker.PartDelay = TimeSpan.FromMilliseconds(name == "report-files-sent" ? 1 : 150);
+            worker.Cut = line => name switch
+            {
+                "report-waiting" => line.StartsWith("PUT /files/0/9?", StringComparison.Ordinal) ? 1000 : null,
+                "center-offline" => 0,
+                _ => null,
+            };
+            Run(args, settings, root, "ANDRUNA_MANAGER_SNAPSHOT", Path.Combine(output, $"{name}-{suffix}.png"), new Dictionary<string, string>
+            {
+                ["ANDRUNA_REPORT_ENDPOINT"] = worker.Endpoint.BaseUri.AbsoluteUri,
+                ["ANDRUNA_REPORT_KEY"] = "screenshots",
+                ["ANDRUNA_MANAGER_DEBUG_WIDTH"] = $"{width}",
+                ["ANDRUNA_MANAGER_DEBUG_HEIGHT"] = $"{height}",
+                ["ANDRUNA_MANAGER_DEBUG_REPORT_SHOW"] = show,
+                ["ANDRUNA_MANAGER_DEBUG_REPORT_TEXT"] = hebrew ? "פתחתי פתק חדש, כתבתי בו, והטקסט לא נשמר." : "I opened a new note and wrote in it, and the text was not saved.",
+            });
+        }
+
+        File.Delete(follows);
     }
 
     private static byte[] Delay(Func<byte[]> answer)

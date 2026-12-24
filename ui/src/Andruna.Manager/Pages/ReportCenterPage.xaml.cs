@@ -51,6 +51,19 @@ public sealed partial class ReportCenterPage : Page
         {
             await ShowAsync();
         }
+
+#if DEBUG
+        // Screenshots: ANDRUNA_MANAGER_DEBUG_REPORT_SHOW names the list or the issue to show.
+        switch (Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_DEBUG_REPORT_SHOW"))
+        {
+            case "mine":
+                Which.SelectedIndex = (int)IssueFilter.Mine;
+                break;
+            case "issue" or "reply" when Vm.Rows.Count > 0 && e.NavigationMode != NavigationMode.Back:
+                Frame.Navigate(typeof(ReportIssuePage), Vm.Rows[0].Number);
+                break;
+        }
+#endif
     }
 
     private Task ShowAsync()

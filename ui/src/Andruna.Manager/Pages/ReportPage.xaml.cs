@@ -785,8 +785,8 @@ public sealed partial class ReportPage : Page
     /// <summary>
     /// Debug builds only, for screenshots: ANDRUNA_MANAGER_DEBUG_REPORT_TEXT
     /// is the description; ANDRUNA_MANAGER_DEBUG_REPORT_SHOW opens a part of
-    /// the page: preview, hide (with a rectangle drawn), end (scrolled down)
-    /// or sent-without-pictures.
+    /// the page: preview, hide (with a rectangle drawn), end (scrolled down),
+    /// files (ticked), sending (with them) or sent-without-pictures.
     /// </summary>
     private async Task DebugShowAsync()
     {
@@ -809,6 +809,18 @@ public sealed partial class ReportPage : Page
             case "hide" when Pictures.Count > 0:
                 PictureEditor.DebugRect = new PixelRect(40, 60, 200, 60);
                 _ = HideAsync(Pictures[0]);
+                break;
+            case "files" or "sending" when Files.Visibility == Visibility.Visible:
+                FilesCheck.IsChecked = true;
+                Update();
+                await Task.Delay(300);
+                if (Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_DEBUG_REPORT_SHOW") == "sending")
+                {
+                    OnSendClick(Send, new RoutedEventArgs());
+                    break;
+                }
+
+                Scroller.ChangeView(null, Scroller.ScrollableHeight, null, true);
                 break;
             case "sent-without-pictures":
                 ShowSent(new SendOutcome(new SendResult(SendFailure.None, 42, new Uri("https://github.com/")) { Pictures = PicturesResult.NotSupported }, FilesResult.None), Pictures.Select(p => p.Sent).ToList());

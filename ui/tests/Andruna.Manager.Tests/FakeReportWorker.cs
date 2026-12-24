@@ -53,6 +53,19 @@ internal sealed class FakeReportWorker : IDisposable
 
     public bool TakesFiles { get; set; } = true;
 
+    public int PartBytes { get; set; } = 65_536;
+
+    /// <summary>Forgets the last upload.</summary>
+    public void Reset()
+    {
+        lock (_lock)
+        {
+            Requests.Clear();
+            Files.Clear();
+            (Finished, Cancelled) = (false, false);
+        }
+    }
+
     /// <summary>The announced files and what of them is here.</summary>
     public List<(string Name, long Size, string Sha256, string Md5, SortedDictionary<int, byte[]> Parts)> Files { get; } = [];
 
@@ -163,7 +176,7 @@ internal sealed class FakeReportWorker : IDisposable
         switch (r.Method, path)
         {
             case ("GET", "/service"):
-                var files = TakesFiles ? """{"max_bytes":524288000,"max_files":60,"part_bytes":65536,"days":30}""" : "null";
+                var files = TakesFiles ? $$"""{"max_bytes":524288000,"max_files":60,"part_bytes":{{PartBytes}},"days":30}""" : "null";
                 return (200, $$"""{"ok":true,"files":{{files}},"issues":true,"replies":true}""");
             case ("POST", "/report"):
                 foreach (var f in r.Json.TryGetProperty("installation_files", out var list) ? list.EnumerateArray() : default)
