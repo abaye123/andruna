@@ -218,7 +218,7 @@ final class AccessibilityBridge {
                 mEarly.ended(pid);
             }
         });
-        mControl.setWindowClosedListener(this::windowClosed);
+        mControl.addWindowClosedListener(this::windowClosed);
         Broker.addStandingListener(this::notice);
     }
 

@@ -438,6 +438,7 @@ public final class SystemServer {
                 ? new NfcService(control) : null;
         if (nfc != null) {
             nfc.setBroadcaster(am::sendSystemBroadcast);
+            nfc.setWindows(atm::windowCalling);
             s.put(NfcService.NAME, nfc);
         }
         am.setProcessDeaths(pid -> {

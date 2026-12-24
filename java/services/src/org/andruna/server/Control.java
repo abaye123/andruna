@@ -614,11 +614,12 @@ public final class Control {
         mExitListener = l;
     }
 
-    private volatile java.util.function.Consumer<ProcessRun> mWindowClosedListener;
+    private final List<java.util.function.Consumer<ProcessRun>> mWindowClosedListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
 
-    /** Hears of every task window that is gone. */
-    void setWindowClosedListener(java.util.function.Consumer<ProcessRun> l) {
-        mWindowClosedListener = l;
+    /** {@code l} hears of every task window that is gone, with this object locked. */
+    void addWindowClosedListener(java.util.function.Consumer<ProcessRun> l) {
+        mWindowClosedListeners.add(l);
     }
 
     /** Where {@code process-exit} lines go; written out when the channel closes. */
@@ -1684,9 +1685,8 @@ public final class Control {
                         mWindowStates.remove(window);
                     }
                     WindowSession.KEYBOARD.closed(run);
-                    java.util.function.Consumer<ProcessRun> gone = mWindowClosedListener;
-                    if (gone != null) {
-                        gone.accept(run);
+                    for (java.util.function.Consumer<ProcessRun> l : mWindowClosedListeners) {
+                        l.accept(run);
                     }
                     if (run.window != AppWindows.FIRST) {
                         // Its number is not used again.

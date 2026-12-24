@@ -980,7 +980,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     private boolean seen(int uid) {
         for (ActivityRecord r : mActivities.values()) {
-            int state = r.uid == uid ? processStateOf(r) : -1;
+            // Not one whose window is gone and that still finishes.
+            int state = r.uid == uid && mWindows.has(r.pid, r.window) ? processStateOf(r) : -1;
             if (state >= 0 && state <= ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND
                     && mControl.windowState(r.run())
                             != Lifecycle.Window.MINIMIZED) {
@@ -3106,6 +3107,33 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
         }
         return best;
+    }
+
+    /**
+     * The task window of the activity that calls from the process
+     * {@code pid}, for calls that do not name it: apps ask in
+     * {@code onResume} ({@code asks}) and let go in {@code onPause}. Else the
+     * window the user was in last.
+     */
+    synchronized int windowCalling(int pid, boolean asks) {
+        int window = AppWindows.NONE;
+        for (ActivityRecord a : mTasks.frontFirst()) {
+            if (a.pid != pid || !mWindows.has(pid, a.window)) {
+                continue;
+            }
+            boolean moves = switch (a.life.state()) {
+                case STARTED_LAUNCH, RESUMING -> asks;
+                case PAUSING -> !asks;
+                default -> false;
+            };
+            if (moves) {
+                return a.window;
+            }
+            if (window == AppWindows.NONE) {
+                window = a.window;
+            }
+        }
+        return window == AppWindows.NONE ? AppWindows.FIRST : window;
     }
 
     /** What {@code a} alone gives its process; -1 for nothing. With the lock held. */
