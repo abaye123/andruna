@@ -6,7 +6,10 @@ import android.os.Bundle;
 import android.view.KeyEvent;
 import android.widget.TextView;
 
-/** S starts the service in the slow process, G the one with the common name. */
+/**
+ * S starts the service in the slow process, G the one with the common name;
+ * W makes a web view, P opens the page with one in a process of its own.
+ */
 public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
@@ -29,6 +32,12 @@ public class MainActivity extends Activity {
                 return true;
             case KeyEvent.KEYCODE_G:
                 startService(new Intent(this, CommonService.class));
+                return true;
+            case KeyEvent.KEYCODE_W:
+                new Web(this);
+                return true;
+            case KeyEvent.KEYCODE_P:
+                startActivity(new Intent(this, WebPage.class));
                 return true;
             default:
                 return super.onKeyDown(code, e);

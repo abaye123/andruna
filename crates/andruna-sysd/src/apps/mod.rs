@@ -50,6 +50,7 @@ use crate::Layout;
 use crate::appcontainer::{self, ContainedProcess, Launch, SandboxError};
 use crate::dialogs::asking_for;
 use crate::exits::StopCause;
+use crate::hardening::browser::Browser;
 use crate::processes::ProcessKey;
 use crate::{error, info, warn};
 
@@ -519,6 +520,9 @@ pub struct StartContext<'a> {
     /// `job` ([`crate::hardening::job::launch`]; app-owned windows, ADR
     /// 0172). Else it is directly in `job`.
     pub package_job: bool,
+    /// Whether a process of the app runs that may use WebView2's processes
+    /// which another one started; asked after that one ended.
+    pub needs_browser: Arc<dyn Fn() -> bool + Send + Sync>,
     /// Set for the process of an isolated service, which has nothing of its
     /// app's but the code.
     pub isolated: Option<&'a isolated::IsolatedRun>,
@@ -1141,8 +1145,7 @@ pub fn start_host(
     let out = spawn_output(h.clone(), "stdout", out_r, on_stdout);
     let err = spawn_output(h.clone(), "stderr", err_r, None);
     let waiter = h.clone();
-    // Its own programs run the same file (as Windows names it).
-    let image = crate::sys::open_process(h.pid).map(|p| p.image);
+    let needs_browser = ctx.needs_browser.clone();
     thread::Builder::new()
         .name(format!("host-wait-{}", h.pid))
         .spawn(move || {
@@ -1160,28 +1163,46 @@ pub fn start_host(
             // The programs it started end with it, as Android kills the
             // process group: they may hold the pipes, and an isolated one's
             // user id and container are given up next. WebView2's processes
-            // of an app end by themselves, after they saved what they have.
-            if let Some(job) = &waiter.package_job {
-                let done = match &image {
-                    Ok(exe) if !waiter.isolated => job.end_programs(exe),
-                    _ => job.end_all(),
+            // of an app have time to save what they have (below).
+            let browser = Browser::installed();
+            let job = waiter.package_job.clone();
+            if let Some(job) = &job {
+                let done = if waiter.isolated {
+                    job.end_all()
+                } else {
+                    job.end_others(|i| browser.is(i), PROGRAMS_LIMIT)
                 };
                 if let Err(e) = done {
                     warn!("programs_not_ended", pid = waiter.pid, error = e);
                 }
             }
             // The readers end with the process's pipe ends; their last
-            // lines are in the tail then.
-            for t in [channel, out, err].into_iter().flatten() {
-                let _ = t.join();
-            }
+            // lines are in the tail then. A process outside the job may
+            // have one too.
+            join_readers([channel, out, err].into_iter().flatten(), waiter.pid);
+            info!(
+                "host_cleaned",
+                pid = waiter.pid,
+                ms = ended.elapsed().as_millis(),
+                browser_processes = job.as_ref().map_or(0, |j| j.active().unwrap_or(0))
+            );
             {
                 let mut p = waiter.progress.lock().unwrap_or_else(|e| e.into_inner());
                 p.closed = true;
                 waiter.changed.notify_all();
             }
             let report = exit_report(&waiter, code, ended);
+            let pid = waiter.pid;
             on_exit(&waiter, report);
+            drop(waiter);
+            // Nobody waits for this. Processes of an app that share a data
+            // directory share the browser that the first one started: it is
+            // left alone while any process of the app runs.
+            if let Some(job) = job
+                && let Err(e) = job.end_browser(|i| browser.is(i), || needs_browser(), BROWSER_TIME)
+            {
+                warn!("browser_not_ended", pid = pid, error = e);
+            }
         })
         .map_err(|e| {
             h.kill(StopCause::StartFailed);
@@ -1190,6 +1211,39 @@ pub fn start_host(
     h.wait_running(ATTACH_TIMEOUT)
         .inspect_err(|_| h.kill(StopCause::StartFailed))?;
     Ok(h)
+}
+
+/// How long the programs of a process that ended may take to end one by one.
+const PROGRAMS_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long WebView2's processes get to end by themselves when no process of
+/// their app is left.
+const BROWSER_TIME: Duration = Duration::from_secs(5);
+
+/// How long the readers of a process that ended may take to read the rest.
+const READERS_LIMIT: Duration = Duration::from_secs(1);
+
+/// Waits for the readers of a process that ended. One that still waits for
+/// more after [`READERS_LIMIT`] has its read cancelled; one that does not
+/// end then either is left behind.
+fn join_readers(readers: impl Iterator<Item = thread::JoinHandle<()>>, pid: u32) {
+    let start = Instant::now();
+    for t in readers {
+        while !t.is_finished() {
+            let late = start.elapsed();
+            if late > READERS_LIMIT * 2 {
+                warn!("host_reader_left", pid = pid);
+                break;
+            }
+            if late > READERS_LIMIT {
+                crate::hardening::win::cancel_io(t.as_handle());
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        if t.is_finished() {
+            let _ = t.join();
+        }
+    }
 }
 
 fn exit_report(h: &HostProcess, code: u32, ended: Instant) -> ExitReport {
@@ -1581,6 +1635,25 @@ fn spawn_output(
 mod connect_tests {
     use super::*;
     use std::sync::mpsc;
+
+    /// A pipe that something else keeps open does not hold up the end.
+    #[test]
+    fn readers_of_an_open_pipe_are_not_waited_for() {
+        let (mut r, w) = io::pipe().unwrap();
+        let (tx, ended) = mpsc::channel();
+        let reads = thread::spawn(move || {
+            let n = r.read(&mut [0; 8]).unwrap_or(0);
+            tx.send(n).unwrap();
+        });
+        let (go, wait) = mpsc::channel::<()>();
+        let stuck = thread::spawn(move || wait.recv().unwrap_or_default());
+        let done = thread::spawn(|| {});
+        let at = Instant::now();
+        join_readers([done, reads, stuck].into_iter(), 0);
+        assert!(at.elapsed() < READERS_LIMIT * 3, "{:?}", at.elapsed());
+        assert_eq!(ended.try_recv(), Ok(0), "the read was not cancelled");
+        drop((go, w));
+    }
 
     fn on_a_thread(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
         thread::Builder::new().spawn(work).map(drop)

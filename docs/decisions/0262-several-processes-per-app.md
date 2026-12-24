@@ -116,11 +116,10 @@ name of the process everywhere, in sysd and in the system server.
 - **A run is a stranger** (`crates/andruna-sysd/src/apps/isolated.rs`). sysd
   gives it an id of 99000 to 99999, used again as late as possible, a new
   container with a random name, and a folder `isolated\<name>`. Both are
-  deleted after its end, or at sysd's next start. It has a job of its own: the
-  programs it started end with it, before its id and container are given up.
-  Those of an ordinary process end too; WebView2's end by themselves. Windows
-  starts no process in a container without a profile, and making one takes 30
-  to 45 ms.
+  deleted after its end, or at sysd's next start. It has a job of its own:
+  everything in it ends with the process, before its id and container are
+  given up. Windows starts no process in a container without a profile, and
+  making one takes 30 to 45 ms.
 - **What it can reach**: the runtime, and the app's code by a capability only
   such processes have. Its container has no network capability; sysd gives it
   no microphone, camera, files of other apps, user folders or connections,
@@ -135,6 +134,27 @@ name of the process everywhere, in sysd and in the system server.
   same process name, the service is not started.
 - **To its app** it is another user id, so it is not among the app's running
   processes; for the limits and for being idle it counts as the app's.
+
+## What a process leaves behind
+When a process of an app has ended, sysd ends what is left in its job
+(`crates/andruna-sysd/src/hardening/job.rs`), then says that it ended:
+- **Every program ends**, whatever file it runs, except the processes of the
+  installed WebView2 runtime. Those are known by their full path below the
+  folder that the registry names (`hardening/browser.rs`), never by their
+  name alone.
+- **When that takes more than 5 seconds**, a process cannot be opened, or the
+  job has more processes than sysd lists (1,024), the whole job ends,
+  WebView2's processes too.
+- **WebView2's processes** get 5 seconds to end by themselves, after the app
+  counts as ended, so nothing waits for them. Then they are ended.
+- **A browser that another process uses.** Processes of an app that share a
+  data directory (Android lets apps that target API 27 or lower) share the
+  browser that the first of them started, in the first one's job. Windows
+  does not tell who uses it, so the 5 seconds run only while no process of
+  the app runs, isolated ones aside. A browser that hangs can so stay as long
+  as another process of its app runs, or a new run of it.
+- **The pipes of its output** can be held by a process outside the job: sysd
+  reads them for one more second, then stops.
 
 ## Decided by the maintainer on 2026-12-24
 | Question | Decision |

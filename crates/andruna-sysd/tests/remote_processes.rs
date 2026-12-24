@@ -12,7 +12,8 @@
 
 #![cfg(windows)]
 
-use std::path::PathBuf;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use andruna_compositor::android::keycode;
@@ -21,6 +22,14 @@ use andruna_compositor::drive::Gesture;
 use andruna_compositor::sys::win::{self, Hwnd};
 use andruna_sysd::appcontainer::{self, Sid};
 use andruna_sysd::process_limits::ProcessLimits;
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{
+    CreateProcessW, DETACHED_PROCESS, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess,
+    PROC_THREAD_ATTRIBUTE_PARENT_PROCESS, PROCESS_CREATE_PROCESS, PROCESS_INFORMATION,
+    STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+};
+use windows::core::{PCWSTR, PWSTR};
 
 #[allow(dead_code)]
 #[path = "common/apps.rs"]
@@ -33,6 +42,8 @@ const APP: &str = "org.andruna.remote";
 const REMOTE: &str = "org.andruna.remote:remote";
 const COMMON: &str = "org.andruna.common";
 const PAGE: &str = "org.andruna.remote:page";
+/// `hardening::job`'s time for a browser that no process needs.
+const BROWSER_TIME: Duration = Duration::from_secs(5);
 const OTHER: &str = "org.andruna.remoteother";
 
 struct T {
@@ -300,6 +311,145 @@ fn a_program_ends_with_its_app() {
     t.env.supervisor.stop(APP).expect("stop");
     t.until(&[], STEP);
     assert!(in_container(&sid).is_empty(), "the program goes on");
+}
+
+/// Starts `image` with `args` as a child of the process `parent`, as native
+/// code there can: in its container and job, with what it lets children
+/// inherit.
+fn child_of(parent: u32, image: &Path, args: &str) -> OwnedHandle {
+    let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
+    let exe = wide(image.to_str().unwrap());
+    let mut line = wide(&format!("\"{}\" {args}", image.display()));
+    // SAFETY: the attribute list lives in `room`, which has the size
+    // Windows asked for, until it is deleted; the strings, the parent's
+    // handle and the structures outlive the call that reads them. The new
+    // handles are owned at once.
+    unsafe {
+        let h = OpenProcess(PROCESS_CREATE_PROCESS, false, parent).expect("the parent");
+        let h = OwnedHandle::from_raw_handle(h.0);
+        let raw = HANDLE(h.as_raw_handle());
+        let mut size = 0;
+        let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
+        let mut room = vec![0u64; size.div_ceil(8)];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(room.as_mut_ptr().cast());
+        InitializeProcThreadAttributeList(Some(list), 1, None, &mut size).expect("a list");
+        UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_PARENT_PROCESS as usize,
+            Some((&raw const raw).cast()),
+            size_of::<HANDLE>(),
+            None,
+            None,
+        )
+        .expect("the parent attribute");
+        let mut start = STARTUPINFOEXW::default();
+        start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        start.lpAttributeList = list;
+        let mut made = PROCESS_INFORMATION::default();
+        let r = CreateProcessW(
+            PCWSTR(exe.as_ptr()),
+            Some(PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            true,
+            EXTENDED_STARTUPINFO_PRESENT | DETACHED_PROCESS,
+            None,
+            None,
+            (&raw const start).cast(),
+            &mut made,
+        );
+        DeleteProcThreadAttributeList(list);
+        r.expect("a child");
+        drop(OwnedHandle::from_raw_handle(made.hThread.0));
+        OwnedHandle::from_raw_handle(made.hProcess.0)
+    }
+}
+
+fn runs(p: &OwnedHandle) -> bool {
+    // SAFETY: a process handle owned by the caller.
+    unsafe { WaitForSingleObject(HANDLE(p.as_raw_handle()), 0) != WAIT_OBJECT_0 }
+}
+
+/// A program that native code starts from a file of the app ends with it
+/// too, whatever its name is, and does not keep the app from starting
+/// again, though it holds the app's output.
+#[test]
+fn a_program_of_another_image_ends_with_its_app() {
+    let Some(t) = T::new("remote-image") else {
+        return;
+    };
+    let cmd = PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+    // The name of WebView2's processes, which are left to end by themselves.
+    let image = t.env.store.data_dir(APP).join("msedgewebview2.exe");
+    std::fs::copy(cmd, &image).expect("a copy");
+    let child = child_of(t.main, &image, "/d /c for /l %i in (0,0,1) do @rem");
+    let sid = container(t.main);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(runs(&child), "it ended by itself");
+    assert!(in_container(&sid).len() > 1, "not in the app's container");
+    let at = Instant::now();
+    t.env.supervisor.stop(APP).expect("stop");
+    t.until(&[], STEP);
+    assert!(!runs(&child), "the program goes on");
+    assert!(at.elapsed() < Duration::from_secs(4), "{:?}", at.elapsed());
+    let (_, pid) = t.env.open(APP);
+    assert_ne!(pid, t.main);
+}
+
+/// Two processes of an app share a browser (it targets an API level where
+/// they may): it survives the process that started it, and ends when no
+/// process of the app is left.
+#[test]
+fn a_shared_browser_outlives_the_process_that_started_it() {
+    const WEB: &str = "org.andruna.remoteother:web";
+    let Some(t) = T::new("remote-browser") else {
+        return;
+    };
+    let (other, main) = t.env.open(OTHER);
+    t.env.focus(other);
+    let from = t.now();
+    t.env.key(other, keycode::W);
+    t.after(from, "other web loaded org.andruna.remoteother ");
+    let sid = container(main);
+    let browser = in_container(&sid);
+    let from = t.now();
+    t.env.key(other, keycode::P);
+    t.after(from, &format!("other web loaded {WEB} "));
+    let web = pid_of(&t.env, OTHER, WEB).expect("its process");
+    let wm = t.env.supervisor.windows();
+    let page = wm.windows_of_process(OTHER, web)[0];
+    t.env.focus(page);
+    t.after(from, "other page focus true");
+    let from = t.now();
+    t.env.key(page, keycode::E);
+    t.after(from, &format!("other web says 42 {WEB} "));
+
+    t.env.kill(main);
+    until(&t.env, OTHER, &[WEB], STEP);
+    // Longer than a browser that nobody needs gets.
+    std::thread::sleep(BROWSER_TIME + Duration::from_secs(2));
+    let left = in_container(&sid);
+    assert!(
+        browser.iter().filter(|p| left.contains(p)).count() > 1,
+        "started by the first: {browser:?}, now: {left:?}"
+    );
+    let from = t.now();
+    t.env.key(page, keycode::E);
+    t.after(from, &format!("other web says 42 {WEB} "));
+
+    // The end of the app does not wait for the browser, which ends too.
+    let at = Instant::now();
+    t.env.supervisor.stop(OTHER).expect("stop");
+    until(&t.env, OTHER, &[], STEP);
+    let took = at.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    while !in_container(&sid).is_empty() {
+        let limit = BROWSER_TIME + STEP;
+        assert!(at.elapsed() < limit, "{:?}", in_container(&sid));
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    eprintln!("ended in {took:?}, its browser in {:?}", at.elapsed());
 }
 
 /// The services of isolated processes: one for each instance, strangers to

@@ -149,9 +149,10 @@ impl PackageJob {
         win::job_ui_limits(self.0.as_handle())
     }
 
-    /// The ids of the processes in the job.
+    /// The ids of the processes in the job; an error when there are more
+    /// than [`MOST_LISTED`].
     pub fn pids(&self) -> io::Result<Vec<u32>> {
-        win::job_pids(self.0.as_handle())
+        win::job_pids(self.0.as_handle(), MOST_LISTED)
     }
 
     /// Whether `process` runs in the job.
@@ -163,61 +164,113 @@ impl PackageJob {
         self.0.as_handle()
     }
 
-    /// Ends every process in the job and waits until none is left.
+    /// How many processes run in the job.
+    pub fn active(&self) -> io::Result<u32> {
+        win::job_active(self.0.as_handle())
+    }
+
+    /// Ends every process in the job and waits until none is left, however
+    /// long that takes: what they held is given to others next.
     pub fn end_all(&self) -> io::Result<()> {
-        self.until_none(|| {
-            win::terminate_job(self.0.as_handle())?;
-            Ok(self.pids()?.is_empty())
-        })
-    }
-
-    /// Ends the processes in the job that run `exe` (compared without
-    /// regard to case), and those they start meanwhile, and waits until none
-    /// is left. When some still are after [`PROGRAMS_LIMIT`], the whole job
-    /// ends.
-    pub fn end_programs(&self, exe: &Path) -> io::Result<()> {
-        let exe = exe.to_string_lossy().to_lowercase();
-        let start = Instant::now();
-        self.until_none(|| {
-            if start.elapsed() > PROGRAMS_LIMIT {
-                win::terminate_job(self.0.as_handle())?;
-                return Ok(self.pids()?.is_empty());
-            }
-            let mut none = true;
-            for pid in self.pids()? {
-                // One that cannot be opened ended meanwhile, or is seen
-                // again in the next round.
-                let Ok(p) = crate::sys::open_process(pid) else {
-                    none = false;
-                    continue;
-                };
-                // Its id may be another process's by now.
-                if p.image.to_string_lossy().to_lowercase() == exe
-                    && self.contains(p.process()).unwrap_or(false)
-                {
-                    none = false;
-                    p.terminate(100);
-                }
-            }
-            Ok(none)
-        })
-    }
-
-    fn until_none(&self, round: impl Fn() -> io::Result<bool>) -> io::Result<()> {
         let (start, mut told) = (Instant::now(), false);
-        while !round()? {
+        loop {
+            win::terminate_job(self.0.as_handle())?;
+            if self.active()? == 0 {
+                return Ok(());
+            }
             if !told && start.elapsed() > Duration::from_secs(10) {
                 told = true;
                 crate::warn!("package_job_stays", pids = format!("{:?}", self.pids()));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(ROUND);
+        }
+    }
+
+    /// Ends the processes in the job except those whose file `keep` says
+    /// yes to, and those they start meanwhile, and waits until none of them
+    /// is left. When that takes longer than `limit`, one of them cannot be
+    /// looked at, or there are more than can be listed, the whole job ends;
+    /// an error when even that takes longer than `limit`.
+    pub fn end_others(&self, keep: impl Fn(&Path) -> bool, limit: Duration) -> io::Result<()> {
+        let start = Instant::now();
+        while start.elapsed() < limit {
+            match self.others_left(&keep) {
+                Ok(0) => return Ok(()),
+                Ok(_) => std::thread::sleep(ROUND),
+                Err(_) => break,
+            }
+        }
+        crate::warn!(
+            "package_job_ended_whole",
+            pids = format!("{:?}", self.pids())
+        );
+        self.end_whole(limit)
+    }
+
+    /// Ends what is left of the job's processes, WebView2's: they get
+    /// `time` to end by themselves, and all the time in which one that runs
+    /// `needs` them. Others that they start end at once.
+    pub fn end_browser(
+        &self,
+        keep: impl Fn(&Path) -> bool,
+        needs: impl Fn() -> bool,
+        time: Duration,
+    ) -> io::Result<()> {
+        let mut since = Instant::now();
+        while self.active()? > 0 {
+            if needs() {
+                since = Instant::now();
+            } else if since.elapsed() > time {
+                crate::warn!("browser_ended", pids = format!("{:?}", self.pids()));
+                return self.end_whole(time);
+            }
+            if self.others_left(&keep).is_err() {
+                return self.end_whole(time);
+            }
+            std::thread::sleep(BROWSER_ROUND);
         }
         Ok(())
     }
+
+    /// One round of [`Self::end_others`]: how many of them there were.
+    fn others_left(&self, keep: &impl Fn(&Path) -> bool) -> io::Result<usize> {
+        let mut others = 0;
+        for pid in self.pids()? {
+            // One that cannot be opened ended meanwhile, or is seen again in
+            // the next round.
+            let Ok(p) = crate::sys::open_process(pid) else {
+                others += 1;
+                continue;
+            };
+            // Its id may be another process's by now.
+            if !keep(&p.image) && self.contains(p.process()).unwrap_or(false) {
+                others += 1;
+                // Without a wait: there can be many.
+                p.terminate(0);
+            }
+        }
+        Ok(others)
+    }
+
+    fn end_whole(&self, limit: Duration) -> io::Result<()> {
+        let start = Instant::now();
+        loop {
+            win::terminate_job(self.0.as_handle())?;
+            if self.active()? == 0 {
+                return Ok(());
+            }
+            if start.elapsed() > limit {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            std::thread::sleep(ROUND);
+        }
+    }
 }
 
-/// How long [`PackageJob::end_programs`] tries before it ends the job.
-const PROGRAMS_LIMIT: Duration = Duration::from_secs(5);
+/// The most processes of a job that are looked at one by one.
+const MOST_LISTED: usize = 1024;
+const ROUND: Duration = Duration::from_millis(5);
+const BROWSER_ROUND: Duration = Duration::from_millis(250);
 
 /// Whether `process` runs in `job` (or in a job nested in it).
 pub fn process_in_job(job: BorrowedHandle<'_>, process: BorrowedHandle<'_>) -> io::Result<bool> {
@@ -313,10 +366,7 @@ mod tests {
         // It waits for a line, so that nothing starts before it is in the
         // job.
         let mut c = std::process::Command::new("cmd.exe")
-            .args([
-                "/c",
-                "set /p x= & ping -n 120 127.0.0.1 & ping -n 120 127.0.0.1",
-            ])
+            .args(["/c", "set /p x= & ping -n 120 127.0.0.1"])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .creation_flags(CREATE_NO_WINDOW)
@@ -355,25 +405,69 @@ mod tests {
         cmd.wait().unwrap();
     }
 
-    /// The programs of an app end, also one that starts while they do, and
-    /// other processes (WebView2's) go on.
+    const LIMIT: Duration = Duration::from_secs(10);
+
+    fn is_cmd(image: &Path) -> bool {
+        image
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("cmd.exe"))
+    }
+
+    /// The other programs end, and what is kept goes on.
     #[test]
-    fn programs_end_and_others_stay() {
+    fn others_end_and_the_kept_stay() {
         let job = PackageJob::new().unwrap();
         let mut cmd = cmd_and_ping(&job);
-        let ping = pings(&job).remove(0);
-        // cmd starts the second ping when the first one ends.
-        let start = Instant::now();
-        job.end_programs(&ping).unwrap();
-        assert!(start.elapsed() < PROGRAMS_LIMIT, "the whole job was ended");
-        let _ = cmd.wait();
+        // One it does not know the name of.
+        job.end_others(
+            |i| !i.ends_with("PING.EXE") && !i.ends_with("ping.exe"),
+            LIMIT,
+        )
+        .unwrap();
         assert!(pings(&job).is_empty());
+        cmd.wait().unwrap();
 
         let mut cmd = cmd_and_ping(&job);
-        job.end_programs(Path::new(r"C:\nowhere\andruna-app.exe"))
-            .unwrap();
+        job.end_others(|_| true, LIMIT).unwrap();
         assert_eq!(pings(&job).len(), 1);
-        job.end_all().unwrap();
+        // More than fit are no short list.
+        let listed = win::job_pids(job.handle(), 1);
+        assert!(listed.is_err(), "{listed:?}");
+        job.end_others(|_| false, LIMIT).unwrap();
+        assert_eq!(job.active().unwrap(), 0);
+        cmd.wait().unwrap();
+    }
+
+    /// A job that cannot be listed ends whole.
+    #[test]
+    fn a_job_that_does_not_come_to_an_end_ends_whole() {
+        let job = PackageJob::new().unwrap();
+        let mut cmd = cmd_and_ping(&job);
+        job.end_others(is_cmd, Duration::ZERO).unwrap();
+        assert_eq!(job.active().unwrap(), 0);
+        cmd.wait().unwrap();
+    }
+
+    #[test]
+    fn a_browser_stays_while_it_is_needed_and_then_gets_its_time() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let job = PackageJob::new().unwrap();
+        // Nothing left: no wait.
+        job.end_browser(|_| true, || true, LIMIT).unwrap();
+        let mut cmd = cmd_and_ping(&job);
+        let needed = AtomicBool::new(true);
+        let time = Duration::from_millis(500);
+        std::thread::scope(|s| {
+            let end = s.spawn(|| job.end_browser(|_| true, || needed.load(Ordering::SeqCst), time));
+            std::thread::sleep(time * 3);
+            assert!(!end.is_finished());
+            assert_eq!(pings(&job).len(), 1, "ended while it was needed");
+            let at = Instant::now();
+            needed.store(false, Ordering::SeqCst);
+            end.join().unwrap().unwrap();
+            assert!(at.elapsed() >= time / 2, "{:?}", at.elapsed());
+        });
+        assert_eq!(job.active().unwrap(), 0);
         cmd.wait().unwrap();
     }
 

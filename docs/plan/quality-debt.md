@@ -2494,6 +2494,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   and the isolated service `a.b.Service` of the main process have the same
   key, and the service is not started; Android keeps the two apart.
   (java/services Packages.java `isIsolated`)
+- **A hung browser stays while its app runs** - WebView2's processes that an
+  ended process started are left alone as long as any process of the app
+  runs, also when none of them uses them. Proper: ask who holds the data
+  directory. (crates/andruna-sysd/src/hardening/job.rs `end_browser`)
 - **Programs of an app without a job** - the programs an app started end
   with its process, found in the app's job. With `window_owner=sysd` an app
   has none, and they go on until sysd ends. Proper: a job in every case.
