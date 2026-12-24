@@ -7,8 +7,12 @@ import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
 import android.view.KeyEvent;
+import android.view.WindowInsets;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 
 /** A document, named by its intent's data, as an editor opens one. */
 public class DocumentActivity extends Base {
@@ -55,6 +59,36 @@ public class DocumentActivity extends Base {
                 // The main thread does not answer any more.
                 android.os.SystemClock.sleep(60_000);
                 return true;
+            case KeyEvent.KEYCODE_T: {
+                // A button and a text field, for a screen reader and the
+                // touch keyboard.
+                LinearLayout all = new LinearLayout(this);
+                all.setOrientation(LinearLayout.VERTICAL);
+                Button b = new Button(this);
+                b.setAllCaps(false);
+                b.setText("Press " + document());
+                b.setOnClickListener(v -> {
+                    b.setText("Pressed " + document());
+                    report("pressed");
+                });
+                all.addView(b);
+                EditText field = new EditText(this);
+                field.setHint("Field " + document());
+                all.addView(field);
+                getWindow().getDecorView().setOnApplyWindowInsetsListener((v, insets) -> {
+                    report("insets " + insets.isVisible(WindowInsets.Type.ime()) + " "
+                            + insets.getInsets(WindowInsets.Type.ime()).bottom);
+                    return v.onApplyWindowInsets(insets);
+                });
+                setContentView(all);
+                field.post(() -> {
+                    int[] at = new int[2];
+                    field.getLocationInWindow(at);
+                    report("field at " + (at[0] + field.getWidth() / 2) + " "
+                            + (at[1] + field.getHeight() / 2));
+                });
+                return true;
+            }
             case KeyEvent.KEYCODE_W: {
                 WebView w = new WebView(this);
                 w.setWebViewClient(new WebViewClient() {

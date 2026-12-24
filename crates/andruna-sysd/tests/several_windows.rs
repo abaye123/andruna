@@ -14,21 +14,27 @@ use std::time::{Duration, Instant};
 
 use andruna_compositor::android::keycode;
 use andruna_compositor::compositor::WindowId;
-use andruna_compositor::drive::Gesture;
+use andruna_compositor::drive::{Gesture, Point};
 use andruna_compositor::sys::win::{self, Hwnd};
+use andruna_ipc::window::FromApp;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowExW, GetWindowTextW, ICON_BIG, SMTO_ABORTIFHUNG, SW_SHOWMINNOACTIVE,
-    SendMessageTimeoutW, ShowWindowAsync, WM_GETICON,
+    EnumWindows, FindWindowExW, GetWindowTextW, GetWindowThreadProcessId, ICON_BIG,
+    IsWindowVisible, SMTO_ABORTIFHUNG, SW_SHOWMINNOACTIVE, SendMessageTimeoutW, ShowWindowAsync,
+    WM_GETICON,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{BOOL, PCWSTR, w};
 
 #[allow(dead_code)]
 #[path = "common/apps.rs"]
 mod apps;
 mod common;
+#[allow(dead_code)]
+#[path = "common/uia.rs"]
+mod uia;
 
 use apps::{Env, STEP};
+use uia::{Client, invoke};
 
 const APP: &str = "org.andruna.documents";
 /// How long a window may stay open after its last activity finished.
@@ -464,6 +470,191 @@ fn a_window_closed_before_its_first_frame() {
     assert_eq!(t.windows(), [t.home]);
     t.lives();
     assert_ne!(t.opens(keycode::S, "document slow"), slow);
+    t.lives();
+}
+
+/// The top-level windows of this process that show: sysd's splashes.
+fn own_windows() -> Vec<isize> {
+    unsafe extern "system" fn each(h: HWND, all: LPARAM) -> BOOL {
+        let mut pid = 0;
+        // SAFETY: `all` is the list below, which outlives the enumeration;
+        // the queries take any handle.
+        unsafe {
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == std::process::id() && IsWindowVisible(h).as_bool() {
+                (*(all.0 as *mut Vec<isize>)).push(h.0 as isize);
+            }
+        }
+        true.into()
+    }
+    let mut all: Vec<isize> = Vec::new();
+    // SAFETY: `each` gets the list only during the call.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(&raw mut all as isize)) };
+    all
+}
+
+/// The user closes the splash that stands in for a document's window: the
+/// document ends too, and opens again in a new one.
+#[test]
+fn a_splash_that_is_closed_ends_its_document() {
+    let Some(t) = T::new("several-splash", false) else {
+        return;
+    };
+    let before = own_windows();
+    let from = t.now();
+    t.env.key(t.home, keycode::S);
+    let splash = uia::until("the splash", || {
+        own_windows().into_iter().find(|h| !before.contains(h))
+    });
+    t.after(from, "document slow created ");
+    win::post(Hwnd(splash), 0x0010 /* WM_CLOSE */);
+    t.after(from, "document slow destroyed");
+    t.never(from, "document slow focus true");
+    assert_eq!(t.windows(), [t.home]);
+    t.lives();
+    t.opens(keycode::S, "document slow");
+    t.lives();
+}
+
+/// The user closes both windows of an app that hangs, the second while the
+/// first still waits for the app: no process without a window stays.
+#[test]
+fn the_last_window_to_close_ends_a_process_that_hangs() {
+    let Some(t) = T::new("several-last", false) else {
+        return;
+    };
+    let a = t.opens(keycode::A, "document a");
+    t.ask(a, keycode::H, "document a key KEYCODE_H");
+    t.click_close(a);
+    std::thread::sleep(Duration::from_millis(500));
+    t.click_close(t.home);
+    t.closes(a, Duration::from_secs(10));
+    t.closes(t.home, Duration::from_secs(10));
+    let end = Instant::now() + STEP;
+    while t.env.supervisor.host_pid(APP).is_some() {
+        assert!(Instant::now() < end, "the process stays without a window");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // And the app starts again.
+    let (_, pid) = t.env.open(APP);
+    assert_ne!(pid, t.pid);
+}
+
+/// A screen reader gets of each window what is in it, and what happens in
+/// one is told there only.
+#[test]
+fn a_screen_reader_reads_each_window_by_itself() {
+    let Some(t) = T::new("several-reader", false) else {
+        return;
+    };
+    let a = t.opens(keycode::A, "document a");
+    t.ask(a, keycode::T, "document a field at ");
+    let b = t.opens(keycode::B, "document b");
+    t.ask(b, keycode::T, "document b field at ");
+    let c = Client::new();
+    let [wa, wb] = [a, b].map(|w| c.window(t.hwnd(w).0 as isize));
+    let press_a = c.find(&wa, "Press a");
+    c.find(&wb, "Press b");
+    c.find(&wb, "Field b");
+    assert!(c.try_find(&wa, "Press b").is_err(), "{}", c.dump(&wa));
+    assert!(c.try_find(&wb, "Press a").is_err(), "{}", c.dump(&wb));
+
+    // Pressed in the window that is not in front.
+    let (heard_a, heard_b) = (c.listen(&wa), c.listen(&wb));
+    let from = t.now();
+    invoke(&press_a).expect("invoked");
+    t.after(from, "document a pressed");
+    heard_a.wait("name Pressed a");
+    c.find(&wa, "Pressed a");
+    std::thread::sleep(QUIET);
+    let other = heard_b.all();
+    assert!(!other.iter().any(|l| l.contains("Pressed")), "{other:?}");
+
+    // One closes, the other is read and operated as before.
+    t.click_close(a);
+    t.closes(a, STEP);
+    let from = t.now();
+    invoke(&c.find(&wb, "Press b")).expect("invoked");
+    t.after(from, "document b pressed");
+    heard_b.wait("name Pressed b");
+    c.stop_listening();
+    t.lives();
+}
+
+/// Each window has a touch keyboard of its own: the one with the field asks,
+/// and only the one it covers makes room. A click asks for it and is
+/// refused, so none opens in front of the user.
+#[test]
+fn each_window_has_its_touch_keyboard() {
+    let Some(t) = T::new("several-keyboard", false) else {
+        return;
+    };
+    let fields = |key, who: &str| {
+        let w = t.opens(key, who);
+        let l = t.ask(w, keycode::T, &format!("{who} field at "));
+        let n: Vec<f32> = l.split(' ').filter_map(|w| w.parse().ok()).collect();
+        (w, Point::app(n[0], n[1]))
+    };
+    let a = fields(keycode::A, "document a");
+    let b = fields(keycode::B, "document b");
+    let wm = t.env.supervisor.windows();
+    let answers = |from: usize| -> Vec<String> {
+        let mut l = t.env.log_lines().split_off(from);
+        l.retain(|l| l.contains("event=touch_keyboard "));
+        l
+    };
+    // As Windows does it: one loses the focus, then the other gets it.
+    let focus = |from: WindowId, to: WindowId, who: &str| {
+        wm.drive(from, &Gesture::Focus(false)).unwrap();
+        let at = t.now();
+        t.env.focus(to);
+        t.after(at, &format!("{who} focus true"));
+    };
+    wm.drive(a.0, &Gesture::Focus(false)).unwrap();
+    for ((window, at), other, who) in [(a, b.0, "document a"), (b, a.0, "document b")] {
+        focus(other, window, who);
+        let from = t.env.log_lines().len();
+        let click = Gesture::Click {
+            at,
+            secondary: false,
+        };
+        wm.drive(window, &click).unwrap();
+        let mine = format!(" window={} ", window.0);
+        uia::until("the window's answer", || {
+            answers(from)
+                .iter()
+                .any(|l| l.contains(&mine))
+                .then_some(())
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let all = answers(from);
+        assert!(all.iter().all(|l| l.contains("visible=false")), "{all:?}");
+        assert!(all.iter().all(|l| l.contains(&mine)), "{all:?}");
+    }
+
+    // The window says that the keyboard covers it, as when the user opened
+    // it there.
+    let cover = |window, visible, bottom| {
+        let m = FromApp::Keyboard {
+            asked: 0,
+            visible,
+            bottom,
+        };
+        assert!(wm.app_message(window, m));
+    };
+    let from = t.now();
+    cover(b.0, true, 100);
+    t.after(from, "document b insets true 100");
+    t.never(from, "document a insets true");
+    // It closes with it, and the other one can have its own.
+    let from = t.now();
+    t.click_close(b.0);
+    t.closes(b.0, STEP);
+    t.env.focus(a.0);
+    cover(a.0, true, 80);
+    t.after(from, "document a insets true 80");
+    cover(a.0, false, 0);
+    t.after(from, "document a insets false 0");
     t.lives();
 }
 
