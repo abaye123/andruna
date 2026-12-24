@@ -82,6 +82,8 @@ pub struct Broker {
     nfc_readers: Option<Arc<dyn andruna_nfc::pcsc::Readers>>,
     /// Where the NSD service keeps the names it registered.
     nsd_ledger: Option<std::path::PathBuf>,
+    /// The PC's Wi-Fi (ADR 0267); stays when a channel ends.
+    wifi: Option<Arc<andruna_wifi::service::Service>>,
     /// Where the files of a package's shared storage are.
     shared_storage: Option<SharedStorage>,
     /// Windows' handlers for intents no Android app handles (ADR 0160).
@@ -227,6 +229,7 @@ impl Broker {
             nfc: Mutex::new(None),
             nfc_readers: None,
             nsd_ledger: None,
+            wifi: None,
             shared_storage: None,
             uri: None,
             hello: None,
@@ -258,6 +261,12 @@ impl Broker {
     /// run withdraws those a crash left (ADR 0212).
     pub fn with_nsd_ledger(mut self, ledger: std::path::PathBuf) -> Self {
         self.nsd_ledger = Some(ledger);
+        self
+    }
+
+    /// Serves the PC's Wi-Fi (ADR 0267).
+    pub fn with_wifi(mut self, w: Arc<andruna_wifi::service::Service>) -> Self {
+        self.wifi = Some(w);
         self
     }
 
@@ -432,6 +441,7 @@ impl Broker {
             | Call::PasskeyCancel { caller, .. } => caller,
             Call::Account { caller, .. }
             | Call::Passwords { caller, .. }
+            | Call::Wifi { caller, .. }
             | Call::Contacts { caller, .. }
             | Call::Media { caller, .. }
             | Call::Speech { caller, .. } => caller,
@@ -697,6 +707,10 @@ impl Broker {
                     None => Reply::error(ErrorCode::Unsupported, "no NSD service"),
                 }
             }
+            Call::Wifi { caller, request } => match &self.wifi {
+                Some(w) => Reply::Wifi(andruna_ipc::broker::Secret::new(w.handle(&caller.package, request.expose()))),
+                None => Reply::error(ErrorCode::Unsupported, "no Wi-Fi service"),
+            },
             Call::Nfc { caller: _, request } => {
                 let s = self.nfc.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 match s {
@@ -944,6 +958,10 @@ impl Broker {
         if let Some(s) = take(&self.nfc) {
             s.reset();
         }
+        if let Some(w) = &self.wifi {
+            w.set_sink(None);
+            w.reset();
+        }
         if let Some(d) = &self.drags {
             d.set_sink(None);
         }
@@ -1005,6 +1023,12 @@ impl Broker {
                 s9.send(0, &Message::Notice(Notice::Nfc(event)));
             });
             *self.nfc.lock().unwrap_or_else(|e| e.into_inner()) = Some(nfc);
+        }
+        if let Some(w) = &self.wifi {
+            let s12 = sender.clone();
+            w.set_sink(Some(Arc::new(move |event| {
+                s12.send(0, &Message::Notice(Notice::Wifi(event)));
+            })));
         }
         if let Some(accounts) = &self.accounts {
             let s5 = sender.clone();

@@ -38,7 +38,7 @@ pub use accounts::{AccountApp, AccountEntry, AccountsRequest, AccountsResponse};
 pub use dialogs::{
     AccountAccessDialog, AccountsDialog, CameraSourceDialog, ChooserDialog, ChooserTarget,
     CrashDialog, Dialog, DialogBody, FilePickerDialog, FrameImageDialog, InstallDialog,
-    InstallFailedDialog, InstallSetDialog, MediaRequestDialog, PermissionDialog, PickedDocument,
+    InstallFailedDialog, InstallSetDialog, WifiJoinDialog, WifiNetwork, MediaRequestDialog, PermissionDialog, PickedDocument,
     PickerMode, SavePasswordDialog, SignInOfferDialog, TakePictureDialog, UninstallDialog, choice,
 };
 pub use events::{

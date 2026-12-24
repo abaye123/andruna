@@ -105,6 +105,67 @@ pub struct Snapshot {
     pub connected: Vec<u64>,
     /// The Wi-Fi adapter, used or not (ADR 0124).
     pub wifi: WifiState,
+    /// Connected Wi-Fi networks that lead nowhere (no gateway), as a
+    /// device's own network may: only for the app they were joined for.
+    pub dead_ends: Vec<Link>,
+}
+
+/// A Wi-Fi network that is joined for an app (ADR 0267), or is about to be:
+/// what its adapter has is not the PC's network.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Joined {
+    /// The adapter ([`Adapter::id`]).
+    pub adapter: String,
+    /// The number of the join.
+    pub id: u32,
+    pub package: String,
+    /// Every app uses the network.
+    pub shared: bool,
+    /// The PC is on it.
+    pub ready: bool,
+}
+
+impl Joined {
+    /// Takes the adapter's network out of `s`. The app's own network, when
+    /// it is there with an address.
+    fn take(&self, s: &mut Snapshot) -> Option<Link> {
+        let ours = |l: &Link| l.id.id.eq_ignore_ascii_case(&self.adapter);
+        let was_default = s.links.iter().any(ours);
+        let mut found = None;
+        for list in [&mut s.links, &mut s.others, &mut s.dead_ends] {
+            if let Some(i) = list.iter().position(ours) {
+                found = Some(list.remove(i));
+            }
+        }
+        if let Some(l) = &found {
+            s.connected.retain(|a| *a != l.adapter);
+        }
+        s.wifi.ipv4 = s.wifi.ipv4.filter(|_| self.ready && self.shared);
+        let mut link = found.filter(|l| self.ready && !l.addresses.is_empty())?;
+        // A network of its own, not the one the adapter had before. No LUID
+        // has these bits: they would be an interface type of 65535.
+        link.adapter = 0xffff_0000_0000_0000 | u64::from(self.id);
+        if !self.shared {
+            link.level = Level::Local;
+            return Some(link);
+        }
+        s.connected.push(link.adapter);
+        if was_default || s.links.is_empty() {
+            s.links.insert(0, link);
+        } else {
+            s.others.push(link);
+        }
+        None
+    }
+}
+
+/// The network joined for one app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppNetwork {
+    /// [`Joined::id`].
+    pub joined: u32,
+    pub package: String,
+    pub network: Network,
 }
 
 /// What a [`Monitor`] tells its listener.
@@ -118,6 +179,8 @@ pub enum Change<'a> {
     /// of the same change, so that one that is no longer
     /// the default is known here when it leaves them.
     Others(&'a [Network]),
+    /// The network joined for one app came, changed or went.
+    App(Option<&'a AppNetwork>),
     /// After all of a change: every network, the default one first.
     Settled(&'a [Network]),
 }
@@ -148,6 +211,7 @@ pub struct Tracker {
     next: u32,
     networks: Vec<Network>,
     others: Vec<Network>,
+    app: Option<AppNetwork>,
 }
 
 impl Default for Tracker {
@@ -156,6 +220,7 @@ impl Default for Tracker {
             next: FIRST_ID,
             networks: Vec::new(),
             others: Vec::new(),
+            app: None,
         }
     }
 }
@@ -169,6 +234,28 @@ impl Tracker {
     /// The other ones ([`Snapshot::others`]).
     pub fn others(&self) -> &[Network] {
         &self.others
+    }
+
+    /// The network joined for one app.
+    pub fn app(&self) -> Option<&AppNetwork> {
+        self.app.as_ref()
+    }
+
+    /// Takes the network joined for `joined`'s app; whether it changed.
+    fn update_app(&mut self, joined: Option<&Joined>, link: Option<Link>) -> bool {
+        let old = self.app.take();
+        self.app = joined.zip(link).map(|(j, link)| AppNetwork {
+            joined: j.id,
+            package: j.package.clone(),
+            network: Network {
+                id: match &old {
+                    Some(o) if o.joined == j.id => o.network.id,
+                    _ => self.id(),
+                },
+                link,
+            },
+        });
+        self.app != old
     }
 
     fn all(&self) -> Vec<Network> {
@@ -209,7 +296,9 @@ impl Tracker {
         loop {
             let id = self.next;
             self.next = if id == LAST_ID { FIRST_ID } else { id + 1 };
-            if self.networks.iter().chain(&self.others).all(|n| n.id != id) {
+            let app = self.app.iter().map(|a| &a.network);
+            let mut all = self.networks.iter().chain(&self.others).chain(app);
+            if all.all(|n| n.id != id) {
                 return id;
             }
         }
@@ -277,6 +366,18 @@ pub fn line(networks: &[Network]) -> String {
 /// form.
 pub fn others_line(networks: &[Network]) -> String {
     list_line("network-others", networks)
+}
+
+/// The control line of the network joined for one app: `network-app <join>
+/// <package>`, then as in [`line`]; `network-app 0 - 0` for none.
+pub fn app_line(app: Option<&AppNetwork>) -> String {
+    match app {
+        Some(a) => list_line(
+            &format!("network-app {} {}", a.joined, a.package),
+            std::slice::from_ref(&a.network),
+        ),
+        None => list_line("network-app 0 -", &[]),
+    }
 }
 
 fn list_line(kind: &str, networks: &[Network]) -> String {
@@ -387,6 +488,7 @@ pub const LONGEST: Duration = Duration::from_millis(1000);
 struct State {
     tracker: Tracker,
     wifi: WifiState,
+    joined: Option<Joined>,
 }
 
 /// Follows a [`Source`] and tells a listener the networks apps have and the
@@ -429,11 +531,14 @@ impl Monitor {
             .spawn(move || {
                 while signal.wait_settled(SETTLE, LONGEST) {
                     let Some(m) = me.upgrade() else { return };
-                    let now = m.source.read();
+                    let mut now = m.source.read();
                     // Told with the lock held, so that a system server
                     // that starts now (`with_current`) gets the lists in
                     // order.
                     let mut s = lock(&m.state);
+                    let joined = s.joined.clone();
+                    let app = joined.as_ref().and_then(|j| j.take(&mut now));
+                    let app = s.tracker.update_app(joined.as_ref(), app);
                     if s.wifi != now.wifi {
                         s.wifi = now.wifi;
                         listener(Change::Wifi(&s.wifi));
@@ -463,6 +568,9 @@ impl Monitor {
                     if !promoted.is_empty() {
                         listener(Change::Others(s.tracker.others()));
                     }
+                    if app {
+                        listener(Change::App(s.tracker.app()));
+                    }
                     if changed {
                         listener(Change::Settled(&s.tracker.all()));
                     }
@@ -472,6 +580,13 @@ impl Monitor {
             warn!("network_watch_failed", error = e);
         }
         m
+    }
+
+    /// A Wi-Fi network is being joined for an app, is joined, or (`None`)
+    /// the PC is back on its own.
+    pub fn set_joined(&self, joined: Option<Joined>) {
+        lock(&self.state).joined = joined;
+        self.signal.raise();
     }
 
     /// Calls `f` with the Wi-Fi adapter and the networks now; no change is
@@ -624,6 +739,96 @@ mod tests {
         assert_eq!(ids(&t.update(&state(vec![wifi], &[1]))), [[100]]);
     }
 
+    /// A Wi-Fi network joined for one app (ADR 0267) is nobody else's, and
+    /// the PC's own is a new network when it is back.
+    #[test]
+    fn a_network_joined_for_an_app() {
+        let home = |adapter: u64, t| {
+            let mut l = link(adapter, t);
+            l.id.id = format!("{{a{adapter}}}");
+            l
+        };
+        let (wifi, cable) = (home(1, Transport::Wifi), home(2, Transport::Ethernet));
+        let mut t = Tracker::default();
+        let mut step = |s: Snapshot, j: Option<&Joined>| {
+            let mut s = s;
+            let link = j.and_then(|j| j.take(&mut s));
+            t.update_app(j, link);
+            let before = t.networks().to_vec();
+            t.update(&s);
+            t.update_others(&s, &before);
+            let ids = |n: &[Network]| n.iter().map(|n| n.id).collect::<Vec<_>>();
+            (
+                ids(t.networks()),
+                ids(t.others()),
+                t.app().map(|a| (a.joined, a.network.id)),
+            )
+        };
+        let mut j = Joined {
+            adapter: "{A1}".into(),
+            id: 7,
+            package: "com.example.lamp".into(),
+            shared: false,
+            ready: false,
+        };
+        let alone = || state(vec![wifi.clone()], &[1]);
+        assert_eq!(step(alone(), None), (vec![100], vec![], None));
+        // On the way: the adapter's network is nobody's.
+        assert_eq!(step(alone(), Some(&j)), (vec![], vec![], None));
+        j.ready = true;
+        // No address yet.
+        let mut bare = wifi.clone();
+        bare.addresses.clear();
+        let s = state(vec![bare], &[1]);
+        assert_eq!(step(s, Some(&j)), (vec![], vec![], None));
+        assert_eq!(step(alone(), Some(&j)), (vec![], vec![], Some((7, 101))));
+        // Without a gateway.
+        let s = Snapshot {
+            dead_ends: vec![wifi.clone()],
+            ..Default::default()
+        };
+        assert_eq!(step(s, Some(&j)), (vec![], vec![], Some((7, 101))));
+        assert_eq!(step(alone(), None), (vec![102], vec![], None));
+        // Beside a cable, which stays the PC's network.
+        let mut both = state(vec![cable.clone()], &[1, 2]);
+        both.others = vec![wifi.clone()];
+        j.id = 8;
+        let r = step(both.clone(), Some(&j));
+        assert_eq!(r, (vec![103], vec![], Some((8, 104))));
+        // For every app: a new network in the same place.
+        j.shared = true;
+        assert_eq!(step(both, Some(&j)), (vec![103], vec![105], None));
+        assert_eq!(step(alone(), Some(&j)), (vec![105], vec![], None));
+        let s = Snapshot {
+            dead_ends: vec![wifi.clone()],
+            ..Default::default()
+        };
+        assert_eq!(step(s, Some(&j)), (vec![105], vec![], None));
+        // The adapter is gone.
+        assert_eq!(step(Snapshot::default(), Some(&j)), (vec![], vec![], None));
+    }
+
+    #[test]
+    fn app_lines() {
+        assert_eq!(app_line(None), "network-app 0 - 0\n");
+        let a = AppNetwork {
+            joined: 7,
+            package: "com.example.lamp".into(),
+            network: Network {
+                id: 104,
+                link: Link {
+                    level: Level::Local,
+                    ..link(1, Transport::Wifi)
+                },
+            },
+        };
+        assert_eq!(
+            app_line(Some(&a)),
+            "network-app 7 com.example.lamp 1 104 local unmetered home wifi eth0 1500 \
+             192.168.1.7/24 192.168.1.1 192.168.1.1 -\n"
+        );
+    }
+
     #[test]
     fn ids_wrap_and_skip_the_ones_in_use() {
         let mut t = Tracker::default();
@@ -725,6 +930,7 @@ mod tests {
         let m = Monitor::start(pc.clone(), move |c| {
             let _ = tx.send(match c {
                 Change::Wifi(w) => format!("{:?}", w.link),
+                Change::App(n) => format!("app {}", n.is_some()),
                 Change::Networks(n) => format!("{} networks", n.len()),
                 Change::Others(n) => format!("{} others", n.len()),
                 Change::Settled(n) => format!("{} in all", n.len()),

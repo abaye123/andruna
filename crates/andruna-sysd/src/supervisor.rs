@@ -220,6 +220,10 @@ pub struct Supervisor {
     /// The card readers of the NFC service (ADR 0230;
     /// [`Supervisor::set_nfc_readers`]).
     nfc_readers: Mutex<Arc<dyn andruna_nfc::pcsc::Readers>>,
+    /// The PC's Wi-Fi for apps (ADR 0267), made on first use, and what it
+    /// is made of ([`Supervisor::set_wifi`]).
+    wifi: std::sync::OnceLock<Arc<andruna_wifi::service::Service>>,
+    wifi_parts: Mutex<Option<crate::wifi_join::Parts>>,
     /// The Google account and the tier (ADR 0181), made on first use
     /// ([`Supervisor::google`]).
     google: std::sync::OnceLock<Arc<crate::gms::GoogleServices>>,
@@ -456,6 +460,8 @@ impl Supervisor {
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
             nfc_readers: Mutex::new(andruna_nfc::system_readers()),
+            wifi: std::sync::OnceLock::new(),
+            wifi_parts: Mutex::new(None),
             google: std::sync::OnceLock::new(),
             accounts: std::sync::OnceLock::new(),
             shared_media: std::sync::OnceLock::new(),
@@ -497,6 +503,45 @@ impl Supervisor {
     /// the PC's (tests bring a synthetic reader).
     pub fn set_nfc_readers(&self, readers: Arc<dyn andruna_nfc::pcsc::Readers>) {
         *self.nfc_readers.lock().unwrap_or_else(|e| e.into_inner()) = readers;
+    }
+
+    /// The Wi-Fi of apps, in place of the PC's (tests bring a synthetic
+    /// radio). Takes effect only before the first app starts.
+    pub fn set_wifi(&self, parts: crate::wifi_join::Parts) {
+        *self.wifi_parts.lock().unwrap_or_else(|e| e.into_inner()) = Some(parts);
+    }
+
+    /// The PC's Wi-Fi for apps (ADR 0267).
+    pub fn wifi(self: &Arc<Self>) -> &Arc<andruna_wifi::service::Service> {
+        self.wifi.get_or_init(|| {
+            let parts = self
+                .wifi_parts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .unwrap_or_else(|| crate::wifi_join::Parts::windows(&self.layout.root));
+            andruna_wifi::service::Service::new(
+                parts.radio,
+                crate::wifi_join::journal(&self.layout.root),
+                crate::wifi_join::SysdHooks::new(Arc::downgrade(self), parts.watcher),
+                parts.timing,
+            )
+        })
+    }
+
+    /// Puts the PC back on its own Wi-Fi network if an earlier run could
+    /// not; does not wait for it.
+    pub fn recover_wifi(self: &Arc<Self>) {
+        if !crate::wifi_join::journal(&self.layout.root).exists() {
+            return;
+        }
+        let me = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("wifi-recover".into())
+            .spawn(move || me.wifi().recover());
+        if let Err(e) = spawned {
+            warn!("wifi_not_recovered", error = e);
+        }
     }
 
     fn nfc_readers(&self) -> Arc<dyn andruna_nfc::pcsc::Readers> {
@@ -2030,7 +2075,7 @@ impl Supervisor {
     }
 
     /// A text of sysd's over the window of `package`, long enough to read.
-    fn settings_notice(&self, package: &str, key: &str) {
+    pub(crate) fn settings_notice(&self, package: &str, key: &str) {
         let text = crate::l10n::text(crate::l10n::Lang::current(), key, &[]);
         self.windows
             .show_toast(package, text, Duration::from_secs(6));
@@ -2582,6 +2627,7 @@ impl Supervisor {
                 .with_drags(self.drags().clone())
                 .with_print(self.print().clone())
                 .with_nfc_readers(self.nfc_readers())
+                .with_wifi(self.wifi().clone())
                 .with_speech(self.speech.clone())
                 .with_nsd_ledger(
                     self.layout
@@ -3742,7 +3788,7 @@ impl Supervisor {
     }
 
     /// The PC's network; its changes go to the system server.
-    fn network(self: &Arc<Self>) -> &Arc<crate::network::Monitor> {
+    pub(crate) fn network(self: &Arc<Self>) -> &Arc<crate::network::Monitor> {
         self.network.get_or_init(|| {
             let source = self
                 .network_source
@@ -4386,6 +4432,9 @@ impl Supervisor {
         if left.none() {
             // Its windows are no longer watched (app-owned windows).
             self.windows.app_exited(package);
+            if let Some(w) = self.wifi.get() {
+                w.app_ended(package);
+            }
         }
         let end = End::of(&r);
         if r.killed {
@@ -4671,6 +4720,10 @@ impl Supervisor {
         }
         self.events.stop();
         self.dialogs.stop();
+        // Returns when the PC is on its own network again.
+        if let Some(w) = self.wifi.get() {
+            w.stop();
+        }
         if let Some(p) = self.passwords.get() {
             p.shutdown();
         }

@@ -45,7 +45,7 @@ pub use proto::{
     AccountsResponse, AppLink, CameraSourceDialog, ChooserDialog, ChooserTarget, CompileStatus,
     CrashDialog, Dialog, DialogBody, ErrorCode, Event, EventKind, FilePickerDialog,
     FrameImageDialog, InstallDialog, InstallFailedDialog, InstallOutcome, InstallProgress,
-    InstallSetDialog, InstallStage, LinkApp, LinkState, LocationUses, MAX_NOTIFICATION_ACTIONS,
+    InstallSetDialog, WifiJoinDialog, WifiNetwork, InstallStage, LinkApp, LinkState, LocationUses, MAX_NOTIFICATION_ACTIONS,
     MAX_REPLY, ManualLocation, MediaRequestDialog, MissingFunction, Notification,
     NotificationAction, PROTOCOL_VERSION, PackageDetails, PackageInfo, PasswordApp, PasswordOwner,
     PasswordsRequest, PasswordsResponse, PermissionDialog, PermissionSetting, PermissionState,

@@ -207,6 +207,7 @@ dependencies = [
  "andruna-pkg",
  "andruna-sensors",
  "andruna-seqpacket",
+ "andruna-wifi",
  "png",
  "serde",
  "serde_json",
@@ -228,6 +229,13 @@ dependencies = [
  "webview2-com",
  "windows",
  "windows-core",
+]
+
+[[package]]
+name = "andruna-wifi"
+version = "0.1.0-alpha.5"
+dependencies = [
+ "windows",
 ]
 
 [[package]]
