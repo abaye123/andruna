@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Diagnostics;
 using Andruna.Manager.Core.Diagnostics;
 using Andruna.Manager.Core.Platform;
+using Andruna.Manager.Core.Reports;
 using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
 using Microsoft.UI.Xaml;
@@ -40,6 +41,16 @@ public sealed partial class ReportPage : Page
     private bool _busy;
     private int _previewRun;
 
+    /// <summary>The proof that the report is the user's (ADR 0266), one for each report.</summary>
+    private ReplySecret _secret = ReplySecret.New();
+
+    /// <summary>What the service takes of installation files; null while that is not known, and when it takes none.</summary>
+    private FilesOffer? _offer;
+
+    /// <summary>The installation files of the chosen app, and all their bytes.</summary>
+    private IReadOnlyList<string> _apks = Array.Empty<string>();
+    private IReadOnlyList<AnnouncedFile> _apkList = Array.Empty<AnnouncedFile>();
+
     /// <summary>What the preview shows, while the form is as it was then.</summary>
     private ReportPayload? _previewed;
 
@@ -63,7 +74,28 @@ public sealed partial class ReportPage : Page
         };
         FillApps();
         Update();
+
+        // Sending goes on without this page: it may come back in the middle or after the end.
+        Loaded += (_, _) =>
+        {
+            if (Flow is not null)
+            {
+                Flow.Ended += OnSendEnded;
+                SetBusy(Flow.IsRunning);
+                ShowOutcome();
+            }
+        };
+        Unloaded += (_, _) =>
+        {
+            if (Flow is not null)
+            {
+                Flow.Ended -= OnSendEnded;
+            }
+        };
     }
+
+    /// <summary>The report on its way; null without a report worker.</summary>
+    public ReportSendFlow? Flow { get; } = App.Reports?.Flow;
 
     internal DiagnosticsViewModel Vm { get; }
 
@@ -147,6 +179,7 @@ public sealed partial class ReportPage : Page
         Subject.Visibility = Ui.Hide(_crash is not null);
         FillApps();
         Update();
+        var files = GuardAsync(FindFilesAsync);
         if (request.Capture == ReportCapture.Protected)
         {
             Note("ReportPictureProtected");
@@ -160,6 +193,8 @@ public sealed partial class ReportPage : Page
         {
             Note("ReportPictureNone");
         }
+
+        await files;
     }
 
     /// <summary>The app list: Andruna itself, then the installed apps; an app sysd did not list stays by its package name.</summary>
@@ -197,6 +232,7 @@ public sealed partial class ReportPage : Page
         PublicBar.Message = Loc.Get(idea && Pictures.Count == 0 ? "SendPublicMessageSuggestion" : Pictures.Count > 0 ? "ReportPublicMessagePictures" : "SendPublicMessage");
         AddPicture.IsEnabled = PastePicture.IsEnabled = Pictures.Count < ReportPictures.MaxCount;
         PictureList.Visibility = Ui.Visible(Pictures.Count > 0);
+        UpdateFiles(idea);
         // Without a report worker (a development build) the file is the only way.
         Send.IsEnabled = !_busy && _working == 0 && Vm.CanSend && ReportPayloadBuilder.DescriptionOk(kind, Description.Text);
         SaveToFile.IsEnabled = Clear.IsEnabled = !_busy && _working == 0;
@@ -211,6 +247,60 @@ public sealed partial class ReportPage : Page
         }
     }
 
+    private long ApkBytes => _apkList.Sum(f => f.Size);
+
+    private bool FilesFit => _offer is { } o && ApkBytes <= o.MaxBytes && _apkList.Count <= o.MaxFiles;
+
+    /// <summary>The user wants the installation files along, and the service takes them.</summary>
+    private bool SendsFiles => Files.Visibility == Visibility.Visible && FilesFit && FilesCheck.IsChecked == true;
+
+    /// <summary>The offer to include the app's installation files, off until the user ticks it.</summary>
+    private void UpdateFiles(bool idea)
+    {
+        Files.Visibility = Ui.Visible(!idea && _offer is not null && _apkList.Count > 0);
+        if (_offer is { } offer && _apkList.Count > 0)
+        {
+            FilesCheck.IsEnabled = FilesFit;
+            FilesText.Text = Loc.Format("ReportFilesCheck", Size(ApkBytes));
+            FilesNote.Text = FilesFit
+                ? Loc.Format("ReportFilesExplain", offer.Days)
+                : Loc.Format("ReportFilesTooLarge", Size(ApkBytes), Size(offer.MaxBytes));
+        }
+    }
+
+    private static string Size(long bytes) => "\u200E" + PackageList.FormatSize((ulong)bytes) + "\u200E";
+
+    /// <summary>Looks for the chosen app's installation files, and asks the service whether it takes any.</summary>
+    private async Task FindFilesAsync()
+    {
+        var package = _package;
+        FilesCheck.IsChecked = false;
+        (_apks, _apkList) = (Array.Empty<string>(), Array.Empty<AnnouncedFile>());
+        Update();
+        if (string.IsNullOrEmpty(package) || App.Reports is not { } reports)
+        {
+            return;
+        }
+
+        var (apks, list) = await Task.Run(() =>
+        {
+            var paths = InstallationFiles.PathsOf(App.Paths, package);
+            return (paths, InstallationFiles.List(paths));
+        });
+        if (package != _package || list.Count == 0)
+        {
+            return;
+        }
+
+        (_apks, _apkList) = (apks, list);
+        if (_offer is null)
+        {
+            _offer = (await reports.Service.OfferAsync()).Value?.Files;
+        }
+
+        Update();
+    }
+
     private void OnKindChanged(object sender, SelectionChangedEventArgs e)
     {
         if (Send is not null)
@@ -219,12 +309,12 @@ public sealed partial class ReportPage : Page
         }
     }
 
-    private void OnAppChanged(object sender, SelectionChangedEventArgs e)
+    private async void OnAppChanged(object sender, SelectionChangedEventArgs e)
     {
         if (!_filling)
         {
             _package = (AppChoice.SelectedItem as DiagnosticsApp)?.Package;
-            Update();
+            await GuardAsync(FindFilesAsync);
         }
     }
 
@@ -243,8 +333,13 @@ public sealed partial class ReportPage : Page
     {
         var (kind, package, text, crash, pictures) = (Kind, _package, Description.Text, _crash, Pictures.Count);
         var (appLog, systemLog) = (AppLog.IsChecked == true, SystemLog.IsChecked == true);
+        var (reporter, files) = (_secret.Hash, SendsFiles ? _apkList : null);
         return Task.Run(() => Vm.BuildSendPayload(
-            kind, package, text, crash?.ExitCode ?? 0, crash?.Reason, appLog, systemLog, crash?.Closed ?? false, crash?.Details, pictures));
+            kind, package, text, crash?.ExitCode ?? 0, crash?.Reason, appLog, systemLog, crash?.Closed ?? false, crash?.Details, pictures) with
+        {
+            Reporter = reporter,
+            InstallationFiles = files,
+        });
     }
 
     private async Task ShowPreviewAsync()
@@ -419,6 +514,9 @@ public sealed partial class ReportPage : Page
     private void Reset()
     {
         (_package, _crash) = (null, null);
+        _secret = ReplySecret.New();
+        (_apks, _apkList) = (Array.Empty<string>(), Array.Empty<AnnouncedFile>());
+        FilesCheck.IsChecked = false;
         Description.Text = string.Empty;
         Pictures.Clear();
         Note(null);
@@ -434,86 +532,138 @@ public sealed partial class ReportPage : Page
 
     private async void OnSendClick(object sender, RoutedEventArgs e) => await GuardAsync(async () =>
     {
-        if (_busy || _working > 0)
+        if (_busy || _working > 0 || Flow is null)
         {
             return;
         }
 
         ResultBar.IsOpen = false;
         // What the user read, not the logs as they are by now.
-        var previewed = _previewed;
+        var payload = _previewed ?? await PayloadAsync();
+        var label = Vm.Apps.FirstOrDefault(a => a.Package == _package)?.Label ?? _package;
+        var first = Description.Text.Trim().ReplaceLineEndings("\n").Split('\n')[0];
+        var request = new SendRequest(
+            () => payload,
+            Pictures.Select(p => p.Sent).ToList(),
+            SendsFiles ? _apks : Array.Empty<string>(),
+            _offer,
+            _secret,
+            string.Join(": ", new[] { label, first }.Where(t => !string.IsNullOrEmpty(t))));
         SetBusy(true);
-        SendResult result;
         try
         {
-            var pictures = Pictures.Select(p => p.Sent).ToList();
-            result = await Vm.SendAsync(previewed ?? await PayloadAsync(), pictures, App.ReportHttp);
+            await Flow.SendAsync(request);
         }
-        finally
+        catch
         {
             SetBusy(false);
+            throw;
+        }
+    });
+
+    private void OnStopClick(object sender, RoutedEventArgs e) => Flow?.Cancel();
+
+    private void OnTryNowClick(object sender, RoutedEventArgs e) => Flow?.RetryNow();
+
+    private void OnSendEnded(object? sender, EventArgs e)
+    {
+        SetBusy(false);
+        ShowOutcome();
+    }
+
+    /// <summary>Says how the report ended, also when that was while another page was shown.</summary>
+    private void ShowOutcome()
+    {
+        if (Flow?.Outcome is not { } outcome)
+        {
+            return;
         }
 
-        if (result.Ok)
+        Flow.Forget();
+        if (outcome.Cancelled)
+        {
+            ShowBar(InfoBarSeverity.Informational, Loc.Get("SendStoppedTitle"), Loc.Get(outcome.MayHaveArrived ? "SendStoppedUnknown" : "SendStoppedNothing"));
+        }
+        else if (outcome.Report.Ok)
         {
             var pictures = Pictures.Select(p => p.Sent).ToList();
             Reset();
-            ShowSent(result, pictures);
+            ShowSent(outcome, pictures);
         }
         else
         {
-            ShowFailure(result);
+            ShowFailure(outcome.Report);
         }
-    });
+    }
 
     private void SetBusy(bool busy)
     {
         _busy = busy;
         // The form cannot change under a report that is on its way.
-        foreach (var control in new Control[] { Kinds, AppChoice, Description, PictureList, AppLog, SystemLog })
-        {
-            control.IsEnabled = !busy;
-        }
-
+        Form.Visibility = Ui.Hide(busy);
         Sending.Visibility = Ui.Visible(busy);
         Update();
         if (busy)
         {
-            AddPicture.IsEnabled = PastePicture.IsEnabled = false;
+            Scroller.ChangeView(null, 0, null, true);
         }
     }
 
-    private void ShowSent(SendResult result, IReadOnlyList<ReportPicture> pictures)
+    private void ShowSent(SendOutcome outcome, IReadOnlyList<ReportPicture> pictures)
     {
-        var link = new HyperlinkButton { Content = Loc.Format(result.Duplicate ? "SendDoneDuplicateLink" : "SendDoneLink", result.Issue!.Value) };
+        var result = outcome.Report;
+        var number = result.Issue!.Value;
+        var link = new HyperlinkButton { Content = Loc.Get("ReportCenterOnGitHub") };
         var url = result.IssueUrl!;
         AutomationHelpers.SetId(link, "SentIssueLink");
         link.Click += (_, _) => Process.Start(new ProcessStartInfo(url.AbsoluteUri) { UseShellExecute = true });
-        var message = Loc.Get(result.Duplicate ? "SendDoneDuplicateMessage" : "SendDoneMessage");
-        var missing = result.Pictures switch
+        var picturesMissing = result.Pictures switch
         {
             PicturesResult.NotSupported => Loc.Get("ReportPicturesNotSupported"),
             PicturesResult.Failed => Loc.Get("ReportPicturesFailed"),
             _ => null,
         };
+        var filesText = outcome.Files switch
+        {
+            FilesResult.None => null,
+            FilesResult.Sent => Loc.Get("ReportFilesSent"),
+            FilesResult.Partial => Loc.Format("ReportFilesPartial", Names(outcome.Arrived), Names(outcome.Missing)),
+            FilesResult.Unreadable => Loc.Get("ReportFilesUnreadable"),
+            FilesResult.NoRoom => Loc.Get("ReportFilesNoRoom"),
+            FilesResult.NotAccepted => Loc.Get("ReportFilesNotAccepted"),
+            FilesResult.Cancelled => Loc.Get("ReportFilesCancelled"),
+            _ => Loc.Get("ReportFilesFailed"),
+        };
+        var filesMissing = outcome.Files is not (FilesResult.None or FilesResult.Sent);
+        var message = Loc.Format(result.Duplicate ? "SendDoneDuplicateMessage" : "SendDoneMessage", number);
         ShowBar(
-            missing is null ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
-            Loc.Get(missing is null ? "SendDoneTitle" : "ReportSentWithoutPicturesTitle"),
-            missing ?? message,
+            picturesMissing is null && !filesMissing ? InfoBarSeverity.Success : InfoBarSeverity.Warning,
+            Loc.Get(picturesMissing is not null ? "ReportSentWithoutPicturesTitle" : filesMissing ? "ReportFilesMissingTitle" : "SendDoneTitle"),
+            string.Join("\n", new[] { message, picturesMissing, filesText }.OfType<string>()),
             link);
-        if (missing is not null)
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 12) };
+        var follow = new Button { Content = Loc.Get("SendFollowButton") };
+        AutomationHelpers.SetId(follow, "SentFollow");
+        follow.Click += (_, _) => App.MainWindow?.OpenReport(number);
+        buttons.Children.Add(follow);
+        if (picturesMissing is not null && pictures.Count > 0)
         {
             // The page let go of them: this is the user's last chance to have them.
-            var save = new Button { Content = Loc.Get("ReportPicturesSave"), Margin = new Thickness(0, 0, 0, 12) };
+            var save = new Button { Content = Loc.Get("ReportPicturesSave") };
             AutomationHelpers.SetId(save, "ReportPicturesSave");
             save.Click += async (_, _) => await GuardAsync(async () =>
             {
                 var files = await Task.Run(() => Vm.SavePictures(pictures, DateTime.Now));
                 ShowInExplorer(files[0]);
             });
-            ResultBar.Content = save;
+            buttons.Children.Add(save);
         }
+
+        ResultBar.Content = buttons;
     }
+
+    private static string Names(IReadOnlyList<string> files) => string.Join(", ", files);
 
     private static void ShowInExplorer(string file)
     {
@@ -635,8 +785,8 @@ public sealed partial class ReportPage : Page
     /// <summary>
     /// Debug builds only, for screenshots: ANDRUNA_MANAGER_DEBUG_REPORT_TEXT
     /// is the description; ANDRUNA_MANAGER_DEBUG_REPORT_SHOW opens a part of
-    /// the page: preview, hide (with a rectangle drawn), end (scrolled down)
-    /// or sent-without-pictures.
+    /// the page: preview, hide (with a rectangle drawn), end (scrolled down),
+    /// files (ticked), sending (with them) or sent-without-pictures.
     /// </summary>
     private async Task DebugShowAsync()
     {
@@ -660,8 +810,20 @@ public sealed partial class ReportPage : Page
                 PictureEditor.DebugRect = new PixelRect(40, 60, 200, 60);
                 _ = HideAsync(Pictures[0]);
                 break;
+            case "files" or "sending" when Files.Visibility == Visibility.Visible:
+                FilesCheck.IsChecked = true;
+                Update();
+                await Task.Delay(300);
+                if (Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_DEBUG_REPORT_SHOW") == "sending")
+                {
+                    OnSendClick(Send, new RoutedEventArgs());
+                    break;
+                }
+
+                Scroller.ChangeView(null, Scroller.ScrollableHeight, null, true);
+                break;
             case "sent-without-pictures":
-                ShowSent(new SendResult(SendFailure.None, 42, new Uri("https://github.com/")) { Pictures = PicturesResult.NotSupported }, Pictures.Select(p => p.Sent).ToList());
+                ShowSent(new SendOutcome(new SendResult(SendFailure.None, 42, new Uri("https://github.com/")) { Pictures = PicturesResult.NotSupported }, FilesResult.None), Pictures.Select(p => p.Sent).ToList());
                 break;
         }
     }

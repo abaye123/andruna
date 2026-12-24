@@ -96,6 +96,12 @@ within five minutes. If Windows Hello is not set up, choosing is enough.
   there is no list and no question to save.
 - Sign-in pages that an app shows as a web page are not filled yet.
 
+## Report center
+
+The public reports about Andruna and the answers to them, your own reports
+and the ones you follow, and a place to reply
+([Reporting a problem](reporting-problems.md#the-report-center)).
+
 ## Diagnostics
 
 - Whether the Andruna service runs.

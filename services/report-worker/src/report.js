@@ -87,6 +87,8 @@ export function proseText(text) {
     .replace(/</g, "&lt;")
     .replace(/@/g, "@" + ZWSP)
     .replace(/#/g, "#" + ZWSP)
+    // GitHub reads GH-12 as #12 (its hyphen is escaped by now).
+    .replace(/\b(GH)(?=\\-\d)/gi, "$1" + ZWSP)
     .replace(/(https?|ftp|file|mailto)(:)/gi, "$1" + ZWSP + "$2")
     .replace(/www\./gi, (w) => w.slice(0, 3) + ZWSP + ".")
     .split("\n")

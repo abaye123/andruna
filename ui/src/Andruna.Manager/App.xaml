@@ -58,6 +58,11 @@
                 <Setter Property="Padding" Value="16,14" />
                 <Setter Property="MinHeight" Value="68" />
             </Style>
+            <Style x:Key="QuoteStyle" TargetType="Border">
+                <Setter Property="BorderBrush" Value="{ThemeResource ControlStrongStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="3,0,0,0" />
+                <Setter Property="Padding" Value="12,2,0,2" />
+            </Style>
             <Style x:Key="SectionHeaderStyle" TargetType="TextBlock" BasedOn="{StaticResource BodyStrongTextBlockStyle}">
                 <Setter Property="Margin" Value="1,28,0,6" />
             </Style>

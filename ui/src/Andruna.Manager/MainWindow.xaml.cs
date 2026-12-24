@@ -70,6 +70,30 @@ public sealed partial class MainWindow : Window
     /// <summary>The updater's state, or null in a copy that does not update itself.</summary>
     public Core.ViewModels.UpdateViewModel? Updates => App.Updates?.Vm;
 
+    /// <summary>What changed in the followed reports (ADR 0266), or null without a report worker.</summary>
+    public Core.ViewModels.ReportNewsViewModel? News => App.Reports?.News;
+
+    public bool HasReports => App.Reports is not null;
+
+    private void OnReportNoticeClosed(InfoBar sender, object args) => News?.Dismiss();
+
+    private void OnReportNoticeOpen(object sender, RoutedEventArgs e)
+    {
+        var target = News?.Target;
+        News?.Dismiss();
+        if (target is { } number)
+        {
+            OpenReport(number);
+        }
+        else
+        {
+            Navigate(typeof(ReportCenterPage), Core.ViewModels.IssueFilter.Followed);
+        }
+    }
+
+    /// <summary>Opens one report in the report center.</summary>
+    public void OpenReport(int number) => Navigate(typeof(ReportIssuePage), number);
+
     public InfoBarSeverity NoticeSeverity(bool failed) => failed ? InfoBarSeverity.Error : InfoBarSeverity.Success;
 
     private void OnUpdateNoticeClosed(InfoBar sender, InfoBarClosedEventArgs args)
@@ -126,6 +150,9 @@ public sealed partial class MainWindow : Window
                             : null,
                         request.Capture,
                         request.Suggestion));
+                break;
+            case "reports" when HasReports:
+                Navigate(typeof(ReportCenterPage), null);
                 break;
             case "app" when request.Package is not null:
                 if (ContentFrame.Content is null)
@@ -229,6 +256,9 @@ public sealed partial class MainWindow : Window
             case "report":
                 Navigate(typeof(ReportPage), null);
                 break;
+            case "reports":
+                Navigate(typeof(ReportCenterPage), null);
+                break;
             case "diagnostics":
                 Navigate(typeof(DiagnosticsPage), null);
                 break;
@@ -264,6 +294,7 @@ public sealed partial class MainWindow : Window
             : e.SourcePageType == typeof(LibraryPage) || e.SourcePageType == typeof(GetAppsPage) ? LibraryItem
             : e.SourcePageType == typeof(DiagnosticsPage) ? DiagnosticsItem
             : e.SourcePageType == typeof(ReportPage) ? ReportItem
+            : e.SourcePageType == typeof(ReportCenterPage) || e.SourcePageType == typeof(ReportIssuePage) ? ReportCenterItem
             : e.SourcePageType == typeof(GooglePage) ? GoogleItem
             : e.SourcePageType == typeof(PasswordsPage) ? PasswordsItem
             : null;

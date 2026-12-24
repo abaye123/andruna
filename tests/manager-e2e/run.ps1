@@ -173,8 +173,10 @@ function Start-Worker {
                     $end = $text.IndexOf("`r`n`r`n")
                     $len = if ($text -match '(?i)content-length:\s*(\d+)') { [int]$Matches[1] } else { 0 }
                 } while ($end -lt 0 -or ([Text.Encoding]::UTF8.GetByteCount($text.Substring(0, $end + 4)) + $len) -gt $n)
-                [void]$state.Bodies.Add($text.Substring($end + 4))
-                $body = if ($state.Status -eq 200) { '{"ok":true,"issue":7,"url":"https://github.com/abaye123/andruna/issues/7","duplicate":false}' } else { '{"ok":false,"error":"internal"}' }
+                # The pages also ask what the worker offers (ADR 0266): this one offers nothing.
+                $isPost = $text.StartsWith('POST /report')
+                if ($isPost) { [void]$state.Bodies.Add($text.Substring($end + 4)) }
+                $body = if (-not $isPost) { '{"ok":false,"error":"not_found"}' } elseif ($state.Status -eq 200) { '{"ok":true,"issue":7,"url":"https://github.com/abaye123/andruna/issues/7","duplicate":false}' } else { '{"ok":false,"error":"internal"}' }
                 $reason = if ($state.Status -eq 200) { 'OK' } else { 'Internal Server Error' }
                 $bytes = [Text.Encoding]::UTF8.GetBytes($body)
                 $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $($state.Status) $reason`r`nContent-Type: application/json`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n")

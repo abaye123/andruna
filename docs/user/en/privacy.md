@@ -75,9 +75,25 @@
     **Report a problem** in an app's window, only of that window, and
     keeps it on your PC until you send. The report service deletes the
     pictures after 180 days. The report
-    service sees your internet address (it uses it only to limit how many
-    reports one network sends, for an hour). See
+    service sees your internet address (it uses it only to limit how much
+    one network sends, for up to a day). See
     [Reporting a problem](reporting-problems.md).
+  - When you also tick **Include the app's installation files**, the files
+    the app was installed from are sent too, never the app's data. They are
+    not public: only the developer of Andruna can get them, and they are
+    deleted after 30 days. They are kept at Cloudflare, which runs the
+    report service. When you choose an app on the report page, Andruna asks
+    the service whether it takes such files; that request does not name the
+    app.
+  - The **report center** reads the public reports through the report
+    service, which sees your internet address and which reports you open. A
+    reply you send there is public and carries no name. Which reports are
+    yours and which you follow is kept only on your PC.
+  - While you follow a report, Andruna asks the report service every few
+    hours, while it is open, for the reports that changed last. The request
+    is the same for everybody and does not say what you follow. Sending a
+    report follows it. To stop this, turn off **Tell me about answers to
+    reports I follow** in Settings.
   - When you choose **Sign in** on the **Google** page, Google's own
     sign-in page opens and receives what you type into it, as on any
     Google sign-in; Andruna never sees your password. Andruna keeps the

@@ -75,6 +75,15 @@
                     </CheckBox>
                 </StackPanel>
 
+                <!-- The app's installation files (ADR 0266): only while the service takes them. -->
+                <StackPanel x:Name="Files" Spacing="4" Visibility="Collapsed">
+                    <CheckBox x:Name="FilesCheck" Click="OnLogsClick" AutomationProperties.AutomationId="ReportFiles">
+                        <TextBlock x:Name="FilesText" TextWrapping="Wrap" />
+                    </CheckBox>
+                    <TextBlock x:Name="FilesNote" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap" Margin="28,0,0,0"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+
                 <Expander x:Name="PreviewExpander" Header="{l:Str Key=ReportPreviewHeader}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
                           Expanding="OnPreviewExpanding" AutomationProperties.AutomationId="ReportPreviewExpander">
                     <StackPanel Spacing="12">
@@ -95,7 +104,26 @@
                 </StackPanel>
                 <HyperlinkButton x:Name="SaveToFile" Click="OnSaveClick" Content="{l:Str Key=SendFallbackButton}" Padding="0" AutomationProperties.AutomationId="SaveReportToFile" />
             </StackPanel>
-            <ProgressBar x:Name="Sending" IsIndeterminate="True" Visibility="Collapsed" AutomationProperties.Name="{l:Str Key=SendSendingTitle}" />
+            <!-- What sending does now, how far it is and how to stop it. -->
+            <Border x:Name="Sending" Style="{StaticResource CardStyle}" Padding="20" Visibility="Collapsed">
+                <StackPanel Spacing="12">
+                    <TextBlock Text="{x:Bind Flow.StepText, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite" AutomationProperties.AutomationId="SendStep" />
+                    <ProgressBar Value="{x:Bind Flow.Percent, Mode=OneWay}" IsIndeterminate="{x:Bind Flow.IsIndeterminate, Mode=OneWay}"
+                                 AutomationProperties.Name="{x:Bind Flow.StepText, Mode=OneWay}" AutomationProperties.AutomationId="SendProgress" />
+                    <TextBlock Text="{x:Bind Flow.AmountText, Mode=OneWay}" Visibility="{x:Bind local:Ui.NotEmpty(Flow.AmountText), Mode=OneWay}"
+                               AutomationProperties.AutomationId="SendAmount" />
+                    <TextBlock Text="{x:Bind Flow.FiledText, Mode=OneWay}" Visibility="{x:Bind local:Ui.NotEmpty(Flow.FiledText), Mode=OneWay}" TextWrapping="Wrap" />
+                    <TextBlock Text="{l:Str Key=SendStepLeave}" Style="{StaticResource CaptionTextBlockStyle}" TextWrapping="Wrap"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button Content="{l:Str Key=SendTryNow}" Click="OnTryNowClick" Visibility="{x:Bind local:Ui.Visible(Flow.CanRetryNow), Mode=OneWay}"
+                                AutomationProperties.AutomationId="SendTryNow" />
+                        <Button Content="{l:Str Key=SendStop}" Click="OnStopClick" IsEnabled="{x:Bind Flow.CanCancel, Mode=OneWay}"
+                                AutomationProperties.AutomationId="SendStop" />
+                    </StackPanel>
+                </StackPanel>
+            </Border>
         </StackPanel>
         </Grid>
     </ScrollViewer>
