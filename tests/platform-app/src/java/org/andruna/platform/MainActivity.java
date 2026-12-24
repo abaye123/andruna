@@ -444,6 +444,16 @@ public class MainActivity extends Activity {
             report("system libraries " + Arrays.toString(libs) + " webview " + webview
                     + " gles " + Integer.toHexString(gles) + " same "
                     + (gles == am.getDeviceConfigurationInfo().reqGlEsVersion));
+            // Before the first window: the process's configuration says what
+            // the PC has, as the features do.
+            android.content.res.Configuration c = getApplicationContext().getResources()
+                    .getConfiguration();
+            boolean finger = pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN);
+            report("system input touch " + (c.touchscreen == (finger
+                            ? android.content.res.Configuration.TOUCHSCREEN_FINGER
+                            : android.content.res.Configuration.TOUCHSCREEN_NOTOUCH))
+                    + " same " + (am.getDeviceConfigurationInfo().reqTouchScreen == c.touchscreen)
+                    + " navigation " + c.navigation + " keyboard " + c.keyboard);
         });
         report("done");
     }

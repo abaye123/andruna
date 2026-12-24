@@ -97,6 +97,23 @@ final class SystemFeatures {
         return names;
     }
 
+    /**
+     * The touchscreen of the global configuration, as the task windows' own
+     * says it (ADR 0031): finger, or none. Undefined only before sysd's
+     * {@code features} line. An app that asks before it has a window (a
+     * store that describes the device, a service) gets this one.
+     */
+    static int touchscreen() {
+        Control c = sControl;
+        java.util.List<String> known = c != null ? c.features() : java.util.List.of();
+        if (known.isEmpty()) {
+            return android.content.res.Configuration.TOUCHSCREEN_UNDEFINED;
+        }
+        return known.contains(PackageManager.FEATURE_TOUCHSCREEN)
+                ? android.content.res.Configuration.TOUCHSCREEN_FINGER
+                : android.content.res.Configuration.TOUCHSCREEN_NOTOUCH;
+    }
+
     static ArrayMap<String, FeatureInfo> declared() {
         ArrayMap<String, FeatureInfo> m = new ArrayMap<>();
         for (String name : names()) {
