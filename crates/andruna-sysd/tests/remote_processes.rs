@@ -948,7 +948,7 @@ fn clearing_data_waits_for_no_browser_and_leaves_none() {
         matches!(r, andruna_ipc::Response::DataCleared { .. }),
         "{r:?}"
     );
-    programs_end(&sid);
+    assert!(in_container(&sid).is_empty(), "its browser goes on");
     assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0);
     t.main_lives();
 }
