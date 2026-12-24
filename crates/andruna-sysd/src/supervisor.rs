@@ -140,6 +140,8 @@ pub struct Supervisor {
     /// The Android Keystore (ADR 0091), opened by [`Supervisor::keystore`]'s
     /// `start` at sysd start.
     keystore: Arc<crate::keystore::KeystoreService>,
+    /// Saving and restoring the apps' data (ADR 0263).
+    backups: Arc<crate::backup::Backups>,
     /// Windows' handlers for intents no Android app handles (ADR 0160).
     uri_handoff: Arc<crate::uri::UriHandoff>,
     /// The links Windows hands to apps (ADR 0199), set by sysd's start.
@@ -417,6 +419,7 @@ impl Supervisor {
             user_folders: std::sync::OnceLock::new(),
             alarms: std::sync::OnceLock::new(),
             app_installs: std::sync::OnceLock::new(),
+            backups: Default::default(),
             keystore: crate::keystore::KeystoreService::new(crate::Layout::new(
                 layout_root.clone(),
             )),
@@ -1819,6 +1822,30 @@ impl Supervisor {
         &self.keystore
     }
 
+    /// Saving and restoring the apps' data (ADR 0263).
+    pub fn backups(&self) -> &Arc<crate::backup::Backups> {
+        &self.backups
+    }
+
+    /// Waits until the start of an app that goes on now has ended. A start
+    /// after it sees what was claimed before this call.
+    pub fn finish_starts(&self) {
+        drop(self.starting.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// Refuses the start of an app whose data is being saved or restored
+    /// (ADR 0263).
+    fn refuse_during_backup(&self, package: &str) -> Result<(), Failure> {
+        if self.backups.is_working_on(package) {
+            info!("start_refused_backup", package = package);
+            return Err(Failure::new(
+                ErrorCode::Busy,
+                format!("the data of {package} is being saved or restored"),
+            ));
+        }
+        Ok(())
+    }
+
     /// Sets up the links from Windows to apps (once, at sysd's start).
     /// Serves the installs apps ask for (ADR 0211) on the broker channels
     /// opened from now on.
@@ -1883,7 +1910,35 @@ impl Supervisor {
         }))
     }
 
-    /// Where `path` of the shared storage of `package` is.
+    /// Keeps the data of `package` from being saved or restored until the
+    /// answer is dropped; an error while that goes on (ADR 0263). For all
+    /// that reads or writes in an app's data directory outside of the app.
+    pub(crate) fn use_app_data(
+        &self,
+        package: &str,
+    ) -> Result<crate::backup::DataUse, crate::documents::DocError> {
+        self.backups.use_data(&self.layout, package).map_err(|n| {
+            crate::documents::DocError::Io(std::io::Error::new(
+                std::io::ErrorKind::ResourceBusy,
+                n.why,
+            ))
+        })
+    }
+
+    /// [`Supervisor::use_app_data`] for the services that have work there.
+    fn data_holder(self: &Arc<Self>) -> crate::backup::HoldData {
+        let me = Arc::downgrade(self);
+        Box::new(move |package| {
+            // Without the supervisor no backup runs.
+            let Some(s) = me.upgrade() else {
+                return Ok(Box::new(()));
+            };
+            Ok(Box::new(s.backups.use_data(&s.layout, package)?))
+        })
+    }
+
+    /// Where `path` of the shared storage of `package` is. The app's data is
+    /// neither saved nor restored while the place is held.
     pub(crate) fn shared_place(
         &self,
         package: &str,
@@ -1894,8 +1949,10 @@ impl Supervisor {
             .store
             .get_installed(package)?
             .ok_or(DocError::NotFound)?;
+        let data_use = self.use_app_data(package)?;
         self.with_folder_app(&pkg, |app| self.user_folders().place(app, path))
             .map_err(|e| DocError::Io(std::io::Error::other(e.to_string())))?
+            .map(|p| p.holding(data_use))
     }
 
     pub fn site_links(&self) -> Option<Arc<crate::site_links::SiteLinks>> {
@@ -2128,6 +2185,7 @@ impl Supervisor {
                     data_dir: Box::new(move |package: &str| {
                         crate::appcontainer::data_dir(&layout, package)
                     }),
+                    hold_data: self.data_holder(),
                     stop: Box::new(move |package: &str| {
                         if let Some(s) = me2.upgrade() {
                             s.stop_and_wait(package);
@@ -2295,7 +2353,9 @@ impl Supervisor {
             Arc::downgrade(self),
             Arc::downgrade(self),
         );
+        let hold = self.data_holder();
         let screen = signin::Screen {
+            hold_data: Box::new(move || hold(MICROG_PACKAGE)),
             start: Box::new(move || {
                 let s = a.upgrade().ok_or("sysd is stopping")?;
                 // A window of the stopped process may still be closing.
@@ -2480,6 +2540,7 @@ impl Supervisor {
                     lan.upgrade().is_some_and(|s| s.use_local_network(package))
                 }),
                 Box::new(move |package| way.upgrade().ok_or(111)?.download_way(package)),
+                self.data_holder(),
             )
         })
     }
@@ -3502,12 +3563,18 @@ impl Supervisor {
         // An app that is being installed, updated or uninstalled starts when
         // that ended; other apps start meanwhile.
         let _starting = loop {
+            // At once, not after the hours a large backup can take.
+            self.refuse_during_backup(package)?;
             self.store.wait_settled(package);
             let g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            self.refuse_during_backup(package)?;
             if !self.store.is_changing(package) {
                 break g;
             }
         };
+        // After a restore that was cut off and could not be ended at sysd's
+        // start, the app must not run with half of its data.
+        crate::backup::settle(&self.layout, package).map_err(|(c, m)| Failure::new(c, m))?;
         // Every start is one of the main process so far (ADR 0262).
         if let Some(h) = self.main_host(package) {
             // The user just closed its window: it gets a new one after that.

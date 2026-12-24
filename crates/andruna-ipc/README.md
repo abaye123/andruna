@@ -89,6 +89,11 @@ stays open.
 | EditPassword | 0x00D4 | `u64` id, `bytes` user name, `u8` flag, `bytes` password (flag 1) | Changed |
 | DeletePasswords | 0x00D5 | `u32` count, `u64` id each | Changed |
 | AllowSavingPasswords | 0x00D6 | `u64` id of a "never" entry | Changed |
+| CheckBackup | 0x0100 | `str` package | Possible (0x8100), or an error when the app does not let its data be saved. None of 0x0100..=0x0104 from app processes (ADR 0263, src/proto/backup.rs) |
+| SaveAppData | 0x0101 | `str` package, `str` path, `bytes` password | Begun (0x8101): `u64` job |
+| RestoreAppData | 0x0102 | `str` package, `str` path, `bytes` password | Begun (0x8101) |
+| WaitBackup | 0x0103 | `u64` job, `u32` after, `u32` timeout ms | Progress (0x8102): `u32` seq, `u8` stage (0 preparing, 1 copying, 2 finishing), `u64` done, `u64` total, `bool` cancellable; or once Saved (0x8103): `u64` files, `u64` bytes, `u64` file size, `u64` left out; or Restored (0x8104): `u64` files, `u64` bytes, `u8` keys (0 none, 1 on this PC, 2 missing, 3 unknown), `u32` missing keys; or the job's error |
+| CancelBackup | 0x0104 | `u64` job | CancelNoted (0x8105): `bool` cancelling |
 | (any) | | | Error (0x80FF): `u16` code, `str` message |
 
 `strs` is a `u32` count followed by that many strings. A locale is a tag
@@ -115,6 +120,10 @@ Error codes: 1 UnsupportedVersion, 2 Malformed, 3 UnknownRequest,
 16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 19 EncryptedBundle,
 20 MixedPackages, 21 MixedSigners, 22 MissingBase, 23 Cancelled,
 24 UnknownInstall, 25 MissingSplits, 26 DuplicatePermission, 32 NotPermitted, 33 SystemPackage,
+34 BackupNotAllowed, 35 WrongPassword, 36 BackupDamaged, 37 NotABackup,
+38 BackupOfOtherApp, 39 BackupOfOtherSigner, 40 BackupOfNewerVersion,
+41 BackupNewerFormat, 42 NoSpace, 43 BackupFile, 44 AppDataInUse,
+45 AppDataUnusable, 46 AppDataNotSettled,
 48 NoDialogHost, 49 UnknownDialog, 50 InvalidChoice, 51 DialogTimedOut.
 Clients treat unknown codes as failures.
 

@@ -112,7 +112,11 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   app's cache directories, or stops the app and empties its whole data
   directory, deletes its keystore keys and URI grants; the page shows what
   was freed and measures the data again. An older sysd makes both say
-  "not available yet". GPU preference says "not available yet". The
+  "not available yet". "Back up data..." and "Restore data..." (ADR 0263,
+  `Pages/BackupDialog.cs`, `ViewModels/BackupViewModel.cs`): the app's
+  permission first, then the file, the password (typed twice for a new
+  backup), the progress with Cancel, and what became of the app's keys.
+  GPU preference says "not available yet". The
   permissions list leaves out what the app declares for itself (its own
   package's permissions and AndroidX's
   `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION`), as Android's installer does.
