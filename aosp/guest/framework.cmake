@@ -278,7 +278,7 @@ target_link_options(mediaparser_jni PRIVATE -Wl,--no-undefined)
 
 # SoundPool's natives, and MediaPlayer's, MediaCodec's, MediaExtractor's and
 # MediaMetadataRetriever's, on the host's decoders and output (ADR 0114,
-# ADR 0150, ADR 0269; aosp/guest/jni/soundpool.cpp, media_*.cpp), and
+# ADR 0150, ADR 0277; aosp/guest/jni/soundpool.cpp, media_*.cpp), and
 # AudioEffect's and Visualizer's without effects (audioeffect_none.cpp).
 foreach(t soundpool audioeffect_jni media_jni)
   if(t STREQUAL "soundpool")

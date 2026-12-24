@@ -22,7 +22,7 @@
 //!   MediaCodecList ([`codecs`]) on Media Foundation (ADR 0150), whose host
 //!   functions are in [`host_codec`]; MediaCodec's encoders ([`encoder`])
 //!   and MediaMuxer ([`mux`], [`host_mux`], ADR 0258);
-//! - MediaMetadataRetriever ([`retriever`], ADR 0269) on the extractor, the
+//! - MediaMetadataRetriever ([`retriever`], ADR 0277) on the extractor, the
 //!   codecs and what a file says of itself ([`filemeta`], also for sysd's
 //!   media index);
 //! - MediaRecorder's audio ([`recorder`], ADR 0176): the brokered capture

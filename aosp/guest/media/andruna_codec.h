@@ -43,7 +43,7 @@ extern "C" {
 #define ANDRUNA_EXTRACTOR_SEEK 3u      // arg: time in microseconds
 #define ANDRUNA_EXTRACTOR_ADVANCE 4u
 #define ANDRUNA_EXTRACTOR_PEEK 5u      // reads the current sample if needed
-// For MediaMetadataRetriever (ADR 0269). The selection and the place of the
+// For MediaMetadataRetriever (ADR 0277). The selection and the place of the
 // extractor are other ones after a picture.
 #define ANDRUNA_EXTRACTOR_METADATA 6u     // what the file says of itself
 #define ANDRUNA_EXTRACTOR_PICTURE 8u      // + OPTION_*; arg: time in microseconds

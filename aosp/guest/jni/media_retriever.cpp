@@ -1,4 +1,4 @@
-// Andruna: android.media.MediaMetadataRetriever's natives (ADR 0269). The
+// Andruna: android.media.MediaMetadataRetriever's natives (ADR 0277). The
 // host reads what the file says of itself and decodes the pictures
 // (crates/andruna-media/src/retriever.rs, through the extractor of
 // aosp/guest/media/andruna_codec.h); here the app's source is read for it,

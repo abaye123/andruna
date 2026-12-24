@@ -28,7 +28,7 @@ import java.util.HashMap;
 import java.util.List;
 
 /**
- * MediaMetadataRetriever (ADR 0269) on the assets build.py makes: clip.mp4,
+ * MediaMetadataRetriever (ADR 0277) on the assets build.py makes: clip.mp4,
  * 30 H.264 pictures at 30 fps, 160x120, picture i a flat gray of 30 + 6 i,
  * and a tone, with texts and a cover; and song.mp3. On start it reports what
  * the files say of themselves, their covers, pictures by time and by index,

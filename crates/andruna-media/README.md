@@ -36,7 +36,7 @@ the host side of Android's audio output in the app process.
   `aosp/guest/media/andruna_codec.h`) and `src/synth.rs` (test clips made
   with Windows' encoders).
 - MediaMetadataRetriever
-  ([ADR 0269](../../docs/decisions/0269-what-a-media-file-says-of-itself.md)):
+  ([ADR 0277](../../docs/decisions/0277-what-a-media-file-says-of-itself.md)):
   `src/filemeta.rs` (titles, covers, sizes and times of a file, also for
   sysd's media index) and `src/retriever.rs` (Android's keys, and pictures by
   time and by index).

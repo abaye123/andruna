@@ -1,5 +1,5 @@
 //! What a media file says about itself, for the media index (ADR 0256) and
-//! MediaMetadataRetriever (ADR 0269): size of the picture, orientation,
+//! MediaMetadataRetriever (ADR 0277): size of the picture, orientation,
 //! duration, when it was taken, its tags and the picture in it.
 //!
 //! The files come from apps, downloads and the user: untrusted input. So

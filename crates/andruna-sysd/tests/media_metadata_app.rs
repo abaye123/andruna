@@ -1,4 +1,4 @@
-//! MediaMetadataRetriever in an app process (ADR 0269):
+//! MediaMetadataRetriever in an app process (ADR 0277):
 //! `tests/media-metadata-app` asks an MP4 and an MP3 file what they say of
 //! themselves, for their covers and for pictures by time and by index (each
 //! picture's gray level names it), from every kind of data source, and what

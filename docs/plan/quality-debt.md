@@ -504,7 +504,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   largest of the first ones). Pixels that are not square stay so, pictures of
   10 bits come out as 8, and HEIF images, the capture frame rate, the
   languages of subtitles and XMP are not given. Proper: keep the decoder and
-  the sample times between calls, and a reader for HEIF. (ADR 0269)
+  the sample times between calls, and a reader for HEIF. (ADR 0277)
 - **Libraries loaded at a reserved address are copied** - Windows maps files
   at 64 KiB steps, so a library that android_dlopen_ext loads into a caller's
   reservation is mostly read into private memory instead of mapped, and its

@@ -1,4 +1,4 @@
-# 0269 - What a media file says of itself, and its pictures
+# 0277 - What a media file says of itself, and its pictures
 
 **Status:** accepted, 2026-12-24
 

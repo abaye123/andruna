@@ -1,4 +1,4 @@
-//! MediaMetadataRetriever (ADR 0269): what a file says of itself, by the
+//! MediaMetadataRetriever (ADR 0277): what a file says of itself, by the
 //! number of the key (`METADATA_KEY_*`), and pictures of its video. The
 //! rules are those of Android's own retriever.
 

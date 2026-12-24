@@ -1,4 +1,4 @@
-//! MediaMetadataRetriever's pictures and texts (ADR 0269) of files FFmpeg
+//! MediaMetadataRetriever's pictures and texts (ADR 0277) of files FFmpeg
 //! made (`tests/data/make.py`) and of one of Windows' own encoders: every
 //! picture is the one MediaCodec gives for the same time.
 
