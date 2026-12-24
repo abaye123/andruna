@@ -71,7 +71,6 @@ pub fn unregister(o: &Object) {
 #[cfg(target_arch = "x86_64")]
 mod x64 {
     use super::*;
-    use crate::elf::PT_GNU_EH_FRAME;
     use crate::image::UNWIND_SPACE;
     use windows::Win32::System::Diagnostics::Debug::{
         IMAGE_RUNTIME_FUNCTION_ENTRY, RtlAddFunctionTable,
@@ -460,9 +459,12 @@ mod x64 {
     fn fdes<'a>(o: &Object, mem: &'a [u8]) -> Result<Vec<Fde<'a>>, String> {
         let hdr = o
             .headers
-            .find(PT_GNU_EH_FRAME)
-            .ok_or("no PT_GNU_EH_FRAME")?;
+            .eh_frame_hdr()
+            .ok_or("no .eh_frame_hdr in the file's data")?;
         let base = o.image.base;
+        // The table of a packed library may be any bytes: what it points to
+        // is read only where the object has data.
+        let has = |addr: u64, len: u64| o.headers.from_file(addr.wrapping_sub(o.image.bias), len);
         // .eh_frame_hdr: version, eh_frame_ptr_enc, fde_count_enc,
         // table_enc, eh_frame_ptr, fde_count, table[(initial_loc, fde)].
         let h = o.image.bias + hdr.p_vaddr;
@@ -472,21 +474,30 @@ mod x64 {
             p: off,
             base,
         };
-        let (_v, ep_enc, cnt_enc, tab_enc) = (
+        let (version, ep_enc, cnt_enc, tab_enc) = (
             r.u8().ok_or("hdr")?,
             r.u8().ok_or("hdr")?,
             r.u8().ok_or("hdr")?,
             r.u8().ok_or("hdr")?,
         );
+        if version != 1 {
+            return Err(format!("unexpected .eh_frame_hdr version {version}"));
+        }
         r.ptr(ep_enc).ok_or("eh_frame_ptr")?;
         let count = r.ptr(cnt_enc).ok_or("fde_count")?;
         if tab_enc != 0x3b {
             return Err(format!("unexpected table encoding {tab_enc:#x}"));
         }
+        if !has(base + r.p as u64, count.saturating_mul(8)) {
+            return Err("the table is longer than its segment".into());
+        }
         let mut out = vec![];
         for _ in 0..count {
             let _loc = (r.u32().ok_or("tab")? as i32 as i64 + h as i64) as u64;
             let fde = (r.u32().ok_or("tab")? as i32 as i64 + h as i64) as u64;
+            if !has(fde, 8) {
+                return Err("an FDE outside the file's data".into());
+            }
             let mut f = Reader {
                 d: mem,
                 p: (fde - base) as usize,
@@ -494,13 +505,28 @@ mod x64 {
             };
             let len = f.u32().ok_or("fde")? as usize;
             let start = f.p;
-            let cie_ptr = f.p as u64 - f.u32().ok_or("fde")? as u64;
+            let cie_ptr = (start as u64).wrapping_sub(f.u32().ok_or("fde")? as u64);
+            let cie_at = base.wrapping_add(cie_ptr);
+            let whole = |at: u64, len: u64| has(at, len.saturating_add(4));
+            if !whole(fde, len as u64) || !has(cie_at, 4) {
+                return Err("an FDE outside the file's data".into());
+            }
+            let cie_len = Reader {
+                d: mem,
+                p: cie_ptr as usize,
+                base,
+            }
+            .u32()
+            .ok_or("cie")?;
+            if !whole(cie_at, cie_len.into()) {
+                return Err("a CIE outside the file's data".into());
+            }
             let cie = parse_cie(mem, base, cie_ptr as usize).ok_or("cie")?;
             let pc_begin = f.ptr(cie.fde_enc).ok_or("pc_begin")?;
             let pc_range = f.ptr(cie.fde_enc & 0x0f).ok_or("pc_range")?;
             let alen = f.uleb().ok_or("aug")? as usize;
             f.p += alen;
-            let insns = &mem[f.p..start + len];
+            let insns = mem.get(f.p..start + len).ok_or("insns")?;
             out.push((cie, pc_begin, pc_range, insns));
         }
         Ok(out)

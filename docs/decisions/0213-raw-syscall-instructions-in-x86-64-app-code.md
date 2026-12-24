@@ -98,6 +98,11 @@ load-time scan had left (the entropy rule), and it reached NT.
 - **A copied trap is taken for the call it was.** A `ud2` at no recorded
   site is a system call when the 16 bytes on each side of it are those of
   a trapped site. Any other `ud2` stays an illegal instruction.
+  Changed 2026-12-24: the copy may end within those bytes, with at least 16
+  of them the site's and only zeros beyond. The packer of
+  `com.oceanwing.soundcore` 5.0.45 copies its unpacking code up to the `ret`
+  eight bytes after its last call. It then unpacks the library over the
+  original, so the bytes around a site are kept from when it was trapped.
 - **Memory the app makes executable is looked at** when its `mprotect`
   with `PROT_EXEC` succeeds. There is no entry point to decode from, so
   the rule "only instructions" becomes: a pair `0f 05` right after an
@@ -123,6 +128,14 @@ report: NT's service 15, for one, is `NtClose`, and Linux's call 15 is
   instruction that loads a system call number, or right before the
   comparison with Linux's error range. A function `.eh_frame` describes
   still decides about its own bytes, and the entropy rule still applies.
+
+- **More neighbours count** (the unpacked code of `com.oceanwing.soundcore`
+  5.0.45: 153 calls were trapped and 32 were not). The number may be loaded
+  some instructions earlier, with only moves into other registers between;
+  the result may be stored before it is compared; and `pop rdi; pop rsi;
+  ret` after the pair is the end of an unpacker, which jumps there to unmap
+  itself. That last call reached NT as its service 11 and left zeros in
+  Windows' heap, and the app ended in the next allocation.
 
 ### Amendment, 2026-12-24: a jump instead of the trap in libraries made with Go
 With all its calls trapped, a Go library still ends its app soon after it
