@@ -33,8 +33,8 @@ public sealed record RedactionContext(string UserName, string MachineName, IRead
 /// Removes personal data from report text: paths under the user profile
 /// (replaced by <c>%USERPROFILE%</c>), e-mail addresses, Windows account
 /// SIDs, IPv4 and IPv6 addresses (not loopback or unspecified ones), MAC
-/// addresses, Wi-Fi network names written as <c>ssid=</c>, the user name
-/// and the machine name (as whole words), and what signs in: passwords,
+/// addresses, Wi-Fi network names written as <c>ssid=</c>, positions on the
+/// map, the user name and the machine name (as whole words), and what signs in: passwords,
 /// tokens, cookies and keys an app or microG wrote to its log.
 /// </summary>
 public static partial class Redactor
@@ -47,6 +47,7 @@ public static partial class Redactor
     public const string IpToken = "<ip>";
     public const string MacToken = "<mac>";
     public const string SsidToken = "<wifi>";
+    public const string PositionToken = "<position>";
     public const string SecretToken = "<secret>";
 
     // Tokens known by their own form: JWTs, Google's access, refresh,
@@ -101,6 +102,24 @@ public static partial class Redactor
     [GeneratedRegex(@"(?i)(\b(?:b?ssid|wifi_name|wlan_name|network_name)\s*[=:]\s*)(""[^""\n]*""|'[^'\n]*'|[^\s,;]+)")]
     private static partial Regex Ssid();
 
+    // lat=..., "longitude": ..., mLatitude=..., latitudeE7=...
+    [GeneratedRegex(@"(?i)((?:(?<![a-z])m?(?:lat|lng|lon)|latitude|longitude)(?:_?e[67])?\\?[""']?(?:\s*[:=]\s*|\s+)\\?[""']?)-?(?:\d{1,3}\.\d+|\d{6,10})(?![\w.])")]
+    private static partial Regex NamedCoordinate();
+
+    private const string Latitude = @"[+-]?(?:[0-8]?\d|90)\.";
+    private const string Longitude = @"[+-]?(?:1[0-7]\d|180|\d?\d)\.";
+    private const string Between = @"(?:\s*[,;/]\s*|%2C|\s+)";
+
+    // Two numbers that a word before them makes a position, as in Android's
+    // own "Location[gps 32.08,34.78" and in geo: and map addresses.
+    [GeneratedRegex(@"(?i)((?:(?<![a-z])(?:location|position|coordinates?|coords?|latlng|lat/lng|geo|gps|fused|network|passive)|[?&](?:ll|sll|q|center|near|loc|daddr|saddr))(?:[\s:=(\[{""'\\]|%3A){1,4})" + Latitude + @"\d{2,}" + Between + Longitude + @"\d{2,}(?![\w.])")]
+    private static partial Regex Position();
+
+    // Two numbers so exact, and in range, that they are a position (four
+    // digits are about 10 m). Both below 1 are a scale or a share.
+    [GeneratedRegex(@"(?<![\w.+-])(?![+-]?0\.\d+" + Between + @"[+-]?0\.)" + Latitude + @"\d{4,}\s*,\s*" + Longitude + @"\d{4,}(?![\w.])")]
+    private static partial Regex ExactPosition();
+
     [GeneratedRegex("[‎‏⁦-⁩]")]
     private static partial Regex BidiControls();
 
@@ -133,6 +152,9 @@ public static partial class Redactor
         text = NamedSecret().Replace(text, HideNamed);
         text = UrlSecret().Replace(text, m => m.Groups[1].Value + SecretToken);
         text = Blob().Replace(text, m => IsRandom(m.Value) ? SecretToken : m.Value);
+        text = NamedCoordinate().Replace(text, m => m.Groups[1].Value + PositionToken);
+        text = Position().Replace(text, m => m.Groups[1].Value + PositionToken);
+        text = ExactPosition().Replace(text, PositionToken);
         text = Email().Replace(text, EmailToken);
         text = Sid().Replace(text, SidToken);
         text = Ssid().Replace(text, m => m.Groups[1].Value + SsidToken);

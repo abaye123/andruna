@@ -58,6 +58,10 @@ public class Screenshots
         File.WriteAllBytes(apk, [0x50, 0x4B, 5, 6, .. new byte[18]]);
         var transitIcon = WriteIcon(Path.Combine(icons, "transit.png"), 0xC62828);
 
+        // Google's own services, which cannot work as an app.
+        var googleApk = Path.Combine(work, "play-services.apk");
+        File.WriteAllBytes(googleApk, [0x50, 0x4B, 5, 6, .. new byte[18]]);
+
         // An app that asks for 40 permissions: only the list in the install dialog scrolls.
         var bigApk = Path.Combine(work, "travel.apk");
         File.WriteAllBytes(bigApk, [0x50, 0x4B, 5, 6, .. new byte[18]]);
@@ -145,6 +149,10 @@ public class Screenshots
                 "3f9a1c0e5b7d2a4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5", 3,
                 ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.POST_NOTIFICATIONS", "android.permission.ACCESS_NETWORK_STATE", "org.example.transit.permission.C2D_MESSAGE"],
                 [], string.Empty, 0, transitIcon, ["org.example.transit"])), id),
+            SysdWire.Kind.InspectPackage when req.Paths is [var p] && p == googleApk => TestWire.Encode(new SysdResponse.Details(new PackageDetails(
+                "com.google.android.gms", 254_100_000, "25.41.00", "Google Play services", 26, 35,
+                "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83", 3,
+                manyPermissions, [], string.Empty, 0, transitIcon)), id),
             SysdWire.Kind.InspectPackage => TestWire.Encode(new SysdResponse.Details(new PackageDetails(
                 "com.example.notes", 30, "3.2.1", "Notes", 24, 35, "ab", 2,
                 ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.READ_MEDIA_IMAGES", "android.permission.POST_NOTIFICATIONS", "android.permission.VIBRATE"],
@@ -187,6 +195,7 @@ public class Screenshots
                              ("app", ["--app", "com.example.notes"]),
                              ("install", ["--install", apk]),
                              ("install-many", ["--install", bigApk]),
+                             ("install-google", ["--install", googleApk]),
                              ("diagnostics", ["--diagnostics", "com.example.notes"]),
                              ("settings", ["--page", "settings"]),
                              ("special-access", ["--page", "special-access"]),

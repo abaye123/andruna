@@ -40,8 +40,8 @@ On the page:
    Andruna and Windows, the processor, the app's language, the app, your
    description, the crash when there is one, and the logs. Your user name,
    your PC's name, e-mail addresses, the folders of your user profile,
-   account IDs, IP and MAC addresses, Wi-Fi network names, and passwords
-   and sign-in codes it recognizes are already replaced.
+   account IDs, IP and MAC addresses, Wi-Fi network names, and positions
+   on the map, passwords and sign-in codes it recognizes are already replaced.
 6. Choose **Send**. The report is published on GitHub as a **public**
    issue, and Andruna shows you its number, with a link and a button that
    opens it in the report center. If the same crash was already reported,

@@ -2214,7 +2214,7 @@
     <value>Anyone on the internet can read it.</value>
   </data>
   <data name="SendRedactionNote" xml:space="preserve">
-    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Nothing of the report is sent before you choose to send it.</value>
+    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and positions on the map, passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Nothing of the report is sent before you choose to send it.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>Send</value>
