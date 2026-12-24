@@ -63,6 +63,7 @@ services = [
     "location_app",
     "media_codec_app",
     "media_controls",
+    "media_metadata_app",
     "native_app",
     "native_graphics",
     "nfc_app",

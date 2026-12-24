@@ -15,7 +15,7 @@ use crate::codec::{Codec, Out};
 use crate::codecs::{self, FLAG_ENCODER, FLAG_SOFTWARE_ONLY};
 use crate::errno;
 use crate::extractor::Extractor;
-use crate::mformat::{Format, copy_out};
+use crate::mformat::{self as mf, Format, copy_out};
 use crate::pump::Event;
 use crate::yuv::{self, Flip, Nv12, Rgb};
 
@@ -228,8 +228,9 @@ gfn! {
 
 gfn! {
     /// `int32_t andruna_extractor_format(uint64_t, int32_t track, uint8_t*
-    /// out, uint32_t cap)`: the track's format (-1: the file's), its
-    /// length (copied when it fits).
+    /// out, uint32_t cap)`: the track's format (-1: the file's, -2: what the
+    /// file says of itself, -3: the size and time of the picture decoded),
+    /// its length (copied when it fits).
     ///
     /// # Safety
     ///
@@ -239,7 +240,19 @@ gfn! {
             let Some(x) = extractor(h) else {
                 return errno::EINVAL;
             };
-            let f = if track < 0 { Some(x.file_format()) } else { x.format(track as usize) };
+            let f = match track {
+                0.. => x.format(track as usize),
+                -1 => Some(x.file_format()),
+                -2 => Some(x.metadata()),
+                -3 => x.with_picture(|p| {
+                    let mut f = Format::new();
+                    f.set_int(mf::WIDTH, p.width as i32);
+                    f.set_int(mf::HEIGHT, p.height as i32);
+                    f.set_long("time-us", p.time_us);
+                    (!p.rgba.is_empty()).then(|| f.encode())
+                }),
+                _ => None,
+            };
             match f {
                 Some(f) => {
                     // SAFETY: `out` has `cap` writable bytes (this function's contract).
@@ -308,6 +321,34 @@ gfn! {
                     unsafe { std::ptr::copy_nonoverlapping(s.data.as_ptr(), dst, s.data.len()) };
                     s.data.len() as i64
                 }
+            })
+        })
+    }
+}
+
+gfn! {
+    /// `int64_t andruna_extractor_picture(uint64_t, void* dst, uint64_t
+    /// cap)`: copies the picture decoded last, rows of R, G, B, A; its
+    /// length, `-ENOSPC` when it does not fit, `-ENODATA` without one.
+    ///
+    /// # Safety
+    ///
+    /// `dst` has `cap` writable bytes.
+    pub unsafe fn extractor_picture(h: u64, dst: *mut u8, cap: u64) -> i64 {
+        guard(i64::from(errno::EIO), || {
+            let Some(x) = extractor(h) else {
+                return i64::from(errno::EINVAL);
+            };
+            x.with_picture(|p| {
+                if p.rgba.is_empty() {
+                    return i64::from(errno::ENODATA);
+                }
+                if p.rgba.len() as u64 > cap || dst.is_null() {
+                    return i64::from(errno::ENOSPC);
+                }
+                // SAFETY: `cap` writable bytes, checked above.
+                unsafe { std::ptr::copy_nonoverlapping(p.rgba.as_ptr(), dst, p.rgba.len()) };
+                p.rgba.len() as i64
             })
         })
     }
@@ -754,6 +795,10 @@ pub fn symbols() -> Vec<(&'static str, u64)> {
         (
             "andruna_extractor_sample_data",
             extractor_sample_data as usize as u64,
+        ),
+        (
+            "andruna_extractor_picture",
+            extractor_picture as usize as u64,
         ),
         ("andruna_extractor_close", extractor_close as usize as u64),
         ("andruna_codec_count", codec_count as usize as u64),

@@ -2,7 +2,7 @@
 // on this library's MediaExtractor and MediaCodec host side (ADR 0150,
 // replacing ADR 0114's whole-file decode), audio on the host's output
 // streams (aosp/guest/media/andruna_audio.h), and JNI_OnLoad for the
-// library's other classes (media_codec.cpp, media_extractor.cpp).
+// library's other classes (media_codec.cpp, media_extractor.cpp and others).
 //
 //   setDataSource      a file path or file:// URI, a file descriptor range
 //                      (MediaPlayer resolves content URIs and assets to
@@ -1122,14 +1122,18 @@ extern "C" jint JNI_OnLoad(JavaVM* vm, void*) {
         return JNI_ERR;
     }
     env->DeleteLocalRef(cls);
-    // MediaCodec, MediaCodecList and MediaExtractor (a failure leaves that
-    // class's natives unregistered; MediaPlayer still works).
+    // MediaCodec, MediaCodecList, MediaExtractor and MediaMetadataRetriever
+    // (a failure leaves that class's natives unregistered; MediaPlayer still
+    // works).
     if (registerMediaCodec(env) != 0) __android_log_print(ANDROID_LOG_WARN, kTag, "MediaCodec not registered");
     if (registerMediaCodecList(env) != 0) {
         __android_log_print(ANDROID_LOG_WARN, kTag, "MediaCodecList not registered");
     }
     if (registerMediaExtractor(env) != 0) {
         __android_log_print(ANDROID_LOG_WARN, kTag, "MediaExtractor not registered");
+    }
+    if (registerMediaMetadataRetriever(env) != 0) {
+        __android_log_print(ANDROID_LOG_WARN, kTag, "MediaMetadataRetriever not registered");
     }
     // MediaRecorder (media_recorder.cpp, ADR 0176): its static block loads
     // this library and calls native_init; AudioRecord uses its constants.

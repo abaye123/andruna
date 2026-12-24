@@ -35,13 +35,19 @@ the host side of Android's audio output in the app process.
   `src/host_codec.rs` (their host functions, declared in
   `aosp/guest/media/andruna_codec.h`) and `src/synth.rs` (test clips made
   with Windows' encoders).
+- MediaMetadataRetriever
+  ([ADR 0269](../../docs/decisions/0269-what-a-media-file-says-of-itself.md)):
+  `src/filemeta.rs` (titles, covers, sizes and times of a file, also for
+  sysd's media index) and `src/retriever.rs` (Android's keys, and pictures by
+  time and by index).
 - `src/bin/andruna-audio.rs`: the streams from the command line.
 
 The guest side is in `aosp/guest`: `jni/audio_wasapi.cpp` (AudioTrack,
 AudioSystem, ToneGenerator), `media/aaudio.cpp` (`libaaudio.so`),
 `media/opensles.cpp` (`libOpenSLES.so`), `jni/soundpool.cpp`, and
 libmedia_jni.so's `jni/media_player.cpp`, `jni/media_codec.cpp`,
-`jni/media_extractor.cpp` and `jni/media_common.cpp`.
+`jni/media_extractor.cpp`, `jni/media_retriever.cpp` and
+`jni/media_common.cpp`.
 
 ## Tools
 
@@ -64,6 +70,8 @@ cargo test -p andruna-sysd --test audio_appcontainer         # output from an Ap
 cargo test -p andruna-sysd --test audio_app                  # the test APK, checked by loopback
 cargo test -p andruna-media --test codec                     # extractor and decoders
 cargo test -p andruna-sysd --test media_codec_app            # MediaCodec in the test APK
+cargo test -p andruna-media --test retriever                 # texts and pictures of files
+cargo test -p andruna-sysd --test media_metadata_app         # MediaMetadataRetriever in the test APK
 ```
 
 They need an active audio output and skip without one unless

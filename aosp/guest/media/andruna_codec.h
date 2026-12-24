@@ -43,6 +43,17 @@ extern "C" {
 #define ANDRUNA_EXTRACTOR_SEEK 3u      // arg: time in microseconds
 #define ANDRUNA_EXTRACTOR_ADVANCE 4u
 #define ANDRUNA_EXTRACTOR_PEEK 5u      // reads the current sample if needed
+// For MediaMetadataRetriever (ADR 0269). The selection and the place of the
+// extractor are other ones after a picture.
+#define ANDRUNA_EXTRACTOR_METADATA 6u     // what the file says of itself
+#define ANDRUNA_EXTRACTOR_PICTURE 8u      // + OPTION_*; arg: time in microseconds
+#define ANDRUNA_EXTRACTOR_NTH_PICTURE 12u // arg: the picture's number, from 0
+
+// andruna_extractor_format tracks that are none
+#define ANDRUNA_TRACK_FILE (-1)
+#define ANDRUNA_TRACK_METADATA (-2)  // after METADATA: strings by METADATA_KEY_*
+                                     // in decimal, and "picture", bytes
+#define ANDRUNA_TRACK_PICTURE (-3)   // after a picture: width, height, time-us
 
 // andruna_codec_create flags
 #define ANDRUNA_CODEC_BY_NAME 1u
@@ -137,8 +148,8 @@ ANDRUNA_CODEC_WEAK int32_t andruna_extractor_call(uint64_t handle, uint32_t op, 
 ANDRUNA_CODEC_WEAK int32_t andruna_extractor_supply(uint64_t handle, const void* data,
                                                     int64_t bytes, struct andruna_media_io* io);
 ANDRUNA_CODEC_WEAK int32_t andruna_extractor_track_count(uint64_t handle);
-// The track's format (track -1: the file's); returns its length, copies it
-// when it fits in `cap`.
+// The track's format (or that of an ANDRUNA_TRACK_*); returns its length,
+// copies it when it fits in `cap`.
 ANDRUNA_CODEC_WEAK int32_t andruna_extractor_format(uint64_t handle, int32_t track, uint8_t* out,
                                                     uint32_t cap);
 // 0 and the current sample, or 1 at the end (track -1).
@@ -146,6 +157,9 @@ ANDRUNA_CODEC_WEAK int32_t andruna_extractor_sample(uint64_t handle,
                                                     struct andruna_media_sample* sample);
 // Copies the current sample: its length, -ENOSPC, or -ENODATA at the end.
 ANDRUNA_CODEC_WEAK int64_t andruna_extractor_sample_data(uint64_t handle, void* dst, uint64_t cap);
+// Copies the picture decoded last, rows of R, G, B, A: its length, -ENOSPC,
+// or -ENODATA when there is none.
+ANDRUNA_CODEC_WEAK int64_t andruna_extractor_picture(uint64_t handle, void* dst, uint64_t cap);
 ANDRUNA_CODEC_WEAK int32_t andruna_extractor_close(uint64_t handle);
 
 // The decoders and encoders of this PC (MediaCodecList).

@@ -1,5 +1,6 @@
-//! What a media file says about itself (ADR 0256): size of the picture,
-//! orientation, duration, when it was taken, title.
+//! What a media file says about itself, for the media index (ADR 0256) and
+//! MediaMetadataRetriever (ADR 0269): size of the picture, orientation,
+//! duration, when it was taken, its tags and the picture in it.
 //!
 //! The files come from apps, downloads and the user: untrusted input. So
 //! this reads through [`Source`], which never reads outside the file and
@@ -9,12 +10,12 @@
 
 use std::io::{Read, Seek, SeekFrom};
 
-use andruna_ipc::media::MediaInfo;
-
 /// The most bytes and reads one file may cost.
 const MAX_BYTES: usize = 4 << 20;
 const MAX_READS: usize = 4096;
-/// The longest title, artist or album kept, in characters.
+/// The largest embedded picture given.
+const MAX_PICTURE: usize = 32 << 20;
+/// The longest text of a tag kept, in characters.
 const MAX_TEXT: usize = 256;
 /// The largest width or height believed.
 const MAX_SIDE: u32 = 1 << 20;
@@ -30,11 +31,66 @@ pub struct Taken {
     pub offset: Option<i32>,
 }
 
-/// What [`read`] found; `info.taken_ms` is still 0.
+/// The texts files have, as Android's extractors name them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tag {
+    Title,
+    Artist,
+    Album,
+    AlbumArtist,
+    Composer,
+    /// As written: a name, or numbers of the ID3v1 list.
+    Genre,
+    Author,
+    Writer,
+    Year,
+    /// When the file was made.
+    Date,
+    /// `3` or `3/12`.
+    Track,
+    Disc,
+    Compilation,
+    /// ISO 6709.
+    Location,
+}
+
+/// The tags of a file; the first of each kind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Tags(Vec<(Tag, String)>);
+
+impl Tags {
+    /// The text of a tag, or nothing.
+    pub fn get(&self, tag: Tag) -> &str {
+        self.0
+            .iter()
+            .find(|(t, _)| *t == tag)
+            .map_or("", |(_, s)| s)
+    }
+
+    fn put(&mut self, tag: Tag, s: &str) {
+        let s = text(s);
+        if !s.is_empty() && self.get(tag).is_empty() {
+            self.0.push((tag, s));
+        }
+    }
+}
+
+/// What [`read`] found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Found {
-    pub info: MediaInfo,
+    pub width: u32,
+    pub height: u32,
+    /// Degrees clockwise: 0, 90, 180 or 270.
+    pub orientation: u16,
+    pub duration_ms: u64,
     pub taken: Option<Taken>,
+    pub tags: Tags,
+    /// Frames of the video, where a table of the file counts them.
+    pub video_frames: u32,
+    /// Bits of a sample, of sound that is not compressed or without loss.
+    pub bits: u16,
+    /// The embedded picture's file ([`read_with_picture`]), or nothing.
+    pub picture: Vec<u8>,
 }
 
 struct Source<'a, T> {
@@ -42,6 +98,8 @@ struct Source<'a, T> {
     len: u64,
     bytes: usize,
     reads: usize,
+    /// The largest embedded picture read: none for the index.
+    picture: usize,
 }
 
 impl<T: Read + Seek> Source<'_, T> {
@@ -88,6 +146,15 @@ fn le24(b: &[u8], at: usize) -> Option<u32> {
 
 /// Reads the information of `f`, by its content.
 pub fn read(f: &mut (impl Read + Seek)) -> Found {
+    read_up_to(f, 0)
+}
+
+/// [`read`], and the picture in the file (a cover).
+pub fn read_with_picture(f: &mut (impl Read + Seek)) -> Found {
+    read_up_to(f, MAX_PICTURE)
+}
+
+fn read_up_to(f: &mut (impl Read + Seek), picture: usize) -> Found {
     let mut out = Found::default();
     let Ok(len) = f.seek(SeekFrom::End(0)) else {
         return out;
@@ -95,8 +162,9 @@ pub fn read(f: &mut (impl Read + Seek)) -> Found {
     let mut s = Source {
         f,
         len,
-        bytes: MAX_BYTES,
+        bytes: MAX_BYTES + picture,
         reads: MAX_READS,
+        picture,
     };
     let Some(head) = s.some(0, 32) else {
         return out;
@@ -141,10 +209,13 @@ pub fn read(f: &mut (impl Read + Seek)) -> Found {
         [b'f', b'L', b'a', b'C', ..] => flac(&mut s, 0, &mut out),
         [b'O', b'g', b'g', b'S', ..] => ogg(&mut s, &mut out),
         [b'I', b'D', b'3', ..] => id3(&mut s, &mut out),
-        [0xFF, b, ..] if b & 0xE0 == 0xE0 => mp3(&mut s, 0, &mut out),
+        [0xFF, b, ..] if b & 0xE0 == 0xE0 => {
+            let _ = id3v1(&mut s, &mut out);
+            mp3(&mut s, 0, &mut out)
+        }
         _ => None,
     };
-    let i = &mut out.info;
+    let i = &mut out;
     if i.width == 0 || i.height == 0 || i.width > MAX_SIDE || i.height > MAX_SIDE {
         (i.width, i.height) = (0, 0);
     }
@@ -194,11 +265,11 @@ fn jpeg<T: Read + Seek>(s: &mut Source<T>, out: &mut Found) -> Option<()> {
         match h[1] {
             0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
                 let b = s.get(at + 4, 5)?;
-                out.info.height = be16(&b, 1)?.into();
-                out.info.width = be16(&b, 3)?.into();
+                out.height = be16(&b, 1)?.into();
+                out.width = be16(&b, 3)?.into();
                 return Some(());
             }
-            0xE1 if out.taken.is_none() && out.info.orientation == 0 => {
+            0xE1 if out.taken.is_none() && out.orientation == 0 => {
                 let b = s.get(at + 4, n)?;
                 if let Some(tiff) = b.strip_prefix(b"Exif\0\0") {
                     exif(tiff, out);
@@ -242,7 +313,7 @@ fn exif(t: &[u8], out: &mut Found) -> Option<()> {
     for (tag, _, value) in entries(u32_at(4)? as usize)? {
         match tag {
             0x0112 => {
-                out.info.orientation = match u16_at(value)? {
+                out.orientation = match u16_at(value)? {
                     3 | 4 => 180,
                     5 | 6 => 90,
                     7 | 8 => 270,
@@ -280,27 +351,13 @@ fn exif_date(s: &str) -> Option<i64> {
     let (y, mo, d) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
     let (h, mi, sec) = (part(11, 13)?, part(14, 16)?, part(17, 19)?);
     let month = usize::try_from(mo).ok()?.checked_sub(1)?;
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    let days = [
-        31,
-        if leap { 29 } else { 28 },
-        31,
-        30,
-        31,
-        30,
-        31,
-        31,
-        30,
-        31,
-        30,
-        31,
-    ];
-    if y < 1900 || !(1..=*days.get(month)?).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+    if y < 1900 || !(1..=month_days(y, month)?).contains(&d) || h > 23 || mi > 59 || sec > 60 {
         return None;
     }
     // Days since 1970-01-01, by whole years and months.
     let before = |y: i64| (y - 1) * 365 + (y - 1) / 4 - (y - 1) / 100 + (y - 1) / 400;
-    let day = before(y) - before(1970) + days[..month].iter().sum::<i64>() + d - 1;
+    let months: i64 = (0..month).filter_map(|m| month_days(y, m)).sum();
+    let day = before(y) - before(1970) + months + d - 1;
     Some((((day * 24 + h) * 60 + mi) * 60 + sec) * 1000)
 }
 
@@ -323,8 +380,8 @@ fn png<T: Read + Seek>(s: &mut Source<T>, out: &mut Found) -> Option<()> {
         match &h[4..8] {
             b"IHDR" => {
                 let b = s.get(at + 8, 8)?;
-                out.info.width = be32(&b, 0)?;
-                out.info.height = be32(&b, 4)?;
+                out.width = be32(&b, 0)?;
+                out.height = be32(&b, 4)?;
             }
             b"eXIf" => {
                 let b = s.get(at + 8, n as usize)?;
@@ -338,19 +395,19 @@ fn png<T: Read + Seek>(s: &mut Source<T>, out: &mut Found) -> Option<()> {
 }
 
 fn gif(h: &[u8], out: &mut Found) -> Option<()> {
-    out.info.width = le16(h, 6)?.into();
-    out.info.height = le16(h, 8)?.into();
+    out.width = le16(h, 6)?.into();
+    out.height = le16(h, 8)?.into();
     Some(())
 }
 
 fn bmp(h: &[u8], out: &mut Found) -> Option<()> {
     if le32(h, 14)? == 12 {
-        out.info.width = le16(h, 18)?.into();
-        out.info.height = le16(h, 20)?.into();
+        out.width = le16(h, 18)?.into();
+        out.height = le16(h, 20)?.into();
     } else {
-        out.info.width = u32::try_from(le32(h, 18)? as i32).ok()?;
+        out.width = u32::try_from(le32(h, 18)? as i32).ok()?;
         // Negative: the rows go from the top.
-        out.info.height = (le32(h, 22)? as i32).unsigned_abs();
+        out.height = (le32(h, 22)? as i32).unsigned_abs();
     }
     Some(())
 }
@@ -376,22 +433,22 @@ fn webp<T: Read + Seek>(s: &mut Source<T>, out: &mut Found) -> Option<()> {
         match id {
             b"VP8X" => {
                 let b = s.get(at, 10)?;
-                out.info.width = le24(&b, 4)? + 1;
-                out.info.height = le24(&b, 7)? + 1;
+                out.width = le24(&b, 4)? + 1;
+                out.height = le24(&b, 7)? + 1;
             }
-            b"VP8 " if out.info.width == 0 => {
+            b"VP8 " if out.width == 0 => {
                 let b = s.get(at, 10)?;
                 if b[3..6] != [0x9D, 0x01, 0x2A] {
                     return None;
                 }
-                out.info.width = u32::from(le16(&b, 6)? & 0x3FFF);
-                out.info.height = u32::from(le16(&b, 8)? & 0x3FFF);
+                out.width = u32::from(le16(&b, 6)? & 0x3FFF);
+                out.height = u32::from(le16(&b, 8)? & 0x3FFF);
             }
-            b"VP8L" if out.info.width == 0 => {
+            b"VP8L" if out.width == 0 => {
                 let b = s.get(at, 5)?;
                 let v = le32(&b, 1)?;
-                out.info.width = (v & 0x3FFF) + 1;
-                out.info.height = (v >> 14 & 0x3FFF) + 1;
+                out.width = (v & 0x3FFF) + 1;
+                out.height = (v >> 14 & 0x3FFF) + 1;
             }
             b"EXIF" => {
                 let b = s.get(at, n as usize)?;
@@ -407,11 +464,16 @@ fn wav<T: Read + Seek>(s: &mut Source<T>, out: &mut Found) -> Option<()> {
     let mut rate = 0;
     riff(s, |s, id, at, n| {
         match id {
-            b"fmt " => rate = le32(&s.get(at, 12)?, 8)?,
+            b"fmt " => {
+                // Bytes a second; bits of a sample.
+                let b = s.get(at, 16)?;
+                rate = le32(&b, 8)?;
+                out.bits = le16(&b, 14)?;
+            }
             b"data" => {
                 // A recording that was cut off says more than there is.
                 let n = u64::from(n).min(s.len - at);
-                out.info.duration_ms = ms(n, rate.into())?;
+                out.duration_ms = ms(n, rate.into())?;
                 return Some(true);
             }
             _ => {}
@@ -442,15 +504,17 @@ struct Mp4 {
     /// The largest picture of the tracks, or of a HEIC's items.
     size: (u32, u32),
     rotation: u16,
+    /// The track is one of video.
+    video: bool,
 }
 
 fn mp4<T: Read + Seek>(s: &mut Source<T>, out: &mut Found) -> Option<()> {
     let mut m = Mp4::default();
     let end = s.len;
     let r = m.boxes(s, 0, end, &mut Vec::new(), out);
-    (out.info.width, out.info.height) = m.size;
+    (out.width, out.height) = m.size;
     if m.rotation != 0 {
-        out.info.orientation = m.rotation;
+        out.orientation = m.rotation;
     }
     r
 }
@@ -479,10 +543,30 @@ impl Mp4 {
                     Some(if plain { from } else { from + 4 })
                 }
                 (Some(b"moov"), b"trak" | b"udta")
+                | (Some(b"trak"), b"mdia")
+                | (Some(b"mdia"), b"minf")
+                | (Some(b"minf"), b"stbl")
                 | (Some(b"meta"), b"iprp" | b"ilst")
                 | (Some(b"iprp"), b"ipco") => Some(from),
-                (Some(b"ilst"), [0xA9, ..]) => {
+                (Some(b"ilst"), _) => {
                     self.tag(s, kind, from, to, out);
+                    None
+                }
+                (Some(b"udta"), b"\xA9xyz") => {
+                    self.place(s, from, to, out);
+                    None
+                }
+                (Some(b"mdia"), b"hdlr") => {
+                    self.video = s.get(from, 12).is_some_and(|b| &b[8..] == b"vide");
+                    None
+                }
+                (Some(b"stbl"), b"stsz" | b"stz2") => {
+                    if self.video && out.video_frames == 0 {
+                        out.video_frames = s
+                            .get(from, 12)
+                            .and_then(|b| be32(&b, 8))
+                            .unwrap_or_default();
+                    }
                     None
                 }
                 (Some(_), b"mvhd") => {
@@ -511,7 +595,10 @@ impl Mp4 {
                 path.push(kind);
                 let r = self.boxes(s, from, to, path, out);
                 path.pop();
-                r?;
+                // A track that makes no sense does not hide the tags after it.
+                if path.len() < 2 {
+                    r?;
+                }
             }
             at = to;
         }
@@ -535,9 +622,13 @@ impl Mp4 {
         };
         // All ones: not known.
         if length != u64::from(u32::MAX) && length != u64::MAX {
-            out.info.duration_ms = ms(length, scale.into())?;
+            out.duration_ms = ms(length, scale.into())?;
         }
-        // Seconds since 1904, in UTC. Many files have 0 there.
+        // Seconds since 1904, in UTC. Many files have 0 there, which Android
+        // gives as a date too.
+        if let Some(d) = written_date(created) {
+            out.tags.put(Tag::Date, &d);
+        }
         let taken = i64::try_from(created).ok()?.checked_sub(2_082_844_800)?;
         if (1..=253_402_300_799).contains(&taken) {
             out.taken = Some(Taken {
@@ -574,20 +665,99 @@ impl Mp4 {
         to: u64,
         out: &mut Found,
     ) -> Option<()> {
-        let field = match &kind[1..] {
-            b"nam" => &mut out.info.title,
-            b"ART" => &mut out.info.artist,
-            b"alb" => &mut out.info.album,
+        let (data, from, to) = mp4_box(s, from, to)?;
+        // The value follows its type and its language.
+        let n = usize::try_from(to.checked_sub(from.checked_add(8)?)?).ok()?;
+        if &data != b"data" {
+            return None;
+        }
+        let tag = match &kind {
+            b"covr" => {
+                if out.picture.is_empty() && n <= s.picture {
+                    out.picture = s.get(from + 8, n)?;
+                }
+                return Some(());
+            }
+            b"\xA9nam" => Tag::Title,
+            b"\xA9ART" => Tag::Artist,
+            b"\xA9alb" => Tag::Album,
+            b"aART" => Tag::AlbumArtist,
+            b"\xA9wrt" => Tag::Composer,
+            b"\xA9day" => Tag::Year,
+            b"gnre" | b"\xA9gen" => Tag::Genre,
+            b"cpil" => Tag::Compilation,
+            b"trkn" => Tag::Track,
+            b"disk" => Tag::Disc,
             _ => return None,
         };
-        let (data, from, to) = mp4_box(s, from, to)?;
-        let n = usize::try_from(to.checked_sub(from.checked_add(8)?)?).ok()?;
-        if &data == b"data" {
-            let b = s.get(from + 8, n.min(MAX_TEXT * 4))?;
-            *field = text(&String::from_utf8_lossy(&b));
-        }
+        let b = s.get(from + 8, n.min(MAX_TEXT * 4))?;
+        let value = match tag {
+            // The list of ID3v1, from 1.
+            Tag::Genre if &kind == b"gnre" => be16(&b, 0)?.checked_sub(1)?.to_string(),
+            Tag::Compilation => b.first()?.to_string(),
+            Tag::Track | Tag::Disc => format!("{}/{}", be16(&b, 2)?, be16(&b, 4)?),
+            _ => String::from_utf8_lossy(&b).into_owned(),
+        };
+        out.tags.put(tag, &value);
         Some(())
     }
+
+    /// Where it was taken: a length, a language and ISO 6709.
+    fn place<T: Read + Seek>(
+        &self,
+        s: &mut Source<T>,
+        from: u64,
+        to: u64,
+        out: &mut Found,
+    ) -> Option<()> {
+        let n = u64::from(be16(&s.get(from, 4)?, 0)?);
+        if n < 4 || from + 4 + n > to {
+            return None;
+        }
+        let b = s.get(from + 4, (n as usize).min(MAX_TEXT))?;
+        let mut place = text(std::str::from_utf8(&b).ok()?);
+        if !place.ends_with('/') {
+            place.push('/');
+        }
+        out.tags.put(Tag::Location, &place);
+        Some(())
+    }
+}
+
+/// `20261222T160405.000Z`, of seconds since 1904.
+fn written_date(since_1904: u64) -> Option<String> {
+    let days = i64::try_from(since_1904 / 86_400).ok()?;
+    let s = since_1904 % 86_400;
+    // Four digits are what a date has.
+    let mut left = (days < 8096 * 366).then_some(days)?;
+    let mut year = 1904;
+    let days = |y: i64| 337 + month_days(y, 1).unwrap_or(28);
+    while left >= days(year) {
+        left -= days(year);
+        year += 1;
+    }
+    let mut month = 0;
+    while left >= month_days(year, month)? {
+        left -= month_days(year, month)?;
+        month += 1;
+    }
+    Some(format!(
+        "{year:04}{:02}{:02}T{:02}{:02}{:02}.000Z",
+        month + 1,
+        left + 1,
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    ))
+}
+
+/// The days of a month (0: January).
+fn month_days(year: i64, month: usize) -> Option<i64> {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let feb = if leap { 29 } else { 28 };
+    [31, feb, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+        .get(month)
+        .copied()
 }
 
 /// `at`: where `fLaC` is.
@@ -598,13 +768,19 @@ fn flac<T: Read + Seek>(s: &mut Source<T>, at: u64, out: &mut Found) -> Option<(
         let n = h & 0xFF_FFFF;
         match h >> 24 & 0x7F {
             0 => {
-                // Rate in 20 bits, 8 bits of others, samples in 36.
+                // Rate in 20 bits, channels in 3, bits of a sample in 5,
+                // samples in 36.
                 let v = be64(&s.get(at + 4, 18)?, 10)?;
-                out.info.duration_ms = ms(v & 0xF_FFFF_FFFF, v >> 44)?;
+                out.bits = (v >> 36 & 31) as u16 + 1;
+                out.duration_ms = ms(v & 0xF_FFFF_FFFF, v >> 44)?;
             }
             4 => {
                 let b = s.get(at + 4, n as usize)?;
-                comments(&b, out);
+                comments(&b, s.picture, out);
+            }
+            6 if out.picture.is_empty() && s.picture != 0 && n as usize <= s.picture => {
+                let b = s.get(at + 4, n as usize)?;
+                flac_picture(&b, out);
             }
             _ => {}
         }
@@ -615,8 +791,21 @@ fn flac<T: Read + Seek>(s: &mut Source<T>, at: u64, out: &mut Found) -> Option<(
     }
 }
 
+/// A picture in FLAC's form: kind, type and description with their lengths,
+/// four numbers of it, its file.
+fn flac_picture(b: &[u8], out: &mut Found) -> Option<()> {
+    let mime = 8usize.checked_add(be32(b, 4)? as usize)?;
+    let at = mime
+        .checked_add(4)?
+        .checked_add(be32(b, mime)? as usize)?
+        .checked_add(16)?;
+    let n = be32(b, at)? as usize;
+    out.picture = b.get(at + 4..(at + 4).checked_add(n)?)?.to_vec();
+    Some(())
+}
+
 /// Vorbis comments: `NAME=value`.
-fn comments(b: &[u8], out: &mut Found) -> Option<()> {
+fn comments(b: &[u8], picture: usize, out: &mut Found) -> Option<()> {
     let mut at = 4usize.checked_add(le32(b, 0)? as usize)?;
     let count = le32(b, at)?;
     at += 4;
@@ -628,21 +817,60 @@ fn comments(b: &[u8], out: &mut Found) -> Option<()> {
         let Some(eq) = c.iter().position(|b| *b == b'=') else {
             continue;
         };
-        let field = match c[..eq].to_ascii_uppercase().as_slice() {
-            b"TITLE" => &mut out.info.title,
-            b"ARTIST" => &mut out.info.artist,
-            b"ALBUM" => &mut out.info.album,
+        let value = &c[eq + 1..];
+        let tag = match c[..eq].to_ascii_uppercase().as_slice() {
+            b"TITLE" => Tag::Title,
+            b"ARTIST" => Tag::Artist,
+            b"ALBUM" => Tag::Album,
+            b"ALBUMARTIST" | b"ALBUM ARTIST" => Tag::AlbumArtist,
+            b"COMPOSER" => Tag::Composer,
+            b"GENRE" => Tag::Genre,
+            b"AUTHOR" => Tag::Author,
+            b"LYRICIST" => Tag::Writer,
+            b"YEAR" => Tag::Year,
+            b"DATE" => Tag::Date,
+            b"TRACKNUMBER" => Tag::Track,
+            b"DISCNUMBER" => Tag::Disc,
+            b"COMPILATION" => Tag::Compilation,
+            b"METADATA_BLOCK_PICTURE" if picture != 0 && out.picture.is_empty() => {
+                if let Some(b) = base64(value) {
+                    flac_picture(&b, out);
+                }
+                continue;
+            }
             _ => continue,
         };
-        if field.is_empty() {
-            *field = text(&String::from_utf8_lossy(&c[eq + 1..]));
-        }
+        // Not all of a long text, which `text` cuts anyway.
+        let value = &value[..value.len().min(MAX_TEXT * 4)];
+        out.tags.put(tag, &String::from_utf8_lossy(value));
     }
     Some(())
 }
 
+fn base64(b: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(b.len() / 4 * 3);
+    let (mut bits, mut n) = (0u32, 0);
+    for c in b.iter().take_while(|c| **c != b'=') {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = bits << 6 | u32::from(v);
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+        }
+    }
+    Some(out)
+}
+
 fn ogg<T: Read + Seek>(s: &mut Source<T>, out: &mut Found) -> Option<()> {
-    let b = s.some(0, 64 << 10)?;
+    let b = s.some(0, 512)?;
     let first = 27 + usize::from(*b.get(26)?);
     let packet = b.get(first..)?;
     let (rate, skip) = if packet.starts_with(b"\x01vorbis") {
@@ -652,10 +880,15 @@ fn ogg<T: Read + Seek>(s: &mut Source<T>, out: &mut Found) -> Option<()> {
     } else {
         return None;
     };
-    // The comments, when they are in one page.
-    let find = |what: &[u8]| Some(b.windows(what.len()).position(|w| w == what)? + what.len());
-    if let Some(at) = find(b"\x03vorbis").or_else(|| find(b"OpusTags")) {
-        comments(&b[at..], out);
+    // The comments are the second packet; a picture is one of them.
+    let most = (64 << 10) + s.picture / 3 * 4;
+    if let Some(b) = ogg_comments(s, most) {
+        let picture = s.picture;
+        for head in [&b"\x03vorbis"[..], b"OpusTags"] {
+            if let Some(b) = b.strip_prefix(head) {
+                comments(b, picture, out);
+            }
+        }
     }
     // The last page says how many samples there are.
     let from = s.len.saturating_sub(64 << 10);
@@ -663,9 +896,36 @@ fn ogg<T: Read + Seek>(s: &mut Source<T>, out: &mut Found) -> Option<()> {
     let last = tail.windows(4).rposition(|w| w == b"OggS")?;
     let samples = u64::from_le_bytes(tail.get(last + 6..last + 14)?.try_into().ok()?);
     if samples != u64::MAX {
-        out.info.duration_ms = ms(samples.saturating_sub(skip), rate.into())?;
+        out.duration_ms = ms(samples.saturating_sub(skip), rate.into())?;
     }
     Some(())
+}
+
+/// The second packet of an Ogg file, up to `most` bytes of it.
+fn ogg_comments<T: Read + Seek>(s: &mut Source<T>, most: usize) -> Option<Vec<u8>> {
+    let (mut at, mut packet, mut out) = (0u64, 0, Vec::new());
+    loop {
+        let h = s.get(at, 27)?;
+        if &h[..4] != b"OggS" {
+            return None;
+        }
+        let lacing = s.get(at + 27, h[26].into())?;
+        at += 27 + lacing.len() as u64;
+        // A packet ends with a segment that is not full.
+        for l in lacing.chunk_by(|a, _| *a == 255) {
+            let n: usize = l.iter().map(|l| usize::from(*l)).sum();
+            if packet == 1 {
+                out.extend(s.some(at, n.min(most - out.len()))?);
+            }
+            at += n as u64;
+            if l.last().is_some_and(|l| *l < 255) {
+                packet += 1;
+            }
+            if packet == 2 || out.len() == most {
+                return Some(out);
+            }
+        }
+    }
 }
 
 /// A size of ID3v2: 7 bits a byte.
@@ -675,18 +935,62 @@ fn syncsafe(b: &[u8], at: usize) -> Option<u32> {
         .try_fold(0, |n, b| (b & 0x80 == 0).then(|| n << 7 | u32::from(*b)))
 }
 
+/// The frames that hold texts, by their names in ID3v2.3 and in ID3v2.2.
+const ID3_TEXTS: [(&[u8; 4], &[u8; 3], Tag); 11] = [
+    (b"TIT2", b"TT2", Tag::Title),
+    (b"TPE1", b"TP1", Tag::Artist),
+    (b"TALB", b"TAL", Tag::Album),
+    (b"TPE2", b"TP2", Tag::AlbumArtist),
+    (b"TCOM", b"TCM", Tag::Composer),
+    (b"TCON", b"TCO", Tag::Genre),
+    (b"TEXT", b"TXT", Tag::Author),
+    (b"TYER", b"TYE", Tag::Year),
+    (b"TRCK", b"TRK", Tag::Track),
+    (b"TPOS", b"TPA", Tag::Disc),
+    (b"TCMP", b"TCP", Tag::Compilation),
+];
+
 fn id3<T: Read + Seek>(s: &mut Source<T>, out: &mut Found) -> Option<()> {
     let h = s.get(0, 10)?;
     let (version, flags, size) = (h[3], h[5], syncsafe(&h, 6)?);
     let end = 10 + u64::from(size) + if flags & 0x10 != 0 { 10 } else { 0 };
-    // Unsynchronised tags are rare, and 2.2 is older still: no text then.
-    if (version == 3 || version == 4) && flags & 0x80 == 0 {
-        let _ = id3_frames(s, version, flags, 10 + u64::from(size), out);
+    let tag_end = 10 + u64::from(size);
+    if flags & 0x80 != 0 && version < 4 {
+        // Unsynchronised: the tag as it was before that.
+        if size as usize <= MAX_BYTES / 4 + s.picture
+            && let Some(b) = s.get(0, tag_end as usize)
+        {
+            let b = synchronised(&b);
+            let mut plain = Source {
+                len: b.len() as u64,
+                f: &mut std::io::Cursor::new(b),
+                bytes: s.bytes,
+                reads: s.reads,
+                picture: s.picture,
+            };
+            let end = plain.len;
+            let _ = id3_frames(&mut plain, version, flags, end, out);
+        }
+    } else if (2..=4).contains(&version) {
+        let _ = id3_frames(s, version, flags, tag_end, out);
     }
     if s.get(end, 4).is_some_and(|b| b == b"fLaC") {
         return flac(s, end, out);
     }
     mp3(s, end, out)
+}
+
+/// ID3v2's unsynchronisation undone: a 0 after 0xFF goes.
+fn synchronised(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut last = 0;
+    for &c in b {
+        if last != 0xFF || c != 0 {
+            out.push(c);
+        }
+        last = c;
+    }
+    out
 }
 
 fn id3_frames<T: Read + Seek>(
@@ -704,35 +1008,101 @@ fn id3_frames<T: Read + Seek>(
         }
     };
     let mut at = 10u64;
-    if flags & 0x40 != 0 {
+    if version > 2 && flags & 0x40 != 0 {
         let n = size(&s.get(at, 4)?, 0)?;
         at += u64::from(n) + if version == 4 { 0 } else { 4 };
     }
-    while at + 10 <= end {
-        let h = s.get(at, 10)?;
+    let head = if version == 2 { 6 } else { 10 };
+    while at + head as u64 <= end {
+        let h = s.get(at, head)?;
         if h[0] == 0 {
             return Some(());
         }
-        let n = size(&h, 4)?;
-        at += 10;
-        let field = match &h[..4] {
-            b"TIT2" => &mut out.info.title,
-            b"TPE1" => &mut out.info.artist,
-            b"TALB" => &mut out.info.album,
-            _ => {
-                at += u64::from(n);
-                continue;
-            }
+        at += head as u64;
+        let (name, n, how) = if version == 2 {
+            (&h[..3], be32(&h, 2)? & 0xFF_FFFF, 0)
+        } else {
+            (&h[..4], size(&h, 4)?, h[9])
         };
-        if at + u64::from(n) > end {
+        let next = at + u64::from(n);
+        if next > end {
             return None;
         }
-        // Compressed, encrypted or otherwise not plain.
-        if h[9] == 0 && n > 1 {
-            let b = s.get(at, (n as usize).min(MAX_TEXT * 4 + 3))?;
-            *field = id3_text(b[0], &b[1..])?;
+        let tag = ID3_TEXTS
+            .iter()
+            .find(|(long, short, _)| name == &long[..] || name == &short[..])
+            .map(|t| t.2);
+        let picture = matches!(name, b"APIC" | b"PIC") && out.picture.is_empty();
+        let most = match tag {
+            Some(_) => MAX_TEXT * 4 + 3,
+            None if picture => s.picture,
+            None => 0,
+        };
+        // In ID3v2.4 a frame may be unsynchronised by itself, and have its
+        // length first; other frames that are not plain are compressed or
+        // encrypted.
+        let plain = if version == 4 {
+            how & !3 == 0
+        } else {
+            how == 0
+        };
+        if n > 1 && plain && most != 0 && (tag.is_some() || n as usize <= most) {
+            let mut b = s.get(at, (n as usize).min(most))?;
+            if how & 1 != 0 {
+                b.drain(..b.len().min(4));
+            }
+            if how & 2 != 0 {
+                b = synchronised(&b);
+            }
+            if let (Some(tag), [encoding, value @ ..]) = (tag, &b[..]) {
+                out.tags.put(tag, &id3_text(*encoding, value)?);
+            } else if tag.is_none() {
+                id3_picture(&b, version, out);
+            }
         }
-        at += u64::from(n);
+        at = next;
+    }
+    Some(())
+}
+
+/// The encoding, the type of the file, what it shows, a description, the
+/// file.
+fn id3_picture(b: &[u8], version: u8, out: &mut Found) -> Option<()> {
+    let (wide, rest) = (matches!(b.first()?, 1 | 2), &b[1..]);
+    let mime = if version == 2 {
+        3
+    } else {
+        rest.iter().position(|c| *c == 0)? + 1
+    };
+    let rest = rest.get(mime + 1..)?;
+    let at = if wide {
+        rest.chunks_exact(2).position(|c| c == [0, 0])? * 2 + 2
+    } else {
+        rest.iter().position(|c| *c == 0)? + 1
+    };
+    out.picture = rest.get(at..)?.to_vec();
+    Some(())
+}
+
+/// The older tag, in the last 128 bytes: texts of 30 bytes, the year, and in
+/// the comment's last two the track.
+fn id3v1<T: Read + Seek>(s: &mut Source<T>, out: &mut Found) -> Option<()> {
+    let b = s.get(s.len.checked_sub(128)?, 128)?;
+    let b = b.strip_prefix(b"TAG")?;
+    let mut put = |tag, from: usize, n: usize| {
+        let t = b[from..from + n].split(|c| *c == 0).next();
+        out.tags.put(tag, &id3_text(0, t.unwrap_or_default())?);
+        Some(())
+    };
+    put(Tag::Title, 0, 30)?;
+    put(Tag::Artist, 30, 30)?;
+    put(Tag::Album, 60, 30)?;
+    put(Tag::Year, 90, 4)?;
+    if b[122] == 0 && b[123] != 0 {
+        out.tags.put(Tag::Track, &b[123].to_string());
+    }
+    if b[124] != 0xFF {
+        out.tags.put(Tag::Genre, &b[124].to_string());
     }
     Some(())
 }
@@ -783,7 +1153,7 @@ fn mp3<T: Read + Seek>(s: &mut Source<T>, at: u64, out: &mut Found) -> Option<()
         _ if first.get(36..40) == Some(b"VBRI") => be32(first, 50),
         _ => None,
     };
-    out.info.duration_ms = match counted {
+    out.duration_ms = match counted {
         Some(frames) => ms(u64::from(frames) * u64::from(f.samples), f.rate.into())?,
         None => ms((s.len - at - skip as u64) * 8, u64::from(f.kilobits) * 1000)?,
     };
@@ -845,5 +1215,5 @@ fn frame(b: &[u8]) -> Option<Frame> {
 }
 
 #[cfg(test)]
-#[path = "meta_tests.rs"]
-pub(super) mod tests;
+#[path = "filemeta_tests.rs"]
+mod tests;
