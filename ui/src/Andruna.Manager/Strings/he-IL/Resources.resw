@@ -2667,6 +2667,9 @@
   <data name="ReportFilesCancelled" xml:space="preserve">
     <value>עצרתם את שליחת קובצי ההתקנה. מה שהגיע מהם נמחק.</value>
   </data>
+  <data name="ReportFilesStopped" xml:space="preserve">
+    <value>עצרתם את שליחת קובצי ההתקנה. השירות לא אישר שמה שהגיע מהם נמחק. אם נשאר משהו, הוא יימחק לכל היותר בתוך 31 יום.</value>
+  </data>
   <data name="ReportFilesCheck" xml:space="preserve">
     <value>לצרף את קובצי ההתקנה של האפליקציה (&#x2068;{0}&#x2069;)</value>
   </data>

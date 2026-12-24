@@ -299,6 +299,36 @@ public sealed class IssuePostViewModel
     public IReadOnlyList<MdBlock> Blocks { get; }
 }
 
+/// <summary>
+/// The issues with a reply begun or on its way: they outlive their page, so
+/// leaving it loses neither the text nor the number under which a reply that
+/// may have arrived is tried again.
+/// </summary>
+public sealed class IssueDrafts(ReportService? service, FollowStore store, IStrings strings)
+{
+    private readonly Dictionary<int, IssueViewModel> _kept = [];
+
+    /// <summary>The issue as the user left it, or anew. On the user interface's thread.</summary>
+    public IssueViewModel Get(int number)
+    {
+        foreach (var done in _kept.Values.Where(i => !i.HasDraft).ToList())
+        {
+            _kept.Remove(done.Number);
+        }
+
+        if (_kept.TryGetValue(number, out var issue))
+        {
+            issue.Reopen();
+        }
+        else
+        {
+            _kept[number] = issue = new IssueViewModel(number, service, store, strings);
+        }
+
+        return issue;
+    }
+}
+
 /// <summary>One issue with its comments, and the user's reply to it.</summary>
 public sealed class IssueViewModel(int number, ReportService? service, FollowStore store, IStrings strings) : ObservableObject
 {
@@ -408,6 +438,12 @@ public sealed class IssueViewModel(int number, ReportService? service, FollowSto
     }
 
     public bool HasReplied => _replied;
+
+    /// <summary>There is a reply here that is not posted.</summary>
+    public bool HasDraft => _sending || !string.IsNullOrWhiteSpace(_reply);
+
+    /// <summary>Another page shows it: what the user saw on the last one is not new any more.</summary>
+    internal void Reopen() => _seenBefore = int.MaxValue;
 
     public async Task LoadAsync()
     {
@@ -559,6 +595,8 @@ public sealed class IssueViewModel(int number, ReportService? service, FollowSto
             }
 
             _request = null;
+            // Loaded again meanwhile.
+            issue = _issue;
             if (_shown.Add(comment.Id))
             {
                 Posts.Add(Post(comment, false));
