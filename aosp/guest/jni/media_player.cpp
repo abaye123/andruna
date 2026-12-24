@@ -453,7 +453,11 @@ bool drainVideo(JNIEnv* env, Player* p) {
             bool show = p->preroll || !p->playing ? p->preroll : p->frameUs <= clockUs(p) + kEarlyUs;
             if (!show) return progress;
             bool late = !p->preroll && p->firstShown && p->frameUs < clockUs(p) - kLateUs;
-            if (!late && p->surface) p->surface->render(p->frame.data(), p->frameBytes, p->frameUs * 1000);
+            // This thread has the player's lock and feeds the sound: a picture
+            // an image reader has no room for is left out.
+            if (!late && p->surface) {
+                p->surface->render(p->frame.data(), p->frameBytes, p->frameUs * 1000, 0);
+            }
             p->held = false;
             progress = true;
             if (p->preroll) p->preroll = false;

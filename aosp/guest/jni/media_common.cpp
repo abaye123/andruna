@@ -674,8 +674,6 @@ const WindowApi& windowApi() {
 
 constexpr int32_t kYcbcr420 = 0x23;  // HAL_PIXEL_FORMAT_YCbCr_420_888
 constexpr int32_t kApiMedia = 3;     // NATIVE_WINDOW_API_MEDIA
-// How long a picture waits for the reader to give a buffer back.
-constexpr int64_t kPictureWaitNs = 100000000;
 
 bool takesYuv(void* window) {
     const andruna_picture_functions* p = pictureFunctions();
@@ -744,7 +742,7 @@ void VideoOut::setFormat(const Bytes& f) {
 
 // Queues the picture into an image reader for YUV_420_888. NV12 has one
 // chroma sample for two pixels each way.
-bool VideoOut::postPicture(const uint8_t* data, size_t len, int64_t timeNs) {
+bool VideoOut::postPicture(const uint8_t* data, size_t len, int64_t timeNs, int64_t waitNs) {
     const andruna_picture_functions* p = pictureFunctions();
     const size_t stride = layout_.stride, x = size_t(cropX_ & ~1), y = size_t(cropY_ & ~1);
     const size_t w = size_t(cropW_ & ~1), h = size_t(cropH_ & ~1);
@@ -762,12 +760,12 @@ bool VideoOut::postPicture(const uint8_t* data, size_t len, int64_t timeNs) {
     picture.stride = int32_t(stride);
     picture.width = int32_t(w);
     picture.height = int32_t(h);
-    return p->post_nv12(pictures_, &picture, timeNs, kPictureWaitNs) == 0;
+    return p->post_nv12(pictures_, &picture, timeNs, waitNs) == 0;
 }
 
-bool VideoOut::render(const uint8_t* data, size_t len, int64_t timeNs) {
+bool VideoOut::render(const uint8_t* data, size_t len, int64_t timeNs, int64_t waitNs) {
     if (!window_ || cropW_ <= 0 || cropH_ <= 0 || !andruna_media_nv12_to_rgba) return false;
-    if (yuv_) return postPicture(data, len, timeNs);
+    if (yuv_) return postPicture(data, len, timeNs, waitNs);
     const WindowApi& api = windowApi();
     drawn_ = true;
     if (const andruna_picture_functions* p = pictureFunctions()) {

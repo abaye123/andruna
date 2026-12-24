@@ -97,12 +97,16 @@ public:
     void setFormat(const Bytes& format);
     // Draws one frame (its time is what an image reader reports); false
     // when the window refused it.
-    bool render(const uint8_t* data, size_t len, int64_t timeNs);
+    // An image reader that has every buffer is waited for, `waitNs` at most.
+    bool render(const uint8_t* data, size_t len, int64_t timeNs,
+                int64_t waitNs = kPictureWaitNs);
     int32_t width() const { return cropW_; }
     int32_t height() const { return cropH_; }
 
 private:
-    bool postPicture(const uint8_t* data, size_t len, int64_t timeNs);
+    static constexpr int64_t kPictureWaitNs = 100000000;
+
+    bool postPicture(const uint8_t* data, size_t len, int64_t timeNs, int64_t waitNs);
 
     void* window_ = nullptr;
     // An image reader for YUV_420_888 gets the pictures as they are (ADR
