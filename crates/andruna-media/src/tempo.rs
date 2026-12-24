@@ -41,6 +41,9 @@ pub struct Tempo {
     /// The sound at its new length, and where the next frame is taken in it.
     stretched: Vec<f32>,
     at: f64,
+    /// The source frames that what is not taken of it stands for, at the
+    /// speeds it was made at.
+    owed: f64,
     /// The filter from its middle to one side.
     filter: Vec<f32>,
     side: usize,
@@ -64,6 +67,7 @@ impl Tempo {
             seam: 0,
             stretched: Vec::new(),
             at: 0.0,
+            owed: 0.0,
             filter: Vec::new(),
             side: 0,
         };
@@ -126,8 +130,7 @@ impl Tempo {
     /// The source frames given that are not in what was taken yet.
     pub fn held(&self) -> u64 {
         let source = Self::frames(&self.source, self.channels) as f64 - self.place;
-        let stretched = Self::frames(&self.stretched, self.channels) as f64 - self.at;
-        (source + stretched * self.length()).max(0.0).ceil() as u64
+        (source + self.owed).max(0.0).ceil() as u64
     }
 
     /// Source frames missing for the next `frames` frames.
@@ -181,12 +184,14 @@ impl Tempo {
         self.place = 0.0;
         self.seam = 0;
         self.at = 0.0;
+        self.owed = 0.0;
     }
 
     /// Takes from the stretched sound at the pitch's rate.
     fn resample(&mut self, frames: usize, end: bool, out: &mut Vec<f32>) -> usize {
         let ch = self.channels;
         let len = Self::frames(&self.stretched, ch);
+        let before = len as f64 - self.at;
         let mut n = 0;
         if self.pitch == 1.0 {
             let at = self.at.round() as usize;
@@ -217,6 +222,12 @@ impl Tempo {
                 n += 1;
             }
         }
+        let left = len as f64 - self.at;
+        if left <= 0.0 {
+            self.owed = 0.0;
+        } else if n > 0 {
+            self.owed *= left / before;
+        }
         // Kept: what the filter still looks back to.
         let old = (self.at.floor() as usize)
             .min(len)
@@ -236,6 +247,7 @@ impl Tempo {
         if r == 1.0 {
             let from = self.seam.min(len);
             self.stretched.extend_from_slice(&self.source[from * ch..]);
+            self.owed += (len - from) as f64;
             self.source.clear();
             self.seam = 0;
             self.place = 0.0;
@@ -257,6 +269,7 @@ impl Tempo {
         }
         self.seam = piece + self.hop;
         self.place += self.hop as f64 * r;
+        self.owed += self.hop as f64 * r;
         let old = self
             .seam
             .min((self.place as usize).saturating_sub(self.reach))
@@ -467,6 +480,28 @@ mod tests {
             );
         }
         assert!(step(&out) < 1.3 * step(&s), "{}", step(&out));
+    }
+
+    /// What was made at one speed stands for that speed's frames after a
+    /// change: never for more than were given.
+    #[test]
+    fn a_change_counts_what_was_made_before_it_as_it_was() {
+        for (first, then) in [(0.01, 20.0), (0.5, 4.0), (1.0, 20.0), (4.0, 0.5)] {
+            let mut t = Tempo::new(1, RATE);
+            t.set(first, 1.0);
+            let n = t.missing(480);
+            t.push(sine(440.0, n).into_iter());
+            let mut out = Vec::new();
+            assert_eq!(t.take(480, false, &mut out), 480);
+            let before = t.held();
+            t.set(then, 1.0);
+            assert!(
+                t.held() <= n as u64,
+                "{first} to {then}: {} of {n}",
+                t.held()
+            );
+            assert!(t.held().abs_diff(before) <= (t.reach + t.hop) as u64);
+        }
     }
 
     #[test]

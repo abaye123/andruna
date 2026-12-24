@@ -959,7 +959,7 @@ fn output(
                         i.ring.consume(n);
                         i.read += n as u64;
                     }
-                    line.gave(n as u64, i.read - tempo.held());
+                    line.gave(n as u64, i.read.saturating_sub(tempo.held()));
                     i.starved = false;
                 } else if pad == 0
                     && running
