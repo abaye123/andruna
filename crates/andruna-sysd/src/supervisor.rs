@@ -30,6 +30,7 @@ use andruna_ipc::{
 
 use crate::activity::Activity;
 use crate::apps::bootimage::BootImage;
+use crate::apps::isolated::IsolatedRun;
 use crate::apps::store::{InstalledPackage, Launchable, PackageStore, Presentation, RecordStore};
 use crate::apps::{
     self, ExitReport, FrameworkStart, HostConfig, HostProcess, StartContext, StartError,
@@ -197,6 +198,8 @@ pub struct Supervisor {
     local_told: Mutex<()>,
     /// `while-in-use` lines of processes whose start is not finished here.
     early_uses: crate::apps::in_use::Early,
+    /// The user ids of the isolated processes that run.
+    isolated_uids: Arc<crate::apps::isolated::Uids>,
     /// Whether changes of the user's languages are passed on (ADR 0139).
     locales_wired: AtomicBool,
     /// The PC's network, followed from the first system server start on
@@ -403,6 +406,7 @@ impl Supervisor {
         for name in store.names() {
             crate::permissions::end_once(&*store, &name);
         }
+        crate::apps::isolated::clean(&layout);
         Ok(Self {
             config,
             resets: PendingResets::new(&layout_root.join("system")),
@@ -464,6 +468,7 @@ impl Supervisor {
             local_turns: Mutex::new(HashMap::new()),
             local_told: Mutex::new(()),
             early_uses: Default::default(),
+            isolated_uids: Arc::default(),
             locales_wired: AtomicBool::new(false),
             network: std::sync::OnceLock::new(),
             network_source: Mutex::new(None),
@@ -974,9 +979,13 @@ impl Supervisor {
                 .spawn(move || {
                     let Some(sup) = me.upgrade() else { return };
                     match r {
-                        framework::ProcessRequest::Start { key, reason } => {
+                        framework::ProcessRequest::Start {
+                            key,
+                            reason,
+                            isolated,
+                        } => {
                             let Some(asked) = asked else { return };
-                            if let Err(e) = sup.start_process(&key, &reason, asked) {
+                            if let Err(e) = sup.start_process(&key, &reason, asked, isolated) {
                                 warn!(
                                     "background_start_failed",
                                     package = key.package,
@@ -1029,6 +1038,7 @@ impl Supervisor {
             Some(fs),
             Some(Box::new(move || closer.closed())),
             false,
+            None,
         )?;
         drop(stdin_r);
         if self.stopping.load(Ordering::SeqCst) {
@@ -3264,6 +3274,9 @@ impl Supervisor {
     /// Tells the process `h` what it may do on the local network now; a
     /// refusal only as an `answer`, since the user may still be asked.
     fn tell_local_network(&self, h: &Arc<HostProcess>, answer: bool) {
+        if h.isolated {
+            return;
+        }
         use andruna_ipc::host::LocalAccess;
         let _order = self.local_told.lock().unwrap_or_else(|e| e.into_inner());
         let a = match (
@@ -3524,12 +3537,14 @@ impl Supervisor {
     /// the system server has for it (a broadcast to a manifest receiver, a
     /// service, a job, a provider), which it `asked` for then. Nothing
     /// happens when it already runs. Only framework apps have such work.
-    /// `reason` is the system server's, for the log.
+    /// `reason` is the system server's, for the log; `isolated`: the work is
+    /// an isolated service's.
     fn start_process(
         self: &Arc<Self>,
         key: &ProcessKey,
         reason: &str,
         asked: Asked,
+        isolated: bool,
     ) -> Result<(u32, bool), Failure> {
         info!(
             "start_request",
@@ -3540,7 +3555,7 @@ impl Supervisor {
             background = true,
             process = key
         );
-        self.start_in(&key.package, || key.clone(), None, Some(asked))
+        self.start_in(&key.package, || key.clone(), None, Some(asked), isolated)
     }
 
     /// Starts `activity` in the process `key`, which the system server says
@@ -3552,7 +3567,7 @@ impl Supervisor {
             &StartOrigin::new(PENDING_INTENT),
             false,
         );
-        self.start_in(&key.package, || key.clone(), Some(activity), None)
+        self.start_in(&key.package, || key.clone(), Some(activity), None, false)
     }
 
     /// The process `activity` of `package` runs in (`None`: the activity a
@@ -3824,6 +3839,7 @@ impl Supervisor {
             },
             activity,
             asked,
+            false,
         )
     }
 
@@ -3850,24 +3866,20 @@ impl Supervisor {
 
     /// Starts the process `key` of `package`: with a window for `activity`
     /// (`None`: the launcher activity), or without one when the system
-    /// server `asked` for background work. One that runs is given a window
-    /// when it has none, else brought forward.
+    /// server `asked` for background work, `isolated` from its app or not.
+    /// One that runs is given a window when it has none, else brought
+    /// forward.
     fn start_in(
         self: &Arc<Self>,
         package: &str,
         key: impl Fn() -> ProcessKey,
         activity: Option<&str>,
         asked: Option<Asked>,
+        isolated: bool,
     ) -> Result<(u32, bool), Failure> {
         let background = asked.is_some();
         let begun = self.begin_start(package, asked, key)?;
         let key = begun.key.clone();
-        if key.instance.is_some() {
-            return Err(Failure::new(
-                ErrorCode::HostStartFailed,
-                format!("the isolated process {key} is not started"),
-            ));
-        }
         // After a restore that was cut off and could not be ended at sysd's
         // start, the app must not run with half of its data.
         crate::backup::settle(&self.layout, package).map_err(|(c, m)| Failure::new(c, m))?;
@@ -3931,13 +3943,20 @@ impl Supervisor {
         let main = key.process == self.main_name(package)?;
         match (&pkg.launch, self.framework()) {
             (Launchable::Framework, Some(fw)) => {
-                self.start_framework_app(&fw, &pkg, &key, main, activity, background)
+                let isolated = (isolated && background)
+                    .then(|| {
+                        IsolatedRun::new(&self.isolated_uids, &self.layout, &pkg.name, &pkg.salt)
+                            .map(Arc::new)
+                    })
+                    .transpose()
+                    .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?;
+                self.start_framework_app(&fw, &pkg, &key, main, activity, background, isolated)
             }
             _ if background => Err(Failure::new(
                 ErrorCode::HostStartFailed,
                 format!("{package} is not a framework app"),
             )),
-            _ => self.start_host_locked(&pkg, &key, true, activity, None, None, false),
+            _ => self.start_host_locked(&pkg, &key, true, activity, None, None, false, None),
         }
     }
 
@@ -4148,7 +4167,7 @@ impl Supervisor {
             &crate::network::adapters_of(all),
             crate::proxy::local_endpoints(),
         );
-        for h in hosts {
+        for h in hosts.iter().filter(|h| !h.isolated) {
             h.send_network(t.clone());
         }
     }
@@ -4331,6 +4350,7 @@ impl Supervisor {
     /// Starts the process `key` (the `main` one or another) of an app with
     /// the framework entry: the system server first, then the launch
     /// announcement, then the process (ADR 0051).
+    #[allow(clippy::too_many_arguments)]
     fn start_framework_app(
         self: &Arc<Self>,
         fw: &Arc<FrameworkRuntime>,
@@ -4339,6 +4359,7 @@ impl Supervisor {
         main: bool,
         activity: Option<&str>,
         background: bool,
+        isolated: Option<Arc<IsolatedRun>>,
     ) -> Result<(u32, bool), Failure> {
         let fail = |m: String| Failure::new(ErrorCode::HostStartFailed, m);
         let uid = pkg
@@ -4359,8 +4380,30 @@ impl Supervisor {
                 &crate::permissions::allowed_ops(&*self.store, &pkg.name),
             )
             .and_then(|_| server.announce_signers(&pkg.name, &self.store.signers(&pkg.name)))
-            .and_then(|_| server.launch(seq, key, uid, activity, background))
+            .and_then(|_| {
+                let runs_as = isolated.as_ref().map_or(uid, |i| i.uid);
+                server.launch(seq, key, runs_as, activity, background)
+            })
             .map_err(|e| fail(format!("cannot reach the system server: {e}")))?;
+        let own_code = andruna_ipc::host::Mount {
+            guest: format!("/data/app/{}", pkg.name),
+            host: code.display().to_string(),
+        };
+        if let Some(run) = isolated {
+            // Nothing of the user's or the app's but its code.
+            let fs = FrameworkStart {
+                binder: &fw.binder,
+                uid: run.uid,
+                system_root: fw.system_root.as_deref(),
+                mounts: vec![own_code],
+                properties: fw.properties.clone(),
+                stdin: None,
+                on_stdout: None,
+                start_seq: seq,
+                google_sign_in: None,
+            };
+            return self.start_framework_host(pkg, key, main, activity, fs, None, true, Some(run));
+        }
         // Its shared storage in the user's folders (ADR 0236), for as long
         // as the process runs.
         let (folders, in_use) =
@@ -4380,32 +4423,29 @@ impl Supervisor {
             binder: &fw.binder,
             uid,
             system_root: fw.system_root.as_deref(),
-            mounts: std::iter::once(andruna_ipc::host::Mount {
-                guest: format!("/data/app/{}", pkg.name),
-                host: code.display().to_string(),
-            })
-            .chain(self.microg_code(&pkg.name))
-            .chain(
-                folders
-                    .into_iter()
-                    .map(|(guest, host)| andruna_ipc::host::Mount {
-                        guest,
-                        host: host.display().to_string(),
-                    }),
-            )
-            .chain(self.cacerts().into_iter().flat_map(|(system, user)| {
-                [
-                    andruna_ipc::host::Mount {
-                        guest: crate::cacerts::GUEST_DIR.into(),
-                        host: system.display().to_string(),
-                    },
-                    andruna_ipc::host::Mount {
-                        guest: crate::cacerts::GUEST_USER_DIR.into(),
-                        host: user.display().to_string(),
-                    },
-                ]
-            }))
-            .collect(),
+            mounts: std::iter::once(own_code)
+                .chain(self.microg_code(&pkg.name))
+                .chain(
+                    folders
+                        .into_iter()
+                        .map(|(guest, host)| andruna_ipc::host::Mount {
+                            guest,
+                            host: host.display().to_string(),
+                        }),
+                )
+                .chain(self.cacerts().into_iter().flat_map(|(system, user)| {
+                    [
+                        andruna_ipc::host::Mount {
+                            guest: crate::cacerts::GUEST_DIR.into(),
+                            host: system.display().to_string(),
+                        },
+                        andruna_ipc::host::Mount {
+                            guest: crate::cacerts::GUEST_USER_DIR.into(),
+                            host: user.display().to_string(),
+                        },
+                    ]
+                }))
+                .collect(),
             properties: fw.properties.clone(),
             stdin: None,
             on_stdout: None,
@@ -4416,20 +4456,48 @@ impl Supervisor {
                 .then(|| self.google().sign_in_steps())
                 .flatten(),
         };
+        let closed: Box<dyn FnOnce() + Send> = Box::new(move || drop(in_use));
+        let r =
+            self.start_framework_host(pkg, key, main, activity, fs, Some(closed), background, None);
+        if r.is_ok() && !background {
+            self.watch_attach(&server, key, seq);
+        }
+        r
+    }
+
+    /// [`Self::start_host_locked`] for a process of an app with the
+    /// framework entry.
+    #[allow(clippy::too_many_arguments)]
+    fn start_framework_host(
+        self: &Arc<Self>,
+        pkg: &InstalledPackage,
+        key: &ProcessKey,
+        main: bool,
+        activity: Option<&str>,
+        fw: FrameworkStart<'_>,
+        on_closed: Option<Box<dyn FnOnce() + Send>>,
+        background: bool,
+        isolated: Option<Arc<IsolatedRun>>,
+    ) -> Result<(u32, bool), Failure> {
         self.framework_apps
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(key.clone());
-        let closed: Box<dyn FnOnce() + Send> = Box::new(move || drop(in_use));
-        let r =
-            self.start_host_locked(pkg, key, main, activity, Some(fs), Some(closed), background);
+        let r = self.start_host_locked(
+            pkg,
+            key,
+            main,
+            activity,
+            Some(fw),
+            on_closed,
+            background,
+            isolated,
+        );
         if r.is_err() {
             self.framework_apps
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(key);
-        } else if !background {
-            self.watch_attach(&server, key, seq);
         }
         r
     }
@@ -4479,8 +4547,12 @@ impl Supervisor {
         fw: Option<FrameworkStart<'_>>,
         on_closed: Option<Box<dyn FnOnce() + Send>>,
         background: bool,
+        isolated: Option<Arc<IsolatedRun>>,
     ) -> Result<(u32, bool), Failure> {
         let package = pkg.name.as_str();
+        // What sysd does for an app at the app's asking; an isolated process
+        // asks for nothing.
+        let asks = !matches!(pkg.launch, Launchable::System) && isolated.is_none();
         self.grant_runtime();
         self.wire_proxy();
         let boot = self.boot_image();
@@ -4509,8 +4581,7 @@ impl Supervisor {
         }));
         // Apps capture through sysd, after the RECORD_AUDIO check (ADR
         // 0134); the system server does not capture.
-        let capture: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
-        {
+        let capture: Option<crate::apps::CaptureCheck> = if !asks {
             None
         } else {
             let me = Arc::downgrade(self);
@@ -4542,8 +4613,7 @@ impl Supervisor {
             .map(|s| s.microphone_muted())
             .unwrap_or_default();
         // Cameras too, after the CAMERA check (ADR 0151).
-        let camera: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
-        {
+        let camera: Option<crate::apps::CaptureCheck> = if !asks {
             None
         } else {
             let me = Arc::downgrade(self);
@@ -4562,16 +4632,15 @@ impl Supervisor {
             )) as Arc<dyn andruna_media::camera_remote::ImageSource>
         });
         // Files of other apps, where the user allows them (ADR 0255).
-        let storage: Option<crate::apps::StorageSink> = (!matches!(pkg.launch, Launchable::System))
-            .then(|| {
-                let shared = self.shared_media().clone();
-                let name = pkg.name.clone();
-                Arc::new(
-                    move |request, give: &dyn Fn(std::fs::File) -> io::Result<u64>| {
-                        shared.file(&name, request, give)
-                    },
-                ) as crate::apps::StorageSink
-            });
+        let storage: Option<crate::apps::StorageSink> = asks.then(|| {
+            let shared = self.shared_media().clone();
+            let name = pkg.name.clone();
+            Arc::new(
+                move |request, give: &dyn Fn(std::fs::File) -> io::Result<u64>| {
+                    shared.file(&name, request, give)
+                },
+            ) as crate::apps::StorageSink
+        });
         let local_network = {
             let (asks, holds) = (Arc::downgrade(self), Arc::downgrade(self));
             let name = pkg.name.clone();
@@ -4601,8 +4670,9 @@ impl Supervisor {
             layout: &layout,
             key: key.clone(),
             main,
-            local_network: Some(local_network),
-            network: Some(self.network_hooks(&pkg.name)),
+            local_network: isolated.is_none().then_some(local_network),
+            network: isolated.is_none().then(|| self.network_hooks(&pkg.name)),
+            isolated: isolated.as_deref(),
             config: &self.config,
             job: self.job.handle(),
             boot_image: boot.as_deref(),
@@ -4634,11 +4704,14 @@ impl Supervisor {
             self.activity.host_started();
         }
         let this = Arc::clone(self);
+        let run = isolated.clone();
         let on_exit = Box::new(move |h: &Arc<HostProcess>, r: ExitReport| {
             if let Some(f) = on_closed {
                 f();
             }
-            this.ended(h, r)
+            this.ended(h, r);
+            // Its id and its folder go.
+            drop(run);
         });
         self.early_uses.begin(&ctx.key);
         self.processes().starts(&ctx.key);

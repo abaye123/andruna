@@ -56,6 +56,61 @@ public class MainActivity extends Activity {
         }
     };
 
+    /** A binding of {@link IsolatedService}. */
+    private final class Isolated implements ServiceConnection {
+        final String mName;
+        IBinder mBinder;
+
+        Isolated(String name) {
+            mName = name;
+        }
+
+        @Override
+        public void onServiceConnected(ComponentName n, IBinder b) {
+            mBinder = b;
+            step("isolated", () -> {
+                Parcel data = Parcel.obtain();
+                Parcel r = Parcel.obtain();
+                data.writeStrongBinder(new Binder() {
+                    @Override
+                    protected boolean onTransact(int c, Parcel d, Parcel reply, int f) {
+                        reply.writeInt(Binder.getCallingUid());
+                        return true;
+                    }
+                });
+                b.transact(IsolatedService.WHO, data, r, 0);
+                App.report("isolated " + mName + " in " + r.readInt() + " uid " + r.readInt()
+                        + " seen " + r.readInt() + " isolated " + r.readInt() + " as "
+                        + n.getClassName());
+            });
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName n) {
+            App.report("isolated " + mName + " disconnected");
+        }
+    }
+
+    private final Isolated[] mIsolated = {
+        new Isolated("first"), new Isolated("one"), new Isolated("two")
+    };
+
+    private void bindIsolated() throws IOException {
+        getSharedPreferences("shared", MODE_PRIVATE).edit().putString("a", "b").commit();
+        Intent i = to(IsolatedService.class, "bind");
+        App.report("isolated bind " + bindService(i, mIsolated[0], Context.BIND_AUTO_CREATE)
+                + " " + bindIsolatedService(i, Context.BIND_AUTO_CREATE, "one", getMainExecutor(),
+                        mIsolated[1])
+                + " " + bindIsolatedService(i, Context.BIND_AUTO_CREATE, "two", getMainExecutor(),
+                        mIsolated[2]));
+        try {
+            bindIsolatedService(to(RemoteService.class, "bind"), Context.BIND_AUTO_CREATE, "one",
+                    getMainExecutor(), mIsolated[1]);
+        } catch (IllegalArgumentException e) {
+            App.report("isolated refused " + e.getMessage());
+        }
+    }
+
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -199,6 +254,22 @@ public class MainActivity extends Activity {
                 step("provider", () -> App.report("provider in "
                         + provider("org.andruna.remote.one") + " each in "
                         + provider("org.andruna.remote.each")));
+                return true;
+            case KeyEvent.KEYCODE_I:
+                step("isolated", this::bindIsolated);
+                return true;
+            case KeyEvent.KEYCODE_T:
+                step("tries", () -> {
+                    Parcel data = Parcel.obtain();
+                    data.writeString(getDataDir() + "/shared_prefs/shared.xml");
+                    mIsolated[0].mBinder.transact(IsolatedService.TRY, data, Parcel.obtain(), 0);
+                });
+                return true;
+            case KeyEvent.KEYCODE_N:
+                for (Isolated c : mIsolated) {
+                    unbindService(c);
+                }
+                App.report("isolated unbound");
                 return true;
             case KeyEvent.KEYCODE_J:
                 App.report("job scheduled " + getSystemService(JobScheduler.class).schedule(

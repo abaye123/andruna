@@ -533,6 +533,10 @@ public final class SystemServer {
         Slog.i(TAG, "system locales " + LocaleList.getDefault().toLanguageTags());
     }
 
+    /** What an isolated service's process finds, as on Android. */
+    private static final java.util.Set<String> FOR_ISOLATED =
+            java.util.Set.of("activity", "display", "webviewupdate");
+
     public static void main(String[] args) {
         // An uncaught exception ends the process, as Android's
         // KillApplicationHandler does: the Binder threads would otherwise
@@ -563,8 +567,9 @@ public final class SystemServer {
                 Slog.i(TAG, e.getKey() + " is provided by andruna_inputd");
                 continue;
             }
-            // allowIsolated false; the default dump priority.
-            ServiceManager.addService(e.getKey(), (IBinder) e.getValue());
+            // The default dump priority.
+            ServiceManager.addService(e.getKey(), (IBinder) e.getValue(),
+                    FOR_ISOLATED.contains(e.getKey()));
             registered++;
         }
         whenRegistered.forEach(Runnable::run);

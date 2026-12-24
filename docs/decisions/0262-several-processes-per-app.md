@@ -3,9 +3,10 @@
 **Status:** proposed, until the maintainer's review. Supporting
 `android:process` is the maintainer's wish, and the points that were open are
 decided (2026-12-24, below). Built so far: the keys (stage 2) and the
-processes of services, receivers, providers and jobs (stage 3) and of
-activities (stage 4), and named sockets between them (stages 6 and 7,
-[ADR 0272](0272-named-local-sockets-of-an-app.md)). Isolated services still run in the main process.
+processes of services, receivers, providers and jobs (stage 3), of
+activities (stage 4) and of isolated services (stage 5), and named sockets
+between the processes of an app (stages 6 and 7,
+[ADR 0272](0272-named-local-sockets-of-an-app.md)).
 
 ## Context
 An Android app can give a component a process of its own
@@ -18,8 +19,8 @@ name of the process everywhere, in sysd and in the system server.
 
 ## Decision: the model
 - **A key.** `ProcessKey` is the package and the resolved name of the process
-  in the manifest; the main one is `ApplicationInfo.processName`. sysd's key
-  has room for the instance of an isolated process. A **run** is a key with
+  in the manifest; the main one is `ApplicationInfo.processName`. that
+  of an isolated service names the service and its instance too. A **run** is a key with
   its process id, and in sysd the start sequence: what is said late of a run
   that ended is not taken for the next one, also when Windows gave the id
   again.
@@ -47,7 +48,7 @@ name of the process everywhere, in sysd and in the system server.
 4. **Activities in another process; the web view's data directory suffix
    (built).**
 5. Isolated services: an id of 99000 to 99999, an AppContainer of their own,
-   no permissions, nothing allowed by default.
+   no permissions, nothing allowed by default **(built)**.
 6. Stream sockets between processes, by name (built,
    [ADR 0272](0272-named-local-sockets-of-an-app.md)).
 7. Descriptors over sockets, sequenced packets and datagrams (built for
@@ -108,6 +109,27 @@ name of the process everywhere, in sysd and in the system server.
   (`webview2_<suffix>`). The Google sign-in keeps its one profile, which
   sysd deletes.
 
+## Stage 5, as built
+- **A process for each instance**, named as on Android: the process the
+  manifest gives the service, its class and the name `bindIsolatedService`
+  gives (`a.b:box:a.b.Service:one`). It ends as soon as no service is in it.
+- **A run is a stranger** (`crates/andruna-sysd/src/apps/isolated.rs`). sysd
+  gives it an id of 99000 to 99999, used again as late as possible, a new
+  container with a random name, and a folder `isolated\<name>`. Both are
+  deleted after its end, or at sysd's next start. Windows starts no process
+  in a container without a profile, and making one takes 30 to 45 ms.
+- **What it can reach**: the runtime, and the app's code by a capability only
+  such processes have. Its container has no network capability; sysd gives it
+  no microphone, camera, files of other apps, user folders or connections,
+  and it does not find the app's other processes.
+- **What the system server answers it**: no permission is granted to its id.
+  It finds the services Android lets it find (`activity`, `display`,
+  `webviewupdate`; the package and permission managers come with its start).
+  What Android refuses with "Isolated process not allowed to call" is refused
+  the same way.
+- **To its app** it is another user id, so it is not among the app's running
+  processes; for the limits and for being idle it counts as the app's.
+
 ## Decided by the maintainer on 2026-12-24
 | Question | Decision |
 |---|---|
@@ -125,7 +147,5 @@ name of the process everywhere, in sysd and in the system server.
   and `:ui` with its screens, the sign-in among them.
 - An app that opens an activity of another process shows two windows, one
   over the other, and two buttons in the taskbar's group.
-- Not known yet: whether an isolated container can read the runtime it needs,
-  and what a container per run costs at start.
 - What stage 2 left simpler is in
   [quality-debt.md](../plan/quality-debt.md).

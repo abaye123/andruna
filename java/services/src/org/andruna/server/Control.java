@@ -1550,7 +1550,8 @@ public final class Control {
                     long seq = Long.parseLong(w[1]);
                     String activity = w[5].equals("-") ? null : w[5];
                     int uid = Integer.parseInt(w[4]);
-                    if (!mPackages.containsKey(w[2])) {
+                    if (!mPackages.containsKey(w[2])
+                            && !android.os.Process.isIsolatedUid(uid)) {
                         mPackages.put(w[2], new Pkg(w[2], uid, new ArrayList<>()));
                     }
                     mLaunches.add(seq, uid,

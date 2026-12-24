@@ -53,6 +53,32 @@ pub fn is_valid_process_name(package: &str, name: &str) -> bool {
     }
 }
 
+/// Whether `name` can be the name of the process of an isolated service of
+/// `package` (`ActiveServices.getProcessNameForService`): the process the
+/// manifest names, the class of the service and, for one bound by
+/// `bindIsolatedService`, the instance, with `:` between them. It has no
+/// space and no `/`.
+pub fn is_valid_isolated_name(package: &str, name: &str) -> bool {
+    // A class in a manifest always has a package.
+    let is_class = |c: &str| {
+        c.contains('.') && !c.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/')
+    };
+    let is_instance = |i: &str| {
+        !i.is_empty()
+            && i.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+    };
+    let of_service = |name: &str| {
+        name.rsplit_once(':')
+            .is_some_and(|(p, class)| is_valid_process_name(package, p) && is_class(class))
+    };
+    name.len() <= 2 * MAX_NAME
+        && (of_service(name)
+            || name
+                .rsplit_once(':')
+                .is_some_and(|(s, instance)| of_service(s) && is_instance(instance)))
+}
+
 /// The full name of the process a manifest of `package` calls `name`
 /// (`PackageParser.buildProcessName`): `:name` is private to the package.
 pub fn resolve(package: &str, name: Option<&str>) -> Result<String> {
@@ -291,6 +317,31 @@ mod tests {
             (None, "a.b:ui"),
         ] {
             assert_eq!(p.of_activity("a.b", activity), process, "{activity:?}");
+        }
+    }
+
+    #[test]
+    fn an_isolated_name_says_the_service() {
+        for ok in [
+            "a.b:c.D",
+            "a.b:x:c.D$E",
+            "a.b:x:c.D:one",
+            "a.b:c.D:1.0_x",
+            "c.d:e.F",
+        ] {
+            assert!(is_valid_isolated_name("a.b", ok), "{ok}");
+        }
+        for bad in [
+            "a.b",
+            "a.b:",
+            "a.b:c D",
+            "a.b:c/D",
+            "b:c.D",
+            "a.b:x:c.D:",
+            "c.d:push",
+            "",
+        ] {
+            assert!(!is_valid_isolated_name("a.b", bad), "{bad}");
         }
     }
 

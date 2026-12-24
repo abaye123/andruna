@@ -321,7 +321,28 @@ public final class ProcessRankingTest {
         same(r.lowMemory(), false, "memory is back");
     }
 
+    /** An isolated process without its service ends at once, once. */
+    private static void over() {
+        ProcessRanking r = new ProcessRanking();
+        Map<Integer, ProcessRanking.Facts> m = new HashMap<>();
+        m.put(1, facts(f -> f.activities = ProcessRanking.TOP));
+        m.put(2, facts(f -> {
+            f.app = 1;
+            f.main = false;
+            f.clients.add(new ProcessRanking.Client(1, false));
+        }));
+        same(r.update(m, 0), List.of(), "bound");
+        m.put(2, facts(f -> {
+            f.app = 1;
+            f.main = false;
+            f.over = true;
+        }));
+        same(r.update(m, 1), List.of("2 OVER"), "over");
+        same(r.update(m, 2), List.of(), "told once");
+    }
+
     public static void main(String[] args) {
+        over();
         states();
         limits();
         limitsOfAnApp();

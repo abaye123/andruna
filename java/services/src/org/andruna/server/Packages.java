@@ -311,18 +311,36 @@ public final class Packages {
 
     /**
      * The process the component {@code info} runs in (ADR 0262): the one its
-     * manifest names, by default the main one. An isolated service has no
-     * process of its own yet and runs in the main one; so do activities
+     * manifest names, by default the main one; an isolated service has one
+     * of its own ({@link ServiceNames}). Activities run in the main one
      * while sysd's own process has the windows ({@link #setOwnWindows}).
      */
     ProcessKey process(ComponentInfo info) {
+        return process(info, null);
+    }
+
+    /** {@link #process(ComponentInfo)} for the {@code instance} of an isolated service, or null. */
+    ProcessKey process(ComponentInfo info, String instance) {
         ProcessKey main = mainProcess(info.packageName);
-        boolean isolated = info instanceof android.content.pm.ServiceInfo
+        boolean noWindow = info instanceof ActivityInfo && !mOwnWindows;
+        ProcessKey named = info.processName == null || noWindow ? main
+                : new ProcessKey(info.packageName, info.processName);
+        return isolated(info) ? new ProcessKey(info.packageName,
+                ServiceNames.process(named.processName, info.name, instance)) : named;
+    }
+
+    /** Whether {@code info} is a service that runs isolated from its app. */
+    static boolean isolated(ComponentInfo info) {
+        return info instanceof android.content.pm.ServiceInfo
                 && (((android.content.pm.ServiceInfo) info).flags
                         & android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
-        boolean noWindow = info instanceof ActivityInfo && !mOwnWindows;
-        return info.processName == null || isolated || noWindow ? main
-                : new ProcessKey(info.packageName, info.processName);
+    }
+
+    /** Whether {@code process} is that of an isolated service of its package. */
+    boolean isIsolated(ProcessKey process) {
+        PackageParser.Package p = get(process.packageName);
+        return p != null && p.services.stream().anyMatch(s -> isolated(s.info)
+                && ServiceNames.isProcess(process(s.info).processName, process.processName));
     }
 
     /** Whether each app process has a window of its own (ADR 0172). */

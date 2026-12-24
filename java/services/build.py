@@ -290,6 +290,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                [*STATE, "org/andruna/server/ReceiverIndex.java"], "receivers"),
               ("org.andruna.server.ServiceRestartTest",
                ["org/andruna/server/ServiceRestart.java"], None),
+              ("org.andruna.server.ServiceNamesTest", ["org/andruna/server/ServiceNames.java"],
+               None),
               ("org.andruna.server.ServiceStopsTest", ["org/andruna/server/ServiceStops.java"],
                None),
               ("org.andruna.server.ServiceRulesTest", ["org/andruna/server/ServiceRules.java"],
@@ -514,6 +516,10 @@ def main():
     listing.write_text("\n".join(f'"{s.as_posix()}"' for s in sources), encoding="utf-8")
     run(["javac", *opts, "-proc:none", "-nowarn", "-XDstringConcat=inline", "-classpath",
          os.pathsep.join(str(c) for c in cp), "-d", classes, f"@{listing}"])
+    import check_oneway  # noqa: E402
+    problems = check_oneway.check(classes, cp)
+    if problems:
+        sys.exit("\n".join(problems))
     cj = out / "andruna-services-classes.jar"
     with zipfile.ZipFile(cj, "w") as z:
         for f in sorted(classes.rglob("*.class")):

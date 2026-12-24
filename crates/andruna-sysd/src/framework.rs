@@ -351,6 +351,7 @@ pub enum Reply {
     StartProcess {
         key: ProcessKey,
         reason: String,
+        isolated: bool,
     },
     /// End a process ([`KILL_REASONS`]): `kill-process <run> <reason>`.
     KillProcess {
@@ -671,7 +672,8 @@ fn parse_key<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<ProcessKey> {
     let (package, process) = (w.next()?, w.next()?);
     let known = (package, process) == (SYSTEM_PACKAGE, SYSTEM_PROCESS)
         || (andruna_ipc::is_valid_package_name(package)
-            && andruna_pkg::process::is_valid_process_name(package, process));
+            && (andruna_pkg::process::is_valid_process_name(package, process)
+                || andruna_pkg::process::is_valid_isolated_name(package, process)));
     known.then(|| ProcessKey::new(package, process))
 }
 
@@ -954,9 +956,15 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         "start-process" => {
             let key = parse_key(&mut w)?;
             let reason = w.next().filter(|r| BACKGROUND_REASONS.contains(r))?;
+            let isolated = match w.next() {
+                None => false,
+                Some("isolated") => true,
+                Some(_) => return None,
+            };
             Reply::StartProcess {
                 key,
                 reason: reason.to_string(),
+                isolated,
             }
         }
         "focus" | "task-to-back" | "task-empty" => {
@@ -1456,6 +1464,8 @@ pub enum ProcessRequest {
     Start {
         key: ProcessKey,
         reason: String,
+        /// For an isolated service ([`crate::apps::isolated`]).
+        isolated: bool,
     },
     Kill {
         run: Run,
@@ -2081,7 +2091,11 @@ impl SystemServer {
                 }
                 return;
             }
-            Reply::StartProcess { key, reason } => {
+            Reply::StartProcess {
+                key,
+                reason,
+                isolated,
+            } => {
                 drop(s);
                 crate::info!(
                     "background_start",
@@ -2089,7 +2103,11 @@ impl SystemServer {
                     reason = reason,
                     process = key
                 );
-                self.process_request(ProcessRequest::Start { key, reason });
+                self.process_request(ProcessRequest::Start {
+                    key,
+                    reason,
+                    isolated,
+                });
                 return;
             }
             Reply::KillProcess { run, reason } => {
@@ -3044,9 +3062,24 @@ mod tests {
                 Some(Reply::StartProcess {
                     key: key("org.example.app"),
                     reason: reason.into(),
+                    isolated: false,
                 })
             );
         }
+        assert_eq!(
+            parse_reply(
+                "@andruna start-process org.example.app org.example.app:org.example.S$I:1 service isolated"
+            ),
+            Some(Reply::StartProcess {
+                key: ProcessKey::new("org.example.app", "org.example.app:org.example.S$I:1"),
+                reason: "service".into(),
+                isolated: true,
+            })
+        );
+        assert_eq!(
+            parse_reply("@andruna start-process a.b a.b service else"),
+            None
+        );
         assert_eq!(
             parse_reply("@andruna kill-process org.example.app org.example.app 4242 idle"),
             Some(Reply::KillProcess {
