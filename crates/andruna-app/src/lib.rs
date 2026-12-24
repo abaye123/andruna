@@ -433,6 +433,27 @@ pub fn gles_guest_dir(exe_dir: Option<&Path>) -> Option<PathBuf> {
         .filter(|d| d.join("libEGL.so").is_file())
 }
 
+/// Set by sysd for the processes it starts when the PC gives apps Vulkan
+/// (ADR 0265).
+pub const VULKAN_VAR: &str = "ANDRUNA_VULKAN";
+
+/// The directory of the guest's `libvulkan.so`, `vulkan` in the GLES
+/// libraries' one, for a process whose apps see Vulkan. Without it an app
+/// finds no `libvulkan.so`, as on a device without Vulkan.
+pub fn vulkan_guest_dir(gles: Option<&Path>) -> Option<PathBuf> {
+    std::env::var_os(VULKAN_VAR)?;
+    Some(gles?.join("vulkan")).filter(|d| d.join("libvulkan.so").is_file())
+}
+
+/// `--vulkan-probe`: prints the features the PC's Vulkan driver gives
+/// apps, `name=version` a line; nothing without a usable driver. A process
+/// of its own, so that sysd never has the graphics driver in it.
+pub fn vulkan_probe() {
+    for (name, version) in andruna_vulkan::instance::features() {
+        println!("{name}={version}");
+    }
+}
+
 /// A guest program run: what andruna-linker starts.
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -486,7 +507,9 @@ pub fn plan(opts: &Options, layout: &Layout) -> Result<Plan, String> {
     let art = &layout.art;
     let mut search = vec![art.lib()];
     // Guest libraries link against libEGL.so and libGLESv*.so from here.
-    search.extend(gles_guest_dir(exe_dir().as_deref()));
+    let gles = gles_guest_dir(exe_dir().as_deref());
+    search.extend(vulkan_guest_dir(gles.as_deref()));
+    search.extend(gles);
     let env = guest_env(layout);
     let runtime = |xs: &[&str]| -> Vec<String> {
         xs.iter()
@@ -814,6 +837,9 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
 pub(crate) fn register_host_functions() {
     // `__andruna_gles_resolve` for the guest GLES stubs.
     andruna_gles::register();
+    // `__andruna_vulkan_resolve` for libvulkan.so; the driver is loaded at
+    // an app's first call.
+    andruna_vulkan::register();
     // HostBridge's natives for libandruna_webview.so (ADR 0116).
     andruna_webview::register();
     // `__andruna_display_events_open` for the framework's

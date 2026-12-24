@@ -119,6 +119,12 @@ set(ANDRUNA_FRAMEWORK_JNI
   # android.os.FileObserver on inotify (lx's), which editors and file
   # managers use to follow their folders.
   "android_util_FileObserver.cpp"         register_android_os_FileObserver
+  # android.net.LocalSocket and LocalServerSocket on lx's AF_UNIX sockets
+  # (libcutils' socket_local_* below), android.os.MemoryFile on ashmem and
+  # android.hardware.SyncFence on libui's Fence (below).
+  "android_net_LocalSocketImpl.cpp"       register_android_net_LocalSocketImpl
+  "android_os_MemoryFile.cpp"             register_android_os_MemoryFile
+  "android_hardware_SyncFence.cpp"        register_android_hardware_SyncFence
   # android.database: SQLite (aosp/modules/sqlite.cmake) and CursorWindow
   # (androidfw's, on ashmem and libbinder's Parcel).
   "android_database_CursorWindow.cpp"     register_android_database_CursorWindow
@@ -211,6 +217,18 @@ list(APPEND _srcs "${_aj}/sensor_client.cpp")
 file(WRITE "${_inc}/andruna_reg_jni.inc.tmp" "${_reg}")
 configure_file("${_inc}/andruna_reg_jni.inc.tmp" "${_inc}/andruna_reg_jni.inc" COPYONLY)
 
+set(_local_socket_srcs
+  "${AOSP}/system/core/libcutils/socket_local_client_unix.cpp"
+  "${AOSP}/system/core/libcutils/socket_local_server_unix.cpp"
+  "${AOSP}/system/core/libcutils/sockets_utils.cpp")
+set(_fence_srcs
+  "${AOSP}/frameworks/native/libs/ui/Fence.cpp"
+  "${AOSP}/system/core/libsync/sync.c")
+set_source_files_properties(${_local_socket_srcs} PROPERTIES
+  COMPILE_OPTIONS -fvisibility=hidden)
+# As libui is built: it makes strong pointers from new objects.
+set_source_files_properties(${_fence_srcs} PROPERTIES COMPILE_OPTIONS
+  "-fvisibility=hidden;-UANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION")
 add_library(libandroid_runtime_jni STATIC
   "${_jni}/AndroidRuntime.cpp" "${_jni}/core_jni_helpers.cpp" ${_srcs}
   # Andruna: tracing_perfetto's API on cutils' atrace (the perfetto SDK is
@@ -220,6 +238,12 @@ add_library(libandroid_runtime_jni STATIC
   # libandroidfw, which the hwui stage shares).
   "${_jni}/android_database_SQLiteCommon.cpp"
   "${_fw}/libs/androidfw/CursorWindow.cpp"
+  # libcutils' local sockets, which LocalSocketImpl's natives call
+  # (libcutils.so is built without them, aosp/modules/libcutils.cmake).
+  ${_local_socket_srcs}
+  # libui's Fence and libsync, which SyncFence's natives call; libui.so (the
+  # hwui stage's) has its own, so these are not exported.
+  ${_fence_srcs}
   # Andruna: the two hwbinder functions the Binder JNI reaches (no HIDL).
   "${CMAKE_CURRENT_LIST_DIR}/../guest/hwbinder_minimal.cpp"
   # Andruna: the android.graphics natives from libhwui.so (ADR 0076).
@@ -243,6 +267,8 @@ target_include_directories(libandroid_runtime_jni PRIVATE
   "${CMAKE_CURRENT_LIST_DIR}/../guest/media"
   "${AOSP}/frameworks/native/libs/tracing_perfetto/include"
   "${AOSP}/frameworks/native/libs/graphicsenv/include"
+  "${AOSP}/frameworks/native/libs/ui/include"
+  "${AOSP}/system/core/libsync/include"
   "${AOSP}/art/libnativeloader/include"
   "${AOSP}/art/libnativebridge/include"
   "${AOSP}/frameworks/native/include"

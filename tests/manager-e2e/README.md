@@ -22,12 +22,14 @@ What it checks, with `tests/reset-app/reset.apk`:
    directory (the script puts files there).
 4. A window size preset is written to `system\window-settings.txt`.
 5. With `-Launch`: Open starts the app.
-6. Uninstall removes the app, its shortcut, its data and its window
+6. Uninstall in the library's menu opens the app's page with the
+   question; Cancel keeps the app.
+7. Uninstall removes the app, its shortcut, its data and its window
    choice. With `-Launch` the app runs: sysd stops it first, and the
    system server reports what it dropped (`package_reset` with the
    app's notification, alarm, job and shortcut).
 
-7. Reporting, in Hebrew (ADR 0161): sysd, started with `--test-dialogs`,
+8. Reporting, in Hebrew (ADR 0161): sysd, started with `--test-dialogs`,
    queues a crash dialog for a manager running with `--background` (no
    main window); its "Send report" opens the main window with the report
    flow. The description is typed, the review's "Save report to file"

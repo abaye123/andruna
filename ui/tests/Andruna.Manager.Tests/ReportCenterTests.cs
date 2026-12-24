@@ -186,6 +186,96 @@ public sealed class ReportCenterTests : IDisposable
         Assert.True(_store.Get(42)!.Mine);
     }
 
+    [Theory]
+    [InlineData(503, """{"ok":false,"error":"storage_failed"}""")]
+    [InlineData(200, """{"ok":true,"cancelled":false}""")]
+    [InlineData(200, "<html>blocked</html>")]
+    public async Task Cancel_SaysDeletedOnlyWhenTheServiceDid(int status, string body)
+    {
+        var flow = Flow();
+        _worker.Answer = r =>
+        {
+            if (r.Path.StartsWith("/files/0/2?", StringComparison.Ordinal))
+            {
+                flow.Cancel();
+            }
+
+            return r.Method == "DELETE" ? (status, body) : null;
+        };
+        await flow.SendAsync(Request(App(300_000)));
+        Assert.True(flow.Outcome is { Report.Ok: true, Files: FilesResult.Stopped });
+    }
+
+    [Fact]
+    public async Task Report_TriedAgain_IsTheSameOne_UntilItIsChanged()
+    {
+        var draft = new DraftSecret();
+        var first = draft.Value;
+        draft.Changed("a");
+        draft.Tried("a", 1);
+        draft.Changed("a", 1);
+        Assert.Same(first, draft.Value);
+        var flow = Flow();
+        _worker.Answer = r => (409, """{"ok":false,"error":"in_progress"}""");
+        await flow.SendAsync(Request([], draft.Value));
+        // As unknown as no answer, and not the user's mistake.
+        Assert.Equal(SendFailure.Timeout, flow.Outcome!.Report.Failure);
+        await flow.SendAsync(Request([], draft.Value));
+        draft.Changed("b", 1);
+        Assert.NotEqual(first, draft.Value);
+        await flow.SendAsync(Request([], draft.Value));
+
+        var ids = _worker.Requests.Select(r => r.Json.GetProperty("request_id").GetString()!).ToList();
+        Assert.Equal(ids[0], ids[1]);
+        Assert.NotEqual(ids[1], ids[2]);
+        Assert.All(ids, id => Assert.Matches("^[0-9a-f]{32}$", id));
+        Assert.DoesNotContain(ids[0], first.Hash + first.Value, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Draft_OutlivesItsPage_AndIsPostedUnderItsFirstNumber()
+    {
+        var fail = true;
+        _worker.Answer = r => r.Method == "POST" && fail ? (502, """{"ok":false,"error":"github_error"}""") : Center(r);
+        var drafts = new IssueDrafts(_service, _store, new KeyStrings());
+        var vm = drafts.Get(5);
+        await vm.LoadAsync();
+        vm.Reply = "thanks";
+        await vm.SendReplyAsync();
+
+        // Back, another report, and this one again.
+        var other = drafts.Get(6);
+        Assert.Empty(other.Reply);
+        var again = drafts.Get(5);
+        Assert.True(again is { Reply: "thanks", ReplyProblemText: "ReportCenterServer" });
+        await again.LoadAsync();
+        Assert.Equal(3, again.Posts.Count);
+        fail = false;
+        await again.SendReplyAsync();
+        var ids = _worker.Requests.Where(r => r.Method == "POST").Select(r => r.Json.GetProperty("request_id").GetString()).ToList();
+        Assert.Equal(2, ids.Count);
+        Assert.Equal(ids[0], ids[1]);
+
+        // Posted: nothing is left to keep.
+        Assert.False(again.HasDraft);
+        Assert.NotSame(again, drafts.Get(5));
+    }
+
+    [Fact]
+    public async Task Draft_OnItsWay_IsNotLostWithThePage()
+    {
+        _worker.Answer = r => Center(r);
+        var drafts = new IssueDrafts(_service, _store, new KeyStrings());
+        var vm = drafts.Get(5);
+        await vm.LoadAsync();
+        vm.Reply = "thanks";
+        var sending = vm.SendReplyAsync();
+        drafts.Get(6);
+        Assert.Same(vm, drafts.Get(5));
+        await sending;
+        Assert.True(vm is { HasReplied: true, HasDraft: false });
+    }
+
     [Fact]
     public async Task CancelBeforeTheReport_SaysWhetherItMayHaveArrived()
     {

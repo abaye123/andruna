@@ -10,7 +10,7 @@ use andruna_ipc::{
     CrashDialog, Dialog, DialogBody, ErrorCode, FilePickerDialog, FrameImageDialog, InstallDialog,
     InstallFailedDialog, InstallSetDialog, LocationUses, ManualLocation, MediaRequestDialog,
     PermissionDialog, PickedDocument, PickerMode, Request, Response, TakePictureDialog,
-    UninstallDialog, WindowsLocation, choice,
+    UninstallDialog, WifiJoinDialog, WifiNetwork, WindowsLocation, choice,
 };
 
 fn haifa() -> ManualLocation {
@@ -428,6 +428,34 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                                 ..InstallDialog::default()
                             },
                         ],
+                    }),
+                }),
+            },
+        ),
+        (
+            "response.dialogs_wifi_join",
+            46,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 17,
+                    package: "org.example.lamp".into(),
+                    label: "Lamp".into(),
+                    icon_png: String::new(),
+                    body: DialogBody::WifiJoin(WifiJoinDialog {
+                        networks: vec![
+                            WifiNetwork {
+                                name: "Lamp-1".into(),
+                                secured: false,
+                                bars: 4,
+                            },
+                            WifiNetwork {
+                                name: "\u{5de}\u{5e0}\u{5d5}\u{5e8}\u{5d4}".into(),
+                                secured: true,
+                                bars: WifiNetwork::NOT_HEARD,
+                            },
+                        ],
+                        leaves: true,
                     }),
                 }),
             },

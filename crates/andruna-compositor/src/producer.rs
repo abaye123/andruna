@@ -785,6 +785,10 @@ mod gles {
             RemoteSurface::presented_scaled(self, width, height, true, scale_to_window);
         }
 
+        fn presented_top_down(&self, width: u32, height: u32, scale_to_window: bool) {
+            RemoteSurface::presented_scaled(self, width, height, false, scale_to_window);
+        }
+
         fn is_open(&self) -> bool {
             RemoteSurface::is_open(self)
         }

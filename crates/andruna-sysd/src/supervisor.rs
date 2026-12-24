@@ -222,6 +222,10 @@ pub struct Supervisor {
     /// The card readers of the NFC service (ADR 0230;
     /// [`Supervisor::set_nfc_readers`]).
     nfc_readers: Mutex<Arc<dyn andruna_nfc::pcsc::Readers>>,
+    /// The PC's Wi-Fi for apps (ADR 0267), made on first use, and what it
+    /// is made of ([`Supervisor::set_wifi`]).
+    wifi: std::sync::OnceLock<Arc<andruna_wifi::service::Service>>,
+    wifi_parts: Mutex<Option<crate::wifi_join::Parts>>,
     /// The Google account and the tier (ADR 0181), made on first use
     /// ([`Supervisor::google`]).
     google: std::sync::OnceLock<Arc<crate::gms::GoogleServices>>,
@@ -459,6 +463,8 @@ impl Supervisor {
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
             nfc_readers: Mutex::new(andruna_nfc::system_readers()),
+            wifi: std::sync::OnceLock::new(),
+            wifi_parts: Mutex::new(None),
             google: std::sync::OnceLock::new(),
             accounts: std::sync::OnceLock::new(),
             shared_media: std::sync::OnceLock::new(),
@@ -500,6 +506,45 @@ impl Supervisor {
     /// the PC's (tests bring a synthetic reader).
     pub fn set_nfc_readers(&self, readers: Arc<dyn andruna_nfc::pcsc::Readers>) {
         *self.nfc_readers.lock().unwrap_or_else(|e| e.into_inner()) = readers;
+    }
+
+    /// The Wi-Fi of apps, in place of the PC's (tests bring a synthetic
+    /// radio). Takes effect only before the first app starts.
+    pub fn set_wifi(&self, parts: crate::wifi_join::Parts) {
+        *self.wifi_parts.lock().unwrap_or_else(|e| e.into_inner()) = Some(parts);
+    }
+
+    /// The PC's Wi-Fi for apps (ADR 0267).
+    pub fn wifi(self: &Arc<Self>) -> &Arc<andruna_wifi::service::Service> {
+        self.wifi.get_or_init(|| {
+            let parts = self
+                .wifi_parts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .unwrap_or_else(|| crate::wifi_join::Parts::windows(&self.layout.root));
+            andruna_wifi::service::Service::new(
+                parts.radio,
+                crate::wifi_join::journal(&self.layout.root),
+                crate::wifi_join::SysdHooks::new(Arc::downgrade(self), parts.watcher),
+                parts.timing,
+            )
+        })
+    }
+
+    /// Puts the PC back on its own Wi-Fi network if an earlier run could
+    /// not; does not wait for it.
+    pub fn recover_wifi(self: &Arc<Self>) {
+        if !crate::wifi_join::journal(&self.layout.root).exists() {
+            return;
+        }
+        let me = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("wifi-recover".into())
+            .spawn(move || me.wifi().recover());
+        if let Err(e) = spawned {
+            warn!("wifi_not_recovered", error = e);
+        }
     }
 
     fn nfc_readers(&self) -> Arc<dyn andruna_nfc::pcsc::Readers> {
@@ -725,6 +770,7 @@ impl Supervisor {
                 Some(&self.layout.root.join("system")),
                 crate::camera_source::image_in_place(&self.layout.root.join("system")),
                 &*self.nfc_readers(),
+                &crate::vulkan::for_apps(&self.config.exe, &self.layout.root.join("system")),
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
@@ -1026,6 +1072,7 @@ impl Supervisor {
         self.wire_locales();
         let _ = server.locales_changed(&crate::locales::current());
         let _ = server.clock_changed(crate::locales::clock());
+        let _ = server.auto_time_changed(crate::auto_time::current());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.main_host(framework::SYSTEM_PACKAGE) {
                 h.kill(StopCause::StartFailed);
@@ -1776,11 +1823,20 @@ impl Supervisor {
         self.package_for_pid(pid)
     }
 
-    /// Drags from Windows onto apps' windows, whoever owns those (ADR
-    /// 0241).
+    /// Drags over apps' windows, whoever owns those: from Windows (ADR
+    /// 0241) and the apps' own (ADR 0274).
     pub fn drags(self: &Arc<Self>) -> &Arc<crate::drag::Drags> {
         self.drags.get_or_init(|| {
             let drags = crate::drag::Drags::new(self.documents.clone());
+            let own = Arc::downgrade(&drags);
+            self.windows
+                .set_drag_handler(Arc::new(move |drag, package, step| {
+                    if let Some(d) = own.upgrade() {
+                        d.own(drag, package, step);
+                    }
+                }));
+            let shown: std::sync::Weak<crate::wm::WindowManager> = Arc::downgrade(&self.windows);
+            drags.set_windows(shown);
             let watched = drags.clone();
             let windows = Arc::downgrade(&self.windows);
             let started = std::thread::Builder::new()
@@ -2087,7 +2143,7 @@ impl Supervisor {
     }
 
     /// A text of sysd's over the window of `package`, long enough to read.
-    fn settings_notice(&self, package: &str, key: &str) {
+    pub(crate) fn settings_notice(&self, package: &str, key: &str) {
         let text = crate::l10n::text(crate::l10n::Lang::current(), key, &[]);
         self.windows
             .show_toast(package, text, Duration::from_secs(6));
@@ -2644,6 +2700,7 @@ impl Supervisor {
                 .with_windows(self.windows.clone())
                 .with_print(self.print().clone())
                 .with_nfc_readers(self.nfc_readers())
+                .with_wifi(self.wifi().clone())
                 .with_speech(self.speech.clone())
                 .with_nsd_ledger(
                     self.layout
@@ -3810,7 +3867,7 @@ impl Supervisor {
     }
 
     /// The PC's network; its changes go to the system server.
-    fn network(self: &Arc<Self>) -> &Arc<crate::network::Monitor> {
+    pub(crate) fn network(self: &Arc<Self>) -> &Arc<crate::network::Monitor> {
         self.network.get_or_init(|| {
             let source = self
                 .network_source
@@ -3985,13 +4042,20 @@ impl Supervisor {
         crate::proxy::watch();
     }
 
-    /// Passes changes of the user's languages on (ADR 0139).
+    /// Passes changes of the user's languages (ADR 0139), and of what
+    /// Windows sets by itself (ADR 0203), on.
     fn wire_locales(self: &Arc<Self>) {
         if self.locales_wired.swap(true, Ordering::SeqCst) {
             return;
         }
         let me = Arc::downgrade(self);
         let on_clock = me.clone();
+        let on_auto_time = me.clone();
+        crate::auto_time::watch(move |a| {
+            if let Some(s) = on_auto_time.upgrade().and_then(|sup| sup.system_server()) {
+                let _ = s.auto_time_changed(a);
+            }
+        });
         crate::locales::watch(
             move |tags| {
                 if let Some(sup) = me.upgrade() {
@@ -4248,6 +4312,11 @@ impl Supervisor {
                 }
             }) as crate::apps::UseSink
         });
+        // An app muted the microphone, for every app (ADR 0273).
+        let microphone_muted = self
+            .system_server()
+            .map(|s| s.microphone_muted())
+            .unwrap_or_default();
         // Cameras too, after the CAMERA check (ADR 0151).
         let camera: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
         {
@@ -4295,7 +4364,16 @@ impl Supervisor {
                 }),
             }
         };
+        // The user's choice as it is now; the system server hears it before
+        // the process exists, so its features and its library agree.
+        let vulkan = crate::vulkan::for_apps(&self.config.exe, &self.layout.root.join("system"));
+        if fw.is_some()
+            && let Some(s) = self.system_server()
+        {
+            s.vulkan_now(&vulkan);
+        }
         let ctx = StartContext {
+            vulkan: !vulkan.is_empty(),
             layout: &layout,
             key,
             main: true,
@@ -4312,6 +4390,7 @@ impl Supervisor {
             capture,
             microphone_use,
             in_use,
+            microphone_muted,
             camera,
             camera_images,
             storage,
@@ -4454,6 +4533,9 @@ impl Supervisor {
         if left.none() {
             // Its windows are no longer watched (app-owned windows).
             self.windows.app_exited(package);
+            if let Some(w) = self.wifi.get() {
+                w.app_ended(package);
+            }
         }
         let end = End::of(&r);
         if r.killed {
@@ -4541,6 +4623,13 @@ impl Supervisor {
         }
         // Nobody says any more what the apps may use.
         if package == framework::SYSTEM_PACKAGE && !replaced {
+            // An app's mute of the microphone goes with it (ADR 0273).
+            if let Some(server) = self
+                .framework()
+                .and_then(|fw| fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            {
+                server.microphone_muted().store(false, Ordering::SeqCst);
+            }
             let processes = self.processes();
             for h in processes.all() {
                 h.in_use.set(Default::default());
@@ -4739,6 +4828,10 @@ impl Supervisor {
         }
         self.events.stop();
         self.dialogs.stop();
+        // Returns when the PC is on its own network again.
+        if let Some(w) = self.wifi.get() {
+            w.stop();
+        }
         if let Some(p) = self.passwords.get() {
             p.shutdown();
         }

@@ -133,6 +133,16 @@ public class ReportSendTests
         Assert.Equal(["andruna_version", "architecture", "crash", "description", "kind", "language", "log", "package", "reason", "windows_version"], names);
     }
 
+    [Fact]
+    public void Payload_OfAFullHebrewLog_FitsTheFirstWorkersLimit()
+    {
+        var json = (Payload() with { Log = new string('\u05D0', ReportPayloadBuilder.MaxLog), Description = "\u05D1\"<\n" }).ToJson();
+        Assert.InRange(System.Text.Encoding.UTF8.GetByteCount(json), 100_000, 256 * 1024);
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("\u05D1\"<\n", doc.RootElement.GetProperty("description").GetString());
+        Assert.Equal(ReportPayloadBuilder.MaxLog, doc.RootElement.GetProperty("log").GetString()!.Length);
+    }
+
     [Theory]
     [InlineData(SendKind.Crash, "", true)]
     [InlineData(SendKind.Problem, "too short", false)]

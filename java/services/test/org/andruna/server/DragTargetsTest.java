@@ -2,6 +2,7 @@ package org.andruna.server;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 /** Host test of {@link DragTargets}; exits 1 on a failure. */
 public final class DragTargetsTest {
@@ -21,6 +22,10 @@ public final class DragTargetsTest {
     }
 
     private static DragTargets<String> drag() {
+        return drag(w -> true);
+    }
+
+    private static DragTargets<String> drag(Predicate<String> hears) {
         sLog.clear();
         return new DragTargets<>(new DragTargets.Out<>() {
             @Override
@@ -44,15 +49,16 @@ public final class DragTargetsTest {
             }
 
             @Override
-            public void ended(String w, boolean result) {
-                sLog.add(w + " ended " + result);
+            public void ended(String w, float x, float y, boolean result) {
+                sLog.add(w + " ended " + result
+                        + (result ? "" : " at " + (int) x + "," + (int) y));
             }
 
             @Override
             public void accepting(boolean on) {
                 sLog.add("accepting " + on);
             }
-        });
+        }, hears);
     }
 
     private static DragTargets.Window<String> window(String id, int l, int t, int r, int b) {
@@ -92,7 +98,7 @@ public final class DragTargetsTest {
         d.drop(List.of(MAIN), 1, 1);
         sLog.clear();
         d.result("main", false);
-        heard("a refused drop", "main ended false");
+        heard("a refused drop", "main ended false at 1,1");
         check(!d.awaitsResult(), "answered");
 
         d = drag();
@@ -107,7 +113,7 @@ public final class DragTargetsTest {
         d.at(List.of(MAIN), 2, 2);
         heard("back, without a second start", "main at 2,2");
         d.end(false);
-        heard("canceled", "main ended false");
+        heard("canceled", "main ended false at 2,2");
         d.at(List.of(MAIN), 3, 3);
         check(!d.drop(List.of(MAIN), 3, 3), "no drop after the end");
         heard("nothing after the end");
@@ -134,8 +140,8 @@ public final class DragTargetsTest {
         heard("a window without touches is passed over", "toast started 150,350",
                 "dialog at 50,50");
         d.end(false);
-        heard("all hear the end", "main ended false", "popup ended false",
-                "dialog ended false", "toast ended false");
+        heard("all hear the end", "main ended false at 150,350", "popup ended false at 50,250",
+                "dialog ended false at 50,50", "toast ended false at 150,350");
     }
 
     private static void noWindow() {
@@ -147,7 +153,35 @@ public final class DragTargetsTest {
         d = drag();
         DragTargets.Window<String> popup = window("popup", 100, 100, 200, 200);
         check(!d.drop(List.of(popup), 1, 1), "a drop beside every window");
-        heard("ends the drag", "popup started -99,-99", "popup ended false");
+        heard("ends the drag", "popup started -99,-99", "popup ended false at -99,-99");
+    }
+
+    /** An app's own drag, which is for the window it started in. */
+    private static void onlyForOneWindow() {
+        DragTargets<String> d = drag("main"::equals);
+        DragTargets.Window<String> popup = window("popup", 100, 100, 200, 200);
+        d.begin(List.of(popup, MAIN), 90, 95);
+        heard("the start, before any move", "main started 90,95");
+        d.begin(List.of(popup, MAIN), 91, 95);
+        heard("one start");
+        d.at(List.of(popup, MAIN), 91, 95);
+        heard("a move", "main at 91,95");
+        d.at(List.of(popup, MAIN), 150, 150);
+        heard("the popup hears nothing and is in the way", "main exited");
+        d.recipient("popup", true);
+        check(!d.result("popup", true), "nor does its answer count");
+        heard("it takes nothing");
+        DragTargets.Window<String> moved = window("main", 50, 60, 450, 860);
+        check(!d.drop(List.of(popup, moved), 150, 150), "no drop on it");
+        heard("the end, where the window is now", "main ended false at 100,90");
+        d.begin(List.of(popup, MAIN), 1, 1);
+        heard("no start after the end");
+
+        // The drop came before the start was answered.
+        d = drag("main"::equals);
+        check(d.drop(List.of(MAIN), 5, 6), "a drop without a move");
+        d.begin(List.of(MAIN), 1, 1);
+        heard("starts first, once", "main started 5,6", "main drop 5,6");
     }
 
     public static void main(String[] args) {
@@ -155,6 +189,7 @@ public final class DragTargetsTest {
         refusedLeftAndCanceled();
         severalWindows();
         noWindow();
+        onlyForOneWindow();
         System.out.println(sFailures == 0 ? "DragTargetsTest: ok" : sFailures + " failures");
         System.exit(sFailures == 0 ? 0 : 1);
     }

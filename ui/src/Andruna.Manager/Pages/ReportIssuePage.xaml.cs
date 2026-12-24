@@ -34,7 +34,8 @@ public sealed partial class ReportIssuePage : Page
             return;
         }
 
-        var vm = new IssueViewModel(number, reports.Service, reports.Store, Loc.Strings);
+        var vm = reports.Drafts.Get(number);
+        AddPosts(vm.Posts);
         vm.Posts.CollectionChanged += OnPostsChanged;
         Vm = vm;
         Breadcrumb.ItemsSource = new[] { Loc.Get("ReportCenterTitle"), vm.NumberText };
@@ -51,6 +52,17 @@ public sealed partial class ReportIssuePage : Page
 #endif
     }
 
+    protected override void OnNavigatedFrom(NavigationEventArgs e)
+    {
+        base.OnNavigatedFrom(e);
+        if (Vm is { } vm)
+        {
+            // It may live on with its reply; this page does not.
+            vm.Posts.CollectionChanged -= OnPostsChanged;
+            Bindings.StopTracking();
+        }
+    }
+
     private void OnPostsChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
         if (e.Action == NotifyCollectionChangedAction.Reset)
@@ -58,7 +70,12 @@ public sealed partial class ReportIssuePage : Page
             Posts.Children.Clear();
         }
 
-        foreach (var post in e.NewItems?.OfType<IssuePostViewModel>() ?? Enumerable.Empty<IssuePostViewModel>())
+        AddPosts(e.NewItems?.OfType<IssuePostViewModel>() ?? Enumerable.Empty<IssuePostViewModel>());
+    }
+
+    private void AddPosts(IEnumerable<IssuePostViewModel> posts)
+    {
+        foreach (var post in posts)
         {
             Posts.Children.Add(MarkdownView.Card(post, OpenLinkAsync));
         }

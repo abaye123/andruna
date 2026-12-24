@@ -41,3 +41,5 @@ chooser_camera = מצלמה
 chooser_files = קבצים
 # A document an app prints (ADR 0242).
 print_failed = המסמך לא הודפס.
+# An app that wants a Wi-Fi network (ADR 0267).
+wifi_no_windows_location = לאפליקציה אין גישה לרשתות Wi-Fi: המיקום כבוי לאפליקציות שולחן העבודה בהגדרות Windows (פרטיות ואבטחה, מיקום).

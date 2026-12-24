@@ -160,7 +160,7 @@ public sealed partial class MainWindow : Window
                     Navigate(typeof(LibraryPage), null);
                 }
 
-                Navigate(typeof(AppPage), request.Package);
+                Navigate(typeof(AppPage), request);
                 break;
             default:
                 if (ContentFrame.Content is null || request.InstallFile is null)
@@ -222,7 +222,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Opens the page of one installed app.</summary>
-    public void OpenApp(string packageName) => Navigate(typeof(AppPage), packageName);
+    public void OpenApp(string packageName) => Navigate(typeof(AppPage), new LaunchRequest("app", packageName));
 
     private void Navigate(Type page, object? parameter)
     {

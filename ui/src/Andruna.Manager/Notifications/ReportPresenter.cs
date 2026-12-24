@@ -23,6 +23,7 @@ internal sealed class ReportPresenter
         Store = new FollowStore(Path.Combine(App.Paths.Diagnostics, "my-reports.json"));
         Service = new ReportService(App.ReportHttp, endpoint);
         Flow = new ReportSendFlow(App.ReportHttp, endpoint, Service, Store, Loc.Strings, Post);
+        Drafts = new IssueDrafts(Service, Store, Loc.Strings);
         // The window may be closed since: then the program ends now.
         Flow.Ended += (_, _) => App.Instance?.ExitIfIdle();
         Watcher = new FollowWatcher(Service, Store, () => _checking);
@@ -34,6 +35,8 @@ internal sealed class ReportPresenter
     public ReportService Service { get; }
 
     public ReportSendFlow Flow { get; }
+
+    public IssueDrafts Drafts { get; }
 
     public FollowWatcher Watcher { get; }
 

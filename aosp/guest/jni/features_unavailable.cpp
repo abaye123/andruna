@@ -16,6 +16,10 @@
 //                          stays with the Java side)
 //   DisplayManagerGlobal   nSignalNativeCallbacks: no NDK display callbacks
 //                          are registered (libandroid is not built)
+//   MotionPredictor        no prediction model: prediction is not available
+//                          and no event is predicted
+//   SELinux                no SELinux: disabled, no contexts, every access
+//                          allowed (AOSP's own answers when it is off)
 //
 // @CriticalNative methods take no JNIEnv or jclass; the others do.
 
@@ -23,6 +27,8 @@
 #include <stdint.h>
 #include <jni.h>
 #include <nativehelper/JNIHelp.h>
+
+#include <new>
 
 #include "andruna_jni.h"
 
@@ -93,6 +99,53 @@ void protologLogString(JNIEnv*, jclass, jint, jstring, jstring, jlong, jint, jlo
 // ---- android.hardware.display.DisplayManagerGlobal
 void signalNativeCallbacks(JNIEnv*, jclass, jfloat) {}
 
+// ---- android.view.MotionPredictor
+// An object of its own for each predictor: NativeAllocationRegistry takes
+// no null pointer.
+struct NoPredictor {};
+void predictorRelease(void* p) {
+    delete static_cast<NoPredictor*>(p);
+}
+jlong predictorFinalizer(JNIEnv*, jclass) {
+    return reinterpret_cast<jlong>(&predictorRelease);
+}
+jlong predictorCreate(JNIEnv*, jclass, jint) {
+    return reinterpret_cast<jlong>(new NoPredictor);
+}
+void predictorRecord(JNIEnv*, jclass, jlong, jobject) {}
+jobject predictorPredict(JNIEnv*, jclass, jlong, jlong) {
+    return nullptr;  // no prediction for this time
+}
+jboolean predictorAvailable(JNIEnv*, jclass, jlong, jint, jint) {
+    return JNI_FALSE;
+}
+
+// ---- android.os.SELinux
+jboolean selinuxFalse(JNIEnv*, jclass) {
+    return JNI_FALSE;
+}
+jstring selinuxContext(JNIEnv*, jclass) {
+    return nullptr;
+}
+jstring selinuxContext_o(JNIEnv*, jclass, jobject) {
+    return nullptr;
+}
+jstring selinuxContext_i(JNIEnv*, jclass, jint) {
+    return nullptr;
+}
+jboolean selinuxSet_s(JNIEnv*, jclass, jstring) {
+    return JNI_FALSE;  // the context was not set
+}
+jboolean selinuxSet_ss(JNIEnv*, jclass, jstring, jstring) {
+    return JNI_FALSE;
+}
+jboolean selinuxAllowed(JNIEnv*, jclass, jstring, jstring, jstring, jstring) {
+    return JNI_TRUE;
+}
+jboolean selinuxRestorecon(JNIEnv*, jclass, jstring, jint) {
+    return JNI_TRUE;  // no labels, so none to restore
+}
+
 #define M(name, sig, fn) {name, sig, reinterpret_cast<void*>(fn)}
 
 const JNINativeMethod gDebugStore[] = {
@@ -141,6 +194,30 @@ const JNINativeMethod gDisplayManagerGlobal[] = {
         M("nSignalNativeCallbacks", "(F)V", signalNativeCallbacks),
 };
 
+const JNINativeMethod gMotionPredictor[] = {
+        M("nativeInitialize", "(I)J", predictorCreate),
+        M("nativeGetNativeMotionPredictorFinalizer", "()J", predictorFinalizer),
+        M("nativeRecord", "(JLandroid/view/MotionEvent;)V", predictorRecord),
+        M("nativePredict", "(JJ)Landroid/view/MotionEvent;", predictorPredict),
+        M("nativeIsPredictionAvailable", "(JII)Z", predictorAvailable),
+};
+
+const JNINativeMethod gSelinux[] = {
+        M("isSELinuxEnabled", "()Z", selinuxFalse),
+        M("isSELinuxEnforced", "()Z", selinuxFalse),
+        M("getContext", "()Ljava/lang/String;", selinuxContext),
+        M("getPidContext", "(I)Ljava/lang/String;", selinuxContext_i),
+        M("getFileContext", "(Ljava/lang/String;)Ljava/lang/String;", selinuxContext_o),
+        M("getFileContext", "(Ljava/io/FileDescriptor;)Ljava/lang/String;", selinuxContext_o),
+        M("getPeerContext", "(Ljava/io/FileDescriptor;)Ljava/lang/String;", selinuxContext_o),
+        M("fileSelabelLookup", "(Ljava/lang/String;)Ljava/lang/String;", selinuxContext_o),
+        M("setFSCreateContext", "(Ljava/lang/String;)Z", selinuxSet_s),
+        M("setFileContext", "(Ljava/lang/String;Ljava/lang/String;)Z", selinuxSet_ss),
+        M("checkSELinuxAccess",
+          "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+          selinuxAllowed),
+        M("native_restorecon", "(Ljava/lang/String;I)Z", selinuxRestorecon),
+};
 
 #undef M
 
@@ -158,6 +235,8 @@ const Table gTables[] = {
         T("com/android/internal/security/VerityUtils", gVerity),
         T("com/android/internal/protolog/ProtoLogNative", gProtoLog),
         T("android/hardware/display/DisplayManagerGlobal", gDisplayManagerGlobal),
+        T("android/view/MotionPredictor", gMotionPredictor),
+        T("android/os/SELinux", gSelinux),
 };
 #undef T
 

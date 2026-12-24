@@ -35,6 +35,8 @@ import android.util.ArrayMap;
  *   <li>sysd's {@code features} line (docs/decisions/0138): touchscreen
  *       and multitouch by the touch points, else faketouch; the
  *       microphone; GNSS; {@code android.hardware.type.pc};
+ *       {@code android.hardware.vulkan.*}, with versions, when apps have
+ *       Vulkan (docs/decisions/0265);
  *       {@code android.hardware.nfc} with a contactless card reader at
  *       the system server's start (docs/decisions/0230).
  * </ul>
@@ -99,17 +101,28 @@ final class SystemFeatures {
         ArrayMap<String, FeatureInfo> m = new ArrayMap<>();
         for (String name : names()) {
             FeatureInfo f = new FeatureInfo();
-            f.name = name;
-            f.version = 0;
-            m.put(name, f);
+            f.name = nameOf(name);
+            f.version = versionOf(name);
+            m.put(f.name, f);
         }
         return m;
     }
 
     static boolean has(String name, int version) {
         for (String d : names()) {
-            if (d.equals(name)) return version <= 0;
+            if (nameOf(d).equals(name)) return version <= versionOf(d);
         }
         return false;
+    }
+
+    /** The name in {@code name} or {@code name=version}. */
+    private static String nameOf(String feature) {
+        int i = feature.indexOf('=');
+        return i < 0 ? feature : feature.substring(0, i);
+    }
+
+    private static int versionOf(String feature) {
+        int i = feature.indexOf('=');
+        return i < 0 ? 0 : Integer.parseInt(feature.substring(i + 1));
     }
 }

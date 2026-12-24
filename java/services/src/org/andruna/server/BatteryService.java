@@ -3,9 +3,15 @@ package org.andruna.server;
 import android.content.Intent;
 import android.os.BatteryManager;
 import android.os.BatteryProperty;
+import android.os.Binder;
+import android.os.Bundle;
 import android.os.IBatteryPropertiesRegistrar;
 import android.os.Parcel;
 import android.os.RemoteException;
+import android.os.ResultReceiver;
+import android.os.health.HealthStatsParceler;
+import android.os.health.HealthStatsWriter;
+import android.os.health.UidHealthStats;
 
 import com.android.internal.app.IBatteryStats;
 
@@ -29,8 +35,8 @@ import org.andruna.server.gen.UnsupportedIBatteryStats;
  * <p>Implemented: {@code batteryproperties}: getProperty (capacity and
  * status; other properties are unavailable), scheduleUpdate;
  * {@code batterystats}: isCharging, computeBatteryTimeRemaining,
- * computeChargeTimeRemaining (unknown, -1). Other methods: Android's
- * unsupported path.
+ * computeChargeTimeRemaining (unknown, -1), takeUidSnapshotsAsync (an app's
+ * own, without any measurement). Other methods: Android's unsupported path.
  */
 public final class BatteryService {
 
@@ -185,6 +191,31 @@ public final class BatteryService {
         @Override
         public long computeChargeTimeRemaining() {
             return -1;
+        }
+
+        /**
+         * SystemHealthManager's snapshots: no power use is measured, so each
+         * is what Android gives for a uid it has nothing about, one without
+         * a measurement. Unanswered, the app's call blocks for ten seconds
+         * and throws.
+         */
+        @Override
+        public void takeUidSnapshotsAsync(int[] uids, ResultReceiver result) {
+            int caller = Binder.getCallingUid();
+            HealthStatsParceler[] snapshots = new HealthStatsParceler[uids.length];
+            for (int i = 0; i < uids.length; i++) {
+                if (uids[i] != caller) {
+                    result.send(IBatteryStats.RESULT_SECURITY_EXCEPTION,
+                            Bundle.forPair(IBatteryStats.KEY_EXCEPTION_MESSAGE, "uid " + caller
+                                    + " does not have " + android.Manifest.permission.BATTERY_STATS));
+                    return;
+                }
+                snapshots[i] = new HealthStatsParceler(
+                        new HealthStatsWriter(UidHealthStats.CONSTANTS));
+            }
+            Bundle data = new Bundle();
+            data.putParcelableArray(IBatteryStats.KEY_UID_SNAPSHOTS, snapshots);
+            result.send(IBatteryStats.RESULT_OK, data);
         }
     }
 }

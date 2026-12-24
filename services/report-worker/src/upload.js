@@ -10,7 +10,6 @@ import {
   PART_BYTES,
   REUSE_DAYS,
   fileEtag,
-  fileKey,
   filesMarker,
   filesText,
   manifestKey,
@@ -49,10 +48,11 @@ export async function filesTicket(env, files, issue, target, ip) {
     return none("too_large");
   }
   try {
-    const wanted = await Promise.all(files.map(async (f) => {
-      const key = fileKey(f);
-      return { ...f, key, stored: await isStored(env.REPORT_FILES, key, f, REUSE_DAYS) };
-    }));
+    const { keys } = await ledger(env, "known", { files });
+    const wanted = await Promise.all(files.map(async (f, i) => ({
+      ...f,
+      shared: keys[i] && (await isStored(env.REPORT_FILES, keys[i], f)) ? keys[i] : null,
+    })));
     const ticket = randomId();
     const r = await ledger(env, "reserve", {
       ticket, mark: randomId(), files: wanted, address: await countedAs(ip, env), issue: issue.number, url: issue.html_url, target,
@@ -64,9 +64,9 @@ export async function filesTicket(env, files, issue, target, ip) {
   }
 }
 
-async function isStored(bucket, key, file, days) {
+async function isStored(bucket, key, file) {
   const found = await bucket.head(key);
-  return Boolean(found) && found.size === file.size && found.etag === fileEtag(file) && Date.now() - found.uploaded.getTime() < days * DAY * 1000;
+  return Boolean(found) && found.size === file.size && found.etag === fileEtag(file) && Date.now() - found.uploaded.getTime() < REUSE_DAYS * DAY * 1000;
 }
 
 /** Everything below `/files`. The key was checked. */
@@ -110,7 +110,10 @@ async function state(env, ticket) {
 
 /** One part. Sending it again is harmless, whatever became of the first try. */
 async function part(request, env, ctx, ticket, { index, part: n }) {
-  const { ticket: t } = await ledger(env, "ticket", { ticket });
+  const { ticket: t, error } = await ledger(env, "putting", { ticket });
+  if (error) {
+    return answer(409, { error });
+  }
   if (!t) {
     return answer(404, { error: "unknown_ticket" });
   }
@@ -165,51 +168,68 @@ async function finish(env, ctx, ticket, partial) {
   if (t.result) {
     return answer(200, t.result);
   }
-  const progress = { stored: [], damaged: [] };
-  let ended = false;
+  const bucket = env.REPORT_FILES;
+  const mine = { ticket, turn: t.turn, told: t.told, stored: [], damaged: [] };
+  let end = null;
   try {
-    const bucket = env.REPORT_FILES;
-    for (const [i, f] of t.files.entries()) {
-      if (f.stored) {
-        continue;
-      }
+    for (const [index, f] of t.files.entries()) {
       const count = partCount(f.size);
-      if (Object.keys(f.received).length < count) {
+      if (f.stored || Object.keys(f.received).length < count) {
         continue;
       }
-      f.stored = await complete(bucket, f, count);
-      progress[f.stored ? "stored" : "damaged"].push(i);
+      f.stored = await complete(env, f, count);
+      if (f.stored) {
+        mine.stored.push(index);
+      } else {
+        mine.damaged.push({ index, upload: f.upload });
+      }
     }
     const here = t.files.filter((f) => f.stored);
     if (here.length < t.files.length && !partial) {
       return answer(409, { error: "incomplete", files: t.files.map((f) => f.stored) });
     }
     if (here.length > 0) {
+      const { gone, result } = await ledger(env, "telling", { ticket });
+      if (gone) {
+        return answer(404, { error: "unknown_ticket" });
+      }
+      if (result) {
+        return answer(200, result);
+      }
       await bucket.put(manifestKey(t.issue, t.target), JSON.stringify({
         issue: t.issue,
         url: t.url,
         files: here.map(({ name, size, sha256, key }) => ({ name, size, sha256, key })),
       }, null, 2));
-      if (!(await note(env, t, here))) {
+      const before = mine.told;
+      mine.told = true;
+      const noted = await note(env, t, here);
+      if (noted !== "shown") {
+        mine.told = noted === "unknown" || before;
         return answer(502, { error: "github_error" });
       }
     }
-    const result = { issue: t.issue, url: t.url, files: t.files.map((f) => f.stored) };
-    await ledger(env, "finished", { ticket, ...progress, result });
-    ended = true;
-    await later(ctx, abort(env, t.files.filter((f) => f.upload)));
-    return answer(200, result);
+    end = await ledger(env, "finished", { ...mine, result: { issue: t.issue, url: t.url, files: t.files.map((f) => f.stored) } });
+    if (end.gone) {
+      return answer(404, { error: "unknown_ticket" });
+    }
+    await later(ctx, abort(env, t.files.filter((f) => f.upload && !f.stored)));
+    return answer(200, end.result);
   } finally {
-    if (!ended) {
-      await ledger(env, "finished", { ticket, ...progress });
+    end ??= await ledger(env, "finished", mine);
+    // Given up, or ended without them, while this request took too long.
+    const lost = mine.stored.filter((i) => end.gone || (end.result && !end.result.files[i]));
+    if (lost.length > 0) {
+      await bucket.delete(lost.map((i) => t.files[i].key));
     }
   }
 }
 
-/** Puts the parts of a file together; whether the announced file came out. */
-async function complete(bucket, f, count) {
-  // Another report, or an earlier try whose answer was lost, may have stored it.
-  if (await isStored(bucket, f.key, f, REUSE_DAYS)) {
+/** Puts the parts of a file together; whether the announced file came out. Touches only the upload's own object. */
+async function complete(env, f, count) {
+  const bucket = env.REPORT_FILES;
+  // An earlier try whose answer was lost may have done it.
+  if (await isStored(bucket, f.key, f)) {
     return true;
   }
   try {
@@ -221,44 +241,70 @@ async function complete(bucket, f, count) {
     await bucket.delete(f.key);
   } catch (e) {
     console.error("file complete", String(e));
+    // Another request may have been faster.
+    if (await isStored(bucket, f.key, f)) {
+      return true;
+    }
+    // The file is sent again under a new upload; the parts of this one would stay.
+    await abort(env, [f]);
   }
   return false;
 }
 
-/** Adds the files to the issue or comment, once; whether they are there now. */
+/** Adds the files to the issue or comment, once: "shown", "not" or "unknown". */
 async function note(env, t, here) {
   const gh = github(env);
   const current = await gh("GET", t.target);
   if (!current.ok) {
     await logGithub(current);
-    return false;
+    return "not";
   }
   const text = (await current.json()).body ?? "";
   if (text.includes(filesMarker(t.mark))) {
-    return true;
+    return "shown";
   }
   const r = await gh("PATCH", t.target, { body: text + filesText(t.mark, here) });
   if (!r.ok) {
     await logGithub(r);
   }
-  return r.ok;
+  return r.ok ? "shown" : r.status >= 500 ? "unknown" : "not";
 }
 
+/** The user stopped. `cancelled` is said only once everything is deleted. */
 async function cancel(env, ctx, ticket) {
-  const { uploads, cancelled } = await ledger(env, "cancel", { ticket });
-  await later(ctx, abort(env, uploads));
-  return answer(200, { cancelled });
+  const { discard: remains } = await ledger(env, "cancel", { ticket });
+  if (!remains) {
+    return answer(200, { cancelled: false });
+  }
+  const work = discard(env, remains);
+  // Goes on when the app does not wait for the answer.
+  ctx?.waitUntil?.(work.catch(() => {}));
+  try {
+    await work;
+  } catch (e) {
+    // The daily run tries again.
+    console.error("file discard", String(e));
+    return answer(503, { error: "storage_failed" });
+  }
+  return answer(200, { cancelled: true });
+}
+
+/** Deletes all that an upload put into the bucket; only then its room is free again. */
+async function discard(env, { ticket, uploads, keys }) {
+  await abort(env, uploads);
+  await env.REPORT_FILES.delete(keys);
+  await ledger(env, "discarded", { ticket });
 }
 
 async function abort(env, uploads) {
-  for (const { key, upload } of uploads) {
+  await Promise.all(uploads.map(async ({ key, upload }) => {
     try {
       await env.REPORT_FILES.resumeMultipartUpload(key, upload).abort();
     } catch (e) {
       // Already gone, or the bucket's own rule removes it.
       console.error("file abort", String(e));
     }
-  }
+  }));
 }
 
 /** Daily: what the bucket's lifecycle rule should have deleted, and the uploads nobody finished. */
@@ -266,11 +312,18 @@ export async function sweepFiles(env, now = Date.now()) {
   if (!env.LEDGER) {
     return;
   }
-  const { uploads } = await ledger(env, "sweep", { now });
+  const { discard: unfinished } = await ledger(env, "sweep", { now });
   if (!env.REPORT_FILES) {
     return;
   }
-  await abort(env, uploads);
+  for (const remains of unfinished) {
+    try {
+      await discard(env, remains);
+    } catch (e) {
+      // Tomorrow again; the others must not wait for it.
+      console.error("file discard", String(e));
+    }
+  }
   let cursor;
   do {
     const page = await env.REPORT_FILES.list({ cursor });

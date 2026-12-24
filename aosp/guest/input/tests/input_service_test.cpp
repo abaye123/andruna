@@ -326,11 +326,48 @@ int main(int argc, char** argv) {
         d3.writeInt32(99);
         if (!call(input, input_manager::TRANSACTION_getInputDevice, d3, &r3)) return 1;
         printf("MISSING_DEVICE null=%d\n", r3.readInt32() == 0 ? 1 : 0);
-        // An unimplemented method: Android's unsupported-operation reply.
+        // A method the service does not implement: no reply and no
+        // exception, so the Java proxy gives the caller its default.
         Parcel d4, r4;
         d4.writeInterfaceToken(String16(kInputManager));
-        input->transact(input_manager::TRANSACTION_getMousePointerSpeed, d4, &r4);
-        printf("UNSUPPORTED exception=%d\n", r4.readExceptionCode());
+        status_t s4 = input->transact(input_manager::TRANSACTION_getMousePointerSpeed, d4, &r4);
+        printf("UNANSWERED unknown=%d empty=%d\n", s4 == UNKNOWN_TRANSACTION ? 1 : 0,
+               r4.dataSize() == 0 ? 1 : 0);
+        // hasKeys(device, SOURCE_ANY, {back, enter, a controller's A}).
+        for (int32_t device : {-1, 1, 2, 99}) {
+            Parcel d6, r6;
+            d6.writeInterfaceToken(String16(kInputManager));
+            d6.writeInt32(device);
+            d6.writeInt32(static_cast<int32_t>(0xffffff00));
+            d6.writeInt32Vector(
+                    std::vector<int32_t>{AKEYCODE_BACK, AKEYCODE_ENTER, AKEYCODE_BUTTON_A});
+            d6.writeInt32(3);
+            if (!call(input, input_manager::TRANSACTION_hasKeys, d6, &r6)) return 1;
+            printf("HAS_KEYS device=%d any=%d", device, r6.readBool() ? 1 : 0);
+            int32_t n = r6.readInt32();
+            printf(" n=%d", n);
+            for (int32_t i = 0; i < n && i < 8; i++) printf(" %d", r6.readBool() ? 1 : 0);
+            printf("\n");
+        }
+        // An array for the answers that is shorter than the keys.
+        Parcel d7, r7;
+        d7.writeInterfaceToken(String16(kInputManager));
+        d7.writeInt32(-1);
+        d7.writeInt32(static_cast<int32_t>(0xffffff00));
+        d7.writeInt32Vector(std::vector<int32_t>{AKEYCODE_BACK, AKEYCODE_ENTER});
+        d7.writeInt32(1);
+        input->transact(input_manager::TRANSACTION_hasKeys, d7, &r7);
+        printf("HAS_KEYS_SHORT exception=%d\n", r7.readExceptionCode());
+        for (int32_t device : {1, 3}) {
+            Parcel d8, r8;
+            d8.writeInterfaceToken(String16(kInputManager));
+            d8.writeInt32(device);
+            d8.writeInt32(AKEYCODE_Q);
+            if (!call(input, input_manager::TRANSACTION_getKeyCodeForKeyLocation, d8, &r8)) {
+                return 1;
+            }
+            printf("KEY_LOCATION device=%d Q=%d\n", device, r8.readInt32());
+        }
         // setPointerIcon(PointerIcon TYPE_HAND, display 0, device 2, pointer 0, token).
         Parcel d5, r5;
         d5.writeInterfaceToken(String16(kInputManager));

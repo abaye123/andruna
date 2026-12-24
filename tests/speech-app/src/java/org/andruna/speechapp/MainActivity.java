@@ -4,8 +4,6 @@ import android.app.Activity;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.media.AudioAttributes;
-import android.media.AudioFormat;
-import android.media.AudioTrack;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.speech.tts.TextToSpeech;
@@ -296,10 +294,6 @@ public class MainActivity extends Activity {
     }
 
     private void speech() throws Exception {
-        // A PC may have none, as CI's do: what is played fails, the rest works.
-        boolean output = AudioTrack.getMinBufferSize(16_000, AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT) > 0;
-        report("sound output " + output);
         report("set en-US " + set(Locale.US));
         report("set he-IL " + set(Locale.forLanguageTag("he-IL")));
         // Not set: the language stays.
@@ -330,14 +324,12 @@ public class MainActivity extends Activity {
         String end = mEvents.until("q3", null);
         report("queue " + mEvents.order + (end.endsWith("done]") ? "" : " " + end));
 
-        if (output) {
-            // Flush: what is spoken stops, what waits never starts.
-            mTts.speak("long", TextToSpeech.QUEUE_ADD, null, "f1");
-            mTts.speak("one", TextToSpeech.QUEUE_ADD, null, "f2");
-            mEvents.until("f1", "start");
-            mTts.speak("one", TextToSpeech.QUEUE_FLUSH, null, "f3");
-            report("flushed " + last("f1") + ", " + last("f2") + ", " + last("f3"));
-        }
+        // Flush: what is spoken stops, what waits never starts.
+        mTts.speak("long", TextToSpeech.QUEUE_ADD, null, "f1");
+        mTts.speak("one", TextToSpeech.QUEUE_ADD, null, "f2");
+        mEvents.until("f1", "start");
+        mTts.speak("one", TextToSpeech.QUEUE_FLUSH, null, "f3");
+        report("flushed " + last("f1") + ", " + last("f2") + ", " + last("f3"));
 
         // A stopped utterance that is still synthesized keeps a place for a
         // while; the last one waits for it and is heard.
@@ -351,19 +343,15 @@ public class MainActivity extends Activity {
 
         // A second object of the app has the same engine and its own queue.
         TextToSpeech other = open("second init");
-        if (output) {
-            mTts.speak("long", TextToSpeech.QUEUE_ADD, null, "s1");
-            mEvents.until("s1", "start");
-            other.stop();
-            SystemClock.sleep(300);
-            report("other speaking=" + other.isSpeaking());
-        }
+        mTts.speak("long", TextToSpeech.QUEUE_ADD, null, "s1");
+        mEvents.until("s1", "start");
+        other.stop();
+        SystemClock.sleep(300);
+        report("other speaking=" + other.isSpeaking());
         other.shutdown();
-        if (output) {
-            long t = SystemClock.uptimeMillis();
-            report("stop " + mTts.stop() + " " + last("s1") + " soon="
-                    + (SystemClock.uptimeMillis() - t < 2000));
-        }
+        long t = SystemClock.uptimeMillis();
+        report("stop " + mTts.stop() + " " + last("s1") + " soon="
+                + (SystemClock.uptimeMillis() - t < 2000));
 
         report("file " + file("one two", "file"));
         mTts.setSpeechRate(2f);

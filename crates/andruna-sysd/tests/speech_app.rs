@@ -190,10 +190,6 @@ const SPEECH: &[&str] = &[
     "too long refused -1",
     "second init 0",
     "no voice -1",
-];
-
-/// And with a sound output.
-const PLAYED: &[&str] = &[
     "speak [begin 16000/2/1, start, range 0-3@0, range 4-7@3200, range 8-13@6400, done]",
     "blank [begin 16000/2/1, start, done]",
     "queue [q1, q2, q3]",
@@ -204,20 +200,8 @@ const PLAYED: &[&str] = &[
     "own engine speaks [begin 16000/2/1, start, done]",
 ];
 
-/// Without one, as on CI: each utterance ends with ERROR_OUTPUT, and the
-/// next one is spoken.
-const NOT_PLAYED: &[&str] = &[
-    "speak [begin 16000/2/1, start, error -5]",
-    "blank [begin 16000/2/1, start, error -5]",
-    "queue [q1, q2, q3] [begin 16000/2/1, start, error -5]",
-    "typed stop, stop, [begin 16000/2/1, start, error -5]",
-    "own engine speaks [begin 16000/2/1, start, error -5]",
-];
-
 fn expect_speech(seen: &[String]) {
     expect(seen, SPEECH);
-    let output = seen.iter().any(|e| e == "sound output true");
-    expect(seen, if output { PLAYED } else { NOT_PLAYED });
 }
 
 #[test]

@@ -185,6 +185,8 @@ public static class SysdWire
         public const ushort AccountAccess = 13;
         public const ushort FrameImage = 14;
         public const ushort MediaRequest = 15;
+
+        public const ushort WifiJoin = 17;
         public const ushort SavePassword = 7;
         public const ushort Install = 8;
         public const ushort Uninstall = 9;
@@ -621,6 +623,18 @@ public static class SysdWire
                     b.U8((byte)m.Action);
                     b.U32(m.Count);
                     b.Strs(m.Names);
+                    break;
+                case DialogBody.WifiJoin j:
+                    type = DialogType.WifiJoin;
+                    b.U32((uint)j.Networks.Count);
+                    foreach (var n in j.Networks)
+                    {
+                        b.Str(n.Name);
+                        b.U8(n.Secured ? (byte)1 : (byte)0);
+                        b.U8(n.Bars);
+                    }
+
+                    b.U8(j.Leaves ? (byte)1 : (byte)0);
                     break;
                 case DialogBody.TakePicture t:
                     type = DialogType.TakePicture;
@@ -1210,6 +1224,7 @@ public static class SysdWire
                 DialogType.Accounts => new DialogBody.Accounts(body.StrList(), body.StrList()),
                 DialogType.AccountAccess => new DialogBody.AccountAccess(body.Str(), body.Str()),
                 DialogType.MediaRequest => new DialogBody.MediaRequest((MediaAction)body.U8(), body.U32(), body.StrList()),
+                DialogType.WifiJoin => body.WifiJoinOf(),
                 DialogType.TakePicture => new DialogBody.TakePicture(body.Str(), body.Bool()),
                 DialogType.FrameImage => new DialogBody.FrameImage(body.Str(), body.U32(), body.U32()),
                 DialogType.SignInOffer => new DialogBody.SignInOffer(body.I32(), body.I32(), body.U32(), body.U32(), body.Bool(), body.StrList()),
@@ -1240,6 +1255,17 @@ public static class SysdWire
             }
 
             return new DialogBody.InstallSet(apps);
+        }
+
+        private DialogBody.WifiJoin WifiJoinOf()
+        {
+            var networks = new List<WifiJoinNetwork>();
+            for (var n = U32(); n > 0; n--)
+            {
+                networks.Add(new WifiJoinNetwork(Str(), Bool(), U8()));
+            }
+
+            return new DialogBody.WifiJoin(networks, Bool());
         }
 
         private DialogBody.Chooser ChooserOf()

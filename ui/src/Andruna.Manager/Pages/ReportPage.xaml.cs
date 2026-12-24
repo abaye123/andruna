@@ -42,7 +42,7 @@ public sealed partial class ReportPage : Page
     private int _previewRun;
 
     /// <summary>The proof that the report is the user's (ADR 0266), one for each report.</summary>
-    private ReplySecret _secret = ReplySecret.New();
+    private readonly DraftSecret _secret = new();
 
     /// <summary>What the service takes of installation files; null while that is not known, and when it takes none.</summary>
     private FilesOffer? _offer;
@@ -328,16 +328,24 @@ public sealed partial class ReportPage : Page
         _previewTimer.Start();
     }
 
+    /// <summary>What the user chose and wrote; the logs go on by themselves and make no other report.</summary>
+    private object?[] Written() => new object?[]
+    {
+        Kind, _package, Description.Text, _crash, AppLog.IsChecked, SystemLog.IsChecked, SendsFiles,
+    }.Concat(Pictures.Select(p => (object?)p.Sent)).ToArray();
+
     /// <summary>What is sent for the page as it is now.</summary>
     private Task<ReportPayload> PayloadAsync()
     {
         var (kind, package, text, crash, pictures) = (Kind, _package, Description.Text, _crash, Pictures.Count);
         var (appLog, systemLog) = (AppLog.IsChecked == true, SystemLog.IsChecked == true);
-        var (reporter, files) = (_secret.Hash, SendsFiles ? _apkList : null);
+        _secret.Changed(Written());
+        var (secret, files) = (_secret.Value, SendsFiles ? _apkList : null);
         return Task.Run(() => Vm.BuildSendPayload(
             kind, package, text, crash?.ExitCode ?? 0, crash?.Reason, appLog, systemLog, crash?.Closed ?? false, crash?.Details, pictures) with
         {
-            Reporter = reporter,
+            Reporter = secret.Hash,
+            RequestId = secret.RequestId,
             InstallationFiles = files,
         });
     }
@@ -514,7 +522,7 @@ public sealed partial class ReportPage : Page
     private void Reset()
     {
         (_package, _crash) = (null, null);
-        _secret = ReplySecret.New();
+        _secret.Renew();
         (_apks, _apkList) = (Array.Empty<string>(), Array.Empty<AnnouncedFile>());
         FilesCheck.IsChecked = false;
         Description.Text = string.Empty;
@@ -547,8 +555,9 @@ public sealed partial class ReportPage : Page
             Pictures.Select(p => p.Sent).ToList(),
             SendsFiles ? _apks : Array.Empty<string>(),
             _offer,
-            _secret,
+            _secret.Value,
             string.Join(": ", new[] { label, first }.Where(t => !string.IsNullOrEmpty(t))));
+        _secret.Tried(Written());
         SetBusy(true);
         try
         {
@@ -632,6 +641,7 @@ public sealed partial class ReportPage : Page
             FilesResult.NoRoom => Loc.Get("ReportFilesNoRoom"),
             FilesResult.NotAccepted => Loc.Get("ReportFilesNotAccepted"),
             FilesResult.Cancelled => Loc.Get("ReportFilesCancelled"),
+            FilesResult.Stopped => Loc.Get("ReportFilesStopped"),
             _ => Loc.Get("ReportFilesFailed"),
         };
         var filesMissing = outcome.Files is not (FilesResult.None or FilesResult.Sent);

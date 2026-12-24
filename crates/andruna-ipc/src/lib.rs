@@ -52,8 +52,8 @@ pub use proto::{
     PasswordsRequest, PasswordsResponse, PermissionDialog, PermissionSetting, PermissionState,
     PickedDocument, PickerMode, Progress, Request, Response, RunState, RunningApp,
     SavePasswordDialog, SavedSignIn, SignInOfferDialog, SiteLink, SiteState, Status,
-    TakePictureDialog, TaskWindowState, UninstallDialog, WindowsLocation, choice,
-    is_valid_activity_name, is_valid_package_name,
+    TakePictureDialog, TaskWindowState, UninstallDialog, WifiJoinDialog, WifiNetwork,
+    WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
 };
 pub use proto::{AdapterInfo, AppNetworkState, ProxyMode};
 pub use proto::{

@@ -363,6 +363,15 @@
   <data name="SettingsAlarmsWakeDescription" xml:space="preserve">
     <value>An alarm clock or an exact reminder of an app also goes off while the PC sleeps, as long as you are signed in to Windows. Windows' power settings may not allow it, for example on battery. A PC that is switched off does not start.</value>
   </data>
+  <data name="SettingsGraphicsHeader" xml:space="preserve">
+    <value>Graphics</value>
+  </data>
+  <data name="SettingsVulkanTitle" xml:space="preserve">
+    <value>Vulkan for apps</value>
+  </data>
+  <data name="SettingsVulkanDescription" xml:space="preserve">
+    <value>Games and other apps may draw with Vulkan when this PC's graphics driver supports it. Turn it off if an app shows a wrong picture, freezes or closes; most apps then draw in another way, but an app that needs Vulkan may not work. An app that is open gets the change the next time it starts.</value>
+  </data>
   <data name="SettingsCameraHeader" xml:space="preserve">
     <value>Camera</value>
   </data>
@@ -464,6 +473,33 @@
   </data>
   <data name="ChooserCancel" xml:space="preserve">
     <value>Cancel</value>
+  </data>
+  <data name="WifiJoinWindowTitle" xml:space="preserve">
+    <value>Connect to a Wi-Fi network</value>
+  </data>
+  <data name="WifiJoinHeadingOne" xml:space="preserve">
+    <value>Connect this computer to ⁨{1}⁩ for ⁨{0}⁩?</value>
+  </data>
+  <data name="WifiJoinHeadingMany" xml:space="preserve">
+    <value>⁨{0}⁩ wants to use a Wi-Fi network. Choose one to connect to</value>
+  </data>
+  <data name="WifiJoinLeaves" xml:space="preserve">
+    <value>This computer leaves the Wi-Fi network it is on now, and has no internet through it meanwhile. It goes back when the app is done or closes.</value>
+  </data>
+  <data name="WifiJoinStays" xml:space="preserve">
+    <value>This computer is on no Wi-Fi network now. It leaves this one when the app is done or closes.</value>
+  </data>
+  <data name="WifiJoinSecured" xml:space="preserve">
+    <value>Secured</value>
+  </data>
+  <data name="WifiJoinOpen" xml:space="preserve">
+    <value>Open: others nearby can see what is sent</value>
+  </data>
+  <data name="WifiJoinNotHeard" xml:space="preserve">
+    <value>Not in range at the moment</value>
+  </data>
+  <data name="WifiJoinHiddenName" xml:space="preserve">
+    <value>Hidden network</value>
   </data>
   <data name="AppSectionDefaults" xml:space="preserve">
     <value>Open by default</value>
@@ -1013,6 +1049,9 @@
   </data>
   <data name="LibraryOpenApp" xml:space="preserve">
     <value>Open &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="LibraryMoreActions" xml:space="preserve">
+    <value>More actions for &#x2068;{0}&#x2069;</value>
   </data>
   <data name="InstallDialogTitle" xml:space="preserve">
     <value>Install an app</value>
@@ -2680,6 +2719,9 @@
   </data>
   <data name="ReportFilesCancelled" xml:space="preserve">
     <value>You stopped the installation files. What had arrived of them is deleted.</value>
+  </data>
+  <data name="ReportFilesStopped" xml:space="preserve">
+    <value>You stopped the installation files. The service did not confirm that what had arrived of them is deleted; anything left is deleted within 31 days at most.</value>
   </data>
   <data name="ReportFilesCheck" xml:space="preserve">
     <value>Include the app's installation files (&#x2068;{0}&#x2069;)</value>

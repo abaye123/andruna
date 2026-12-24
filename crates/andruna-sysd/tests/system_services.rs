@@ -707,6 +707,36 @@ fn with_inputd(r: &[String]) {
         "dex_load ok=true",
         // The default strategy from the input service (ADR 0154).
         "velocity_tracker moving_right=true",
+        // Calls that wait for the service's answer, or whose answer is
+        // never null on Android (AnsweredCalls.java, ADR 0052).
+        "geocoder from=0 name=0 at_once=true",
+        "health_stats measured=false other=SecurityException",
+        "keyguard_dismiss answer=error",
+        "prepare_credential password=prepared passkey=TYPE_NOT_SUPPORTED_ERROR",
+        "running_services pid=true process=true started=false foreground=false clients=1 \
+         since=true own=true none=0 gone=true",
+        "user_restrictions user=0 app=0 other=SecurityException",
+        "audio_routing routed=true listed=true",
+        "media_router2 routes=1 system=true named=true volume=true/15 released=false \
+         discovered=true",
+        "profiles own=true",
+        "window_id same=true",
+        // Managers of what this device has nothing of, never null on a
+        // phone (EmptyManagers.java, ADR 0139).
+        "cross_profile targets=0 can=false/false other=SecurityException",
+        "sensor_privacy camera=false microphone=false",
+        "usb devices=0 accessories=null",
+        "vpn asks=true answer=0",
+        "game mode=1",
+        "grammar own=0",
+        "dropbox enabled=false entry=null",
+        "fs_verity supported=false",
+        // What an app sets for a call (CallAudio.java, ADR 0273); a phone
+        // call's mode is not an app's to set.
+        "call_mode modes=0,1,3,3,0 heard=[1, 3, 0]",
+        "call_microphone muted=false,true,false heard=[true, false]",
+        "call_device listed=true accepted=true speakerphone=true off=true",
+        "call_bluetooth states=[2, 0] on=false",
     ] {
         assert!(r.iter().any(|l| l == want), "{want:?} missing in {r:?}");
     }

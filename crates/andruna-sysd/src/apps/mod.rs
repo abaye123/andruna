@@ -461,6 +461,8 @@ impl HostProcess {
 /// What the supervisor provides to a start.
 pub struct StartContext<'a> {
     pub layout: &'a Layout,
+    /// Whether the process has Vulkan ([`crate::vulkan::for_apps`]).
+    pub vulkan: bool,
     /// Which process of the package is started, and whether it is the main
     /// one.
     pub key: ProcessKey,
@@ -490,6 +492,8 @@ pub struct StartContext<'a> {
     /// Told when the app starts using the microphone (`true`: its first
     /// capture started) and stops (`false`); sysd shows it (ADR 0176).
     pub microphone_use: Option<UseSink>,
+    /// While it is set, the app's captures deliver silence (ADR 0273).
+    pub microphone_muted: Arc<AtomicBool>,
     /// Decides each camera the app opens (the package's `CAMERA` check,
     /// ADR 0151); `None`: the process gets no camera channel.
     pub camera: Option<CaptureCheck>,
@@ -527,12 +531,13 @@ pub type CaptureCheck = Arc<dyn Fn() -> bool + Send + Sync>;
 pub type UseSink = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// sysd's side of an app's captures (andruna-media's `remote::Hooks`):
-/// Windows' microphone setting, logged when it refuses, and the
-/// microphone's use, logged and passed on.
+/// Windows' microphone setting, logged when it refuses, the microphone's
+/// use, logged and passed on, and its mute.
 struct CaptureHooks {
     package: String,
     on_use: Option<UseSink>,
     uses: Arc<in_use::InUse>,
+    muted: Arc<AtomicBool>,
 }
 
 impl andruna_media::remote::Hooks for CaptureHooks {
@@ -558,6 +563,10 @@ impl andruna_media::remote::Hooks for CaptureHooks {
 
     fn silenced(&self) -> Arc<AtomicBool> {
         self.uses.microphone_blocked()
+    }
+
+    fn muted(&self) -> Arc<AtomicBool> {
+        self.muted.clone()
     }
 }
 
@@ -834,6 +843,9 @@ pub fn start_host(
     let caps = appcontainer::capabilities_for(&pkg.permissions);
     let mut env = appcontainer::container_environment(&temp);
     env.extend(ctx.config.environment.iter().cloned());
+    if ctx.vulkan {
+        env.push(crate::vulkan::ENV.into());
+    }
     env.push(format!(
         "{AUDIO_SESSION_NAME_ENV}={}",
         ctx.label.unwrap_or(&pkg.name)
@@ -951,6 +963,7 @@ pub fn start_host(
             package: pkg.name.clone(),
             on_use: ctx.microphone_use.clone(),
             uses: ctx.in_use.clone(),
+            muted: ctx.microphone_muted.clone(),
         };
         let served = thread::Builder::new()
             .name(format!("capture-{}", p.pid))

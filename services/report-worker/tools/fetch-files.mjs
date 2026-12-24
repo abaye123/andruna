@@ -38,7 +38,7 @@ get(`issue/${issue}/${comment ? `comment-${comment}` : "report"}.json`, listFile
 let failed = 0;
 for (const f of JSON.parse(readFileSync(listFile, "utf8")).files) {
   // The names and keys become a path and a command here.
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.apk$/.test(f.name) || !/^files\/[0-9a-f]{64}-[0-9a-f]{32}$/.test(f.key)) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.apk$/.test(f.name) || !/^files\/[0-9a-f]{32}\/\d{1,2}$/.test(f.key)) {
     throw new Error("the list is not one the worker wrote");
   }
   const file = join(folder, f.name);

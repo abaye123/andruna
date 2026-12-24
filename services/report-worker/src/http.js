@@ -3,6 +3,9 @@
 
 import { randomId } from "./pictures.js";
 
+/** GitHub's answer is waited for this long; the app waits 30 seconds in all. */
+const GITHUB_TIMEOUT = 20_000;
+
 const DEFAULT_REPO = "abaye123/andruna";
 export const HOUR = 3600;
 export const DAY = 24 * HOUR;
@@ -33,6 +36,7 @@ export function githubApi(env) {
         ...(json ? { "Content-Type": "application/json" } : {}),
       },
       body: json ? JSON.stringify(json) : undefined,
+      signal: AbortSignal.timeout(GITHUB_TIMEOUT),
     });
 }
 
@@ -46,12 +50,50 @@ export async function logGithub(r) {
   console.error("github", r.status, (await r.text()).slice(0, 500));
 }
 
+let bot = null;
+
+/** For tests: forgets which account the worker writes as. */
+export function forgetBot() {
+  bot = null;
+}
+
 /**
- * Counts this request against each limit for `window` seconds, in the
- * Cache API of the data center that serves it: best effort, as each data
- * center keeps its own counts and the cache may drop an entry early.
+ * The account the token belongs to, which writes every issue and comment of
+ * the worker. Null when GitHub does not say: then nobody can tell what was
+ * written through the app, and whoever asks has to fail.
  */
-export async function allow(limits, ctx, window) {
+export async function writer(env, api = githubApi(env)) {
+  if (!bot) {
+    try {
+      const r = await api("GET", "/user");
+      bot = r.ok ? ((await r.json()).login ?? null) : null;
+    } catch (e) {
+      console.error("github user", String(e));
+    }
+  }
+  return bot;
+}
+
+/**
+ * Counts a request against limits for `window` seconds, all or none.
+ * `limitsOf(who)` gives `[{ key, limit }]` for the name the client is counted
+ * under. `counted` is for `ledger("refund")`.
+ */
+export async function allowed(env, ctx, ip, window, limitsOf) {
+  if (!env.LEDGER) {
+    return { ok: await allow(limitsOf(ip), ctx, window), counted: [] };
+  }
+  const r = await ledger(env, "allow", { limits: limitsOf(await countedAs(ip, env)), window });
+  return { ok: !r.error, counted: r.counted ?? [] };
+}
+
+/**
+ * The limits of a deployment without the ledger, in the Cache API of the
+ * data center that serves the request: best effort only. Requests at the
+ * same moment all pass, each data center counts by itself, and Cloudflare
+ * does not promise that the cache works on a workers.dev address.
+ */
+async function allow(limits, ctx, window) {
   const cache = caches.default;
   const now = Math.floor(Date.now() / 1000);
   const entries = [];
@@ -127,9 +169,12 @@ export async function countedAs(ip, env, now = Date.now()) {
   return hex(await crypto.subtle.sign("HMAC", key, encoder.encode(`${day} ${network(ip)}`))).slice(0, 32);
 }
 
-/** Asks the ledger, the one place that counts and remembers without races. */
-export async function ledger(env, op, args) {
-  const stub = env.LEDGER.get(env.LEDGER.idFromName("ledger"));
+/**
+ * Asks the ledger, the one place that counts and remembers without races.
+ * `name`: "ledger", or "reads" for the object that reads GitHub (src/reads.js).
+ */
+export async function ledger(env, op, args, name = "ledger") {
+  const stub = env.LEDGER.get(env.LEDGER.idFromName(name));
   const r = await stub.fetch("https://ledger.invalid/", { method: "POST", body: JSON.stringify({ op, now: Date.now(), ...args }) });
   if (!r.ok) {
     throw new Error(`ledger ${op}: ${r.status}`);

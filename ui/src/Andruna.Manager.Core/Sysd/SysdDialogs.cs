@@ -97,6 +97,15 @@ public sealed record PickOutcome(ulong ShownUs, IReadOnlyList<PickedDocument> Do
 /// </summary>
 public sealed record ChooserTarget(string Package, string Activity, string Label, string Detail, string IconPngPath);
 
+/// <summary>
+/// One Wi-Fi network an app asks to join (ADR 0267): its name, whether it
+/// is protected, and 0 to 4 bars, or <see cref="NotHeard"/>.
+/// </summary>
+public sealed record WifiJoinNetwork(string Name, bool Secured, byte Bars)
+{
+    public const byte NotHeard = 255;
+}
+
 /// <summary>What a system dialog asks.</summary>
 public abstract record DialogBody
 {
@@ -228,6 +237,22 @@ public abstract record DialogBody
 
         // The files' names are in no log.
         public override string ToString() => $"MediaRequest {{ {Action}, {Count} }}";
+    }
+
+    /// <summary>
+    /// Whether the PC joins one of these Wi-Fi networks for the dialog's app
+    /// (type 17, ADR 0267). Answered with the network's number, from 1.
+    /// <paramref name="Leaves"/>: the PC is on another network of that adapter
+    /// now, and leaves it meanwhile.
+    /// </summary>
+    public sealed record WifiJoin(IReadOnlyList<WifiJoinNetwork> Networks, bool Leaves) : DialogBody
+    {
+        public bool Equals(WifiJoin? other) => other is not null && Leaves == other.Leaves && Networks.SequenceEqual(other.Networks);
+
+        public override int GetHashCode() => Networks.Count;
+
+        // The networks' names are in no log.
+        public override string ToString() => $"WifiJoin {{ {Networks.Count} }}";
     }
 
     /// <summary>

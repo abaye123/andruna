@@ -30,6 +30,7 @@
 
 pub mod a11y;
 pub mod android;
+pub mod app_drag;
 pub mod channel;
 pub mod child_input;
 pub mod chrome;

@@ -70,6 +70,7 @@ mod dialog_type {
     pub const FRAME_IMAGE: u16 = 14;
     pub const MEDIA_REQUEST: u16 = 15;
     pub const INSTALL_SET: u16 = 16;
+    pub const WIFI_JOIN: u16 = 17;
 }
 
 /// The user's choice in a dialog, by dialog type. 0 is always "closed
@@ -124,6 +125,11 @@ pub mod choice {
 
     /// Accounts: the account `index` (its number is one more).
     pub fn account(index: u16) -> u16 {
+        index + 1
+    }
+
+    /// Wi-Fi: the network `index` (its number is one more).
+    pub fn wifi_network(index: u16) -> u16 {
         index + 1
     }
 
@@ -486,6 +492,41 @@ impl fmt::Debug for MediaRequestDialog {
     }
 }
 
+/// One network a [`WifiJoinDialog`] offers.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WifiNetwork {
+    /// Its name as text; comes from the air, so sysd took out what could
+    /// change how the dialog reads.
+    pub name: String,
+    /// It has a password (or encrypts without one).
+    pub secured: bool,
+    /// 0 to 4 bars; [`WifiNetwork::NOT_HEARD`] when it was not heard.
+    pub bars: u8,
+}
+
+impl WifiNetwork {
+    pub const NOT_HEARD: u8 = 255;
+}
+
+/// Whether the PC joins a Wi-Fi network for the app (type 17, ADR 0267).
+/// Answered with [`choice::wifi_network`] or [`choice::DISMISSED`].
+#[derive(Clone, PartialEq, Eq)]
+pub struct WifiJoinDialog {
+    /// The strongest first; at least one.
+    pub networks: Vec<WifiNetwork>,
+    /// The adapter is on a network now, which the PC leaves meanwhile.
+    pub leaves: bool,
+}
+
+impl fmt::Debug for WifiJoinDialog {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WifiJoinDialog")
+            .field("networks", &self.networks.len())
+            .field("leaves", &self.leaves)
+            .finish()
+    }
+}
+
 /// What a dialog asks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DialogBody {
@@ -521,6 +562,8 @@ pub enum DialogBody {
     MediaRequest(MediaRequestDialog),
     /// Type 16.
     InstallSet(InstallSetDialog),
+    /// Type 17.
+    WifiJoin(WifiJoinDialog),
     /// A type this version does not know; its body was skipped.
     Unknown(u16),
 }
@@ -552,6 +595,7 @@ impl DialogBody {
             Self::Uninstall(_) => matches!(c, choice::DISMISSED | choice::UNINSTALL),
             Self::InstallFailed(_) => c == choice::DISMISSED,
             Self::Accounts(d) => usize::from(c) <= d.names.len(),
+            Self::WifiJoin(d) => usize::from(c) <= d.networks.len(),
             Self::AccountAccess(_) | Self::MediaRequest(_) => {
                 matches!(c, choice::DISMISSED | choice::ALLOW | choice::DENY)
             }
@@ -702,6 +746,16 @@ pub(super) fn write_body(w: &mut Writer, b: &DialogBody) {
             body.strs(&d.apps);
             dialog_type::ACCOUNTS
         }
+        DialogBody::WifiJoin(d) => {
+            body.u32(d.networks.len() as u32);
+            for n in &d.networks {
+                body.str(&n.name);
+                body.u8(u8::from(n.secured));
+                body.u8(n.bars);
+            }
+            body.u8(u8::from(d.leaves));
+            dialog_type::WIFI_JOIN
+        }
         DialogBody::AccountAccess(d) => {
             body.str(&d.account);
             body.str(&d.app);
@@ -790,6 +844,21 @@ pub(super) fn read_body(r: &mut Reader<'_>) -> Result<DialogBody, DecodeError> {
             names: b.strs()?,
             apps: b.strs()?,
         }),
+        dialog_type::WIFI_JOIN => {
+            let n = b.count(6)?;
+            let mut networks = Vec::with_capacity(n);
+            for _ in 0..n {
+                networks.push(WifiNetwork {
+                    name: b.str()?,
+                    secured: b.bool()?,
+                    bars: b.u8()?,
+                });
+            }
+            DialogBody::WifiJoin(WifiJoinDialog {
+                networks,
+                leaves: b.bool()?,
+            })
+        }
         dialog_type::ACCOUNT_ACCESS => DialogBody::AccountAccess(AccountAccessDialog {
             account: b.str()?,
             app: b.str()?,
@@ -1170,6 +1239,35 @@ mod tests {
         d.installed_version_code = 0;
         d.installed_version_name.clear();
         assert!(!d.is_update());
+    }
+
+    #[test]
+    fn a_wifi_question_is_answered_with_one_of_its_networks() {
+        let network = |name: &str, bars| WifiNetwork {
+            name: name.into(),
+            secured: bars == 4,
+            bars,
+        };
+        for n in 0..4u16 {
+            let all = [
+                network("Lamp-1", 4),
+                network("\u{5de}\u{5e0}\u{5d5}\u{5e8}\u{5d4}", 1),
+                network("", WifiNetwork::NOT_HEARD),
+            ];
+            let b = DialogBody::WifiJoin(WifiJoinDialog {
+                networks: all[..usize::from(n.min(3))].to_vec(),
+                leaves: n % 2 == 1,
+            });
+            let mut w = Writer(Vec::new());
+            write_body(&mut w, &b);
+            let mut r = Reader(&w.0);
+            assert_eq!(read_body(&mut r).unwrap(), b);
+            r.end().unwrap();
+            assert!(b.accepts(choice::DISMISSED));
+            assert!(n == 0 || b.accepts(choice::wifi_network(n.min(3) - 1)));
+            assert!(!b.accepts(choice::wifi_network(n.min(3))));
+            assert!(!format!("{b:?}").contains("Lamp"));
+        }
     }
 
     #[test]

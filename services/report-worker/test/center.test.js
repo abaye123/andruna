@@ -1,10 +1,12 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { forgetBot } from "../src/center.js";
 import { network } from "../src/http.js";
 import { commentRow, searchQuery } from "../src/reader.js";
 import { MAX_REPLY, parseReply, replyBody, reporterMarker, reporterOf, validateReply } from "../src/replies.js";
 import worker from "../src/worker.js";
+import { MAX_BODY_BYTES } from "../src/report.js";
 import { BOT, fakeCache, fakeGithub, fakeLedger, sha256 } from "../testing/fakes.js";
 
 let gh;
@@ -71,6 +73,7 @@ test("a page is asked of GitHub once, and an unchanged one is not sent again", a
   const same = await get(`/issues/${n}`, { "If-None-Match": `W/${a.headers.get("ETag")}` });
   assert.deepEqual([same.status, same.json, gh.calls], [304, null, []]);
   cache.clear();
+  env.LEDGER.stop("reads");
   gh.issues.get(n).comments = 4;
   assert.equal((await get(`/issues/${n}`, { "If-None-Match": a.headers.get("ETag") })).status, 200);
 });
@@ -103,6 +106,7 @@ test("unknown, deleted, busy and broken are told apart", async () => {
 test("the activity page names nobody's follows and leaves the automatic lists out", async () => {
   assert.deepEqual((await get("/activity")).json, { ok: true, error: null, issues: [], oldest: null, more: false });
   cache.clear();
+  env.LEDGER.stop("reads");
   gh.issue({ number: 1, updated_at: "2026-12-03T00:00:00Z", comments: 2 });
   gh.issue({ number: 2, updated_at: "2026-12-02T00:00:00Z", labels: [{ name: "from-app" }, { name: "installer-source" }] });
   const { json } = await get("/activity");
@@ -269,4 +273,210 @@ test("a reply is read back as it was written", () => {
   assert.equal(back.text.replace(/\\(.)/g, "$1").replace("&amp;", "&"), text);
   assert.equal(parseReply("no"), null);
   assert.equal(commentRow({ id: 1, body: null, user: { login: BOT } }, BOT).body, "");
+});
+
+test("a thousand readers at once: one page is asked once, many pages never beyond the limits, and a report is still filed", async () => {
+  for (const works of [true, false]) {
+    fakeCache(works);
+    env.LEDGER = fakeLedger(env);
+    const n = gh.issue({}).number;
+    gh.calls.length = 0;
+    const all = await Promise.all(Array.from({ length: 1000 }, () => get(`/issues/${n}`)));
+    assert.ok(all.every((r) => r.status === 200));
+    assert.equal(gh.calls.filter((c) => c === `GET /issues/${n}`).length, 1, `cache works: ${works}`);
+    assert.equal((await get(`/issues/${n}`)).status, 200);
+    assert.equal(gh.calls.filter((c) => c === `GET /issues/${n}`).length, 1, "kept without the cache");
+  }
+
+  // One network, different pages at once; then many networks, for an hour.
+  const real = Date.now;
+  let now = real();
+  Date.now = () => now;
+  try {
+    env.LEDGER = fakeLedger(env);
+    gh.calls.length = 0;
+    await Promise.all(Array.from({ length: 1000 }, (_, i) => get(`/issues/${5000 + i}`)));
+    assert.ok(gh.calls.length <= 601, String(gh.calls.length));
+    for (let minute = 1; minute < 10; minute++) {
+      now += 60_001;
+      ip = `203.0.113.${100 + minute}`;
+      env.LEDGER.stop("reads");
+      await Promise.all(Array.from({ length: 700 }, (_, i) => get(`/issues/${10000 * minute + i}`)));
+    }
+    assert.ok(gh.calls.length <= 2010, String(gh.calls.length));
+    const filed = await call("POST", "/report", PROBLEM);
+    assert.equal(filed.status, 201);
+  } finally {
+    Date.now = real;
+  }
+});
+
+test("searches at once stay below GitHub's 30 a minute", async () => {
+  await Promise.all(Array.from({ length: 200 }, (_, i) => get(`/issues?q=word${i}`)));
+  assert.equal(gh.searches.length, 20);
+});
+
+test("when little of the token's hour is left, reading stops and reports go on", async () => {
+  const reset = Math.floor(Date.now() / 1000) + 1800;
+  gh.answer = (method, path) => (path === "/issues/7" ? new Response("{}", { status: 404, headers: { "X-RateLimit-Remaining": "1400", "X-RateLimit-Reset": String(reset) } }) : undefined);
+  await get("/issues/7");
+  const n = gh.issue({}).number;
+  const r = await get(`/issues/${n}`);
+  assert.equal(r.status, 429);
+  assert.ok(Number(r.headers.get("Retry-After")) > 1700);
+  assert.equal((await call("POST", "/report", PROBLEM)).status, 201);
+});
+
+test("report limits hold for requests at the same moment, and keep no address", async () => {
+  const both = await Promise.all(Array.from({ length: 20 }, (_, i) => call("POST", "/report", { ...PROBLEM, reason: "app", package: `a.b${i}` })));
+  assert.equal(both.filter((r) => r.status === 201).length, 5);
+  assert.equal(gh.issues.size, 5);
+  assert.ok(!JSON.stringify([...env.LEDGER.data]).includes(ip));
+});
+
+test("without the ledger nothing is read, and reports are filed", async () => {
+  delete env.LEDGER;
+  assert.equal((await get("/issues/5")).json.error, "not_configured");
+  assert.equal((await get("/service")).json.issues, false);
+  assert.equal((await call("POST", "/report", PROBLEM)).status, 201);
+});
+
+test("one address cannot use up the day of all, and refused replies are not counted", async () => {
+  const real = Date.now;
+  let now = Date.parse("2026-12-24T00:00:01Z");
+  Date.now = () => now;
+  try {
+    let posted = 0;
+    for (let hour = 0; hour < 20; hour++) {
+      for (let i = 0; i < 30; i++) {
+        posted += (await reply(gh.issue({}).number)).status === 201 ? 1 : 0;
+      }
+      now += 3_600_001;
+    }
+    assert.equal(posted, 60);
+    ip = "203.0.113.10";
+    assert.equal((await reply(gh.issue({}).number)).status, 201);
+
+    ip = "203.0.113.11";
+    const locked = gh.issue({ locked: true }).number;
+    for (let i = 0; i < 40; i++) {
+      assert.equal((await reply(locked)).json.error, "locked", String(i));
+    }
+    gh.issues.get(locked).locked = false;
+    assert.equal((await reply(locked)).status, 201, "none of them counted");
+    assert.equal(env.LEDGER.data.get("count/reply-all").n, 62);
+    // But not for ever: each of them asked GitHub.
+    gh.issues.get(locked).locked = true;
+    let status = 0;
+    for (let i = 0; i < 20; i++) {
+      status = (await reply(locked)).status;
+    }
+    assert.equal(status, 429);
+  } finally {
+    Date.now = real;
+  }
+});
+
+test("while GitHub does not say which account the worker is, nothing is posted twice and nobody is called the developer", async () => {
+  const n = gh.issue({ author_association: "OWNER" }).number;
+  gh.comment(n, { body: replyBody("hello", "0a".repeat(16), ""), author_association: "OWNER" });
+  const request_id = id();
+  assert.equal((await losingAnswers(() => reply(n, { request_id }))).status, 502);
+  forgetBot();
+  gh.answer = (method, path) => (path === "/user" ? new Response("{}", { status: 500 }) : undefined);
+  assert.equal((await reply(n, { request_id })).status, 502);
+  assert.equal(gh.commentsOf(n).length, 2);
+  assert.deepEqual([(await get(`/issues/${n}`)).status, (await get(`/issues/${n}/comments`)).status], [502, 502]);
+  assert.equal((await reply(n)).status, 502);
+  gh.answer = () => undefined;
+  assert.equal((await reply(n, { request_id })).status, 200);
+  assert.equal(gh.commentsOf(n).length, 2);
+  assert.equal((await get(`/issues/${n}/comments`)).json.comments[0].author, "user");
+});
+
+const PROBLEM = { kind: "problem", reason: "andruna", andruna_version: "0.1.0", windows_version: "10", architecture: "X64", description: "It does not start" };
+const CRASH = { kind: "crash", reason: "exception", package: "a.b", andruna_version: "0.1.0", windows_version: "10", architecture: "X64", crash: "java.lang.IllegalStateException: x" };
+
+/** GitHub does what it is asked, and its answer to a POST is lost. */
+async function losingAnswers(work) {
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const r = await real(url, init);
+    if (init.method === "POST") {
+      throw new Error("the connection was cut");
+    }
+    return r;
+  };
+  try {
+    return await work();
+  } finally {
+    globalThis.fetch = real;
+  }
+}
+
+test("a report whose answer was lost is filed once, as an issue and as a comment", async () => {
+  const mine = { ...PROBLEM, reporter: sha256("one"), request_id: id() };
+  assert.equal((await losingAnswers(() => call("POST", "/report", mine))).status, 502);
+  assert.equal(gh.issues.size, 1);
+  const again = await call("POST", "/report", mine);
+  assert.deepEqual([again.status, again.json.duplicate, gh.issues.size], [200, false, 1]);
+  // The app did not get the answer: the same one again, and nothing new.
+  assert.deepEqual((await call("POST", "/report", mine)).json, again.json);
+  assert.equal(gh.issues.size, 1);
+
+  await call("POST", "/report", { ...CRASH, reporter: sha256("first"), request_id: id() });
+  ip = "203.0.113.10";
+  const second = { ...CRASH, reporter: sha256("second"), request_id: id() };
+  assert.equal((await losingAnswers(() => call("POST", "/report", second))).status, 502);
+  const found = await call("POST", "/report", second);
+  assert.deepEqual([found.status, found.json.duplicate, found.json.follow.comments], [200, true, 1]);
+  assert.equal(gh.commentsOf(found.json.issue).length, 1);
+  assert.equal(found.json.follow.comment, gh.commentsOf(found.json.issue)[0].id);
+});
+
+test("a report GitHub never got is filed by the next try, and one it refused is not counted", async () => {
+  const mine = { ...CRASH, reporter: sha256("one"), request_id: id() };
+  gh.answer = (method) => (method === "POST" ? new Response("{}", { status: 502 }) : undefined);
+  assert.equal((await call("POST", "/report", mine)).status, 502);
+  // Not known, and GitHub does not say: nothing is filed on a guess.
+  gh.answer = (method, path) => (method === "GET" && path === "/issues" ? new Response("{}", { status: 500 }) : undefined);
+  assert.equal((await call("POST", "/report", mine)).status, 502);
+  assert.equal(gh.issues.size, 0);
+  gh.answer = () => undefined;
+  assert.equal((await call("POST", "/report", mine)).status, 201);
+
+  ip = "203.0.113.10";
+  gh.answer = (method) => (method === "POST" ? new Response("{}", { status: 422 }) : undefined);
+  for (const fields of [{}, { reporter: sha256("two"), request_id: id() }]) {
+    assert.equal((await call("POST", "/report", { ...CRASH, package: "c.d", ...fields })).status, 502);
+  }
+  gh.answer = () => undefined;
+  assert.equal((await call("POST", "/report", { ...CRASH, package: "c.d" })).status, 201);
+});
+
+test("the same report twice at once is one issue, and the public hash alone gives nobody its tickets", async () => {
+  const mine = { ...PROBLEM, reporter: sha256("one"), request_id: id() };
+  const both = await Promise.all([call("POST", "/report", mine), call("POST", "/report", mine)]);
+  // The other one waits its turn, or gets the same answer.
+  assert.equal(gh.issues.size, 1);
+  assert.equal(both.filter((r) => r.status === 201).length, 1);
+  assert.ok(both.some((r) => [200, 409].includes(r.status)));
+  for (const request_id of [undefined, id()]) {
+    const stranger = await call("POST", "/report", { ...mine, request_id });
+    assert.deepEqual([stranger.status, stranger.json.error, gh.issues.size], [409, "already_sent", 1]);
+  }
+  assert.equal((await call("POST", "/report", { ...mine, request_id: "x" })).json.error, "invalid_request_id");
+});
+
+test("a full Hebrew log is taken from the versions that write every letter as six characters", async () => {
+  const escaped = (v) => JSON.stringify(v).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  const body = escaped({ ...CRASH, crash: "\u05d0".repeat(4000), description: "\u05d1".repeat(2000), log: "\u05d2".repeat(50_000) });
+  assert.ok(body.length > 330_000 && body.length < MAX_BODY_BYTES);
+  const r = await worker.fetch(new Request("https://worker.invalid/report", { method: "POST", headers: { "X-Report-Key": "k", "CF-Connecting-IP": ip }, body }), env, {});
+  assert.equal(r.status, 201);
+});
+
+test("the logs of the worker keep no request: no address, no ticket", () => {
+  const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
+  assert.match(toml, /\[observability\.logs\][^[]*\ninvocation_logs = false/);
 });

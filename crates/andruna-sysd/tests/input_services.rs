@@ -10,8 +10,8 @@
 //! first; device ids; every device's Java `InputDevice` parcel read to its
 //! end (its key character map through libinput, Hebrew letters unshifted
 //! and Latin capitals with Shift); motion ranges; a missing device;
-//! setPointerIcon answered (not shown); Android's unsupported-operation
-//! reply for an unimplemented method; the input method client's
+//! setPointerIcon answered (not shown); the keys of the devices; no reply
+//! and no exception for an unimplemented method; the input method client's
 //! setActive and onStartInputResult (ERROR_NO_IME); IME text sysd sends
 //! (Hebrew composition, commit, finish) arriving on the editor's
 //! `IRemoteInputConnection` as one-way calls with the Java proxy's
@@ -237,8 +237,23 @@ fn input_and_input_method_services() {
         "{text}"
     );
     assert!(text.contains("MISSING_DEVICE null=1"), "{text}");
-    // EX_UNSUPPORTED_OPERATION.
-    assert!(text.contains("UNSUPPORTED exception=-7"), "{text}");
+    // The caller gets the value its proxy reads from an empty reply.
+    assert!(text.contains("UNANSWERED unknown=1 empty=1"), "{text}");
+    // Back, Enter and a game controller's A: of any device, of the
+    // keyboard, of the mouse and of a device that is not there.
+    for line in [
+        "HAS_KEYS device=-1 any=1 n=3 1 1 0",
+        "HAS_KEYS device=1 any=1 n=3 1 1 0",
+        "HAS_KEYS device=2 any=0 n=3 0 0 0",
+        "HAS_KEYS device=99 any=0 n=3 0 0 0",
+        // EX_ILLEGAL_ARGUMENT.
+        "HAS_KEYS_SHORT exception=-3",
+        // Key codes are positions; a touchscreen has none.
+        "KEY_LOCATION device=1 Q=45",
+        "KEY_LOCATION device=3 Q=0",
+    ] {
+        assert!(text.contains(line), "{line} missing in\n{text}");
+    }
     assert!(text.contains("POINTER_ICON applied=0"), "{text}");
     assert!(!text.contains("parcel longer"), "{text}");
     // The input method client, as InputMethodManager's stub reads it.

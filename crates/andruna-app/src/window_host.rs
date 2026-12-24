@@ -31,11 +31,12 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use andruna_compositor::app_drag::DragMotion;
 use andruna_compositor::channel::{DEFAULT_CAPACITY, InputChannel, InputPublisher};
 use andruna_compositor::chrome::{ChromeText, LocationUse};
 use andruna_compositor::compositor::{
-    Compositor, Event, SharedDevice, Splash, SplashColors, StartingWindow, SurfaceId, WindowId,
-    WindowSpec,
+    Compositor, DragSpec, Event, SharedDevice, Splash, SplashColors, StartingWindow, SurfaceId,
+    WindowId, WindowSpec,
 };
 use andruna_compositor::config::{
     ActivitySpec, Configuration, Placement, RequestedOrientation, SizePreset, WindowConfiguration,
@@ -284,6 +285,15 @@ fn ime_event(e: ImeEvent) -> w::ImeEvent {
     }
 }
 
+fn drag_motion(m: DragMotion) -> w::DragMotion {
+    match m {
+        DragMotion::Move { x, y } => w::DragMotion::Move { x, y },
+        DragMotion::Leave => w::DragMotion::Leave,
+        DragMotion::Drop { x, y } => w::DragMotion::Drop { x, y },
+        DragMotion::Cancel => w::DragMotion::Cancel,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The window.
 
@@ -508,6 +518,28 @@ impl WindowHost {
                     Err(e) => eprintln!("andruna-app: accessibility update dropped: {e}"),
                 }
             }
+            // What the app drags itself (ADR 0274).
+            ToApp::StartDrag {
+                id,
+                device,
+                pointer,
+                shadow,
+                hot,
+                per_mille,
+            } => {
+                let at = c.start_drag(
+                    w,
+                    DragSpec {
+                        device,
+                        pointer,
+                        shadow: (shadow != 0).then_some(SurfaceId(shadow)),
+                        hot,
+                        opacity: f32::from(per_mille) / 1000.0,
+                    },
+                )?;
+                return Ok(Some(FromApp::DragStarted { id, at }));
+            }
+            ToApp::EndDrag => c.end_drag(w)?,
             // The window's InputChannels, created here (task T5,
             // `crate::window_input`).
             ToApp::InputChannel { .. }
@@ -606,6 +638,7 @@ fn report_of(e: Event, display: &mut w::Display, first_frame: &mut bool) -> Opti
         Event::LocationIndicator { .. } => FromApp::LocationIndicator,
         Event::ReportProblem { .. } => FromApp::ReportProblem,
         Event::JoystickAnchor { x, y, .. } => FromApp::JoystickAnchor { x, y },
+        Event::Drag { motion, .. } => FromApp::Drag(drag_motion(motion)),
         Event::Shown { .. } => FromApp::Shown,
         Event::Destroyed { .. } => FromApp::Destroyed,
         Event::SurfacePresented { at_ns, .. } if !*first_frame => {
@@ -904,6 +937,60 @@ mod tests {
             ),
             Some(FromApp::JoystickAnchor { x: 0.25, y: 0.5 })
         );
+        for (motion, want) in [
+            (
+                DragMotion::Move { x: 1, y: 2 },
+                w::DragMotion::Move { x: 1, y: 2 },
+            ),
+            (DragMotion::Leave, w::DragMotion::Leave),
+            (
+                DragMotion::Drop { x: 3, y: 4 },
+                w::DragMotion::Drop { x: 3, y: 4 },
+            ),
+            (DragMotion::Cancel, w::DragMotion::Cancel),
+        ] {
+            assert_eq!(
+                report_of(
+                    Event::Drag {
+                        window: win,
+                        motion
+                    },
+                    &mut display,
+                    &mut first
+                ),
+                Some(FromApp::Drag(want))
+            );
+        }
+    }
+
+    /// Without a pointer down there is nothing to drag with: the answer
+    /// says so, and ending what never started does nothing.
+    #[test]
+    fn a_drag_without_a_pointer_does_not_start() {
+        let s = w::Spec {
+            starting_window: None,
+            icon: Vec::new(),
+            placement: None,
+            client_size: Some((400, 600)),
+            ..spec()
+        };
+        let (host, connection) = WindowHost::open(&s, |_: FromApp| {}).unwrap();
+        let answer = host.apply(ToApp::StartDrag {
+            id: 5,
+            device: 2,
+            pointer: 0,
+            shadow: 0,
+            hot: (0, 0),
+            per_mille: 1000,
+        });
+        assert!(
+            matches!(answer, Ok(Some(FromApp::DragStarted { id: 5, at: None }))),
+            "{answer:?}"
+        );
+        assert!(matches!(host.apply(ToApp::EndDrag), Ok(None)));
+        host.apply(ToApp::Close).unwrap();
+        drop(connection);
+        drop(host);
     }
 
     #[test]
