@@ -123,6 +123,11 @@ fn rename(olddirfd: i32, old: &[u8], newdirfd: i32, new: &[u8], flags: u32) -> S
     let to = resolve_at(newdirfd, new)?;
     let (h, info) = open_name(&from, DELETE)?;
     let from_dir = is_dir(&info);
+    if is_symlink_tag(info.reparse_tag) && on_shared_storage(&to.linux.to_bytes()) {
+        // Shared storage has no links, and is a file system of its own on
+        // Android.
+        return Err(Errno(crate::linux::errno::EXDEV));
+    }
     if to.linux.components.starts_with(&from.linux.components)
         && to.linux.components.len() > from.linux.components.len()
     {

@@ -35,8 +35,9 @@ fixed when the link is made, a target rewritten to a Windows path, and
   it is a file that cannot be opened, or deleted as a link. An app cannot
   lead a program with more rights somewhere by a link, as it could with a
   Windows one in developer mode.
-- **Shared storage has no links**, as on Android: `EPERM`. So does a volume
-  without reparse points (FAT, exFAT).
+- **Shared storage has no links**, as on Android: `EPERM`, and `EXDEV` when
+  one is renamed to there. Neither has a volume without reparse points
+  (FAT, exFAT).
 - **Windows' own links** in an app's directory (made by an earlier version
   in developer mode) are still read and followed.
 
@@ -53,4 +54,7 @@ fixed when the link is made, a target rewritten to a Windows path, and
   directory from Windows has to copy reparse points as they are.
 - `..` behind a link leads out of the directory the link leads to, for
   which such a path is walked; `missing/..` is still no error.
+- A backup of an app's data (ADR 0263) leaves links out, as Android's does.
+- A directory with links in it can still be renamed to shared storage; sysd
+  and Windows follow them there no more than elsewhere.
 - Hard links stay `ENOSYS`; Android denies them to apps too.

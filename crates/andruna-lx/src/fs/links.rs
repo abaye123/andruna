@@ -166,24 +166,30 @@ pub(super) fn normalize_through(base: &[u8], path: &[u8]) -> SysResult<LinuxPath
     if path.len() >= PATH_MAX {
         return Err(Errno::ENAMETOOLONG);
     }
-    let mut named = false;
-    let mut at = 0;
-    for part in path.split(|&b| b == b'/') {
-        if part == b".." && named {
-            let dir = normalize(base, &path[..at])?;
-            let dir = follow(&dir, true)?.unwrap_or(dir);
-            let mut up = dir.prefix(dir.components.len().saturating_sub(1));
-            let rest = &path[at + part.len()..];
-            let Some(from) = rest.iter().position(|&b| b != b'/') else {
-                up.trailing_slash = true;
-                return Ok(up);
-            };
-            return normalize_through(&up.to_bytes(), &rest[from..]);
+    let (mut base, mut path) = (base.to_vec(), path);
+    // Not recursive: a path has room for more than a thousand `..`.
+    'path: loop {
+        let mut named = false;
+        let mut at = 0;
+        for part in path.split(|&b| b == b'/') {
+            if part == b".." && named {
+                let dir = normalize(&base, &path[..at])?;
+                let dir = follow(&dir, true)?.unwrap_or(dir);
+                let mut up = dir.prefix(dir.components.len().saturating_sub(1));
+                let rest = &path[at + part.len()..];
+                let Some(from) = rest.iter().position(|&b| b != b'/') else {
+                    up.trailing_slash = true;
+                    return Ok(up);
+                };
+                base = up.to_bytes();
+                path = &rest[from..];
+                continue 'path;
+            }
+            named |= !matches!(part, b"" | b"." | b"..");
+            at += part.len() + 1;
         }
-        named |= !matches!(part, b"" | b"." | b"..");
-        at += part.len() + 1;
+        return normalize(&base, path);
     }
-    normalize(base, path)
 }
 
 /// `symlinkat`.
@@ -433,6 +439,15 @@ mod tests {
         assert!(get(&format!("{sub}/f")).is_ok());
         assert_eq!(stat(&format!("{d}/twice")), Err(Errno::ENOENT));
         // The listing names the kind.
+        // A pipe with a name is made below a link, not in place of one.
+        let node = |p: &str| {
+            let mode = crate::linux::stat::S_IFIFO | 0o600;
+            mknodat(AT_FDCWD, p.as_bytes(), mode)
+        };
+        link("real/sub", &format!("{d}/again")).unwrap();
+        node(&format!("{d}/again/pipe")).unwrap();
+        assert!(stat(&format!("{sub}/pipe")).is_ok());
+        assert_eq!(node(&format!("{d}/again")), Err(Errno::EEXIST));
         let fd = open(&d, O_RDONLY | O_DIRECTORY).unwrap();
         let b = getdents64(fd, 4096).unwrap();
         close(fd).unwrap();
@@ -463,11 +478,31 @@ mod tests {
         close(fd).unwrap();
     }
 
+    /// The longest path of `..` on a thread with a small stack.
+    #[test]
+    fn many_names_and_ways_back() {
+        let d = test_dir("links-back");
+        mkdirat(AT_FDCWD, format!("{d}/a").as_bytes(), 0o755).unwrap();
+        put(&format!("{d}/f"), b"back");
+        let path = format!("{d}/{}f", "a/../".repeat((PATH_MAX - 64) / 5));
+        let t = std::thread::Builder::new().stack_size(256 << 10);
+        let r = t.spawn(move || get(&path)).unwrap().join().unwrap();
+        assert_eq!(r.unwrap(), b"back");
+    }
+
     #[test]
     fn shared_storage_has_no_links() {
         let d = test_dir("sdcard/links");
         assert_eq!(link("t", &format!("{d}/l")), Err(Errno::EPERM));
         assert_eq!(lstat(&format!("{d}/l")), Err(Errno::ENOENT));
+        // Nor does one come there by a rename.
+        let (own, there) = (test_dir("links-own") + "/l", format!("{d}/l"));
+        link("t", &own).unwrap();
+        assert_eq!(
+            renameat2(AT_FDCWD, own.as_bytes(), AT_FDCWD, there.as_bytes(), 0),
+            Err(Errno(crate::linux::errno::EXDEV))
+        );
+        assert_eq!(target(&own).unwrap(), "t");
         for (p, shared) in [
             (&b"/sdcard"[..], true),
             (b"/storage/emulated/0/x", true),

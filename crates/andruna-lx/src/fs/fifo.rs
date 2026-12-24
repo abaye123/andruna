@@ -26,6 +26,10 @@ pub fn mknodat(dirfd: i32, path: &[u8], mode: u32) -> SysResult<()> {
         S_IFCHR | S_IFBLK | S_IFDIR => return Err(Errno::EPERM),
         _ => return Err(Errno::EINVAL),
     };
+    links::following(dirfd, path, false, |d, p| make_node(d, p, kind, mode))
+}
+
+fn make_node(dirfd: i32, path: &[u8], kind: u32, mode: u32) -> SysResult<()> {
     let r = resolve_at(dirfd, path)?;
     if os::attributes(&r.windows).is_some() {
         return Err(Errno::EEXIST);
