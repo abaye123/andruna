@@ -103,8 +103,12 @@ pub unsafe fn dispatch(n: i64, a: [i64; 6]) -> i64 {
     unsafe { crate::profile::syscall(n, &a, t0) };
     if traced(n) {
         crate::debug::report(format_args!(
-            "syscall {n}({:#x}, {:#x}, {:#x}, {:#x}) = {r}",
-            a[0], a[1], a[2], a[3]
+            "syscall {n}({:#x}, {:#x}, {:#x}, {:#x}) = {r}{}",
+            a[0],
+            a[1],
+            a[2],
+            a[3],
+            traced_path(n, a)
         ));
     }
     r
@@ -127,6 +131,31 @@ fn traced(n: i64) -> bool {
     }
 }
 
+/// The path that a traced call names, as ` "path"`; empty for other calls.
+#[cfg(target_arch = "x86_64")]
+fn traced_path(n: i64, a: [i64; 6]) -> String {
+    let at = match n {
+        // open, stat, lstat, access, readlink.
+        2 | 4 | 6 | 21 | 89 => a[0],
+        // openat, newfstatat, readlinkat, faccessat, faccessat2.
+        257 | 262 | 267 | 269 | 439 => a[1],
+        _ => return String::new(),
+    } as u64;
+    // Up to the end of the page, then on into the next one.
+    let page = crate::image::PAGE - at % crate::image::PAGE;
+    let mut b = crate::debug::read_bytes(at, page.min(256) as usize).unwrap_or_default();
+    if page < 256 && !b.contains(&0) {
+        b.extend(crate::debug::read_bytes(at + page, 256).unwrap_or_default());
+    }
+    let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+    format!(" {:?}", String::from_utf8_lossy(&b[..end]))
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn traced_path(_: i64, _: [i64; 6]) -> &'static str {
+    ""
+}
+
 /// The numbers of `ANDRUNA_STRACE_ONLY`; empty: every call.
 fn strace_only(v: Option<&str>) -> Vec<i64> {
     v.unwrap_or("")
@@ -140,6 +169,16 @@ fn strace_only(v: Option<&str>) -> Vec<i64> {
 fn strace_only_reads_numbers() {
     assert_eq!(strace_only(None), Vec::<i64>::new());
     assert_eq!(strace_only(Some("62, 234")), vec![62, 234]);
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+#[test]
+fn a_trace_names_paths() {
+    let p = c"/data/x".as_ptr() as i64;
+    assert_eq!(traced_path(257, [-100, p, 0, 0, 0, 0]), " \"/data/x\"");
+    assert_eq!(traced_path(89, [p, 0, 0, 0, 0, 0]), " \"/data/x\"");
+    assert_eq!(traced_path(257, [-100, 1, 0, 0, 0, 0]), " \"\"");
+    assert_eq!(traced_path(3, [p, 0, 0, 0, 0, 0]), "");
 }
 
 /// # Safety
