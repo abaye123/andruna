@@ -8,7 +8,7 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
 use andruna_ipc::{DialogBody, WifiJoinDialog, WifiNetwork, choice};
@@ -56,6 +56,22 @@ impl Parts {
             timing: Timing::default(),
         }
     }
+}
+
+static DEFAULT: OnceLock<Parts> = OnceLock::new();
+
+/// The Wi-Fi of this process's supervisors that are given none
+/// ([`Supervisor::set_wifi`]), in place of the PC's. Tests call it first of
+/// all, so that no system server they start reads the PC's own adapter.
+pub fn set_default(parts: Parts) {
+    let _ = DEFAULT.set(parts);
+}
+
+pub(crate) fn default_parts(root: &Path) -> Parts {
+    DEFAULT
+        .get()
+        .cloned()
+        .unwrap_or_else(|| Parts::windows(root))
 }
 
 /// A running watcher. Dropping it closes its standard input: it looks at

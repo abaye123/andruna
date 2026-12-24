@@ -165,8 +165,11 @@ public class MainActivity extends Activity {
             check("and received", FilesProvider.sReceived.poll(10, TimeUnit.SECONDS),
                     "from the client");
         }
-        // A reader that closes early ends the writer.
-        check("a part of a stream", ask("part", Uri.parse(FILES + "stream/300000"), 5), "abcde");
+        // A reader that closes early ends the writer, of more than the
+        // buffers on the way hold (about 320 KiB): less may all be written.
+        Uri endless = Uri.parse(FILES + "stream/3000000");
+        mApp.grantUriPermission(CLIENT, endless, READ);
+        check("a part of a stream", ask("part", endless, 5), "abcde");
         String end = FilesProvider.sReceived.poll(10, TimeUnit.SECONDS);
         check("the writer is told", end != null && end.contains("EPIPE"), true);
         Uri broken = Uri.parse(FILES + "broken/10");
