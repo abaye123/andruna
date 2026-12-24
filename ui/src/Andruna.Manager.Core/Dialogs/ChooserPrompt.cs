@@ -27,8 +27,11 @@ public sealed record ChooserPrompt(
     IReadOnlyList<ChooserEntry> Entries,
     bool OfferAlways)
 {
+    /// <summary>What a choice means for the PC, under the heading; may be empty.</summary>
+    public string Message { get; init; } = string.Empty;
+
     public bool Equals(ChooserPrompt? other) => other is not null &&
-        (WindowTitle, Heading, OfferAlways) == (other.WindowTitle, other.Heading, other.OfferAlways) &&
+        (WindowTitle, Heading, Message, OfferAlways) == (other.WindowTitle, other.Heading, other.Message, other.OfferAlways) &&
         Entries.SequenceEqual(other.Entries);
 
     public override int GetHashCode() => Heading.GetHashCode(StringComparison.Ordinal);

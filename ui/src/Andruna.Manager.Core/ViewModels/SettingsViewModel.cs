@@ -22,6 +22,8 @@ public sealed class SettingsViewModel : ObservableObject
     private bool _imageInPlace;
     private readonly AlarmSettingsStore? _alarms;
     private bool _alarmsWakePc;
+    private readonly GraphicsSettingsStore? _graphics;
+    private bool _vulkanForApps;
     private readonly string _productVersion;
     private readonly IStrings _strings;
     private readonly ServiceConnection _service;
@@ -34,7 +36,7 @@ public sealed class SettingsViewModel : ObservableObject
     /// <summary>How often About asks sysd for its state while the page is visible.</summary>
     public static readonly TimeSpan ServiceWatchInterval = TimeSpan.FromSeconds(1);
 
-    public SettingsViewModel(SettingsStore store, ManagerSettings current, AppLanguage startupLanguage, AppIdentity identity, ServiceConnection service, IStrings strings, WindowSizeStore windows, CameraSettingsStore? camera = null, AlarmSettingsStore? alarms = null)
+    public SettingsViewModel(SettingsStore store, ManagerSettings current, AppLanguage startupLanguage, AppIdentity identity, ServiceConnection service, IStrings strings, WindowSizeStore windows, CameraSettingsStore? camera = null, AlarmSettingsStore? alarms = null, GraphicsSettingsStore? graphics = null)
     {
         _store = store;
         _windows = windows;
@@ -43,6 +45,8 @@ public sealed class SettingsViewModel : ObservableObject
         _imageInPlace = camera?.LoadImageInPlace() ?? false;
         _alarms = alarms;
         _alarmsWakePc = alarms?.LoadWake() ?? false;
+        _graphics = graphics;
+        _vulkanForApps = graphics?.LoadVulkan() ?? true;
         _settings = current;
         _startupLanguage = startupLanguage;
         _service = service;
@@ -292,6 +296,35 @@ public sealed class SettingsViewModel : ObservableObject
             {
                 _alarms.SaveWake(value);
                 _alarmsWakePc = value;
+                SaveError = null;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                SaveError = _strings.Get("SettingsSaveFailed");
+            }
+
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
+    /// Apps may use Vulkan where the graphics driver has it (ADR 0265). On by
+    /// default; sysd reads it at each start of an app.
+    /// </summary>
+    public bool VulkanForApps
+    {
+        get => _vulkanForApps;
+        set
+        {
+            if (value == _vulkanForApps || _graphics is null)
+            {
+                return;
+            }
+
+            try
+            {
+                _graphics.SaveVulkan(value);
+                _vulkanForApps = value;
                 SaveError = null;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)

@@ -85,6 +85,7 @@ services = [
     "texture_frames",
     "toast_app",
     "uri_grants",
+    "wifi_app",
     "window_activity_app_owned",
     "window_interaction",
 ]
@@ -93,6 +94,7 @@ services = [
 [excluded]
 audio_app = "needs an audio output to play to and record from; the runners have no sound device"
 audio_giant_stopwatch = "needs an audio output to record from; the runners have no sound device"
+vulkan_window = "needs a graphics card with a Vulkan driver, which the runners lack"
 
 # Use tests/common, but nothing of the guest: ci.yml runs them in full.
 [no_guest]

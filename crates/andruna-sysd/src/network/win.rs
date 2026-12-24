@@ -418,6 +418,12 @@ fn snapshot(
             Some(link(a, h, h.level?))
         })
         .collect();
+    s.dead_ends = adapters
+        .iter()
+        .filter(|a| a.if_type == IF_TYPE_IEEE80211 && a.up && !a.addresses.is_empty())
+        .filter(|a| s.links.iter().chain(&s.others).all(|l| l.adapter != a.luid))
+        .map(|a| link(a, (probe.hint)(a.index), Level::Local))
+        .collect();
     s
 }
 

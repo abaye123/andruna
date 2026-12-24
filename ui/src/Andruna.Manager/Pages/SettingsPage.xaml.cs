@@ -23,7 +23,8 @@ public sealed partial class SettingsPage : Page
             Loc.Strings,
             new WindowSizeStore(App.Paths.System),
             new CameraSettingsStore(App.Paths.System),
-            new AlarmSettingsStore(App.Paths.System));
+            new AlarmSettingsStore(App.Paths.System),
+            new GraphicsSettingsStore(App.Paths.System));
         Vm.ThemeChanged += (_, theme) => App.MainWindow?.ApplyTheme(theme);
         Vm.UpdatesChanged += (_, settings) => App.Updates?.Follow(settings);
         Vm.FollowedReportsChanged += (_, on) => App.Reports?.SetChecking(on);

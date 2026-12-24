@@ -100,6 +100,8 @@ public final class BrokerCodec {
     public static final int NSD = 0x037E;
     /** A request of the NFC service (ADR 0230): caller, NfcWire bytes. */
     public static final int NFC = 0x0341;
+    /** A request of the Wi-Fi services (ADR 0267): caller, WifiWire bytes. */
+    public static final int WIFI = 0x0342;
     /** A request of the text to speech service (ADR 0239): caller, SpeechWire bytes. */
     public static final int SPEECH = 0x0343;
     /**
@@ -129,6 +131,8 @@ public final class BrokerCodec {
     public static final int SENSOR_REPLY = 0x038F;
     /** The answer to {@link #NSD}: NsdWire response bytes. */
     public static final int NSD_REPLY = 0x039E;
+    /** The answer to {@link #WIFI}: WifiWire response bytes. */
+    public static final int WIFI_REPLY = 0x03A6;
     /** The answer to {@link #NFC}: NfcWire response bytes. */
     public static final int NFC_REPLY = 0x0399;
     /** The answer to {@link #SPEECH}: SpeechWire response bytes. */
@@ -328,6 +332,8 @@ public final class BrokerCodec {
     public static final int BLUETOOTH_EVENT = 0x03C1;
     /** A browse's finding (ADR 0212): NsdWire event bytes. */
     public static final int NSD_EVENT = 0x03CE;
+    /** What became of a join, a scan or the adapter (ADR 0267): WifiWire event bytes. */
+    public static final int WIFI_EVENT = 0x03D1;
     /** A card or a reader came or went (ADR 0230): NfcWire event bytes. */
     public static final int NFC_EVENT = 0x03D0;
     /**
@@ -775,9 +781,9 @@ public final class BrokerCodec {
             case KEYSTORE -> w.caller(m.caller).bytes(m.data);
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY,
                     PASSWORDS_REPLY, CONTACTS_REPLY, MEDIA_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY,
-                    NFC_EVENT, SPEECH_REPLY ->
+                    NFC_EVENT, SPEECH_REPLY, WIFI_REPLY, WIFI_EVENT ->
                     w.bytes(m.data);
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH ->
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH, WIFI ->
                     w.caller(m.caller).bytes(m.data);
             case ACCOUNTS_CHANGED, PASSWORDS_CHANGED, CONTACTS_CHANGED, MEDIA_CHANGED -> { }
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
@@ -1163,9 +1169,9 @@ public final class BrokerCodec {
             }
             case KEYSTORE_REPLY, BLUETOOTH_REPLY, BLUETOOTH_EVENT, SENSOR_REPLY, ACCOUNT_REPLY,
                     PASSWORDS_REPLY, CONTACTS_REPLY, MEDIA_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY,
-                    NFC_EVENT, SPEECH_REPLY ->
+                    NFC_EVENT, SPEECH_REPLY, WIFI_REPLY, WIFI_EVENT ->
                     m.data = r.bytes();
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH -> {
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH, WIFI -> {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }

@@ -269,6 +269,10 @@ public sealed class DialogPump(
                 Track(session);
                 presenter.ShowChooser(session, AccountPrompt.For(d, strings));
                 break;
+            case DialogBody.WifiJoin:
+                Track(session);
+                presenter.ShowChooser(session, WifiJoinPrompt.For(d, strings));
+                break;
             case DialogBody.AccountAccess:
                 // The same window as a permission request (ADR 0245).
                 Track(session);
