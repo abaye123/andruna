@@ -38,8 +38,8 @@ invocation_logs = false
 
 # Counts and remembers without races, and reads GitHub once for everybody
 # (ADR 0266): the report center, replies and installation files need it, and
-# the limits of reports are exact only with it. `wrangler deploy` creates it; the free
-# plan includes it.
+# the limits of reports are exact only with it. `wrangler deploy` creates it;
+# the free plan includes it.
 [[durable_objects.bindings]]
 name = "LEDGER"
 class_name = "Ledger"

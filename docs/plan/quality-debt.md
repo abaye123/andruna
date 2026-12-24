@@ -1789,13 +1789,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (crates/andruna-sysd/src/appcontainer/mod.rs `prepare_for_start`,
   p4-data-dir-repair)
 
-- **Report worker rate limits and tests** - the worker counts reports per
-  hour in the Cache API of each Cloudflare data center (best effort: a
-  burst spread over data centers, or an entry the cache drops early, gets
-  through), and only its pure functions are unit tested; the request
-  handler (key check, GitHub calls, deduplication lookup) was not run
-  against a Workers runtime. Proper: a Durable Object or KV counter, and
-  handler tests in a local Workers runtime with a fake GitHub.
+- **Report worker tests run on fakes** - the handlers are tested in Node.js
+  against fakes of GitHub, the cache, KV, R2 and the Durable Object, not in a
+  Workers runtime. Proper: the same tests in a local Workers runtime.
   (services/report-worker, p4-report-send, ADR 0161)
 
 - **The launcher's log writer** - andruna-launch writes `launch.log`
@@ -2277,9 +2273,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the reporter. Proper: DPAPI. (Reports/FollowStore.cs)
 - **News only inside the window** - a badge and a banner, no Windows
   notification. (ViewModels/ReportCenterViewModel.cs `ReportNewsViewModel`)
-- **Reading limits are per data center** - the worker counts requests for
-  issues in the Cache API, as its older limits. The ledger counts exactly, but
-  would be asked for every page. (services/report-worker/src/center.js)
 - **An issue beyond the newest 500 changes** is not noticed when the program
   did not run for long. Proper: ask for such an issue by itself.
   (Reports/FollowWatcher.cs `MaxPages`)
