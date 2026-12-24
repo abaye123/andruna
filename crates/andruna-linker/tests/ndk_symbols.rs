@@ -358,3 +358,38 @@ fn renderscript_libraries_find_what_they_need() {
         );
     }
 }
+
+/// ART's libraries are files of their own beside libart.so, as in Android's
+/// ART APEX (ADR 0281), and each piece of ART is in one of them: a second
+/// copy of libartbase's memory maps, say, would be another list of them.
+#[test]
+fn art_is_split_into_the_libraries_android_has() {
+    let arch = if cfg!(target_arch = "x86_64") {
+        "x64"
+    } else {
+        "arm64"
+    };
+    let mut of: std::collections::BTreeMap<String, &str> = Default::default();
+    for (lib, has) in [
+        ("libartpalette", "PaletteSchedSetPriority"),
+        ("libartbase", "_ZN3art6MemMap4InitEv"),
+        ("libdexfile", "_ZN3art3dex15DexFileVerifier11CheckHeaderEv"),
+        ("libprofile", "_ZN3art22ProfileCompilationInfoC1Ev"),
+        ("libart", "JNI_CreateJavaVM"),
+    ] {
+        let Some(so) = read(&out().join(format!("guest/{arch}/art-root/lib64/{lib}.so"))) else {
+            return;
+        };
+        let names: Vec<String> = dynamic_symbols(&so)
+            .into_iter()
+            .filter(|(_, s)| s.is_defined() && s.bind() != STB_WEAK)
+            .map(|(n, _)| n)
+            .collect();
+        assert!(names.iter().any(|n| n == has), "{lib}.so has no {has}");
+        for n in names.into_iter().filter(|n| n.starts_with("_ZN3art")) {
+            if let Some(other) = of.insert(n.clone(), lib) {
+                panic!("{n} is in {other}.so and in {lib}.so");
+            }
+        }
+    }
+}
