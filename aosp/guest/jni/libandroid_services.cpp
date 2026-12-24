@@ -10,15 +10,20 @@
 //   thermal HAL and without a power HAL that takes hints. The status is
 //   "none", the headroom unknown (NaN), no hint session can be made, and
 //   nothing else is invented.
+// - APermissionManager: the activity manager's checkPermission, as AOSP's
+//   permission_manager.cpp asks for it through libactivitymanager_aidl.
 
 #define LOG_TAG "libandroid"
 
 #include <android/file_descriptor_jni.h>
 #include <android/multinetwork.h>
 #include <android/performance_hint.h>
+#include <android/permission_manager.h>
 #include <android/system_health.h>
 #include <android/thermal.h>
 #include <android_runtime/AndroidRuntime.h>
+#include <binder/IServiceManager.h>
+#include <binder/Parcel.h>
 #include <errno.h>
 #include <jni.h>
 #include <netdb.h>
@@ -510,4 +515,36 @@ int ASystemHealth_getCpuHeadroomMinIntervalMillis(int64_t*) {
 }
 int ASystemHealth_getGpuHeadroomMinIntervalMillis(int64_t*) {
     return ENOTSUP;
+}
+
+// ---- permissions -----------------------------------------------------------
+
+int32_t APermissionManager_checkPermission(const char* permission, pid_t pid, uid_t uid,
+                                           int32_t* outResult) {
+    // checkPermission in IActivityManager.aidl, whose first methods keep
+    // their places for native callers (IActivityManager.h of libbinder).
+    constexpr uint32_t kCheckPermission = android::IBinder::FIRST_CALL_TRANSACTION + 8;
+    android::sp<android::IBinder> activity =
+            android::defaultServiceManager()->checkService(android::String16("activity"));
+    if (activity == nullptr) {
+        return PERMISSION_MANAGER_STATUS_SERVICE_UNAVAILABLE;
+    }
+    android::Parcel data;
+    android::Parcel reply;
+    data.writeInterfaceToken(android::String16("android.app.IActivityManager"));
+    data.writeString16(android::String16(permission));
+    data.writeInt32(pid);
+    data.writeInt32(static_cast<int32_t>(uid));
+    android::status_t status = activity->transact(kCheckPermission, data, &reply);
+    if (status == android::NO_ERROR) {
+        status = reply.readExceptionCode();
+    }
+    if (status == android::DEAD_OBJECT) {
+        return PERMISSION_MANAGER_STATUS_SERVICE_UNAVAILABLE;
+    }
+    if (status != android::NO_ERROR) {
+        return PERMISSION_MANAGER_STATUS_ERROR_UNKNOWN;
+    }
+    *outResult = reply.readInt32();
+    return PERMISSION_MANAGER_STATUS_OK;
 }

@@ -129,7 +129,8 @@ endif()
 # Exported through AOSP's libandroid.map.txt; the functions not built yet are not defined (--undefined-version). On Android
 # libandroid.so holds libnativewindow, so the NDK's ANativeWindow_*
 # functions are found through it: here it needs the hwui stage's
-# libnativewindow.so, named by a link-only placeholder with that soname.
+# libnativewindow.so, named by a link-only placeholder with that soname, and
+# likewise libhwui.so for the system fonts (aosp/guest/hwui.cmake).
 if(_fw_input)
   set(_na "${AOSP}/frameworks/base/native/android")
   set(_storage "${AOSP}/frameworks/base/libs/storage")
@@ -172,7 +173,8 @@ if(_fw_input)
   set_target_properties(android_ndk_so PROPERTIES CXX_STANDARD 23 OUTPUT_NAME libandroid.so)
   target_link_libraries(android_ndk_so PRIVATE aosp_android android_runtime_so androidfw_so
     system_root_input system_root_binder system_root_utils system_root_cutils
-    art_root_log art_root_nativehelper nativewindow_link_only nativedisplay_link_only -ldl)
+    art_root_log art_root_nativehelper nativewindow_link_only nativedisplay_link_only
+    hwui_link_only -ldl)
   target_link_options(android_ndk_so PRIVATE -Wl,--no-as-needed -Wl,--no-undefined
     "-Wl,--version-script,${_na}/libandroid.map.txt" -Wl,--undefined-version)
   guest_shared(android_ndk_so libandroid.so)

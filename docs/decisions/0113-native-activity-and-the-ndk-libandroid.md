@@ -47,10 +47,37 @@ nor InputQueue.
   fails to load with the linker's error): AChoreographer, ASurfaceControl,
   ASurfaceTexture, AStorageManager, AObb, AThermal, APerformanceHint,
   ASharedMemory, AFont, AActivityManager, APermissionManager. Recorded in
-  docs/plan/quality-debt.md.
+  docs/plan/quality-debt.md. (AFont and APermissionManager came later: the
+  amendment below.)
 - A change of libandroid is a framework stage change; tests that staged
   libandroid.so from the hwui outputs take it from the ART root.
 - Tests: `crates/andruna-sysd/tests/native_app.rs` (the NativeActivity of
   `tests/native-app`: onCreate with an asset, the window drawn with EGL and
   checked in a screenshot, the input queue attached to the looper, a key
   read from it).
+
+## Amendment of 2026-12-24
+- **The system fonts** (`ASystemFontIterator_*`, `AFontMatcher_*`,
+  `AFont_*`, API 29). Firefox lists the fonts with them on a thread of its
+  own; without them its weak references were null and the first call went to
+  address 0. AOSP's `native/android/system_fonts.cpp` is compiled as it is,
+  without its fallback to `/system/etc/fonts.xml` for a process that has
+  given minikin no fonts, which needs libxml2
+  (patches/frameworks/base/0015). Android's processes give theirs when they
+  take the font map from the system server's shared memory; an app's process
+  in Andruna loads the fonts itself (ADR 0046), and the same patch has
+  `Typeface` give them there too.
+- They read minikin's fonts of the process, and minikin is a static part of
+  the hwui stage's libhwui.so. So they are compiled into libhwui.so and
+  exported from it, and libandroid.so needs libhwui.so, as it needs
+  libnativewindow.so and libnativedisplay.so for the functions those hold.
+  A copy of minikin in libandroid.so would have a list of fonts of its own,
+  an empty one.
+- **`APermissionManager_checkPermission`** (API 31) asks the activity
+  manager's `checkPermission` over binder, as AOSP's does through
+  libactivitymanager_aidl.
+- Tests: `crates/andruna-sysd/tests/ndk_fonts_app.rs` (the fonts and the
+  matches are those of `SystemFonts` and `TextRunShaper` in Java, from an
+  x86_64 and from an arm64 library; permissions granted, not asked for and
+  unknown) and `crates/andruna-linker/tests/ndk_symbols.rs` (what
+  `libandroid.map.txt` names is defined, but for an explicit list).

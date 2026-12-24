@@ -410,17 +410,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stage's shared objects, then bionic's rule in the default namespace too.
   (p5-native-libs, ADR 0112)
 - **libandroid coverage** - absent from libandroid.so (an app that needs one
-  fails to load): the system fonts (ASystemFontIterator, AFont,
-  AFontMatcher), AInputTransferToken and AInputReceiver, ADisplayLuts,
-  ANativeService, and the system's own AActivityManager,
-  APermissionManager and ADynamicInstrumentationManager. The resolver of a
+  fails to load): AInputTransferToken and AInputReceiver, ADisplayLuts,
+  ANativeService, ANpuManager, and the system's own AActivityManager and
+  ADynamicInstrumentationManager (the list that
+  crates/andruna-linker/tests/ndk_symbols.rs checks). The resolver of a
   given network (`android_res_*`) and socket tags answer ENOSYS.
   AStorageManager needs a "mount" service with OBB support; without it
   `AStorageManager_new` gives null. AChoreographer and ASurfaceTexture are
   libnativedisplay's exports found through libandroid (p5-native-graphics,
   ADR 0121), which needs libnativewindow.so and libnativedisplay.so through
-  link-only placeholders instead of holding them. Proper: the fonts on
-  libhwui's minikin, the rest of libandroid on the hwui stage's libraries
+  link-only placeholders instead of holding them; the system fonts are in
+  libhwui.so with minikin, and found the same way. Proper: the rest of
+  libandroid on the hwui stage's libraries
   (one stage with the framework's natives), libnativewindow and
   libnativedisplay folded in as on Android. (p5-native-libs, ADR 0113,
   ADR 0198)

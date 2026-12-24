@@ -1,0 +1,128 @@
+The NDK's system fonts under ANDRUNA: the fonts of the process, no libxml2.
+
+ASystemFontIterator lists the fonts given to minikin's SystemFonts, and
+reads /system/etc/fonts.xml with libxml2 when there are none. Android's
+processes give theirs when they take the font map from the system server's
+shared memory. An app's process in Andruna loads the preinstalled fonts
+itself (android.graphics.Typeface, ADR 0046) and gave none; now it gives
+them there. So the second way is never taken; under ANDRUNA it is left out,
+and with it the need for libxml2.
+diff --git a/graphics/java/android/graphics/Typeface.java b/graphics/java/android/graphics/Typeface.java
+index f2beed7..d72d17d 100644
+--- a/graphics/java/android/graphics/Typeface.java
++++ b/graphics/java/android/graphics/Typeface.java
+@@ -1536,6 +1536,9 @@ public class Typeface {
+                 // FontManagerService is not started. This may happen in FACTORY_TEST_LOW_LEVEL
+                 // mode for example.
+                 loadPreinstalledSystemFontMap();
++                // Andruna: the native font API has no other way to these fonts
++                // (docs/decisions/0113).
++                loadNativeSystemFonts();
+                 return;
+             }
+             sSystemFontMapBuffer = sharedMemory.mapReadOnly().order(ByteOrder.BIG_ENDIAN);
+diff --git a/native/android/system_fonts.cpp b/native/android/system_fonts.cpp
+index 0c07b2a..3ed5c97 100644
+--- a/native/android/system_fonts.cpp
++++ b/native/android/system_fonts.cpp
+@@ -24,7 +24,9 @@
+ #include <errno.h>
+ #include <fcntl.h>
+ #include <hwui/MinikinSkia.h>
++#if !defined(ANDRUNA)
+ #include <libxml/parser.h>
++#endif
+ #include <log/log.h>
+ #include <minikin/FontCollection.h>
+ #include <minikin/LocaleList.h>
+@@ -36,6 +38,7 @@
+ #include <string>
+ #include <vector>
+ 
++#if !defined(ANDRUNA)
+ struct XmlCharDeleter {
+     void operator()(xmlChar* b) { xmlFree(b); }
+ };
+@@ -51,6 +54,7 @@ struct ParserState {
+     xmlNode* mFontNode = nullptr;
+     XmlCharUniquePtr mLocale;
+ };
++#endif
+ 
+ struct AFont {
+     std::string mFilePath;
+@@ -88,12 +92,14 @@ struct ASystemFontIterator {
+     std::vector<AFont> fonts;
+     uint32_t index;
+ 
++#if !defined(ANDRUNA)
+     XmlDocUniquePtr mXmlDoc;
+ 
+     ParserState state;
+ 
+     // The OEM customization XML.
+     XmlDocUniquePtr mCustomizationXmlDoc;
++#endif
+ };
+ 
+ struct AFontMatcher {
+@@ -109,6 +115,7 @@ static_assert(static_cast<uint32_t>(AFAMILY_VARIANT_COMPACT) ==
+ static_assert(static_cast<uint32_t>(AFAMILY_VARIANT_ELEGANT) ==
+               static_cast<uint32_t>(minikin::FamilyVariant::ELEGANT));
+ 
++#if !defined(ANDRUNA)
+ namespace {
+ 
+ std::string xmlTrim(const std::string& in) {
+@@ -235,6 +242,7 @@ bool findFirstFontNode(const XmlDocUniquePtr& doc, ParserState* state) {
+ }
+ 
+ }  // namespace
++#endif
+ 
+ ASystemFontIterator* ASystemFontIterator_open() {
+     std::unique_ptr<ASystemFontIterator> ite(new ASystemFontIterator());
+@@ -262,9 +270,11 @@ ASystemFontIterator* ASystemFontIterator_open() {
+             });
+ 
+     if (fonts.empty()) {
++#if !defined(ANDRUNA)
+         ite->mXmlDoc.reset(xmlReadFile("/system/etc/fonts.xml", nullptr, 0));
+         ite->mCustomizationXmlDoc.reset(
+                 xmlReadFile("/product/etc/fonts_customization.xml", nullptr, 0));
++#endif
+     } else {
+         ite->index = 0;
+         ite->fonts.assign(fonts.begin(), fonts.end());
+@@ -338,6 +348,7 @@ AFont* _Nonnull AFontMatcher_match(
+     return result.release();
+ }
+ 
++#if !defined(ANDRUNA)
+ bool findNextFontNode(const XmlDocUniquePtr& xmlDoc, ParserState* state) {
+     if (state->mFontNode == nullptr) {
+         if (!xmlDoc) {
+@@ -360,6 +371,7 @@ bool findNextFontNode(const XmlDocUniquePtr& xmlDoc, ParserState* state) {
+         return nextNode != nullptr;
+     }
+ }
++#endif
+ 
+ AFont* ASystemFontIterator_next(ASystemFontIterator* ite) {
+     LOG_ALWAYS_FATAL_IF(ite == nullptr, "nullptr has passed as iterator argument");
+@@ -370,6 +382,7 @@ AFont* ASystemFontIterator_next(ASystemFontIterator* ite) {
+         return new AFont(ite->fonts[ite->index++]);
+     }
+ 
++#if !defined(ANDRUNA)
+     if (ite->mXmlDoc) {
+         if (!findNextFontNode(ite->mXmlDoc, &ite->state)) {
+             // Reached end of the XML file. Continue OEM customization.
+@@ -398,6 +411,7 @@ AFont* ASystemFontIterator_next(ASystemFontIterator* ite) {
+             return font.release();
+         }
+     }
++#endif
+     return nullptr;
+ }
+ 
