@@ -58,6 +58,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         step("onCreate");
+        sizes();
         FrameLayout root = new FrameLayout(this);
         mRoot = root;
         root.setBackgroundColor(BACKGROUND);
@@ -160,9 +161,30 @@ public class MainActivity extends Activity {
         step("dialog shown");
     }
 
+    /**
+     * The size the application, not the activity, is told: its
+     * configuration and the "real" display size, which code without an
+     * activity at hand lays out by (ADR 0279).
+     */
+    @SuppressWarnings("deprecation")
+    private void sizes() {
+        android.content.res.Configuration app =
+                getApplicationContext().getResources().getConfiguration();
+        android.content.res.Configuration own = getResources().getConfiguration();
+        android.util.DisplayMetrics real = new android.util.DisplayMetrics();
+        ((android.view.WindowManager) getApplicationContext().getSystemService(WINDOW_SERVICE))
+                .getDefaultDisplay().getRealMetrics(real);
+        android.graphics.Rect window = getWindowManager().getCurrentWindowMetrics().getBounds();
+        step("sizes application=" + app.screenWidthDp + "x" + app.screenHeightDp
+                + " activity=" + own.screenWidthDp + "x" + own.screenHeightDp
+                + " real=" + real.widthPixels + "x" + real.heightPixels
+                + " window=" + window.width() + "x" + window.height() + " end");
+    }
+
     @Override
     public void onConfigurationChanged(android.content.res.Configuration config) {
         super.onConfigurationChanged(config);
+        sizes();
         // Only with the configChanges of window_cc.apk's manifest.
         step("onConfigurationChanged " + config.screenWidthDp + "x" + config.screenHeightDp
                 + " dp");

@@ -1548,6 +1548,7 @@ pub fn task_config_line(run: &WindowRun, layout: &WindowLayout, changes: u32) ->
         c.font_scale,
         rect(&c.window.bounds),
         rect(&c.window.app_bounds),
+        // The maximum bounds: the window too, not the monitor (ADR 0279).
         rect(&c.window.bounds),
         c.window.windowing_mode,
     )
