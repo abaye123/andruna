@@ -33,7 +33,10 @@ add_custom_command(
   OUTPUT "${_gen}/asm_defines.h"
   COMMAND "${Python3_EXECUTABLE}" "${_art}/tools/cpp-define-generator/make_header.py"
           "$<TARGET_OBJECTS:art_asm_defines_s>" > "${_gen}/asm_defines.h"
-  DEPENDS art_asm_defines_s "${_art}/tools/cpp-define-generator/make_header.py"
+  # The object file too: the target alone only orders the two steps, and a
+  # changed definition would leave the old header.
+  DEPENDS art_asm_defines_s "$<TARGET_OBJECTS:art_asm_defines_s>"
+          "${_art}/tools/cpp-define-generator/make_header.py"
   COMMENT "Generating asm_defines.h"
   VERBATIM)
 add_custom_target(art_asm_defines DEPENDS "${_gen}/asm_defines.h")
