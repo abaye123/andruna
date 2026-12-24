@@ -841,7 +841,10 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
             String pkg = mSession.caller.packageName;
             // Relative to the app's window, from the window of the field.
             Rect frame = p.token == null ? null : WindowSession.frameOf(p.token, pkg);
-            TaskWindows.Window w = TaskWindows.INSTANCE.of(mSession.caller.pid);
+            TaskWindows.Window w = p.token == null ? null : WindowSession.taskOf(p.token);
+            if (w == null) {
+                w = TaskWindows.INSTANCE.of(mSession.caller.pid);
+            }
             int left = p.x + (frame != null && w != null ? frame.left - w.left : 0);
             int top = p.y + (frame != null && w != null ? frame.top - w.top : 0);
             // Not larger than asked for, whatever the app answers.

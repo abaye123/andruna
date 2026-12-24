@@ -21,7 +21,7 @@ import java.util.Objects;
  * a {@code u8} flag and the value.
  */
 public final class BrokerCodec {
-    public static final int VERSION = 2;
+    public static final int VERSION = 3;
     public static final int PART_HEADER = 9;
     public static final int PART_BODY = 60 * 1024;
     public static final int MAX_MESSAGE = 64 * 1024 * 1024;
@@ -624,6 +624,8 @@ public final class BrokerCodec {
         public long drag;
         /** DRAG: the process whose window it is over. */
         public String process;
+        /** The number of that process's window (ADR 0270). */
+        public int window = 1;
         public int x;
         public int y;
         public int device;
@@ -806,7 +808,7 @@ public final class BrokerCodec {
             case INSTALL_ABANDON, SHARE_ABANDON -> w.caller(m.caller).u32(m.request);
             case TAKE_PICTURE -> w.caller(m.caller);
             case DRAG_ACCEPT -> w.caller(m.caller).u64(m.drag).bool(m.flag);
-            case DRAG_START -> w.caller(m.caller).str(m.process).u64(m.drag).u64(m.device).u64(m.pointer)
+            case DRAG_START -> w.caller(m.caller).str(m.process).u32(m.window).u64(m.drag).u64(m.device).u64(m.pointer)
                     .u64(m.shadow).u64(m.x).u64(m.y).u32(m.perMille);
             case DRAG_FINISH -> w.caller(m.caller).u64(m.drag);
             case DRAG_STARTED -> {
@@ -816,7 +818,7 @@ public final class BrokerCodec {
                 }
             }
             case DRAG -> {
-                w.u64(m.drag).str(m.name).str(m.process).u8(m.action);
+                w.u64(m.drag).str(m.name).str(m.process).u32(m.window).u8(m.action);
                 if (m.action == DRAG_ENTER || m.action == DRAG_MOVE || m.action == DRAG_DROP) {
                     w.u64(m.x).u64(m.y);
                 }
@@ -1240,6 +1242,7 @@ public final class BrokerCodec {
             case DRAG_START -> {
                 m.caller = r.caller();
                 m.process = r.str();
+                m.window = r.size();
                 m.drag = r.u64();
                 m.device = r.pixel();
                 m.pointer = r.pixel();
@@ -1263,6 +1266,7 @@ public final class BrokerCodec {
                 m.drag = r.u64();
                 m.name = r.str();
                 m.process = r.str();
+                m.window = r.size();
                 m.action = r.u8();
                 if (m.action < DRAG_ENTER || m.action > DRAG_END) {
                     throw new DecodeException("drag step " + m.action);

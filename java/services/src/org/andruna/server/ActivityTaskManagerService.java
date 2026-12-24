@@ -51,6 +51,7 @@ import org.andruna.server.ActivityStarts.Origin;
 import org.andruna.server.gen.UnsupportedIActivityTaskManager;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -88,8 +89,9 @@ import java.util.function.Supplier;
  * ({@link #openApp}, {@link #startByUser}). The intent is resolved, the
  * start checked (exported, permission, and that the user sees who asks),
  * and {@link ActivityStarts} picks the task as the launch mode and the
- * flags say. An activity shows in its own package's window; when that has
- * no process, sysd starts it, and the activity waits for it. An activity
+ * flags say. An activity shows in a window of its own process, each task in
+ * its own ({@link AppWindows}, ADR 0270); without a process sysd starts one,
+ * and the activity waits for it. An activity
  * of another app in the caller's task pauses the caller, and finishing it
  * brings the caller's window forward with the result.
  *
@@ -103,8 +105,8 @@ import java.util.function.Supplier;
  * {@code START_INTENT_NOT_RESOLVED} (ActivityNotFoundException) and the
  * call is counted. Other methods: Android's unsupported path.
  *
- * <p>When the last activity of a process finished, sysd closes its window
- * and the process goes on without one.
+ * <p>When the last activity in a window finished, sysd closes the window; the
+ * process goes on without one after its last.
  */
 public final class ActivityTaskManagerService extends UnsupportedIActivityTaskManager
         implements Control.TaskListener {
@@ -122,8 +124,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** How long an app counts as seen after an activity of it started or finished. */
     private static final long SEEN_MS = 10_000;
 
-    /** The task in sysd's lines: a package has one window (ADR 0088). */
-    private static final int WINDOW_TASK = 1;
+    /**
+     * How long activities wait for a further window of their process; longer
+     * than sysd waits for the app to open it (ADR 0270).
+     */
+    private static final long WINDOW_WAIT_MS = 15_000;
 
     /** One activity: its token is the Binder the app knows it by. */
     public static final class ActivityRecord {
@@ -131,13 +136,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         public final ComponentName component;
         public final ActivityInfo info;
         public final int uid;
-        /**
-         * The process it runs in, which its manifest names (ADR 0262); its
-         * window is that process's.
-         */
+        /** The process it runs in, which its manifest names (ADR 0262). */
         final ProcessKey process;
         /** The id of its process; {@link Tasks#NO_PROCESS} and null until that attached. */
         public volatile int pid;
+        /** The window of the process it shows in ({@link AppWindows}). */
+        volatile int window;
         public volatile IApplicationThread app;
         /**
          * Its state, and the order of what is sent to it.
@@ -204,9 +208,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             this.opaque = Translucency.opaque(info);
         }
 
-        /** The run of its process, for sysd's lines; only once that attached. */
+        /** Its process and window, for sysd's lines; only once that attached. */
         ProcessRun run() {
-            return new ProcessRun(process, pid);
+            return new ProcessRun(process, pid,
+                    window == AppWindows.NONE ? AppWindows.FIRST : window);
         }
 
         Configuration merged() {
@@ -257,14 +262,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Map<ProcessKey, Set<String>> mRequested = new HashMap<>();
     /** When an activity of each app was started or finished last, by uid. */
     private final Map<Integer, Long> mSeen = new HashMap<>();
-    /** The window attributes sysd got last for each process's window, by pid. */
-    private final Map<Integer, String> mWindowAttributes = new HashMap<>();
-    /** The processes whose last activity is gone and whose window closes, by pid. */
-    private final Set<Integer> mEmptied = new HashSet<>();
+    /** The window attributes sysd got last for each window. */
+    private final Map<ProcessRun, String> mWindowAttributes = new HashMap<>();
+    /** The windows of the processes; with {@code this} held. */
+    private final AppWindows mWindows = new AppWindows();
+    /** The packages whose tasks have windows of their own (ADR 0270). */
+    private final Set<String> mSeveral = new HashSet<>();
     /** Runs after an activity changed its state: the process states follow. */
     private volatile Runnable mStateListener = () -> {};
-    /** The processes whose window the user closed, by pid. */
-    private final Set<Integer> mClosing = new HashSet<>();
     /**
      * Counts the configurations of each package: up with each change of a
      * window's configuration and of its languages. An activity with an
@@ -283,9 +288,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 t.setDaemon(true);
                 return t;
             });
-    /** The latest task description of each package's task, by package. */
-    private final Map<String, ActivityManager.TaskDescription> mTaskDescriptions =
-            new HashMap<>();
+    /** The title and icon of each window, to sysd (ADR 0270). */
+    private final TaskTitles mTitles = new TaskTitles(Control::reply);
     /** The task windows' title bar colors, to sysd (ADR 0166). */
     private final CaptionColors mCaptions = new CaptionColors(Control::reply);
     /** The global configuration each app process has, by its thread. */
@@ -506,7 +510,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         int uid = Binder.getCallingUid();
         ActivityRecord asker = caller != null ? askerOf(caller, resultTo, uid) : null;
-        if (asker != null && closing(asker.pid)) {
+        if (asker != null && closing(asker)) {
             // The user closed the app: it does not come back on its own.
             return ActivityManager.START_ABORTED;
         }
@@ -568,7 +572,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         Callers.checkPackage(mControl, uid, callingPackage);
         ActivityRecord asker = caller != null ? askerOf(caller, resultTo, uid) : null;
-        if (asker != null && closing(asker.pid)) {
+        if (asker != null && closing(asker)) {
             return ActivityManager.START_ABORTED;
         }
         List<Start> all = new ArrayList<>();
@@ -766,6 +770,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         UriGrants.Needed grants;
         /** Its window is in front already, or comes there with its process. */
         boolean shown;
+        /**
+         * Of an app the user does not see, into a task of its own: nothing
+         * comes to the front for it.
+         */
+        boolean unseen;
 
         Start(Origin origin, int uid, String packageName, int asker, Intent intent, String type) {
             this.origin = origin;
@@ -962,7 +971,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         for (ActivityRecord r : mActivities.values()) {
             int state = r.uid == uid ? processStateOf(r) : -1;
             if (state >= 0 && state <= ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND
-                    && mControl.windowState(r.process)
+                    && mControl.windowState(r.run())
                             != Lifecycle.Window.MINIMIZED) {
                 return true;
             }
@@ -974,9 +983,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** Whether a window of {@code packageName} has Windows' focus. */
     boolean inFront(String packageName) {
         synchronized (this) {
-            for (AppProcess p : mProcesses.of(packageName)) {
-                if (processOf(p.key) != null && mTasks.running(packageName, p.pid)
-                        && mControl.windowState(p.key) == Lifecycle.Window.FOCUSED) {
+            for (ActivityRecord r : mActivities.values()) {
+                if (r.app != null && r.life.alive() && mWindows.usable(r.pid, r.window)
+                        && r.component.getPackageName().equals(packageName)
+                        && mControl.windowState(r.run()) == Lifecycle.Window.FOCUSED) {
                     return true;
                 }
             }
@@ -1036,6 +1046,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         ProcessKey key = mPackages.process(info);
         AppProcess p = processOf(key);
+        s.unseen = s.origin != Origin.USER && !seen(s.asker) && !seen(s.uid);
         Tasks.Spec spec = new Tasks.Spec(packageName, packageName + "/"
                 + (info.targetActivity != null ? info.targetActivity : info.name),
                 info.taskAffinity, info.launchMode, new Intent.FilterComparison(intent),
@@ -1049,6 +1060,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ActivityRecord r = out.activity;
         if (created) {
             mActivities.put(r.token, r);
+            if (p != null) {
+                giveWindow(r, s.source, !s.unseen);
+            }
             if (!out.resultCanceled) {
                 r.resultTo = s.result;
                 r.resultWho = s.resultWho;
@@ -1096,16 +1110,112 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             mTimer.schedule(() -> notStarted(key, waiting), PROCESS_WAIT_MS,
                     TimeUnit.MILLISECONDS);
-        } else if (!s.shown && (s.origin == Origin.USER || r.uid != s.asker
-                || (s.source != null && s.source.pid != r.pid))) {
-            // For the user, or in another window than what started it.
+        } else if (severalWindows(r.component.getPackageName())
+                ? !s.unseen && !(s.source != null && s.source.run().equals(r.run()))
+                : !s.shown && (s.origin == Origin.USER || r.uid != s.asker
+                        || (s.source != null && s.source.pid != r.pid))) {
+            // For the user, or in another window than what started it. Of
+            // several windows, the one that came forward may be another one.
             focus(r.run());
         }
     }
 
+    /**
+     * Gives {@code r}, whose process is there, the window it shows in; a new
+     * one is asked for, and {@code r} waits for it. {@code source}: what
+     * started it, or null. {@code mayOpen}: a new window may come up. With
+     * the lock held.
+     */
+    private void giveWindow(ActivityRecord r, ActivityRecord source, boolean mayOpen) {
+        String packageName = r.component.getPackageName();
+        int pid = r.pid;
+        // Not in any yet: what is asked below is about the others.
+        mTasks.moveToWindow(r, AppWindows.NONE);
+        AppWindows.Choice c = mWindows.choose(pid,
+                mTasks.windowOfTask(r, pid, w -> mWindows.usable(pid, w)),
+                mayOpen && mSeveral.contains(packageName), r.opaque,
+                source != null && source.pid == pid ? source.window : AppWindows.NONE,
+                mTasks.frontWindow(pid),
+                w -> mTasks.running(packageName, pid, w));
+        r.window = c.window;
+        mTasks.moveToWindow(r, c.window);
+        if (c.open) {
+            ProcessRun run = r.run();
+            Slog.i(TAG, r.component.flattenToShortString() + " gets window " + c.window
+                    + " of pid " + pid);
+            Control.reply("open-window " + run.words());
+            mTimer.schedule(() -> windowRefused(run, "timeout"), WINDOW_WAIT_MS,
+                    TimeUnit.MILLISECONDS);
+        }
+    }
+
+    /** Whether tasks of {@code packageName} get windows of their own from now on. */
+    synchronized void setSeveralWindows(String packageName, boolean several) {
+        if (several) {
+            mSeveral.add(packageName);
+        } else {
+            mSeveral.remove(packageName);
+        }
+    }
+
+    /**
+     * The further window {@code run} does not come: what waits for it shows
+     * in another window of the process, or finishes when there is none.
+     */
+    void windowRefused(ProcessRun run, String reason) {
+        Set<ActivityRecord> changed = new HashSet<>();
+        synchronized (this) {
+            if (!mWindows.opening(run.pid, run.window)) {
+                return;
+            }
+            mWindows.giveUp(run.pid, run.window);
+            Slog.w(TAG, "no window " + run + " (" + reason + ")");
+            // One that comes late closes again.
+            Control.reply("task-empty " + run.words());
+            List<ActivityRecord> waiting = new ArrayList<>();
+            for (ActivityRecord r : mTasks.frontFirst()) {
+                if (r.pid == run.pid && r.window == run.window) {
+                    waiting.add(r);
+                }
+            }
+            int other = mWindows.shared(run.pid, AppWindows.NONE,
+                    mTasks.frontWindow(run.pid));
+            List<ActivityRecord> late = new ArrayList<>();
+            for (ActivityRecord r : waiting) {
+                changed.addAll(mTasks.members(r));
+                if (other != AppWindows.NONE) {
+                    r.window = other;
+                    r.prepareUntil = 0;
+                    mTasks.moveToWindow(r, other);
+                } else if (r.life.alive()) {
+                    mTasks.finish(r);
+                    late.add(r);
+                }
+            }
+            finishAll(late, changed);
+            if (other != AppWindows.NONE && !waiting.isEmpty()) {
+                // Those below the task that comes into their window stop.
+                changed.addAll(mTasks.stack(run.key.packageName, run.pid, other));
+                focus(waiting.get(0).run());
+            } else if (!mWindows.any(run.pid)) {
+                emptied(run);
+            }
+        }
+        reconcile(changed);
+    }
+
+    /** The window of the activity {@code token}, or null; for its windows. */
+    synchronized ProcessRun windowOf(IBinder token) {
+        ActivityRecord r = mActivities.get(token);
+        return r != null && r.pid != Tasks.NO_PROCESS && r.window != AppWindows.NONE
+                ? r.run() : null;
+    }
+
     private void focus(ProcessRun run) {
-        if (mControl.windowState(run.key) != Lifecycle.Window.FOCUSED) {
-            Control.reply("focus " + run.words() + " " + WINDOW_TASK);
+        // One that opens comes to the front by itself.
+        if (!mWindows.opening(run.pid, run.window)
+                && mControl.windowState(run) != Lifecycle.Window.FOCUSED) {
+            Control.reply("focus " + run.words());
         }
     }
 
@@ -1159,45 +1269,55 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         boolean empty;
         synchronized (this) {
             mProcesses.put(new AppProcess(p));
+            mWindows.first(pid);
             Set<String> asked = mRequested.remove(key);
             requested = !launcher && asked != null && asked.contains(named.name);
-            for (ActivityRecord r : mActivities.values()) {
+            // The front task gets the window that came with the process.
+            for (ActivityRecord r : mTasks.frontFirst()) {
                 if (r.app == null && r.process.equals(key)) {
                     r.app = p.thread;
                     r.pid = pid;
                     mTasks.attached(r, pid);
+                    giveWindow(r, null, true);
                 }
             }
-            empty = mTasks.stack(packageName, pid).isEmpty();
+            empty = mTasks.stack(packageName, pid, AppWindows.FIRST).isEmpty();
         }
+        ProcessRun first = new ProcessRun(key, pid);
         if (!requested) {
             Start s = openStart(named, launcher);
             s.shown = mPackages.process(named).equals(key);
             start(List.of(s));
             if (!s.shown) {
-                closeIfEmpty(packageName, pid, false);
+                closeIfEmpty(first, false);
             }
         } else if (empty) {
             // Who asked for it finished meanwhile.
-            closeIfEmpty(packageName, pid, false);
+            closeIfEmpty(first, false);
         } else {
-            reconcile(packageName, pid);
+            reconcile(packageName);
         }
     }
 
     /** Whether activities of {@code packageName} are in more than one window; lock held. */
     private boolean severalWindows(String packageName) {
-        int n = 0;
-        for (AppProcess p : mProcesses.of(packageName)) {
-            n += mTasks.running(packageName, p.pid) ? 1 : 0;
+        ProcessRun one = null;
+        for (ActivityRecord r : mActivities.values()) {
+            if (r.app != null && r.life.alive()
+                    && r.component.getPackageName().equals(packageName)) {
+                if (one != null && !one.equals(r.run())) {
+                    return true;
+                }
+                one = r.run();
+            }
         }
-        return n > 1;
+        return false;
     }
 
     /** The process {@code key} if it can show activities, or null; lock held. */
     private AppProcess processOf(ProcessKey key) {
         AppProcess p = mProcesses.get(key);
-        return p != null && !mEmptied.contains(p.pid) && !mClosing.contains(p.pid) ? p : null;
+        return p != null && mWindows.usable(p.pid) ? p : null;
     }
 
     /**
@@ -1640,7 +1760,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         for (ActivityRecord a : mActivities.values()) {
             if (a.uid == uid && a.app != null && a.app.asBinder() == caller.asBinder()) {
-                ActivityRecord top = mTasks.top(a.component.getPackageName(), a.pid);
+                ActivityRecord top = mTasks.top(a.component.getPackageName(), a.pid,
+                        Tasks.ANY_WINDOW);
                 return top != null ? top : a;
             }
         }
@@ -1657,84 +1778,79 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         for (ActivityRecord a : mActivities.values()) {
             if (a.uid == uid) {
-                ActivityRecord top = mTasks.top(a.component.getPackageName(), a.pid);
+                ActivityRecord top = mTasks.top(a.component.getPackageName(), a.pid,
+                        Tasks.ANY_WINDOW);
                 return top != null ? top : a;
             }
         }
         return null;
     }
 
-    /** {@link #reconcile(String, int)} for the processes of {@code changed}. */
-    private void reconcile(Set<ActivityRecord> changed) {
-        Map<Integer, String> processes = new HashMap<>();
+    /** {@link #reconcile(ProcessRun)} for the windows of {@code changed}. */
+    private void reconcile(Collection<ActivityRecord> changed) {
+        Set<ProcessRun> windows = new HashSet<>();
         synchronized (this) {
             for (ActivityRecord r : changed) {
-                processes.put(r.pid, r.component.getPackageName());
+                if (r.pid != Tasks.NO_PROCESS) {
+                    windows.add(r.run());
+                }
             }
         }
-        processes.remove(Tasks.NO_PROCESS);
-        processes.forEach((pid, packageName) -> reconcile(packageName, pid));
+        windows.forEach(this::reconcile);
     }
 
     /**
-     * Brings the activities of the process {@code pid} of
-     * {@code packageName} to the states they should have now
-     * ({@link Lifecycle}): called after every change of what they follow
-     * from. Nothing for a process without activities.
+     * Brings the activities in the window {@code run} to the states they
+     * should have now ({@link Lifecycle}): called after every change of what
+     * they follow from. Nothing for a window without activities.
      */
-    private void reconcile(String packageName, int pid) {
-        if (pid == Tasks.NO_PROCESS) {
-            return;
-        }
+    private void reconcile(ProcessRun run) {
+        String packageName = run.key.packageName;
+        int pid = run.pid;
+        int window = run.window;
         boolean gone;
         long ident = Binder.clearCallingIdentity();
         try {
             synchronized (this) {
-                if (mTasks.stack(packageName, pid).isEmpty()) {
+                if (mTasks.stack(packageName, pid, window).isEmpty()) {
                     return;
                 }
                 long now = SystemClock.uptimeMillis();
-                long next = mLifecycle.reconcile(() -> mTasks.stack(packageName, pid),
-                        mControl.windowState(runOf(packageName, pid).key),
-                        mClosing.contains(pid), now);
+                long next = mLifecycle.reconcile(
+                        () -> mTasks.stack(packageName, pid, window),
+                        mControl.windowState(run), mWindows.closing(pid, window), now);
                 if (next != ActivityLife.NEVER) {
-                    mTimer.schedule(() -> reconcile(packageName, pid), next - now,
+                    mTimer.schedule(() -> reconcile(run), next - now,
                             TimeUnit.MILLISECONDS);
                 }
-                gone = mTasks.stack(packageName, pid).isEmpty();
+                gone = mTasks.stack(packageName, pid, window).isEmpty();
             }
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
         mStateListener.run();
         if (gone) {
-            closeIfEmpty(packageName, pid, false);
+            closeIfEmpty(run, false);
         }
     }
 
-    /** The run {@code pid} of a process of {@code packageName}; with the lock held. */
-    private ProcessRun runOf(String packageName, int pid) {
-        AppProcess p = mProcesses.byPid(pid);
-        return new ProcessRun(p != null ? p.key : mPackages.mainProcess(packageName), pid);
-    }
-
-    /** {@link #reconcile} for every process with activities of {@code packageName}. */
+    /** {@link #reconcile} for every window with activities of {@code packageName}. */
     private void reconcile(String packageName) {
-        Set<Integer> pids = new HashSet<>();
+        List<ActivityRecord> all = new ArrayList<>();
         synchronized (this) {
             for (ActivityRecord r : mActivities.values()) {
                 if (r.component.getPackageName().equals(packageName)) {
-                    pids.add(r.pid);
+                    all.add(r);
                 }
             }
         }
-        for (int pid : pids) {
-            reconcile(packageName, pid);
-        }
+        reconcile(all);
     }
 
     private void reconcile(ActivityRecord r) {
-        reconcile(r.component.getPackageName(), r.pid);
+        if (r.pid != Tasks.NO_PROCESS) {
+            reconcile(r.run());
+        }
     }
 
     /** What {@link Lifecycle} sends to the app process; with the lock held. */
@@ -1831,15 +1947,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     && (r.opaque || !orientation(r.requestedOrientation).equals(UNSPECIFIED));
         }
 
-        /** What the window of {@code r}'s process should have now. */
+        /** What the window of {@code r} should have now. */
         private String wantedAttributes(ActivityRecord r) {
             ActivityRecord a = mLifecycle.shaping(
-                    mTasks.stack(r.component.getPackageName(), r.pid));
+                    mTasks.stack(r.component.getPackageName(), r.pid, r.window));
             return windowAttributes(a != null ? a : r);
         }
 
         private void askWindow(ActivityRecord r, String attributes) {
-            mWindowAttributes.put(r.pid, attributes);
+            mWindowAttributes.put(r.run(), attributes);
             Control.reply("activity " + r.run().words() + " " + attributes);
         }
 
@@ -1848,18 +1964,22 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             // The window takes the activity's attributes first, so the
             // activity starts with its window's configuration. One that
             // comes back asks only when another one changed them.
+            if (mWindows.opening(r.pid, r.window)) {
+                // windowOpened or windowRefused goes on.
+                return now + WINDOW_WAIT_MS;
+            }
             boolean created = r.life.state() != ActivityLife.State.INITIALIZING;
             if (r.prepareUntil == 0) {
                 String wanted = wantedAttributes(r);
-                if (created && wanted.equals(mWindowAttributes.get(r.pid))) {
+                if (created && wanted.equals(mWindowAttributes.get(r.run()))) {
                     return 0;
                 }
-                r.configsSeen = mControl.taskConfigCount(r.process);
+                r.configsSeen = mControl.taskConfigCount(r.run());
                 r.prepareUntil = now + TASK_CONFIG_WAIT_MS;
                 askWindow(r, wanted);
                 return r.prepareUntil;
             }
-            if (mControl.taskConfigCount(r.process) == r.configsSeen && now < r.prepareUntil) {
+            if (mControl.taskConfigCount(r.run()) == r.configsSeen && now < r.prepareUntil) {
                 return r.prepareUntil;
             }
             if (created) {
@@ -1871,7 +1991,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         @Override
         public long reshape(ActivityRecord r, long now) {
             String wanted = wantedAttributes(r);
-            if (wanted.equals(mWindowAttributes.get(r.pid))) {
+            if (wanted.equals(mWindowAttributes.get(r.run()))) {
                 return ActivityLife.NEVER;
             }
             long at = r.reshapedAt + Lifecycle.RESHAPE_INTERVAL_MS;
@@ -1890,9 +2010,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             // The number first: a change that comes while the rest is read
             // counts as one after it.
             r.configuration = mConfigurations.getOrDefault(packageName, 0);
-            TaskConfig task = mControl.taskConfig(r.process);
+            TaskConfig task = mControl.taskConfig(r.run());
             Configuration global = LocaleManagerService.globalConfiguration(
-                    mControl.displayFor(r.process), packageName);
+                    mControl.displayFor(r.run()), packageName);
             Configuration override = LocaleManagerService.overrideConfiguration(task,
                     packageName);
             r.global = global;
@@ -1971,9 +2091,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return false;
             }
             r.configuration = latest;
-            TaskConfig task = mControl.taskConfig(r.process);
+            TaskConfig task = mControl.taskConfig(r.run());
             Configuration global = LocaleManagerService.globalConfiguration(
-                    mControl.displayFor(r.process), packageName);
+                    mControl.displayFor(r.run()), packageName);
             Configuration override = LocaleManagerService.overrideConfiguration(task,
                     packageName);
             Configuration last = r.merged();
@@ -2020,21 +2140,43 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     + Configuration.configurationDiffToString(changes)
                     + (task != null ? " (" + task.screenWidthDp + "x" + task.screenHeightDp
                             + " dp)" : ""));
-            Control.reply("configured " + r.run().words() + " "
+            Control.reply("configured " + r.run().process().words() + " "
                     + r.component.flattenToShortString() + " " + ConfigChanges.name(decision)
                     + " " + Integer.toHexString(changes));
             return relaunch;
         }
     }
 
-    /** The process has a window again: its activities start there. */
-    synchronized void windowOpened(int pid) {
-        mEmptied.remove(pid);
+    /**
+     * The window {@code run} is there: a process without one has its first
+     * again, or a further one opened and what waits for it starts.
+     */
+    void windowOpened(ProcessRun run) {
+        List<ActivityRecord> waiting;
+        synchronized (this) {
+            if (run.window == AppWindows.FIRST) {
+                mWindows.first(run.pid);
+                return;
+            }
+            if (!mWindows.opened(run.pid, run.window)) {
+                return;
+            }
+            waiting = mTasks.stack(run.key.packageName, run.pid, run.window);
+        }
+        if (waiting.isEmpty()) {
+            // Who asked for it finished meanwhile.
+            giveUpWindow(run);
+        } else {
+            for (ActivityRecord r : waiting) {
+                reportTitle(r);
+            }
+            reconcile(run);
+        }
     }
 
-    /** Whether the user closed the process's window. */
-    private synchronized boolean closing(int pid) {
-        return mClosing.contains(pid);
+    /** Whether the user closed the window of {@code r}. */
+    private synchronized boolean closing(ActivityRecord r) {
+        return mWindows.closing(r.pid, r.window);
     }
 
     /**
@@ -2218,14 +2360,14 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ActivityRecord top = t.top();
         String packageName = top.component.getPackageName();
         int state = processStateOf(top);
-        Lifecycle.Window window = mControl.windowState(top.process);
+        Lifecycle.Window window = mControl.windowState(top.run());
         boolean visible = state >= 0
                 && state <= ActivityManager.PROCESS_STATE_IMPORTANT_FOREGROUND
                 && window != Lifecycle.Window.MINIMIZED;
         AppTasks.describe(info, t, extras, visible,
                 visible && window == Lifecycle.Window.FOCUSED
-                        && mTasks.top(packageName, top.pid) == top,
-                mTaskDescriptions.get(t.base().packageName));
+                        && mTasks.top(packageName, top.pid, top.window) == top,
+                (ActivityManager.TaskDescription) t.description);
     }
 
     /** The tasks of the app {@code uid}; only {@code id} unless it is INVALID_TASK. */
@@ -2351,8 +2493,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /**
      * Marks the activities {@code all}, which the tasks say finish, and
-     * cancels the results they owe. When a process has none left, its
-     * window closes once they are destroyed, or after
+     * cancels the results they owe. When a window has none left, it
+     * closes once they are destroyed, or after
      * {@link #DESTROY_WAIT_MS}. {@code changed} gets the activities of
      * other processes this reaches. With the lock held.
      */
@@ -2360,7 +2502,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         for (ActivityRecord r : all) {
             r.life.finish();
         }
-        Map<Integer, String> processes = new HashMap<>();
+        Set<ProcessRun> windows = new HashSet<>();
         for (ActivityRecord r : all) {
             if (r.resultTo != null) {
                 ActivityRecord to = r.resultTo;
@@ -2374,18 +2516,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 // It still waits for its process: there is nothing to destroy.
                 forget(r);
             } else {
-                processes.put(r.pid, r.component.getPackageName());
+                windows.add(r.run());
             }
         }
-        processes.forEach((pid, packageName) -> {
-            if (!mTasks.running(packageName, pid)) {
+        windows.forEach(run -> {
+            if (!mTasks.running(run.key.packageName, run.pid, run.window)) {
                 // In a problem report this tells an app that closed its own
                 // screens from one that ended.
-                Slog.w(TAG, "process " + pid + " of " + packageName + " finished its last activity: "
-                        + all.stream().filter(r -> r.pid == pid)
+                Slog.w(TAG, "process " + run + " finished its last activity: "
+                        + all.stream().filter(r -> r.app != null && r.run().equals(run))
                                 .map(r -> r.component.flattenToShortString())
                                 .collect(java.util.stream.Collectors.joining(", ")));
-                mTimer.schedule(() -> closeIfEmpty(packageName, pid, true), DESTROY_WAIT_MS,
+                mTimer.schedule(() -> closeIfEmpty(run, true), DESTROY_WAIT_MS,
                         TimeUnit.MILLISECONDS);
             }
         });
@@ -2400,8 +2542,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         for (ActivityRecord r : finished) {
             Tasks.Task<ActivityRecord> task = mTasks.taskOf(r);
             ActivityRecord next = task != null ? task.top() : null;
-            if (next != null && next.app != null && next.pid != r.pid
-                    && mControl.windowState(r.process) == Lifecycle.Window.FOCUSED) {
+            if (next != null && next.app != null && r.app != null
+                    && !next.run().equals(r.run())
+                    && mControl.windowState(r.run()) == Lifecycle.Window.FOCUSED) {
                 focus(next.run());
                 return;
             }
@@ -2539,7 +2682,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /** Whether nothing opaque is above {@code r} (a translucent activity asks). */
     synchronized boolean willBeVisible(ActivityRecord r) {
-        List<ActivityRecord> stack = mTasks.stack(r.component.getPackageName(), r.pid);
+        List<ActivityRecord> stack = mTasks.stack(r.component.getPackageName(), r.pid,
+                r.window);
         for (int i = stack.size() - 1; i >= 0; i--) {
             ActivityRecord a = stack.get(i);
             if (a == r) {
@@ -2576,59 +2720,74 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     void toBack(ActivityRecord r) {
         Slog.i(TAG, "task of " + r.component.flattenToShortString() + " to the back");
-        Control.reply("task-to-back " + r.run().words() + " " + WINDOW_TASK);
+        Control.reply("task-to-back " + r.run().words());
     }
 
     /**
-     * Closes the window of a process that has no activity left: when the
+     * Closes the window {@code run} when it has no activity left: when the
      * last one was destroyed, or ({@code late}) when one is still not after
      * {@link #DESTROY_WAIT_MS}. Not late when the user closed the window:
      * it is hidden already, and an app that does not answer is not one to
      * keep. sysd ends it when it hears nothing in time.
      */
-    private void closeIfEmpty(String packageName, int pid, boolean late) {
+    private void closeIfEmpty(ProcessRun run, boolean late) {
+        String packageName = run.key.packageName;
+        int pid = run.pid;
         synchronized (this) {
             // A late check finds nothing when all were destroyed in time
             // (the window is closed) or the process ended. An activity can be
             // reported destroyed while its process ends: nothing is left to
-            // close then.
+            // close then. One that still opens closes when it is there.
             if (mProcesses.byPid(pid) == null
-                    || mTasks.running(packageName, pid) || mEmptied.contains(pid)
-                    || late != mTasks.finishing(packageName, pid)
-                    || (late && mClosing.contains(pid))) {
+                    || mTasks.running(packageName, pid, run.window)
+                    || !mWindows.has(pid, run.window)
+                    || mWindows.opening(pid, run.window)
+                    || late != mTasks.finishing(packageName, pid, run.window)
+                    || (late && mWindows.closing(pid, run.window))) {
                 return;
             }
         }
-        giveUpWindow(packageName, pid);
+        giveUpWindow(run);
     }
 
-    /** Has sysd close the window of the process, which has no activity left. */
-    private void giveUpWindow(String packageName, int pid) {
-        ProcessRun run;
+    /** Has sysd close the window {@code run}, which has no activity left. */
+    private void giveUpWindow(ProcessRun run) {
+        boolean last;
         synchronized (this) {
-            run = runOf(packageName, pid);
-            mClosing.remove(pid);
-            if (!mEmptied.add(pid)) {
+            if (!mWindows.giveUp(run.pid, run.window)) {
                 return;
             }
+            mWindowAttributes.remove(run);
+            mTimer.execute(() -> mTitles.closed(run));
+            last = !mWindows.any(run.pid);
         }
-        Slog.i(TAG, "process " + pid + " of " + packageName + " has no activity left");
+        if (last) {
+            emptied(run);
+        } else {
+            Slog.i(TAG, "window " + run + " has no activity left");
+        }
+        Control.reply("task-empty " + run.words());
+    }
+
+    /** The process of {@code run} has no window any more. */
+    private void emptied(ProcessRun run) {
+        Slog.i(TAG, "process " + run.pid + " of " + run.key.packageName
+                + " has no activity left");
         // The process counts as one without a window before sysd hears of
         // it: an activity started from now on gets a new process.
         if (mEmptyProcesses != null) {
-            mEmptyProcesses.activitiesGone(packageName, pid);
+            mEmptyProcesses.activitiesGone(run.key.packageName, run.pid);
         }
-        Control.reply("task-empty " + run.words() + " " + WINDOW_TASK);
     }
 
-    /** The process got a window, but there is nothing to show in it. */
-    void nothingToShow(String packageName, int pid) {
+    /** The process got its window, but there is nothing to show in it. */
+    void nothingToShow(ProcessRun run) {
         synchronized (this) {
-            if (mTasks.running(packageName, pid)) {
+            if (mTasks.running(run.key.packageName, run.pid, Tasks.ANY_WINDOW)) {
                 return;
             }
         }
-        giveUpWindow(packageName, pid);
+        giveUpWindow(run);
     }
 
     /** The process {@code pid} ended: its activities are gone. */
@@ -2658,9 +2817,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             changed.removeAll(gone);
             mProcesses.removePid(pid);
-            mEmptied.remove(pid);
-            mClosing.remove(pid);
-            mWindowAttributes.remove(pid);
+            mWindows.ended(pid);
+            mTimer.execute(() -> mTitles.ended(pid));
+            mWindowAttributes.keySet().removeIf(w -> w.pid == pid);
         }
         reconcile(changed);
     }
@@ -2679,25 +2838,32 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         String packageName = run.key.packageName;
         Set<ActivityRecord> changed = new HashSet<>();
         List<Intent> removed = new ArrayList<>();
+        boolean further;
         synchronized (this) {
             for (ActivityRecord r : new ArrayList<>(mActivities.values())) {
-                if (r.component.getPackageName().equals(packageName) && r.pid == run.pid
-                        && !mEmptied.contains(r.pid) && mClosing.add(r.pid)) {
+                if (r.app != null && r.run().equals(run)
+                        && mWindows.close(run.pid, run.window)) {
                     ActivityRecord root = taskRoot(r);
                     // A window above the root's: the task goes on in that one.
-                    if (root != null && root.pid == run.pid) {
+                    if (root != null && root.app != null && root.run().equals(run)) {
                         removed.add(new Intent(root.intent));
                     }
                     changed.addAll(mTasks.members(r));
                     // What it started in other apps' windows goes with it.
-                    List<ActivityRecord> all = mTasks.finishWindow(r.pid);
+                    List<ActivityRecord> all = mTasks.finishWindow(run.pid, run.window);
                     changed.add(r);
                     finishAll(all, changed);
                     comeBack(all);
                 }
             }
+            // One that never got an activity: nothing answers for it later.
+            further = run.window != AppWindows.FIRST
+                    && mWindows.usable(run.pid, run.window);
         }
-        Slog.i(TAG, "the window of " + packageName + " closes");
+        if (further) {
+            giveUpWindow(run);
+        }
+        Slog.i(TAG, "the window " + run + " closes");
         reconcile(changed);
         // Closing the window removes its task (ADR 0187): the package's
         // services hear it once, as for one task swiped away on Android.
@@ -2712,7 +2878,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         String packageName = run.key.packageName;
         synchronized (this) {
             for (ActivityRecord r : mActivities.values()) {
-                if (r.process.equals(run.key)) {
+                if (r.process.equals(run.key) && r.run().window == run.window) {
                     if (r.handoff != null) {
                         r.handoff.window(state);
                     }
@@ -2771,16 +2937,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /** The app destroyed {@code r}, which finished. */
     void destroyed(ActivityRecord r) {
-        String packageName = r.component.getPackageName();
         boolean empty;
+        ProcessRun run = r.run();
         synchronized (this) {
             forget(r);
-            empty = mTasks.stack(packageName, r.pid).isEmpty();
+            empty = mTasks.stack(run.key.packageName, run.pid, run.window).isEmpty();
         }
         if (empty) {
-            closeIfEmpty(packageName, r.pid, false);
+            closeIfEmpty(run, false);
         } else {
-            reconcile(packageName, r.pid);
+            reconcile(run);
         }
     }
 
@@ -2795,12 +2961,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
-     * {@code r} set its task description: kept for its package's task (one
-     * task per package, ADR 0088), as Android keeps it on the task.
+     * {@code r} set its task description: kept on its task, as Android
+     * does.
      */
     synchronized void setTaskDescription(ActivityRecord r, ActivityManager.TaskDescription td) {
         r.taskDescription = td;
-        mTaskDescriptions.put(r.component.getPackageName(), td);
+        Tasks.Task<ActivityRecord> task = mTasks.taskOf(r);
+        if (task != null) {
+            task.description = td;
+        }
         // An activity in the background (paused or stopped below another)
         // does not color the title bar; the new top activity sets its
         // description while it is created, before it resumes.
@@ -2816,6 +2985,59 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /** The size in pixels an icon of a task is told in. */
+    private static final int TASK_ICON_SIZE = 64;
+
+    /**
+     * The window of {@code r} is named and pictured after its task (ADR
+     * 0270): by the topmost activity in it that says so, as
+     * {@code Task.updateTaskDescription} takes them.
+     */
+    private synchronized void reportTitle(ActivityRecord r) {
+        if (r.app == null || !mSeveral.contains(r.component.getPackageName())
+                || !mWindows.usable(r.pid, r.window)
+                || mWindows.opening(r.pid, r.window)) {
+            return;
+        }
+        String label = null;
+        android.graphics.Bitmap icon = null;
+        List<ActivityRecord> members = mTasks.members(r);
+        for (int i = members.size() - 1; i >= 0; i--) {
+            ActivityRecord a = members.get(i);
+            ActivityManager.TaskDescription td = a.taskDescription;
+            if (td != null && a.life.alive() && a.app != null && a.run().equals(r.run())) {
+                label = label != null ? label : td.getLabel();
+                icon = icon != null ? icon : td.getInMemoryIcon();
+            }
+        }
+        ProcessRun run = r.run();
+        String text = label;
+        android.graphics.Bitmap picture = icon;
+        // In the order of the changes, and not under the lock.
+        mTimer.execute(() -> mTitles.report(run, text, png(picture)));
+    }
+
+    /** {@code icon} as a small PNG, or null. */
+    private static byte[] png(android.graphics.Bitmap icon) {
+        if (icon == null || icon.isRecycled() || icon.getWidth() <= 0 || icon.getHeight() <= 0) {
+            return null;
+        }
+        try {
+            float scale = Math.min(1f, (float) TASK_ICON_SIZE
+                    / Math.max(icon.getWidth(), icon.getHeight()));
+            android.graphics.Bitmap small = scale == 1f ? icon
+                    : android.graphics.Bitmap.createScaledBitmap(icon,
+                            Math.max(1, Math.round(icon.getWidth() * scale)),
+                            Math.max(1, Math.round(icon.getHeight() * scale)), true);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            return small.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                    ? out.toByteArray() : null;
+        } catch (RuntimeException e) {
+            Slog.w(TAG, "the icon of a task is not shown", e);
+            return null;
+        }
+    }
+
     /**
      * Reports the title bar color of {@code r}'s task to sysd (ADR 0166):
      * {@code r} is the resumed activity, or the one being created over it.
@@ -2827,11 +3049,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (r.app != null) {
             mCaptions.report(r.run().words(), color);
         }
-    }
-
-    /** The task description of {@code packageName}'s task, or null. */
-    public synchronized ActivityManager.TaskDescription taskDescription(String packageName) {
-        return mTaskDescriptions.get(packageName);
+        reportTitle(r);
     }
 
     /**
@@ -2843,12 +3061,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * late) counts no more: nobody sees it, and the app may never get there.
      */
     synchronized int activityProcessState(int pid) {
-        if (mEmptied.contains(pid)) {
-            return -1;
-        }
         int best = -1;
         for (ActivityRecord a : mActivities.values()) {
-            int st = a.pid == pid ? processStateOf(a) : -1;
+            int st = a.pid == pid && mWindows.has(pid, a.window) ? processStateOf(a) : -1;
             if (st >= 0 && (best < 0 || st < best)) {
                 best = st;
             }

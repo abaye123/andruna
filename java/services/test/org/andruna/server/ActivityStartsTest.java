@@ -104,7 +104,7 @@ public final class ActivityStartsTest {
         private List<Act> stack() {
             List<Act> out = new ArrayList<>();
             for (String p : new String[] {P, Q}) {
-                for (Act a : tasks.stack(p, 7)) {
+                for (Act a : tasks.stack(p, 7, 1)) {
                     if (!tasks.isFinishing(a)) {
                         out.add(a);
                     }

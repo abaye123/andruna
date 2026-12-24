@@ -32,7 +32,7 @@ public final class TasksTest {
     /** {@code a} on the process's front task, or on a new one; returns what was on top. */
     private static String push(Tasks<String> t, String packageName, int pid, String a,
             String affinity, boolean launcher) {
-        String top = t.top(packageName, pid);
+        String top = t.top(packageName, pid, 1);
         Tasks.Spec s = spec(packageName, a, affinity, launcher);
         t.add(top != null ? t.taskOf(top) : t.create(s, null), a, s, pid);
         return top;
@@ -77,15 +77,15 @@ public final class TasksTest {
         same(t.back("home"), Tasks.Back.FINISH, "the root, but covered");
         same(t.finish("detail"), "home", "home resumes");
         same(t.finish("detail"), null, "finished only once");
-        check(t.running(P, 7) && t.finishing(P, 7), "detail is not destroyed yet");
+        check(t.running(P, 7, 1) && t.finishing(P, 7, 1), "detail is not destroyed yet");
         t.remove("detail");
-        check(!t.finishing(P, 7), "detail is gone");
+        check(!t.finishing(P, 7, 1), "detail is gone");
         same(t.idOf("detail"), Tasks.INVALID_TASK, "no task any more");
         same(t.finish("home"), null, "nothing below the root");
-        check(!t.running(P, 7) && t.finishing(P, 7), "the last one finishes");
+        check(!t.running(P, 7, 1) && t.finishing(P, 7, 1), "the last one finishes");
         t.remove("home");
-        check(!t.finishing(P, 7), "empty");
-        same(t.top(P, 7), null, "no top");
+        check(!t.finishing(P, 7, 1), "empty");
+        same(t.top(P, 7, 1), null, "no top");
         same(t.back("home"), Tasks.Back.FINISH, "an unknown activity");
 
         // Not started by the user: a pending intent's activity.
@@ -119,10 +119,10 @@ public final class TasksTest {
         t.finish("a");
         same(push(t, "b"), null, "a finishing activity is not paused");
         check(t.idOf("b") != first && t.isRoot("b"), "a new task with b as its root");
-        check(t.running(P, 7) && t.finishing(P, 7), "b runs, a is being destroyed");
+        check(t.running(P, 7, 1) && t.finishing(P, 7, 1), "b runs, a is being destroyed");
         t.remove("a");
-        check(t.running(P, 7) && !t.finishing(P, 7), "b stays");
-        same(t.top(P, 7), "b", "b is on top");
+        check(t.running(P, 7, 1) && !t.finishing(P, 7, 1), "b stays");
+        same(t.top(P, 7, 1), "b", "b is on top");
     }
 
     private static void severalAtOnce() {
@@ -132,7 +132,7 @@ public final class TasksTest {
         push(t, "c");
         t.finish("b");
         same(t.finishTask("a"), List.of("c", "a"), "the whole task, top first");
-        check(!t.running(P, 7), "nothing left");
+        check(!t.running(P, 7, 1), "nothing left");
         same(t.finishTask("nobody"), List.of(), "no task");
 
         Tasks<String> u = new Tasks<>();
@@ -155,8 +155,8 @@ public final class TasksTest {
         check(t.isRoot("new"), "a task of its own");
         push(t, "org.example.other", 9, "other", null, true);
         same(t.processDied(7), List.of("old", "old2"), "its activities");
-        check(!t.running(P, 7) && t.running(P, 8), "only that process");
-        same(t.top("org.example.other", 9), "other", "other packages stay");
+        check(!t.running(P, 7, 1) && t.running(P, 8, 1), "only that process");
+        same(t.top("org.example.other", 9, 1), "other", "other packages stay");
     }
 
     private static final String Q = "org.example.picker";
@@ -168,10 +168,10 @@ public final class TasksTest {
         t.add(t.taskOf("home"), "pick", pick, Tasks.NO_PROCESS);
         check(t.underAnotherWindow("home"), "home is paused below the other package's");
         check(!t.underAnotherWindow("pick"), "nothing is above that one");
-        same(t.stack(P, 7), List.of("home"), "its window has its own activities only");
-        same(t.stack(Q, 9), List.of(), "not attached yet");
+        same(t.stack(P, 7, 1), List.of("home"), "its window has its own activities only");
+        same(t.stack(Q, 9, 1), List.of(), "not attached yet");
         t.attached("pick", 9);
-        same(t.stack(Q, 9), List.of("pick"), "the other window");
+        same(t.stack(Q, 9, 1), List.of("pick"), "the other window");
         same(t.back("pick"), Tasks.Back.FINISH, "Back there finishes it");
         same(t.finish("pick"), "home", "and goes back to the caller");
         check(!t.underAnotherWindow("home"), "home is not covered any more");
@@ -180,14 +180,14 @@ public final class TasksTest {
         // The caller's window closes: what it asked for closes with it.
         t.add(t.taskOf("home"), "pick2", pick, 9);
         launch(t, "home2");
-        same(t.finishWindow(7), List.of("home2", "pick2", "home"), "the whole task");
+        same(t.finishWindow(7, 1), List.of("home2", "pick2", "home"), "the whole task");
 
         // The other window closes: only its part.
         Tasks<String> u = new Tasks<>();
         launch(u, "home");
         u.add(u.taskOf("home"), "pick", pick, 9);
-        same(u.finishWindow(9), List.of("pick"), "the caller stays");
-        same(u.top(P, 7), "home", "and is on top");
+        same(u.finishWindow(9, 1), List.of("pick"), "the caller stays");
+        same(u.top(P, 7, 1), "home", "and is on top");
 
         // The caller's process dies: the other's activity stays alone.
         u.add(u.taskOf("home"), "pick3", pick, 9);
@@ -203,8 +203,8 @@ public final class TasksTest {
         t.add(t.taskOf("home"), "mail", mail, Tasks.NO_PROCESS);
         t.attached("mail", 9);
         check(t.underAnotherWindow("home"), "home is paused below the other process's");
-        same(t.stack(P, 7), List.of("home"), "its window has its own activities only");
-        same(t.stack(P, 9), List.of("mail"), "and the other window the other's");
+        same(t.stack(P, 7, 1), List.of("home"), "its window has its own activities only");
+        same(t.stack(P, 9, 1), List.of("mail"), "and the other window the other's");
         same(t.front(P), "mail", "the one on top is in front");
         same(t.front(Q), null, "no other package's");
         check(!t.isRoot("mail"), "one task");
@@ -217,7 +217,7 @@ public final class TasksTest {
         t.remove("home2");
 
         // The other window closes, or its process dies: home comes back.
-        same(t.finishWindow(9), List.of("mail"), "only its part");
+        same(t.finishWindow(9, 1), List.of("mail"), "only its part");
         check(!t.underAnotherWindow("home"), "home is not covered any more");
         same(t.front(P), "home", "and in front");
         t.remove("mail");
@@ -232,12 +232,12 @@ public final class TasksTest {
         Tasks.Spec doc = spec(P, "doc", "docs", false);
         Tasks.Task<String> second = t.create(doc, null);
         t.add(second, "doc", doc, 7);
-        same(t.top(P, 7), "doc", "the new task is in front");
-        same(t.stack(P, 7), List.of("home", "doc"), "one window, the front task on top");
+        same(t.top(P, 7, 1), "doc", "the new task is in front");
+        same(t.stack(P, 7, 1), List.of("home", "doc"), "one window, the front task on top");
         check(t.isRoot("home") && t.isRoot("doc"), "two roots");
         check(t.toFront(t.taskOf("home")), "moved");
         check(!t.toFront(t.taskOf("home")), "there already");
-        same(t.top(P, 7), "home", "now home is in front");
+        same(t.top(P, 7, 1), "home", "now home is in front");
         same(t.find(spec(P, "x", "docs", false), null), second, "by affinity");
         same(t.find(spec(P, "x", null, false), null), null, "none for no affinity");
         same(t.find(spec(Q, "x", "docs", false), null), null, "affinities stay in a package");
@@ -248,7 +248,7 @@ public final class TasksTest {
         same(first.root(), "home", "its root");
         same(first.size(), 1, "one activity");
         same(t.finish("home"), null, "the last of its task");
-        same(t.top(P, 7), "doc", "the other task shows again");
+        same(t.top(P, 7, 1), "doc", "the other task shows again");
         same(t.ofPackages(List.of(P)), List.of(second), "a finished one is gone");
         same(first.size(), 0, "nothing in it");
         same(first.root(), null, "no root");
