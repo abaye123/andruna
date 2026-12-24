@@ -523,7 +523,8 @@ pub fn fstatat(dirfd: i32, path: &[u8], flags: u32) -> SysResult<StatData> {
         return Ok(proc::stat(&node));
     }
     if let Ok(linux) = linux_at(dirfd, path)
-        && let Some(st) = dev::registered_stat(&linux)
+        && let Some(st) =
+            dev::registered_stat(&linux).or_else(|| crate::socket::registered_stat(&linux))
     {
         return Ok(st);
     }

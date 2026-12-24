@@ -447,16 +447,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: drop them from opengl_es1.cpp (keeping the *Bounds functions)
   with the next change of the hwui stage, which rebuilds it anyway.
   (fix-sweep-stale-runtime)
-- **Missing public libraries** - libcamera2ndk,
-  libneuralnetworks, libOpenMAXAL and libwebviewchromium_plat_support are
-  not shipped (libRS is, since ADR 0222; see "RenderScript's limits"); an app that needs one fails to load with "library not
-  found". libamidi.so refuses every call, since there is no MIDI service.
+- **Missing public libraries** - libneuralnetworks, libOpenMAXAL and
+  libwebviewchromium_plat_support are not shipped (libRS is, since ADR 0222;
+  see "RenderScript's limits"); an app that needs one fails to load with
+  "library not found". libamidi.so refuses every call, since there is no
+  MIDI service, and libcamera2ndk.so lists no camera, since the PC's have
+  hardware level LEGACY: an app whose only camera code is native finds none.
   libjnigraphics.so is built in the framework stage
   against libhwui.so by soname through a link-only placeholder, with
   AImageDecoder forwarded to libandruna_view.so (p5-native-graphics,
   p5-surface-control, ADR 0121). Proper: libjnigraphics in the hwui stage
-  (see the entry above); libcamera2ndk on the in-process camera service
-  (ADR 0156); MIDI on Windows' MIDI API. libstdc++.so needs libc++.so.1 (the guest
+  (see the entry above); libcamera2ndk's devices, requests and sessions on
+  the in-process camera device of ADR 0156, and the list with them; MIDI on
+  Windows' MIDI API. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113, ADR 0198)
 - **RenderScript's limits** - RenderScript runs on the CPU reference
@@ -988,10 +991,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   address. A handler run from x64 code for any other signal (an
   asynchronous one, or a fault of x64 code the guest did not call) is a
   nested call: leaving it with `longjmp` keeps the x64 frames below it,
-  which the translator says once per process. Proper: a signature table
+  which the translator says once per process, and what it changes in its
+  `ucontext` has no effect. When x64 code that an arm64 handler on the
+  alternate stack did not call itself faults below it, and an arm64 handler
+  takes that fault too, both kinds of frames would grow on the one stack:
+  the process ends by SIGSEGV with a report. Proper: a signature table
   for these functions, precise faults by default, x64 frames unwound on a
-  `longjmp` out of a nested handler. (ADR 0118, p5-arm64-xlate,
+  `longjmp` out of a nested handler, asynchronous signals delivered in the
+  run loop when a system call of the guest's own returns, a part of the
+  alternate stack set aside for such a nested arm64 handler. (ADR 0118, p5-arm64-xlate,
   crates/andruna-xlate/src/signal.rs)
+- **sigaltstack in a handler** - x64 code that calls `sigaltstack` in a
+  handler on the alternate stack is not told `SS_ONSTACK`, and may change or
+  disable that stack where Linux answers `EPERM`: the system call runs on the
+  thread's Windows stack, whose stack pointer lx compares. arm64 code gets
+  Linux's answers. Proper: the system call's entry hands lx the caller's
+  stack pointer. (crates/andruna-lx/src/ffi/syscall.rs `sys_sigaltstack`)
 - **arm64 code made at run time** - code the guest makes executable is
   tracked from its own `mmap`/`mprotect`/`munmap`/`mremap`/`madvise`
   (libc, `syscall()`, `svc`); memory x64 code releases for it (`free` of

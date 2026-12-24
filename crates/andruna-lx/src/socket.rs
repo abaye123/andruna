@@ -261,6 +261,28 @@ fn service_at(n: &Name) -> Option<(Service, Option<Access>)> {
         .map(|(_, s, a)| (*s, *a))
 }
 
+/// The status of the socket a [`Sink`] or [`Service`] answers at `p`, if
+/// there is one. Programs look before they connect: Go's runtime writes the
+/// reason it ends for to the log only if it may write to
+/// `/dev/socket/logdw`.
+pub(crate) fn registered_stat(p: &crate::fs::path::LinuxPath) -> Option<StatData> {
+    let name = Name::Path(p.to_bytes());
+    let mode = if sink_at(&name).is_some() {
+        0o222
+    } else {
+        match service_at(&name)?.1 {
+            Some(access) if access().is_err() => 0,
+            _ => 0o666,
+        }
+    };
+    Some(StatData {
+        mode: S_IFSOCK | mode,
+        nlink: 1,
+        blksize: 4096,
+        ..StatData::default()
+    })
+}
+
 #[derive(Debug, Default)]
 struct Opts {
     passcred: bool,
@@ -1359,6 +1381,32 @@ mod tests {
     fn recv(fd: i32, max: usize, flags: i32) -> SysResult<Received> {
         let f = sock(fd);
         f.downcast::<Socket>().unwrap().recv(&f, max, flags)
+    }
+
+    /// Go's runtime asks `access(W_OK)` for the log's socket before it
+    /// writes there, and `stat` tells its type.
+    #[test]
+    fn a_socket_of_the_host_is_there_before_it_is_connected_to() {
+        use crate::fs::{faccessat, fstatat};
+        use crate::linux::stat::S_IFMT;
+        const R_OK: i32 = 4;
+        const W_OK: i32 = 2;
+        let access = |path: &[u8], mode| faccessat(AT_FDCWD, path, mode, 0);
+        let log = b"/dev/socket/lx-test-log";
+        assert_eq!(access(log, W_OK), Err(Errno::ENOENT));
+        register_sink("/dev/socket/lx-test-log", |_| {}).unwrap();
+        assert_eq!(access(log, W_OK), Ok(()));
+        assert_eq!(access(log, R_OK), Err(Errno::EACCES), "the log is written");
+        let st = fstatat(AT_FDCWD, log, 0).unwrap();
+        assert_eq!(st.mode & S_IFMT, S_IFSOCK);
+
+        register_service("/dev/socket/lx-test-service", |_| {}).unwrap();
+        assert_eq!(access(b"/dev/socket/lx-test-service", R_OK | W_OK), Ok(()));
+        let deny: Access = || Err(Errno::EACCES);
+        register_restricted_service("/dev/socket/lx-test-denied", |_| {}, deny).unwrap();
+        let denied = b"/dev/socket/lx-test-denied";
+        assert_eq!(access(denied, 0), Ok(()), "it is there");
+        assert_eq!(access(denied, W_OK), Err(Errno::EACCES));
     }
 
     #[test]

@@ -1129,6 +1129,7 @@ impl Linker {
             },
             terminate: andruna_lx::signal::terminate,
         });
+        andruna_lx::signal::set_guest_stack_pointer(andruna_xlate::guest_stack_pointer);
         let o = self.obj(id);
         let build_id = crate::debug::object_build_id(o).unwrap_or_default();
         let code = self.translated_code(id);
