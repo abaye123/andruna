@@ -927,6 +927,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Call(Call::DragStart {
                 caller: c.clone(),
                 process: "com.example.notes:mail".into(),
+                window: 1,
                 drag: OWN_DRAG + 1,
                 device: 4,
                 pointer: 1,
@@ -960,6 +961,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
                 process: format!("{}:mail", c.package),
+                window: 2,
                 step: DragStep::Enter {
                     x: -3,
                     y: 640,
@@ -977,6 +979,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
                 process: format!("{}:mail", c.package),
+                window: 2,
                 step: DragStep::Move { x: 12, y: 13 },
             }),
         ),
@@ -987,6 +990,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
                 process: format!("{}:mail", c.package),
+                window: 2,
                 step: DragStep::Leave,
             }),
         ),
@@ -997,6 +1001,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
                 process: format!("{}:mail", c.package),
+                window: 2,
                 step: DragStep::Drop {
                     x: 14,
                     y: 15,
@@ -1011,6 +1016,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
                 process: format!("{}:mail", c.package),
+                window: 2,
                 step: DragStep::End,
             }),
         ),

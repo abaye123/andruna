@@ -38,7 +38,7 @@ use std::fmt;
 pub use crate::account::Secret;
 
 /// Version of the broker channel.
-pub const BROKER_VERSION: u16 = 2;
+pub const BROKER_VERSION: u16 = 3;
 
 /// Header bytes of each part.
 pub const PART_HEADER: usize = 9;
@@ -933,10 +933,11 @@ pub enum Call {
     /// also before the answer. `shadow` is the app's surface with the
     /// picture shown at the pointer (0: none), `hot` that picture's pixel
     /// at the pointer, `per_mille` its opacity. `process` is the name of the
-    /// caller's process whose window drags (ADR 0262).
+    /// caller's process whose window `window` drags (ADR 0262, ADR 0270).
     DragStart {
         caller: Caller,
         process: String,
+        window: u32,
         drag: u64,
         device: i32,
         pointer: i32,
@@ -1244,12 +1245,13 @@ pub enum Notice {
     /// 0136, ADR 0153). Empty: every app's. The location service asks
     /// again for the package's registrations at once.
     LocationChanged { package: String },
-    /// A drag from Windows over the window of `package`'s process
-    /// `process` (ADR 0241); `drag` is the same number for all of one drag.
+    /// A drag from Windows over the window `window` of `package`'s process
+    /// `process` (ADR 0241, ADR 0270); `drag` is the same number for all of one drag.
     Drag {
         drag: u64,
         package: String,
         process: String,
+        window: u32,
         step: DragStep,
     },
     /// The accounts sysd keeps changed without a call of the system
@@ -1901,6 +1903,7 @@ impl Message {
                 Call::DragStart {
                     caller,
                     process,
+                    window,
                     drag,
                     device,
                     pointer,
@@ -1910,6 +1913,7 @@ impl Message {
                 } => {
                     w.caller(caller);
                     w.str(process);
+                    w.u32(*window);
                     w.u64(*drag);
                     w.i64(i64::from(*device));
                     w.i64(i64::from(*pointer));
@@ -2251,11 +2255,13 @@ impl Message {
                 drag,
                 package,
                 process,
+                window,
                 step,
             }) => {
                 w.u64(*drag);
                 w.str(package);
                 w.str(process);
+                w.u32(*window);
                 let (what, at, clip) = match step {
                     DragStep::Enter { x, y, clip } => (0, Some((x, y)), Some(clip)),
                     DragStep::Move { x, y } => (1, Some((x, y)), None),
@@ -2561,6 +2567,7 @@ impl Message {
             kind::DRAG_START => Message::Call(Call::DragStart {
                 caller: r.caller()?,
                 process: r.str()?,
+                window: r.u32()?,
                 drag: r.u64()?,
                 device: r.pixel()?,
                 pointer: r.pixel()?,
@@ -2576,6 +2583,7 @@ impl Message {
                 let drag = r.u64()?;
                 let package = r.str()?;
                 let process = r.str()?;
+                let window = r.u32()?;
                 let what = r.u8()?;
                 let (mut x, mut y) = (0, 0);
                 if matches!(what, 0 | 1 | 3) {
@@ -2602,6 +2610,7 @@ impl Message {
                     drag,
                     package,
                     process,
+                    window,
                     step,
                 })
             }

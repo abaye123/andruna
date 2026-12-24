@@ -41,7 +41,8 @@
 //! 3. app: [`FromApp::FirstFrame`] when the app's first frame is on
 //!    screen, and [`FromApp::Shown`] when a window that replaces a
 //!    starting window was shown over it.
-//! 4. Any time: sysd sends [`ToApp::SetTitle`], [`ToApp::SetCaptionColor`],
+//! 4. Any time: sysd sends [`ToApp::SetTitle`], [`ToApp::SetIcon`],
+//!    [`ToApp::SetCaptionColor`],
 //!    [`ToApp::Settings`], [`ToApp::LocationUsed`], [`ToApp::Focus`],
 //!    [`ToApp::PassForeground`], [`ToApp::ImeCommitted`], [`ToApp::Activity`],
 //!    [`ToApp::Joystick`]; the app reports [`FromApp::Placement`],
@@ -72,10 +73,10 @@ use std::io::{self, Read, Write};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the window channel protocol. 2: the report button's names in
-/// [`ChromeText`] (ADR 0261).
-pub const WINDOW_PROTOCOL_VERSION: u16 = 2;
+/// [`ChromeText`] (ADR 0261). 3: [`ToApp::SetIcon`] (ADR 0270).
+pub const WINDOW_PROTOCOL_VERSION: u16 = 3;
 
-/// Largest icon (`.ico` file bytes) in [`Spec::icon`].
+/// Largest icon (`.ico` file bytes) in [`Spec::icon`] and [`ToApp::SetIcon`].
 pub const MAX_ICON_BYTES: usize = 512 * 1024;
 /// Largest text, in bytes, in an IME message from the app.
 pub const MAX_IME_TEXT: usize = 4096;
@@ -136,6 +137,7 @@ mod kind {
     pub const JOYSTICK: u16 = 0x0221;
     pub const START_DRAG: u16 = 0x0222;
     pub const END_DRAG: u16 = 0x0223;
+    pub const SET_ICON: u16 = 0x0224;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -464,6 +466,9 @@ pub struct Capture {
 pub enum ToApp {
     Spec(Box<Spec>),
     SetTitle(String),
+    /// The window's icon, as an `.ico` file's bytes; empty: the one of its
+    /// [`Spec`].
+    SetIcon(Vec<u8>),
     SetCaptionColor(Option<u32>),
     Settings(Settings),
     LocationUsed(LocationUse),
@@ -1088,6 +1093,17 @@ impl ToApp {
                 w.str(t);
                 w.0
             }
+            Self::SetIcon(icon) => {
+                let mut w = W::new(kind::SET_ICON);
+                let icon = if icon.len() <= MAX_ICON_BYTES {
+                    &icon[..]
+                } else {
+                    &[]
+                };
+                w.u32(icon.len() as u32);
+                w.0.extend_from_slice(icon);
+                w.0
+            }
             Self::SetCaptionColor(c) => {
                 let mut w = W::new(kind::SET_CAPTION_COLOR);
                 w.opt(*c, W::u32);
@@ -1310,6 +1326,13 @@ impl ToApp {
                 }))
             }
             kind::SET_TITLE => Self::SetTitle(r.str()?),
+            kind::SET_ICON => Self::SetIcon({
+                let n = r.u32()? as usize;
+                if n > MAX_ICON_BYTES {
+                    return Err(DecodeError::BadLength(n));
+                }
+                r.take(n)?.to_vec()
+            }),
             kind::SET_CAPTION_COLOR => Self::SetCaptionColor(r.opt(R::u32)?),
             kind::SETTINGS => Self::Settings(Settings {
                 app_title_bar: r.bool()?,

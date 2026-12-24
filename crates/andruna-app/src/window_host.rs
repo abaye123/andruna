@@ -466,6 +466,7 @@ impl WindowHost {
             // is laid out again (size compatibility, the letterbox).
             ToApp::Activity(a) => c.set_activity(w, activity(&a))?,
             ToApp::SetTitle(t) => c.set_title(w, &t)?,
+            ToApp::SetIcon(ico) => c.set_icon(w, &ico)?,
             ToApp::SetCaptionColor(rgb) => self.set_caption(|g| g.app = rgb)?,
             ToApp::Settings(s) => self.set_caption(|g| g.settings = s)?,
             ToApp::LocationUsed(u) => c.location_used(w, location_use(u))?,

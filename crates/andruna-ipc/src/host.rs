@@ -46,7 +46,7 @@ use crate::media::{FileReply, FileRequest};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 9;
+pub const HOST_PROTOCOL_VERSION: u16 = 10;
 
 /// The folder in a package's data directory with its WebViews' profile
 /// (WebView2's user data folder).
@@ -263,8 +263,10 @@ pub enum ToHost {
     },
     /// The process gets a task window of its own (ADR 0172) while it runs:
     /// the app's ends of a new window channel, as handle values sysd
-    /// duplicated into it. The window it had before is closed.
+    /// duplicated into it. `number` says which of the process's windows it
+    /// is (ADR 0270): 1 in place of the first one, which is closed.
     Window {
+        number: u32,
         read: u64,
         write: u64,
     },
@@ -578,8 +580,13 @@ impl ToHost {
                 w.0.extend_from_slice(&reply.encode());
                 w.0
             }
-            Self::Window { read, write } => {
+            Self::Window {
+                number,
+                read,
+                write,
+            } => {
                 let mut w = W::new(kind::WINDOW);
+                w.u32(*number);
                 w.u64(*read);
                 w.u64(*write);
                 w.0
@@ -697,6 +704,7 @@ impl ToHost {
                 reply: FileReply::decode(r.rest()).map_err(storage_error)?,
             },
             kind::WINDOW => Self::Window {
+                number: r.u32()?,
                 read: r.u64()?,
                 write: r.u64()?,
             },
@@ -1017,6 +1025,7 @@ mod tests {
         let to = [
             ToHost::Stop,
             ToHost::Window {
+                number: 3,
                 read: 0x1a4,
                 write: u64::MAX,
             },
