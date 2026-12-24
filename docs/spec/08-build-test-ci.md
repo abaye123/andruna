@@ -72,6 +72,14 @@ local development only.
   shards of `crates/andruna-sysd/tests/guest-tests.toml`
   (`tests/guest_tests.py`). `ci.yml` fails when one is in no shard and has no
   step of its own; a test that runs nowhere is listed there with the reason.
+  The guest tests are built by one job and run by the shards beside each
+  other; `gh workflow run framework.yml --ref <branch> -f tests=<a>,<b>` runs
+  only the named ones.
+- `quick.yml` is the short way for a small fix: x64 only, the crates the
+  branch changed, and the guest tests of the `quick` list in
+  `guest-tests.toml`. It starts on `git push origin HEAD:quick/<name>` and
+  replaces nothing: `ci.yml` and `framework.yml` run in full on what is
+  merged to main and on what is released.
 - A merge to main requires: build on both architectures, unit and
   conformance tests, the fast AOSP subset, no benchmark regression, license
   check (`cargo deny`), formatting and lints.
