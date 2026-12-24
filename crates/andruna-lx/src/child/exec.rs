@@ -194,13 +194,21 @@ pub fn resolve(cwd: &[u8], path: &[u8], argv: Vec<Vec<u8>>, target_sdk: i32) -> 
 }
 
 /// The Linux and Windows paths of an executable file at `path`, after the
-/// checks of `execve`: `/proc` is refused, a directory is `EACCES`, and
+/// checks of `execve`: a file of `/proc` and a directory are `EACCES`, and
 /// the place must allow execution.
 fn locate(cwd: &[u8], path: &[u8], target_sdk: i32) -> SysResult<(LinuxPath, Vec<u16>)> {
     if path.is_empty() {
         return Err(Errno::ENOENT);
     }
-    let linux = normalize(cwd, path)?;
+    let mut linux = normalize(cwd, path)?;
+    // A link of /proc to a file (`/proc/self/exe`, by which a program starts
+    // itself again) stands for the file.
+    if crate::fs::proc::is_proc(&linux)
+        && let crate::fs::proc::Node::Link(target) = crate::fs::proc::lookup(&linux)?
+        && target.starts_with(b"/")
+    {
+        linux = normalize(b"/", &target)?;
+    }
     if crate::fs::proc::is_proc(&linux) {
         return Err(Errno::EACCES);
     }

@@ -44,11 +44,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   it. An lx pipe becomes a Windows pipe with a copy thread in the parent,
   so a child's writes complete once the copy thread has taken them (the
   pipe holds more than 64 KiB) and two descriptors of one pipe in the
-  child share one Windows pipe end. Arguments and environment that are
-  not UTF-8 are passed lossily (the loader takes `String`s). Proper:
-  passing sockets as duplicated Winsock sockets and other objects by
-  their kind; lx pipes as Windows pipes from the start when a child may
-  inherit them; byte strings through the loader.
+  child share one Windows pipe end. Proper: passing sockets as duplicated
+  Winsock sockets and other objects by their kind; lx pipes as Windows
+  pipes from the start when a child may inherit them.
   (crates/andruna-lx/src/child/spawn.rs, ADR 0225)
 
 - **Child processes: signals and wait** - a signal sent to a child takes
@@ -65,10 +63,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (crates/andruna-lx/src/child, crates/andruna-linker/src/vfork.rs,
   ADR 0225)
 
-- **`/system/bin` has `getprop` and `sh` only** - no toybox: a
-  `Runtime.exec("ls")` or `cat` fails with `ENOENT`, inside `sh -c` too.
-  Proper: toybox (0BSD) from the farm as a stage of its own, with its
-  applet links. (aosp/guest/system_bin, ADR 0225, ADR 0226)
+- **A program that replaces itself keeps its process** - `execve` of a
+  program's own process (`env`, `nice`) starts the new program in a
+  process of its own and waits for it: the program's pid is not the one
+  its parent knows, and a stop or a signal its handler should see does not
+  reach it (being ended does). A process with several threads, and an
+  app's own, gets `ENOSYS`. Proper: the loader starting over in the same
+  process, or the pid of the first process kept for the second.
+  (crates/andruna-lx/src/child/replace.rs, ADR 0225)
+
+- **Commands of `/system/bin` that are missing** - toybox is all there
+  is besides `getprop` and the shell: Android's own programs (`am`, `pm`,
+  `input`, `settings`, `logcat`, `dumpsys`, `ping`, `screencap` and more)
+  fail with `ENOENT`, and so do toybox's six commands for SELinux.
+  Commands that read what lx does not have (`/proc` of other processes,
+  `/sys`) show only what is there. Proper: `am`, `pm`, `input`, `settings`
+  and `cmd` as clients of the system server under the app's identity,
+  `logcat` on the app's own log.
+  (aosp/guest/system_bin, ADR 0268)
 
 - **The shell forks only to run a program** - mksh starts an external
   command with `vfork` and `execve` (patches/external/mksh), but

@@ -19,8 +19,8 @@ use crate::sys::child as os;
 pub struct Adopted {
     /// Its Windows path.
     pub exe: PathBuf,
-    pub argv: Vec<String>,
-    pub envp: Vec<String>,
+    pub argv: Vec<Vec<u8>>,
+    pub envp: Vec<Vec<u8>>,
     /// The loader's library directories.
     pub search: Vec<PathBuf>,
 }
@@ -58,9 +58,9 @@ pub fn adopt(handle: &str) -> Result<Adopted, String> {
     apply(&s)?;
     Ok(Adopted {
         exe: path(&s.exe),
-        argv: s.argv.iter().map(|a| lossy(a)).collect(),
-        envp: s.envp.iter().map(|e| lossy(e)).collect(),
         search: s.search.iter().map(|d| path(d)).collect(),
+        argv: s.argv,
+        envp: s.envp,
     })
 }
 

@@ -209,6 +209,18 @@ pub fn inherit_to(tid: i32) {
     entry(tid).set_blocked(mask);
 }
 
+/// Whether another thread of the guest's runs: each has an entry from its
+/// creation on ([`inherit_to`]).
+pub(crate) fn other_threads() -> bool {
+    let me = crate::process::gettid();
+    let tids: Vec<i32> = lock(&THREADS)
+        .iter()
+        .flat_map(|m| m.keys().copied())
+        .collect();
+    tids.into_iter()
+        .any(|t| t != me && crate::sys::thread::is_own_thread(t as u32))
+}
+
 /// The calling thread's state if it exists already (no allocation).
 fn current_if_any() -> Option<Arc<ThreadSignals>> {
     ME.try_with(|m| m.get().map(|r| r.0.clone())).ok().flatten()

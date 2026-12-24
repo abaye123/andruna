@@ -803,8 +803,8 @@ pub fn execute(plan: Plan) -> Result<std::convert::Infallible, String> {
     run(Program {
         config,
         exe: plan.exe.display().to_string(),
-        args: plan.argv,
-        env: plan.env,
+        args: plan.argv.into_iter().map(String::into_bytes).collect(),
+        env: plan.env.into_iter().map(String::into_bytes).collect(),
     })
     .map_err(|e| e.to_string())
 }
