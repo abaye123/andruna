@@ -536,22 +536,24 @@ impl Cpu {
         // Guest functions passed as arguments (callbacks: comparators,
         // thread routines, destructors, frame callbacks) become entry
         // stubs, so that the host calls them without the execute fault.
-        // Not for functions that use the address itself (dladdr: which
-        // library holds it).
+        // Not for functions that use the address itself (memcpy of code,
+        // dladdr); asked only when an argument is a function's address.
         let mut stubbed = *c;
-        if !crate::overrides::keeps_addresses(f) {
-            with_functions(|starts| {
-                let (lo, hi) = match (starts.first(), starts.last()) {
-                    (Some(&lo), Some(&hi)) => (lo, hi),
-                    _ => return,
-                };
-                for x in stubbed.x.iter_mut() {
-                    if (lo..=hi).contains(x) && starts.binary_search(x).is_ok() {
-                        *x = crate::stubs::entry_stub(*x);
-                    }
+        with_functions(|starts| {
+            let (lo, hi) = match (starts.first(), starts.last()) {
+                (Some(&lo), Some(&hi)) => (lo, hi),
+                _ => return,
+            };
+            let mut keep = None;
+            for x in stubbed.x.iter_mut() {
+                if (lo..=hi).contains(x)
+                    && starts.binary_search(x).is_ok()
+                    && !*keep.get_or_insert_with(|| crate::overrides::keeps_addresses(f))
+                {
+                    *x = crate::stubs::entry_stub(*x);
                 }
-            });
-        }
+            }
+        });
         let c = &stubbed;
         let mut words = [0u64; 2 + HOST_STACK_WORDS];
         words[0] = c.x[6];

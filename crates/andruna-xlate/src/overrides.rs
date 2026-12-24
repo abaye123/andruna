@@ -114,16 +114,75 @@ pub fn library_names(soname: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Host functions the translator calls itself.
-/// `dladdr`: takes a code address to look up, not a callback, so it gets
-/// the guest address, never an entry stub (0: not resolved).
-static DLADDR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The functions of the libraries in [`ADDRESSES`] that take callbacks and
+/// are not overridden: a guest function given to one becomes an entry stub.
+/// A function missing here still works, through the execute fault, which
+/// costs more per call.
+const CALLBACKS: &[&str] = &[
+    "__cxa_atexit",
+    "__cxa_thread_atexit_impl",
+    "at_quick_exit",
+    "atexit",
+    "bsearch",
+    "dl_iterate_phdr",
+    "fts_open",
+    "ftw",
+    "ftw64",
+    "funopen",
+    "funopen64",
+    "glob",
+    "lfind",
+    "lsearch",
+    "nftw",
+    "nftw64",
+    "pthread_atfork",
+    "pthread_create",
+    "pthread_key_create",
+    "pthread_once",
+    "qsort",
+    "qsort_r",
+    "scandir",
+    "scandir64",
+    "scandirat",
+    "scandirat64",
+    "sigset",
+    "tdelete",
+    "tdestroy",
+    "tfind",
+    "tsearch",
+    "twalk",
+];
 
-/// True when host function `f` takes code addresses as addresses.
+/// The libraries whose other functions take an address for what is there:
+/// `memcpy`, `write` or `crc32` of a library's own code (one that decrypts
+/// or checks itself, report #132), `dladdr`, a JNI `jlong`. An entry stub
+/// in place of such an address is other bytes.
+const ADDRESSES: &[&str] = &["libc.so", "libz.so", "libdl.so", "libm.so", "libart.so"];
+
+/// The addresses of [`CALLBACKS`].
+static CALLBACK_TAKERS: RwLock<Vec<u64>> = RwLock::new(Vec::new());
+
+/// Whether host function `f` gets a guest function's address as it is,
+/// not an entry stub.
 pub fn keeps_addresses(f: u64) -> bool {
-    f == DLADDR.load(std::sync::atomic::Ordering::Relaxed)
+    let takes = CALLBACK_TAKERS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .contains(&f);
+    !takes && in_address_library(registry::host_describe(f).as_deref())
 }
 
+/// Whether `described` (`library+offset ...`) lies in one of
+/// [`ADDRESSES`]. Unknown (the loader is busy) counts as one: the address
+/// itself is right for every function, a stub only for callbacks.
+fn in_address_library(described: Option<&str>) -> bool {
+    described.is_none_or(|d| {
+        let library = d.split('+').next().unwrap_or(d);
+        ADDRESSES.contains(&library)
+    })
+}
+
+/// Host functions the translator calls itself.
 const CALLED: &[&str] = &[
     "dladdr",
     "__loader_dlsym",
@@ -142,6 +201,7 @@ pub fn needed_names() -> Vec<&'static str> {
         .iter()
         .map(|e| e.0)
         .chain(CALLED.iter().copied())
+        .chain(CALLBACKS.iter().copied())
         .collect()
 }
 
@@ -152,9 +212,10 @@ static TABLE: RwLock<Option<Table>> = RwLock::new(None);
 /// Rebuilds the table from the host symbols the loader resolved.
 pub fn rebuild() {
     registry::HOST_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
-    if let Some(a) = registry::host_symbol("dladdr") {
-        DLADDR.store(a, std::sync::atomic::Ordering::Relaxed);
-    }
+    *CALLBACK_TAKERS.write().unwrap_or_else(|e| e.into_inner()) = CALLBACKS
+        .iter()
+        .filter_map(|n| registry::host_symbol(n))
+        .collect();
     let mut t = HashMap::new();
     for (name, h) in BY_NAME
         .iter()
@@ -583,6 +644,17 @@ fn epoll_wait(cpu: &mut Cpu, c: &XlCallRegs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn libc_reads_what_is_at_an_address() {
+        assert!(in_address_library(Some("libc.so+0x8f1c0")));
+        assert!(in_address_library(Some("libart.so+0x10 JNI_x+0x0")));
+        assert!(!in_address_library(Some(
+            "libandroid.so+0x40 ALooper_addFd+0x0"
+        )));
+        assert!(!in_address_library(Some("libc.so.1+0x40")));
+        assert!(in_address_library(None), "the loader is busy");
+    }
 
     #[test]
     fn open_flags_round_trip() {

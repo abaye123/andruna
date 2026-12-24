@@ -69,6 +69,23 @@ void xlt_dladdr(void) {
     printf("dladdr %d %s\n", ok, base ? base + 1 : "(none)");
 }
 
+/* The bytes of a function, read through libc: its own, not a stub's. */
+void xlt_code_bytes(void) {
+    const volatile unsigned char* code = (const volatile unsigned char*)cmp_int;
+    unsigned char want[16], got[16] = {0}, sent[16] = {0};
+    for (int i = 0; i < 16; i++) want[i] = code[i];
+    void* (*volatile copy)(void*, const void*, size_t) = memcpy;
+    copy(got, (const void*)cmp_int, 16);
+    int (*volatile compare)(const void*, const void*, size_t) = memcmp;
+    int same = compare((const void*)cmp_int, want, 16) == 0;
+    int p[2] = {-1, -1};
+    int piped = pipe(p) == 0 && write(p[1], (const void*)cmp_int, 16) == 16 && read(p[0], sent, 16) == 16;
+    close(p[0]);
+    close(p[1]);
+    printf("code bytes: memcpy %d memcmp %d write %d\n", !memcmp(got, want, 16), same,
+           piped && !memcmp(sent, want, 16));
+}
+
 /* ---- printf with many arguments (registers and stack) ---- */
 
 void xlt_printf(void) {
