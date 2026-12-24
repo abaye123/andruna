@@ -51,6 +51,10 @@ import java.util.Map;
  *       PC's network adapters do not filter multicast as a phone's Wi-Fi
  *       does to save power, so multicast reaches apps with or without a
  *       lock.
+ *   <li>Signal levels: Android's scale, 0 to 4, for any strength an app
+ *       asks about.
+ *   <li>Bands: 2.4 GHz, as Android's own default says; Andruna does not
+ *       ask Windows which others the adapter has, and reports none.
  *   <li>setWifiEnabled: false (apps targeting Q and later get false on
  *       Android too; Windows owns the radio).
  * </ul>
@@ -109,14 +113,18 @@ public final class WifiService extends UnsupportedIWifiManager {
     @Override
     public int getWifiEnabledState() {
         enforceAccess();
-        switch (wifi().link) {
-            case "connected":
-                return WifiManager.WIFI_STATE_ENABLED;
-            case "disconnected":
-                return WifiManager.WIFI_STATE_UNKNOWN;
-            default:
-                return WifiManager.WIFI_STATE_DISABLED;
-        }
+        Boolean on = on(mControl.wifi());
+        return on == null ? WifiManager.WIFI_STATE_UNKNOWN
+                : on ? WifiManager.WIFI_STATE_ENABLED : WifiManager.WIFI_STATE_DISABLED;
+    }
+
+    /**
+     * Whether the adapter sysd reported is on; null when it is not
+     * connected, since Windows does not say then whether its radio is on.
+     */
+    static Boolean on(Control.WifiSpec w) {
+        return w != null && "disconnected".equals(w.link) ? null
+                : Boolean.valueOf(w != null && "connected".equals(w.link));
     }
 
     @Override
@@ -321,5 +329,27 @@ public final class WifiService extends UnsupportedIWifiManager {
         synchronized (mLocks) {
             return mLocks.size();
         }
+    }
+
+    /** Android's config_wifiRssiLevelThresholds: the strengths (dBm) levels 1 to 4 begin at. */
+    private static final int[] RSSI_LEVELS = {-88, -77, -66, -55};
+
+    /**
+     * RssiUtil.calculateSignalLevel. WifiManager.getMaxSignalLevel asks it
+     * too, and apps divide by that.
+     */
+    @Override
+    public int calculateSignalLevel(int rssi) {
+        int level = 0;
+        while (level < RSSI_LEVELS.length && rssi >= RSSI_LEVELS[level]) {
+            level++;
+        }
+        return level;
+    }
+
+    /** Every Wi-Fi adapter has it; a PC without one has no band. */
+    @Override
+    public boolean is24GHzBandSupported() {
+        return !wifi().link.equals("absent");
     }
 }

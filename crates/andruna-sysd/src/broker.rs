@@ -31,6 +31,7 @@ use crate::clipboard::{ClipError, Clipboard};
 use crate::dialogs::{self, RequestError};
 use crate::documents::{self, DocError, Documents};
 use crate::keystore::KeystoreService;
+use crate::processes::ProcessKey;
 use crate::{info, warn};
 
 /// The process handles are duplicated into: the system server.
@@ -112,7 +113,8 @@ pub struct Broker {
     print: Option<Arc<crate::print::Print>>,
     /// Pictures taken for apps (ADR 0240).
     pictures: Option<Arc<crate::pictures::Pictures>>,
-    /// Drags from Windows onto apps' windows (ADR 0241).
+    /// Drags over apps' windows: from Windows (ADR 0241) and the apps' own
+    /// (ADR 0274).
     drags: Option<Arc<crate::drag::Drags>>,
     /// The channel served now: the last one opened.
     current: Mutex<Option<Arc<SeqPacket>>>,
@@ -365,7 +367,8 @@ impl Broker {
         self
     }
 
-    /// Tells the system server of drags from Windows (ADR 0241).
+    /// Tells the system server of drags from Windows (ADR 0241) and starts
+    /// the apps' own (ADR 0274).
     pub fn with_drags(mut self, drags: Arc<crate::drag::Drags>) -> Self {
         self.drags = Some(drags);
         self
@@ -451,6 +454,8 @@ impl Broker {
             | Call::ShareAbandon { caller, .. }
             | Call::TakePicture { caller }
             | Call::DragAccept { caller, .. }
+            | Call::DragStart { caller, .. }
+            | Call::DragFinish { caller, .. }
             | Call::PrintOpen { caller, .. }
             | Call::PrintPage { caller, .. }
             | Call::PrintDraw { caller, .. }
@@ -916,6 +921,36 @@ impl Broker {
             Call::DragAccept { caller, drag, on } => match &self.drags {
                 Some(d) => {
                     d.accept(&caller.package, drag, on);
+                    Reply::Done
+                }
+                None => Reply::error(ErrorCode::Unsupported, "no drags in this sysd"),
+            },
+            Call::DragStart {
+                caller,
+                process,
+                drag,
+                device,
+                pointer,
+                shadow,
+                hot,
+                per_mille,
+            } => match &self.drags {
+                Some(d) => Reply::DragStarted(d.start(
+                    &ProcessKey::new(&caller.package, &process),
+                    drag,
+                    &crate::drag::OwnDrag {
+                        device,
+                        pointer,
+                        shadow,
+                        hot,
+                        per_mille: per_mille.min(1000) as u16,
+                    },
+                )),
+                None => Reply::error(ErrorCode::Unsupported, "no drags in this sysd"),
+            },
+            Call::DragFinish { drag, .. } => match &self.drags {
+                Some(d) => {
+                    d.finish(drag);
                     Reply::Done
                 }
                 None => Reply::error(ErrorCode::Unsupported, "no drags in this sysd"),

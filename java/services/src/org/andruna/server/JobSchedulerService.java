@@ -62,8 +62,9 @@ import java.util.Objects;
  *
  * <p>Implemented: schedule, enqueue, cancel, cancelAll,
  * cancelAllInNamespace, getAllPendingJobsInNamespace, getPendingJob,
- * getPendingJobReason, getStartedJobs, canRunUserInitiatedJobs. Other
- * methods: Android's unsupported path.
+ * getPendingJobReason, getPendingJobReasons, getAllPendingJobs,
+ * getStartedJobs, canRunUserInitiatedJobs. Other methods: Android's
+ * unsupported path.
  */
 public final class JobSchedulerService extends UnsupportedIJobScheduler {
     public static final String NAME = "jobscheduler";
@@ -514,39 +515,64 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         return null;
     }
 
+    /** The caller's jobs of every namespace; those without one are under null. */
     @Override
-    public synchronized int getPendingJobReason(String namespace, int jobId) {
+    public synchronized Map<String, ParceledListSlice<JobInfo>> getAllPendingJobs() {
+        int uid = Binder.getCallingUid();
+        Map<String, List<JobInfo>> jobs = new HashMap<>();
+        for (Job j : mJobs) {
+            if (j.uid == uid) {
+                jobs.computeIfAbsent(j.namespace, n -> new ArrayList<>()).add(j.info);
+            }
+        }
+        Map<String, ParceledListSlice<JobInfo>> out = new HashMap<>();
+        jobs.forEach((namespace, infos) -> out.put(namespace, new ParceledListSlice<>(infos)));
+        return out;
+    }
+
+    /** The first of {@link #getPendingJobReasons}. */
+    @Override
+    public int getPendingJobReason(String namespace, int jobId) {
+        return getPendingJobReasons(namespace, jobId)[0];
+    }
+
+    /** Everything the job waits for. */
+    @Override
+    public synchronized int[] getPendingJobReasons(String namespace, int jobId) {
         int uid = Binder.getCallingUid();
         for (Job j : mJobs) {
             if (j.uid == uid && j.matches(namespace, jobId)) {
                 if (j.running != null) {
-                    return JobScheduler.PENDING_JOB_REASON_EXECUTING;
+                    return new int[] {JobScheduler.PENDING_JOB_REASON_EXECUTING};
                 }
-                String why = unmet(j, SystemClock.elapsedRealtime());
-                if (why == null) {
-                    return JobScheduler.PENDING_JOB_REASON_UNDEFINED;
-                }
-                switch (why) {
-                    case "latency":
-                        return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_MINIMUM_LATENCY;
-                    case "network":
-                        return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CONNECTIVITY;
-                    case "charging":
-                        return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CHARGING;
-                    case "battery":
-                        return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_BATTERY_NOT_LOW;
-                    case "storage":
-                        return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_STORAGE_NOT_LOW;
-                    case "idle":
-                        return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_DEVICE_IDLE;
-                    case "process":
-                        return JobScheduler.PENDING_JOB_REASON_APP;
-                    default:
-                        return JobScheduler.PENDING_JOB_REASON_UNDEFINED;
-                }
+                List<String> why = unmet(j, SystemClock.elapsedRealtime());
+                return why.isEmpty() ? new int[] {JobScheduler.PENDING_JOB_REASON_UNDEFINED}
+                        : why.stream().mapToInt(JobSchedulerService::reason).toArray();
             }
         }
-        return JobScheduler.PENDING_JOB_REASON_INVALID_JOB_ID;
+        return new int[] {JobScheduler.PENDING_JOB_REASON_INVALID_JOB_ID};
+    }
+
+    /** Android's reason for one of {@link #unmet}'s. */
+    private static int reason(String unmet) {
+        switch (unmet) {
+            case "latency":
+                return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_MINIMUM_LATENCY;
+            case "network":
+                return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CONNECTIVITY;
+            case "charging":
+                return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CHARGING;
+            case "battery":
+                return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_BATTERY_NOT_LOW;
+            case "storage":
+                return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_STORAGE_NOT_LOW;
+            case "idle":
+                return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_DEVICE_IDLE;
+            case "process":
+                return JobScheduler.PENDING_JOB_REASON_APP;
+            default:
+                return JobScheduler.PENDING_JOB_REASON_UNDEFINED;
+        }
     }
 
     @Override
@@ -567,17 +593,23 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         return false;
     }
 
-    /** Why {@code j} cannot run now, or null. */
-    private String unmet(Job j, long now) {
+    /**
+     * What {@code j} still waits for, in the order it is looked at; empty
+     * when it can run.
+     */
+    private List<String> unmet(Job j, long now) {
+        List<String> out = new ArrayList<>();
         if (now < j.earliest) {
-            return "latency";
+            out.add("latency");
         }
-        String device = now >= j.deadline ? null : unmetConstraint(j);
-        if (device != null) {
-            return device;
+        if (now < j.deadline) {
+            addUnmetConstraints(j, out);
         }
         // Ready but for its process: sysd is asked for it.
-        return mServices.process(processOf(j)) == null ? "process" : null;
+        if (out.isEmpty() && mServices.process(processOf(j)) == null) {
+            out.add("process");
+        }
+        return out;
     }
 
     /** The process the job's service runs in (ADR 0262). */
@@ -587,34 +619,34 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
     }
 
     /**
-     * The constraint of {@code j} that is not met, or null (an expired
-     * deadline runs the job without them).
+     * Adds the device constraints of {@code j} that are not met. A
+     * constraint whose state is not known counts as unmet; a job with a
+     * deadline then runs at it.
      */
-    private String unmetConstraint(Job j) {
+    private void addUnmetConstraints(Job j, List<String> out) {
         JobInfo i = j.info;
         if (i.getRequiredNetwork() != null && networkFor(j) == null) {
-            return "network";
+            out.add("network");
         }
         Control.PowerSpec power = mControl.power();
         if (i.isRequireCharging() && !JobConstraints.charging(power != null,
                 power != null && power.ac)) {
-            return "charging";
+            out.add("charging");
         }
         if (i.isRequireBatteryNotLow() && !JobConstraints.batteryNotLow(power != null,
                 power != null && power.ac, power != null ? power.batteryPercent : -1)) {
-            return "battery";
+            out.add("battery");
         }
         if (i.isRequireStorageNotLow()) {
             java.io.File data = android.os.Environment.getDataDirectory();
             if (!JobConstraints.storageNotLow(data.getUsableSpace(), data.getTotalSpace())) {
-                return "storage";
+                out.add("storage");
             }
         }
         // Not known (Windows' idle state is not reported): such a job waits.
         if (i.isRequireDeviceIdle()) {
-            return "idle";
+            out.add("idle");
         }
-        return null;
     }
 
     /** Starts the jobs that can run and plans the next look. */
@@ -628,7 +660,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 if (j.running != null) {
                     continue;
                 }
-                String why = unmet(j, now);
+                List<String> unmet = unmet(j, now);
+                String why = unmet.isEmpty() ? null : unmet.get(0);
                 if (why == null) {
                     run.add(j);
                 } else if (why.equals("latency")) {

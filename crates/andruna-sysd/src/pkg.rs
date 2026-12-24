@@ -14,6 +14,7 @@ use andruna_pkg::desktop::app_user_model_id;
 use andruna_pkg::progress::{InstallObserver, NoObserver};
 use andruna_pkg::store::{InstallPart, InstallReport, Store};
 
+use crate::backup::Purpose;
 use crate::exits::StopCause;
 use crate::server::Context;
 use crate::{info, warn};
@@ -41,6 +42,8 @@ pub fn error_code(c: Code) -> ErrorCode {
         Code::PermissionDowngrade => ErrorCode::PermissionDowngrade,
         Code::NotInstalled => ErrorCode::NotInstalled,
         Code::Io | Code::Database | Code::CompileFailed | Code::Desktop => ErrorCode::InstallFailed,
+        Code::Busy => ErrorCode::Busy,
+        Code::DataNotSettled => ErrorCode::AppDataNotSettled,
         Code::Cancelled => ErrorCode::Cancelled,
     }
 }
@@ -321,6 +324,16 @@ pub fn uninstall_with(
             format!("{package} is part of Andruna"),
         );
     }
+    // Not while its data is being saved or restored; and what a restore that
+    // was cut off left goes with the data (ADR 0263).
+    let _claim = match supervisor.backups().claim(package, Purpose::Change) {
+        Ok(c) => c,
+        Err((code, message)) => return Response::error(code, message),
+    };
+    let layout = crate::Layout::new(root.to_path_buf());
+    if let Err((code, message)) = crate::backup::settle(&layout, package) {
+        return Response::error(code, message);
+    }
     // Android stops an app it uninstalls.
     if let Some(r) = stop_and_wait_on(supervisor, package, "uninstalled", StopCause::Stopped) {
         return r;
@@ -586,6 +599,13 @@ pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
             format!("{package} is not installed"),
         );
     }
+    let _claim = match ctx.supervisor.backups().claim(package, Purpose::Change) {
+        Ok(c) => c,
+        Err((code, message)) => return Response::error(code, message),
+    };
+    if let Err((code, message)) = crate::backup::settle(&ctx.layout, package) {
+        return Response::error(code, message);
+    }
     let started = Instant::now();
     let data = ctx.store.data_dir(package);
     let result = if cache_only {
@@ -688,6 +708,11 @@ pub struct AppContainerHooks {
 }
 
 impl andruna_pkg::hooks::InstallHooks for AppContainerHooks {
+    /// What a restore that was cut off left is settled first (ADR 0263).
+    fn before_change(&self, package: &str) -> Result<(), String> {
+        crate::backup::settle(&self.layout, package).map_err(|(_, m)| m)
+    }
+
     fn installed(&self, p: &andruna_pkg::hooks::InstalledPackage<'_>) -> Result<(), String> {
         let salt =
             crate::appcontainer::Salt::parse(&p.record.install_salt).map_err(|e| e.to_string())?;

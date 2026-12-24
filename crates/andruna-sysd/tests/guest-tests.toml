@@ -43,11 +43,13 @@ apps = [
 ]
 # What apps ask of the system: services, devices, media, input, graphics.
 services = [
+    "answers_app",
     "audio_capture",
     "bluetooth_app",
     "ca_store_app",
     "camera_app",
     "camera2_app",
+    "class_natives",
     "clipboard_files",
     "contacts_app",
     "download_app",
@@ -71,8 +73,10 @@ services = [
     "notification",
     "notification_actions",
     "nsd_app",
+    "own_drag",
     "pdf_app",
     "platform_services",
+    "playback",
     "sensors_app",
     "shared_media_app",
     "speech_app",

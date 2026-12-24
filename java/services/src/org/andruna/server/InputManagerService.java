@@ -19,7 +19,8 @@ import org.andruna.server.gen.UnsupportedIInputManager;
  * <p>Implemented as Android answers with no input devices known:
  * getVelocityTrackerStrategy (null: the property is unset, so the default
  * strategy), getInputDeviceIds (none), getInputDevice (null),
- * registerInputDevicesChangedListener (kept; no device ever changes).
+ * hasKeys (none), registerInputDevicesChangedListener (kept; no device ever
+ * changes).
  * Other methods: Android's unsupported path.
  */
 public final class InputManagerService extends UnsupportedIInputManager {
@@ -57,6 +58,12 @@ public final class InputManagerService extends UnsupportedIInputManager {
     @Override
     public InputDevice getInputDevice(int deviceId) {
         return null;
+    }
+
+    /** No device has a key; Android answers with the caller's array all false. */
+    @Override
+    public boolean hasKeys(int deviceId, int sourceMask, int[] keyCodes, boolean[] keyExists) {
+        return false;
     }
 
     @Override

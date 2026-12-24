@@ -15,6 +15,12 @@
 // pictures of reports (ADR 0261). Without it reports are filed without
 // pictures, and the answer says so.
 //
+// Optional bindings: REPORT_FILES, a private R2 bucket for the installation
+// files of reports, and LEDGER, the Durable Object of src/ledger.js that
+// counts and remembers (ADR 0266). Without both, no files are taken; without
+// LEDGER there are no replies and no reading of issues either, and the limits
+// of reports are best effort. GET /service tells the app.
+//
 // REPORT_KEY ships inside the app, so anyone can read it from the binary.
 // It is not authentication: it only keeps casual scanners and drive-by
 // requests out. The protection against abuse is the validation, the rate
@@ -57,15 +63,19 @@ import {
   randomId,
 } from "./pictures.js";
 
-const DEFAULT_REPO = "abaye123/andruna";
+import { center, isCenterPath } from "./center.js";
+import { announcedFiles, filesRoom } from "./files.js";
+import { DAY, HOUR, allowed, answer, countedAs, github, ledger, logGithub, writer } from "./http.js";
+import { Ledger } from "./ledger.js";
+import { reporterHash, reporterMarker, reporterOf, requestId } from "./replies.js";
+import { files, filesOffer, filesTicket, sweepFiles } from "./upload.js";
+
 const LABEL_COLORS = {
   bug: "d73a4a",
   enhancement: "a2eeef",
   "from-app": "5319e7",
   "installer-source": "fbca04",
 };
-const HOUR = 3600;
-const DAY = 24 * HOUR;
 /** How long the app has to upload the pictures of a report it just sent. */
 const TICKET_SECONDS = 600;
 /** Pictures are deleted by KV after this long. */
@@ -73,6 +83,8 @@ const PICTURE_SECONDS = 180 * DAY;
 const PICTURE_TYPES = { png: "image/png", jpg: "image/jpeg" };
 
 let labelsChecked = false;
+
+export { Ledger };
 
 export default {
   async fetch(request, env, ctx) {
@@ -83,6 +95,11 @@ export default {
       return reply(500, { error: "internal" });
     }
   },
+
+  /** Daily (wrangler.toml, [triggers]): deletes installation files that are too old. */
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(sweepFiles(env));
+  },
 };
 
 async function handle(request, env, ctx) {
@@ -91,10 +108,12 @@ async function handle(request, env, ctx) {
   if (picture) {
     return servePicture(request, picture, env);
   }
-  if (!["/report", "/feedback", "/installer", "/pictures"].includes(url.pathname)) {
+  const isFiles = url.pathname === "/files" || url.pathname.startsWith("/files/");
+  const isNew = isFiles || url.pathname === "/service" || isCenterPath(url.pathname);
+  if (!isNew && !["/report", "/feedback", "/installer", "/pictures"].includes(url.pathname)) {
     return reply(404, { error: "not_found" });
   }
-  if (request.method !== "POST") {
+  if (!isNew && request.method !== "POST") {
     return reply(405, { error: "method_not_allowed" });
   }
   if (!env.GITHUB_TOKEN || !env.REPORT_KEY) {
@@ -102,6 +121,20 @@ async function handle(request, env, ctx) {
   }
   if (!timingSafeEqual(request.headers.get("X-Report-Key") || "", env.REPORT_KEY)) {
     return reply(401, { error: "unauthorized" });
+  }
+
+  // The IP is used for the rate limits only and never stored with a report.
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (isFiles) {
+    return files(request, url, env, ctx);
+  }
+  if (url.pathname === "/service") {
+    return request.method === "GET"
+      ? answer(200, { files: filesOffer(env), issues: Boolean(env.LEDGER), replies: Boolean(env.LEDGER) })
+      : answer(405, { error: "method_not_allowed" });
+  }
+  if (isNew) {
+    return center(request, url, ip, env, ctx);
   }
 
   const maxBytes = url.pathname === "/pictures" ? MAX_UPLOAD_BYTES : MAX_BODY_BYTES;
@@ -114,8 +147,6 @@ async function handle(request, env, ctx) {
     return reply(413, { error: "too_large" });
   }
 
-  // The IP is used for the rate limits only and never stored with a report.
-  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
   if (url.pathname === "/pictures") {
     return pictures(request, raw, url, ip, env, ctx);
   }
@@ -140,40 +171,166 @@ async function handle(request, env, ctx) {
   if (count === null) {
     return reply(400, { error: "invalid_pictures" });
   }
-  const maxText = count > 0 ? MAX_ISSUE_BODY - PICTURES_ROOM : MAX_ISSUE_BODY;
-
-  if (!(await allow(rateLimits(ip, report), ctx, HOUR))) {
-    return reply(429, { error: "too_many" });
+  const attached = announcedFiles(input);
+  if (attached === null) {
+    return reply(400, { error: "invalid_installation_files" });
+  }
+  const reporter = reporterHash(input);
+  if (reporter === null) {
+    return reply(400, { error: "invalid_reporter" });
+  }
+  const id = requestId(input);
+  if (id === null) {
+    return reply(400, { error: "invalid_request_id" });
+  }
+  const limitsOf = (who) => rateLimits(who, report);
+  let counted = [];
+  /** Since when an earlier try of this report may have been filed; undefined: there was none. */
+  let since;
+  const remembers = Boolean(reporter && env.LEDGER);
+  if (remembers) {
+    const turn = await ledger(env, "report", { reporter, id, limits: limitsOf(await countedAs(ip, env)), window: HOUR });
+    if (turn.done) {
+      return reply(200, turn.done);
+    }
+    if (turn.error || turn.busy) {
+      return turn.busy ? reply(409, { error: "in_progress" }) : reply(turn.error === "too_many" ? 429 : 409, { error: turn.error });
+    }
+    since = turn.check;
+  } else {
+    const turn = await allowed(env, ctx, ip, HOUR, limitsOf);
+    if (!turn.ok) {
+      return reply(429, { error: "too_many" });
+    }
+    counted = turn.counted;
   }
 
-  const gh = await labelled(github(env));
-
-  const source = signatureSource(report);
-  const mark = source ? marker(report.package, await signature(source)) : "";
-  if (mark) {
-    const existing = await findOpenIssue(gh, mark);
-    if (existing) {
-      const r = await gh("POST", `/issues/${existing.number}/comments`, { body: body(report, "", maxText) });
-      if (!r.ok) {
-        return githubFailed(r);
+  // What nobody knows stays remembered and counted; what surely was not filed does not.
+  let end = { unknown: true };
+  try {
+    end = await file(env, report, reporter, { count, attached, ip, since });
+    return end.response;
+  } finally {
+    const refused = !end.result && !end.unknown;
+    try {
+      if (remembers) {
+        await ledger(env, "reported", { reporter, result: end.result ?? null, refused });
+      } else if (refused && counted.length > 0) {
+        await ledger(env, "refund", { counted });
       }
-      const target = count > 0 ? `/issues/comments/${(await r.json()).id}` : "";
-      const ticket = await pictureTicket(env, count, existing, target);
-      return reply(200, { issue: existing.number, url: existing.html_url, duplicate: true, pictures: ticket });
+    } catch (e) {
+      // The report may be filed: the app must hear that, and the next try looks for it.
+      console.error("report ledger", String(e));
+    }
+  }
+}
+
+/**
+ * Files a report: `{ response, result }`, or `{ response, unknown }` when it
+ * was not filed, `unknown` when GitHub may have it all the same.
+ */
+async function file(env, report, reporter, { count, attached, ip, since }) {
+  const proof = reporter ? reporterMarker(reporter) : "";
+  const maxText = MAX_ISSUE_BODY - (count > 0 ? PICTURES_ROOM : 0) - filesRoom(attached);
+
+  const gh = github(env);
+  /** The answer to a filed report; what a report did not ask about is left out. */
+  const filed = async (status, issue, target, duplicate, comment, comments = 0) => {
+    const result = {
+      issue: issue.number,
+      url: issue.html_url,
+      duplicate,
+      pictures: await pictureTicket(env, count, issue, target),
+      files: await filesTicket(env, attached, issue, target, ip),
+      follow: reporter ? { comment, comments } : undefined,
+    };
+    return { response: reply(status, result), result };
+  };
+  if (since !== undefined) {
+    let first;
+    try {
+      first = await findFiled(gh, reporter, since, report, await writer(env));
+    } catch (e) {
+      console.error("report search", String(e));
+    }
+    if (first === undefined) {
+      return { response: reply(502, { error: "github_error" }), unknown: true };
+    }
+    if (first) {
+      const target = first.comment ? `/issues/comments/${first.comment}` : `/issues/${first.issue.number}`;
+      return filed(200, first.issue, target, Boolean(first.comment), first.comment, first.issue.comments ?? 0);
     }
   }
 
-  const r = await gh("POST", "/issues", {
-    title: title(report),
-    body: body(report, mark, maxText),
-    labels: LABELS[report.kind],
-  });
-  if (!r.ok) {
-    return githubFailed(r);
+  let posted = false;
+  try {
+    await labelled(gh);
+    const source = signatureSource(report);
+    const mark = source ? marker(report.package, await signature(source)) : "";
+    const existing = mark ? await findOpenIssue(gh, mark) : null;
+    posted = true;
+    const r = existing
+      ? await gh("POST", `/issues/${existing.number}/comments`, { body: body(report, proof, maxText) })
+      : await gh("POST", "/issues", {
+        title: title(report),
+        body: body(report, [mark, proof].filter(Boolean).join("\n"), maxText),
+        labels: LABELS[report.kind],
+      });
+    if (!r.ok) {
+      // 4xx: GitHub did not take it. 5xx: nobody knows.
+      return { response: await githubFailed(r), unknown: r.status >= 500 };
+    }
+    const made = await r.json();
+    return existing
+      ? await filed(200, existing, `/issues/comments/${made.id}`, true, made.id, (existing.comments ?? 0) + 1)
+      : await filed(201, made, `/issues/${made.number}`, false, null);
+  } catch (e) {
+    console.error("report", String(e));
+    return { response: reply(502, { error: "github_error" }), unknown: posted };
   }
-  const issue = await r.json();
-  const ticket = await pictureTicket(env, count, issue, `/issues/${issue.number}`);
-  return reply(201, { issue: issue.number, url: issue.html_url, duplicate: false, pictures: ticket });
+}
+
+/**
+ * What an earlier try of this report filed: `{ issue, comment }`, null when
+ * there is nothing, undefined when GitHub does not say. Only the worker's own
+ * account counts: anybody can copy the hidden line.
+ */
+async function findFiled(gh, reporter, since, report, login) {
+  if (!login) {
+    return undefined;
+  }
+  const from = new Date(since - 5 * 60 * 1000).toISOString();
+  const search = async (path) => {
+    for (let page = 1; page <= 5; page++) {
+      const r = await gh("GET", `${path}&sort=created&direction=desc&per_page=100&page=${page}`);
+      if (!r.ok) {
+        await logGithub(r);
+        return undefined;
+      }
+      const items = await r.json();
+      const found = items.find((i) => i.user?.login === login && reporterOf(i.body) === reporter);
+      if (found) {
+        return found;
+      }
+      if (items.length < 100 || items.at(-1).created_at < from) {
+        return null;
+      }
+    }
+    return undefined;
+  };
+  const issue = await search("/issues?state=all&labels=from-app");
+  if (issue || issue === undefined) {
+    return issue && { issue, comment: null };
+  }
+  if (report.kind !== "crash") {
+    return null;
+  }
+  const comment = await search(`/issues/comments?since=${encodeURIComponent(from)}`);
+  if (!comment) {
+    return comment;
+  }
+  const r = await gh("GET", `/issues/${/\d+$/.exec(comment.issue_url)[0]}`);
+  return r.ok ? { issue: await r.json(), comment: comment.id } : undefined;
 }
 
 /**
@@ -218,7 +375,7 @@ async function pictures(request, raw, url, ip, env, ctx) {
   if (!isTicket(ticket)) {
     return reply(400, { error: "invalid_ticket" });
   }
-  if (!(await allow([{ key: `pictures/${ip}`, limit: 10 }], ctx, HOUR))) {
+  if (!(await allowed(env, ctx, ip, HOUR, (who) => [{ key: `pictures/${who}`, limit: 10 }])).ok) {
     return reply(429, { error: "too_many" });
   }
   const filed = await kv.get(`ticket:${ticket}`, "json");
@@ -345,7 +502,7 @@ async function installer(input, ip, env, ctx) {
   }
   const report = checked.report;
 
-  if (!(await allow(installerRateLimits(ip, report), ctx, DAY))) {
+  if (!(await allowed(env, ctx, ip, DAY, (who) => installerRateLimits(who, report))).ok) {
     return reply(429, { error: "too_many" });
   }
 
@@ -427,7 +584,7 @@ async function labelled(gh) {
 
 /**
  * The answer the app reads: `{ ok, issue, url, duplicate, error }`, and
- * `pictures` when the report announced some.
+ * `pictures`, `files` and `follow` when the report asked for them.
  */
 function reply(status, fields) {
   const ok = status >= 200 && status < 300;
@@ -438,6 +595,8 @@ function reply(status, fields) {
     duplicate: fields.duplicate ?? false,
     error: ok ? null : fields.error,
     ...(fields.pictures ? { pictures: fields.pictures } : {}),
+    ...(fields.files ? { files: fields.files } : {}),
+    ...(fields.follow ? { follow: fields.follow } : {}),
   };
   return new Response(JSON.stringify(payload), {
     status,
@@ -446,24 +605,8 @@ function reply(status, fields) {
 }
 
 async function githubFailed(r) {
-  console.error("github", r.status, (await r.text()).slice(0, 500));
+  await logGithub(r);
   return reply(502, { error: "github_error" });
-}
-
-function github(env) {
-  const repo = env.GITHUB_REPO || DEFAULT_REPO;
-  return (method, path, json) =>
-    fetch(`https://api.github.com/repos/${repo}${path}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${env.GITHUB_TOKEN}`,
-        Accept: "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2022-11-28",
-        "User-Agent": "andruna-report-worker",
-        ...(json ? { "Content-Type": "application/json" } : {}),
-      },
-      body: json ? JSON.stringify(json) : undefined,
-    });
 }
 
 /** Creates the labels reports use when the repository lacks them. */
@@ -493,46 +636,6 @@ async function findOpenIssue(gh, mark) {
     }
   }
   return null;
-}
-
-/**
- * Counts this request against each limit for `window` seconds, in the
- * Cache API of the data center that serves it: best effort, as each data
- * center keeps its own counts and the cache may drop an entry early.
- */
-async function allow(limits, ctx, window) {
-  const cache = caches.default;
-  const now = Math.floor(Date.now() / 1000);
-  const entries = [];
-  for (const { key, limit } of limits) {
-    const req = new Request(`https://rate-limit.invalid/${encodeURIComponent(key)}`);
-    const hit = await cache.match(req);
-    let count = 0;
-    let until = now + window;
-    if (hit) {
-      const [c, u] = (await hit.text()).split(" ").map(Number);
-      if (u > now) {
-        count = c;
-        until = u;
-      }
-    }
-    if (count >= limit) {
-      return false;
-    }
-    entries.push({ req, count: count + 1, until });
-  }
-  for (const { req, count, until } of entries) {
-    const put = cache.put(
-      req,
-      new Response(`${count} ${until}`, { headers: { "Cache-Control": `max-age=${Math.max(1, until - now)}` } }),
-    );
-    if (ctx && ctx.waitUntil) {
-      ctx.waitUntil(put);
-    } else {
-      await put;
-    }
-  }
-  return true;
 }
 
 function timingSafeEqual(a, b) {

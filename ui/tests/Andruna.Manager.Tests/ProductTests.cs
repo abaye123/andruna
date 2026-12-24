@@ -940,6 +940,7 @@ public class LibraryProductTests
         var notes = library.Packages.Single(p => p.PackageName == "org.example.notes");
         Assert.True(notes.OpenCommand.CanExecute(null));
         Assert.Equal("LibraryOpenApp:Notes", notes.OpenName);
+        Assert.Equal("LibraryMoreActions:Notes", notes.MoreName);
         notes.OpenCommand.Execute(null);
         page.Open();
 

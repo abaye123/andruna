@@ -112,6 +112,25 @@ public final class Control {
     private String mClock;
     private java.util.function.Consumer<String> mClockListener;
 
+    private boolean mAutoTime;
+    private boolean mAutoTimeZone;
+    private Runnable mAutoTimeListener;
+
+    /** Whether Windows sets its clock by itself. */
+    synchronized boolean autoTime() {
+        return mAutoTime;
+    }
+
+    /** Whether Windows sets its time zone by itself. */
+    synchronized boolean autoTimeZone() {
+        return mAutoTimeZone;
+    }
+
+    /** Runs {@code l} when one of the two changes, as {@link #setLocalesListener}. */
+    synchronized void setAutoTimeListener(Runnable l) {
+        mAutoTimeListener = l;
+    }
+
     /** Gets the hours of Windows' clock, "12", "24" or "-", as {@link #setLocalesListener}. */
     synchronized void setClockListener(java.util.function.Consumer<String> l) {
         mClockListener = l;
@@ -1347,6 +1366,16 @@ public final class Control {
                     mClock = w[1];
                     if (mClockListener != null) {
                         mClockListener.accept(mClock);
+                    }
+                    return true;
+                case "auto-time":
+                    if (w.length != 3) {
+                        return false;
+                    }
+                    mAutoTime = w[1].equals("1");
+                    mAutoTimeZone = w[2].equals("1");
+                    if (mAutoTimeListener != null) {
+                        mAutoTimeListener.run();
                     }
                     return true;
                 case "network": {

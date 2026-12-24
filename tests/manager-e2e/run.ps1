@@ -10,7 +10,8 @@
 # Steps: the install dialog installs tests/reset-app/reset.apk; the library
 # shows it; its page opens from the tile; Clear cache and Clear data (with
 # files the script puts in the app's data directory) delete what they
-# should; a window size preset is written; Uninstall removes the app, its
+# should; a window size preset is written; Uninstall in the library's menu
+# opens the app's page with the question; Uninstall removes the app, its
 # data, its shortcut and its window choice. With -Launch (needs the guest:
 # cargo xtask stage-dev), Open starts the app and the uninstall happens
 # while it runs. Then, in Hebrew, reporting: a crash dialog's Send report on
@@ -82,6 +83,11 @@ function Find-Named($root, [string]$name, $type = $null, [int]$timeoutS = 30) {
     $c = Cond $A::NameProperty $name
     if ($type) { $c = New-Object System.Windows.Automation.AndCondition($c, (Cond $A::ControlTypeProperty $type)) }
     Wait-Until { $e = $root.FindFirst($TS::Descendants, $c); if ($e -and $e.Current.IsEnabled) { $e } } "'$name'" $timeoutS
+}
+function Find-Like($root, [string]$pattern, $type, [int]$timeoutS = 30) {
+    # As Find-Named, by a pattern matched without the bidi controls.
+    Wait-Until { $root.FindAll($TS::Descendants, (Cond $A::ControlTypeProperty $type)) |
+        Where-Object { ($_.Current.Name -replace $Bidi, '') -match $pattern -and $_.Current.IsEnabled } | Select-Object -First 1 } "/$pattern/" $timeoutS
 }
 function Find-Id($root, [string]$id, [int]$timeoutS = 30) {
     Wait-Until { $e = $root.FindFirst($TS::Descendants, (Cond $A::AutomationIdProperty $id)); if ($e -and $e.Current.IsEnabled) { $e } } "id $id" $timeoutS
@@ -167,8 +173,10 @@ function Start-Worker {
                     $end = $text.IndexOf("`r`n`r`n")
                     $len = if ($text -match '(?i)content-length:\s*(\d+)') { [int]$Matches[1] } else { 0 }
                 } while ($end -lt 0 -or ([Text.Encoding]::UTF8.GetByteCount($text.Substring(0, $end + 4)) + $len) -gt $n)
-                [void]$state.Bodies.Add($text.Substring($end + 4))
-                $body = if ($state.Status -eq 200) { '{"ok":true,"issue":7,"url":"https://github.com/abaye123/andruna/issues/7","duplicate":false}' } else { '{"ok":false,"error":"internal"}' }
+                # The pages also ask what the worker offers (ADR 0266): this one offers nothing.
+                $isPost = $text.StartsWith('POST /report')
+                if ($isPost) { [void]$state.Bodies.Add($text.Substring($end + 4)) }
+                $body = if (-not $isPost) { '{"ok":false,"error":"not_found"}' } elseif ($state.Status -eq 200) { '{"ok":true,"issue":7,"url":"https://github.com/abaye123/andruna/issues/7","duplicate":false}' } else { '{"ok":false,"error":"internal"}' }
                 $reason = if ($state.Status -eq 200) { 'OK' } else { 'Internal Server Error' }
                 $bytes = [Text.Encoding]::UTF8.GetBytes($body)
                 $head = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 $($state.Status) $reason`r`nContent-Type: application/json`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n")
@@ -325,13 +333,26 @@ try {
         Check $true 'Open started the app'
     }
 
+    Step 'uninstall from the library'
+    Invoke-El (Find-Id $w 'LibraryItem')
+    Invoke-El (Find-Like $w "^More actions for $Label$" $CT::Button)
+    Snap '08-library-menu'
+    # The menu is a popup of the window, or a window of its own.
+    Invoke-El (Find-Named $A::RootElement 'Uninstall' $CT::MenuItem 10)
+    Find-Id $w 'PrimaryButton' | Out-Null
+    Wait-Text $w "^Uninstall $Label\?$" | Out-Null
+    Snap '09-uninstall-question'
+    Invoke-El (Find-Id $w 'CloseButton')
+    Wait-Text $w ([regex]::Escape($Package)) | Out-Null
+    Check (Test-Path (Join-Path $Root "start-menu\$Label.lnk")) 'Cancel keeps the app'
+
     Step 'uninstall'
     Scroll $w 100
     $n = @(Sysd-Log).Count
     Invoke-El (Find-Named $w 'Uninstall' $CT::Button)
     Invoke-El (Find-Id $w 'PrimaryButton')
     Wait-Text $w 'was removed from this PC' 60 | Out-Null
-    Snap '08-uninstalled'
+    Snap '10-uninstalled'
     $log = Sysd-Log | Select-Object -Skip $n
     Check (@($log | Where-Object { $_ -match "event=uninstalled package=$Package" }).Count -eq 1) 'sysd uninstalled it'
     if ($Launch) {
@@ -344,7 +365,7 @@ try {
     Check (-not ((Get-Content $settings -ErrorAction SilentlyContinue) -match [regex]::Escape("app.$Package="))) 'the window choice is gone'
     Invoke-El (Find-Id $w 'LibraryItem')
     Wait-Text $w '^No apps yet$' | Out-Null
-    Snap '09-library-empty'
+    Snap '11-library-empty'
   }
 
     # Reporting (ADR 0161) in Hebrew, against a private sysd that takes test

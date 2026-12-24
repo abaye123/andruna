@@ -807,6 +807,9 @@ fn mouse_touch_keyboard_and_paste_reach_the_activity() {
         );
         return;
     }
+    if !common::may_use_the_clipboard() {
+        return;
+    }
     {
         let clip = "פסטה paste";
         let saved = powershell("Get-Clipboard -Raw");

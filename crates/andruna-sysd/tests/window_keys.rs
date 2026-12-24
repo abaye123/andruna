@@ -3,7 +3,9 @@
 //!
 //! `tests/key-app/keys.apk` (`org.andruna.keys`) has a GLSurfaceView that
 //! draws all the time, as a game does, a plain View and a dialog, and
-//! reports every key and every focus change in its log. The test checks
+//! reports every key and every focus change in its log. It also asks what
+//! libraries and games ask about the input devices and the input methods.
+//! The test checks these answers (andruna_inputd gives them, ADR 0054), and
 //! that the focus the window got while the app was still starting reaches
 //! the activity, that keys reach the GLSurfaceView, the plain View and the
 //! dialog (each only while it has the focus), and that they arrive again
@@ -274,6 +276,24 @@ fn keys_reach_a_native_activity() {
     );
 }
 
+/// What the app was told about the input devices and input methods before
+/// it showed anything: an answer to each question, never an exception.
+fn check_input_answers(reports: &Reports) {
+    let all = reports.all();
+    for line in [
+        "back-key true",
+        // Back, Enter and a game controller's A.
+        "keyboard [true, true, false] Q=45 vibrators=0 lights=0",
+        "mouse [false, false, false] Q=0 vibrators=0 lights=0",
+        // Text comes from the Windows input method (ADR 0054).
+        "input-methods 0 enabled 0 subtypes 0 current null last null pen false",
+        "picker asked",
+        "own-key sent",
+    ] {
+        assert!(all.iter().any(|l| l == line), "{line:?} missing in {all:?}");
+    }
+}
+
 fn check_views(keyboard: &mut Keyboard, reports: &mut Reports, owner: WindowOwner) {
     // The window gets the focus once: by the driver before the activity has
     // its window, by Windows when the window first shows. The activity
@@ -287,6 +307,7 @@ fn check_views(keyboard: &mut Keyboard, reports: &mut Reports, owner: WindowOwne
     if !reports.all().iter().any(|l| l == "drawn") {
         reports.wait("drawn", Duration::from_secs(60));
     }
+    check_input_answers(reports);
 
     // A GLSurfaceView, then a plain View.
     keyboard.press(keycode::A);

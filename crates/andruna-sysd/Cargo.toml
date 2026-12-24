@@ -16,6 +16,8 @@ name = "andruna-sysd"
 path = "src/main.rs"
 
 [dependencies]
+# An app's data in an encrypted file (ADR 0263).
+andruna-backup = { path = "../andruna-backup" }
 andruna-binder = { path = "../andruna-binder" }
 andruna-ipc = { path = "../andruna-ipc" }
 # Exit codes of signal deaths (ADR 0040).

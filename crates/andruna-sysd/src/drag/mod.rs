@@ -18,16 +18,21 @@
 //! What Windows shows at the pointer follows the views: copy while one
 //! takes the drop, else the sign that nothing does; and without a taker the
 //! drop is not made at all, as OLE does it.
+//!
+//! What an app drags itself (`View.startDragAndDrop`, ADR 0274) stays in its
+//! window and goes the same way to the system server, which asked for it
+//! ([`Drags::start`]) and knows what is dragged: here are only the pointer's
+//! steps, from the window's compositor ([`Windows`]).
 
 pub mod win;
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use andruna_ipc::PickerMode;
-use andruna_ipc::broker::{Clip, ClipItem, DragStep, Notice};
+use andruna_ipc::broker::{Clip, ClipItem, DragStep, Notice, OWN_DRAG};
 
 use crate::clipboard::{Content, clip_of};
 use crate::documents::{Documents, mime};
@@ -129,6 +134,32 @@ impl Offer {
     }
 }
 
+/// What an app drags itself, as `Call::DragStart` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnDrag {
+    /// The Android device and pointer id whose gesture drags.
+    pub device: i32,
+    pub pointer: i32,
+    /// The app's surface with the picture shown at the pointer; 0: none.
+    pub shadow: u64,
+    /// That picture's pixel at the pointer.
+    pub hot: (i32, i32),
+    /// The picture's opacity.
+    pub per_mille: u16,
+}
+
+/// The windows apps drag in: the window manager's.
+pub trait Windows: Send + Sync {
+    /// The pointer that is down in `process`'s window drags from now on;
+    /// returns where it is, or `None` when there is no drag. The drag's
+    /// steps go to [`Drags::own`], also before this returns.
+    fn start_drag(&self, process: &ProcessKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)>;
+    /// The drag is over: its picture goes.
+    fn end_drag(&self, drag: u64);
+    /// Every drag is over.
+    fn end_drags(&self);
+}
+
 /// Where notices go: the broker channel.
 pub type Sink = Arc<dyn Fn(Notice) + Send + Sync>;
 
@@ -169,6 +200,7 @@ pub struct Drags {
     state: Mutex<State>,
     /// To the thread that sends: Windows' drag waits for nothing.
     queue: Mutex<Sender<Notice>>,
+    windows: Mutex<Option<Weak<dyn Windows>>>,
 }
 
 impl Drags {
@@ -178,6 +210,7 @@ impl Drags {
             documents,
             state: Mutex::default(),
             queue: Mutex::new(tx),
+            windows: Mutex::new(None),
         });
         let weak = Arc::downgrade(&me);
         let sent = std::thread::Builder::new()
@@ -199,11 +232,52 @@ impl Drags {
     }
 
     /// Sends notices to `sink`, a new system server's; none: there is none,
-    /// and drags are not taken.
+    /// and drags are not taken. The apps' own drags end with the system
+    /// server that started them.
     pub fn set_sink(&self, sink: Option<Sink>) {
+        let gone = sink.is_none();
         let mut s = self.lock();
         s.sink = sink;
         s.current = None;
+        drop(s);
+        if gone && let Some(w) = self.windows() {
+            w.end_drags();
+        }
+    }
+
+    /// The windows apps drag in.
+    pub fn set_windows(&self, windows: Weak<dyn Windows>) {
+        *self.windows.lock().unwrap_or_else(|e| e.into_inner()) = Some(windows);
+    }
+
+    fn windows(&self) -> Option<Arc<dyn Windows>> {
+        self.windows
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()?
+            .upgrade()
+    }
+
+    /// `process` drags something of its own, which the system server calls
+    /// `drag`. Returns where the pointer is, or `None` when there is no
+    /// drag.
+    pub fn start(&self, process: &ProcessKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
+        if drag < OWN_DRAG {
+            return None;
+        }
+        self.windows()?.start_drag(process, drag, d)
+    }
+
+    /// The system server ended the drag `drag`, or its app did.
+    pub fn finish(&self, drag: u64) {
+        if let Some(w) = self.windows() {
+            w.end_drag(drag);
+        }
+    }
+
+    /// The pointer of `process`'s own drag `drag` did `step`.
+    pub fn own(&self, drag: u64, process: &ProcessKey, step: DragStep) {
+        self.send(drag, process, step);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -415,25 +489,28 @@ fn check(source: Option<Source>, offer: &Offer) -> Result<Clip, &'static str> {
     }
 }
 
-/// The next notice to send: of moves in a row only the last. `ahead` keeps
-/// the one read after them.
+/// The next notice to send: of a drag's moves in a row over one app only
+/// the last. `ahead` keeps the one read after them.
 fn next(rx: &Receiver<Notice>, ahead: &mut Option<Notice>) -> Option<Notice> {
-    let is_move = |n: &Notice| {
-        matches!(
-            n,
+    /// The drag and the process, of a move.
+    fn moves(n: &Notice) -> Option<(u64, &str, &str)> {
+        match n {
             Notice::Drag {
+                drag,
+                package,
+                process,
                 step: DragStep::Move { .. },
-                ..
-            }
-        )
-    };
+            } => Some((*drag, package, process)),
+            _ => None,
+        }
+    }
     let mut n = match ahead.take() {
         Some(n) => n,
         None => rx.recv().ok()?,
     };
-    while is_move(&n) {
+    while moves(&n).is_some() {
         match rx.try_recv() {
-            Ok(later) if is_move(&later) => n = later,
+            Ok(later) if moves(&later) == moves(&n) => n = later,
             Ok(later) => {
                 *ahead = Some(later);
                 break;

@@ -164,6 +164,26 @@ public sealed class SettingsViewModel : ObservableObject
         }
     }
 
+    /// <summary>Tell about answers to followed reports (ADR 0266).</summary>
+    public bool CheckFollowedReports
+    {
+        get => _settings.CheckFollowedReports;
+        set
+        {
+            if (value == _settings.CheckFollowedReports)
+            {
+                return;
+            }
+
+            Update(_settings with { CheckFollowedReports = value });
+            OnPropertyChanged();
+            FollowedReportsChanged?.Invoke(this, value);
+        }
+    }
+
+    /// <summary>Raised after <see cref="CheckFollowedReports"/> changed, so the check follows at once.</summary>
+    public event EventHandler<bool>? FollowedReportsChanged;
+
     /// <summary>Raised after one of the update switches changed, so the updater follows at once.</summary>
     public event EventHandler<ManagerSettings>? UpdatesChanged;
 

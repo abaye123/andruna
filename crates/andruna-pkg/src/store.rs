@@ -235,6 +235,14 @@ pub struct Store {
 /// The end of [`Store::replace_files`] or [`Store::hold_starts`].
 pub struct Replacing<'a>(&'a Store, String);
 
+/// A package nothing changes until this is dropped ([`Store::hold`]).
+pub struct Hold<'a> {
+    _replacing: Replacing<'a>,
+    /// The package's record, which stays as it is as well, except for the
+    /// user's answers for permissions.
+    pub record: PackageRecord,
+}
+
 impl Drop for Replacing<'_> {
     fn drop(&mut self) {
         let mut all = self.0.replacing();
@@ -635,17 +643,54 @@ impl Store {
     }
 
     /// Marks the files of `package` as being replaced until the answer is
-    /// dropped. A change of the files calls it with `files` held.
-    fn replace_files(&self, package: &str) -> Replacing<'_> {
-        self.replacing().push(package.to_string());
-        Replacing(self, package.to_string())
+    /// dropped. Called with `files` held, once for a package; an error
+    /// ([`Code::Busy`]) while something holds the package ([`Store::hold`]).
+    fn replace_files(&self, package: &str) -> Result<Replacing<'_>> {
+        let mut g = self.replacing();
+        if g.iter().any(|p| p == package) {
+            return Err(Error::new(
+                Code::Busy,
+                format!("the data of {package} is being cleared, saved or put back"),
+            ));
+        }
+        g.push(package.to_string());
+        Ok(Replacing(self, package.to_string()))
+    }
+
+    /// Keeps the installed `package` as it is until the answer is dropped:
+    /// an install, update, uninstall or recompile of it fails with
+    /// [`Code::Busy`], and a start of it waits ([`Store::wait_settled`]).
+    /// Other packages are not held up. While an install or uninstall goes
+    /// on, this fails with [`Code::Busy`] too.
+    pub fn hold(&self, package: &str) -> Result<Hold<'_>> {
+        let _files = match self.files.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(Error::new(
+                    Code::Busy,
+                    "an app is being installed or removed",
+                ));
+            }
+        };
+        self.settle_transaction()?;
+        let replacing = self.replace_files(package)?;
+        let record = self
+            .get(package)
+            .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))?;
+        Ok(Hold {
+            _replacing: replacing,
+            record,
+        })
     }
 
     /// Until the answer is dropped, no process of `package` starts, as
-    /// during an update: its data is being cleared. Other changes go on.
+    /// during an update: its data is being cleared. A change that began
+    /// before goes on, one that comes meanwhile fails with [`Code::Busy`].
     #[must_use]
     pub fn hold_starts(&self, package: &str) -> Replacing<'_> {
-        self.replace_files(package)
+        self.replacing().push(package.to_string());
+        Replacing(self, package.to_string())
     }
 
     /// Whether an install, update or uninstall of `package` goes on, or its
@@ -785,7 +830,9 @@ impl Store {
     /// [`Store::recompile`] writes new code.
     pub fn remove_code(&self, package: &str) -> std::io::Result<()> {
         let _files = self.lock_files();
-        let _replacing = self.replace_files(package);
+        let _replacing = self
+            .replace_files(package)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::ResourceBusy, e.message))?;
         let oat = self.app_dir(package).join("oat");
         for f in tree::files(&oat)? {
             std::fs::remove_file(oat.join(&f))?;
@@ -827,7 +874,7 @@ impl Store {
                     "{package} changed while compiling"
                 )));
             }
-            let replacing = self.replace_files(package);
+            let replacing = self.replace_files(package).map_err(|e| e.to_string())?;
             let oat = dir.join("oat");
             for f in tree::files(&oat).map_err(|e| e.to_string())? {
                 std::fs::remove_file(oat.join(&f)).map_err(|e| e.to_string())?;
@@ -1474,7 +1521,7 @@ impl Store {
         // From here to the end a start of this app waits. Only the user's
         // answers for permissions change in `db` meanwhile, and `put` keeps
         // those.
-        let replacing = self.replace_files(&package);
+        let replacing = self.replace_files(&package)?;
         if self.get(&package).is_none() && !self.finish_removal(&package) {
             let dir = self.app_dir(&package);
             let held: Vec<PathBuf> = tree::files(&dir)
@@ -1722,6 +1769,9 @@ impl Store {
         if observer.cancelled() {
             return Err(progress::cancelled_error());
         }
+        for p in &ready {
+            self.before_change(&p.rec.package)?;
+        }
         let app_root = self.app_root();
         let entries = ready
             .iter()
@@ -1798,6 +1848,16 @@ impl Store {
             total: 0,
         });
         Ok(reports)
+    }
+
+    /// Asks the hooks whether the files and the data of `package` may be
+    /// changed. Before anything looks at what is there: a journal written
+    /// from a data directory that is aside would undo to none.
+    fn before_change(&self, package: &str) -> Result<()> {
+        self.cfg
+            .hooks
+            .before_change(package)
+            .map_err(|e| Error::new(Code::DataNotSettled, e))
     }
 
     fn journal_entry(&self, p: &Prepared<'_>) -> Result<transaction::Entry> {
@@ -2029,10 +2089,11 @@ impl Store {
         }
         let _files = self.lock_files();
         self.settle_transaction()?;
-        let _replacing = self.replace_files(package);
+        let _replacing = self.replace_files(package)?;
         let rec = self
             .get(package)
             .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))?;
+        self.before_change(package)?;
         // Move the files aside first. A file another program holds stays
         // and is removed later; any other failure changes nothing.
         let app_dir = self.app_dir(package);

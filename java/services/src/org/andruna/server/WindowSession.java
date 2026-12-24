@@ -1,5 +1,6 @@
 package org.andruna.server;
 
+import android.content.ClipData;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.os.Binder;
@@ -9,6 +10,8 @@ import android.os.Parcel;
 import android.os.RemoteException;
 import android.util.Slog;
 import android.view.IWindow;
+import android.view.IWindowFocusObserver;
+import android.view.IWindowId;
 import android.view.IWindowSession;
 import android.view.InputChannel;
 import android.view.InsetsState;
@@ -47,9 +50,9 @@ import java.util.Map;
  *
  * <p>Implemented: addToDisplay, addToDisplayAsUser, relayout, relayoutAsync,
  * finishDrawing, remove, setOnBackInvokedCallbackInfo, onRectangleOnScreenRequested
- * (nothing acts on it), reportDropResult, dragRecipientEntered and
- * dragRecipientExited for drags from Windows (ADR 0241; an app's own drags,
- * performDrag, are not there). Other methods: Android's
+ * (nothing acts on it); for drags from Windows (ADR 0241) and an app's own
+ * (ADR 0274) performDrag, cancelDragAndDrop, reportDropResult,
+ * dragRecipientEntered and dragRecipientExited; getWindowId. Other methods: Android's
  * unsupported path.
  */
 public final class WindowSession extends UnsupportedIWindowSession
@@ -76,7 +79,7 @@ public final class WindowSession extends UnsupportedIWindowSession
     private final Control mControl;
     private final TaskWindows mWindows;
     private final Coverage mCoverage;
-    /** Drags from Windows, or null (none reach this session). */
+    /** Drags over apps' windows, or null (none reach this session). */
     private final DragDrop mDrags;
 
     /** What the session knows of each added window (by its IWindow). */
@@ -128,6 +131,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         long controlSurface = -1;
         int controlWidth;
         int controlHeight;
+        /** What getWindowId gives, the same object for the window's life; null until asked. */
+        IWindowId id;
 
         State(ProcessRun run, int uid) {
             this.run = run;
@@ -197,8 +202,7 @@ public final class WindowSession extends UnsupportedIWindowSession
                 }
             }
         }
-        shown.sort(java.util.Comparator.comparingInt((State s) -> s.child >= 0 ? s.z : -1)
-                .reversed());
+        shown.sort(java.util.Comparator.comparingInt(WindowSession::layer).reversed());
         List<DragTargets.Window<IBinder>> out = new java.util.ArrayList<>();
         for (State s : shown) {
             Rect f = new Rect(s.frame);
@@ -207,6 +211,62 @@ public final class WindowSession extends UnsupportedIWindowSession
                     f.bottom, s.untouchable, s.modal));
         }
         return out;
+    }
+
+    /**
+     * The window's identity (View.getWindowId): transitions compare it to
+     * see whether two views share a window, without a null check. Focus
+     * observers are not told of changes (docs/plan/quality-debt.md).
+     */
+    @Override
+    public IWindowId getWindowId(IBinder window) {
+        synchronized (mStates) {
+            State s = mStates.get(window);
+            if (s == null) {
+                return null;
+            }
+            if (s.id == null) {
+                s.id = new IWindowId.Stub() {
+                    @Override
+                    public void registerFocusObserver(IWindowFocusObserver observer) {
+                    }
+
+                    @Override
+                    public void unregisterFocusObserver(IWindowFocusObserver observer) {
+                    }
+
+                    @Override
+                    public boolean isFocused() {
+                        return s.run != null
+                                && mControl.windowState(s.run.key) == Lifecycle.Window.FOCUSED
+                                && takesKeys(s);
+                    }
+                };
+            }
+            return s.id;
+        }
+    }
+
+    /** Whether {@code window} is the topmost shown window of its task that takes keys. */
+    private static boolean takesKeys(State window) {
+        State top = null;
+        synchronized (mStates) {
+            for (State s : mStates.values()) {
+                boolean focusable = s.attrs == null
+                        || (s.attrs.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+                if (s.surface >= 0 && focusable && window.run != null && s.run != null
+                        && window.run.key.equals(s.run.key)
+                        && (top == null || layer(s) > layer(top))) {
+                    top = s;
+                }
+            }
+        }
+        return top == window;
+    }
+
+    /** A window's place in its task: the activity's window is below the others. */
+    private static int layer(State s) {
+        return s.child >= 0 ? s.z : -1;
     }
 
     /** The process of the caller's window {@code window}; an exception when it is not one. */
@@ -219,6 +279,33 @@ public final class WindowSession extends UnsupportedIWindowSession
             throw new IllegalArgumentException("not a window of the caller");
         }
         return s.run.key;
+    }
+
+    /**
+     * The compositor takes over the picture: it stays when the app lets go
+     * of its surface, which View does as soon as this returns. A drag by an
+     * accessibility action has no pointer and no picture; there is none.
+     */
+    @Override
+    public IBinder performDrag(IWindow window, int flags, SurfaceControl surface,
+            int touchSource, int touchDeviceId, int touchPointerId, float touchX, float touchY,
+            float thumbCenterX, float thumbCenterY, ClipData data) {
+        ProcessKey process = ownWindow(window);
+        if (mDrags == null || surface == null) {
+            return null;
+        }
+        int shadow = surface.getLayerId();
+        surface.release();
+        return mDrags.perform(process, Binder.getCallingUid(), window.asBinder(), flags,
+                touchDeviceId, touchPointerId, shadow, thumbCenterX, thumbCenterY, data);
+    }
+
+    @Override
+    public void cancelDragAndDrop(IBinder dragToken, boolean skipAnimation) {
+        ProcessRun run = callingRun();
+        if (mDrags != null && run != null) {
+            mDrags.cancel(run.key, dragToken);
+        }
     }
 
     @Override
@@ -293,7 +380,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         // In drawing order, bottom first: the activity's window, then the
         // further windows by their z order.
-        windows.sort(java.util.Comparator.comparingInt(s -> s.child >= 0 ? s.z : -1));
+        windows.sort(java.util.Comparator.comparingInt(WindowSession::layer));
         if (windows.isEmpty()) {
             return null;
         }

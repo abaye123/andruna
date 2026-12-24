@@ -16,7 +16,10 @@ import android.location.LastLocationRequest;
 import android.location.Location;
 import android.location.LocationManager;
 import android.location.LocationRequest;
+import android.location.provider.ForwardGeocodeRequest;
+import android.location.provider.IGeocodeCallback;
 import android.location.provider.ProviderProperties;
+import android.location.provider.ReverseGeocodeRequest;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.CancellationSignal;
@@ -73,7 +76,8 @@ import java.util.Map;
  * isAutomotiveGnssSuspended, getLastLocation, getCurrentLocation,
  * registerLocationListener, registerLocationPendingIntent,
  * unregisterLocationListener, unregisterLocationPendingIntent,
- * requestListenerFlush, requestPendingIntentFlush, isGeocodeAvailable, getGnssCapabilities,
+ * requestListenerFlush, requestPendingIntentFlush, isGeocodeAvailable, reverseGeocode,
+ * forwardGeocode (no geocoder), getGnssCapabilities,
  * getGnssYearOfHardware, getGnssHardwareModelName, registerGnssStatusCallback,
  * unregisterGnssStatusCallback, registerGnssNmeaCallback, unregisterGnssNmeaCallback.
  * Other methods:
@@ -495,6 +499,29 @@ public final class LocationManagerService extends UnsupportedILocationManager {
     @Override
     public boolean isGeocodeAvailable() {
         return false;
+    }
+
+    /**
+     * Without a geocoder Android's service answers at once with a null
+     * error, and the app's Geocoder returns no addresses. Unanswered, it
+     * blocks the caller for 15 seconds and throws.
+     */
+    @Override
+    public void reverseGeocode(ReverseGeocodeRequest request, IGeocodeCallback callback) {
+        noGeocoder(callback);
+    }
+
+    @Override
+    public void forwardGeocode(ForwardGeocodeRequest request, IGeocodeCallback callback) {
+        noGeocoder(callback);
+    }
+
+    private static void noGeocoder(IGeocodeCallback callback) {
+        try {
+            callback.onError(null);
+        } catch (RemoteException e) {
+            // The app is gone.
+        }
     }
 
     /** None: no GNSS measurements, antennas or batching are offered. Never null. */

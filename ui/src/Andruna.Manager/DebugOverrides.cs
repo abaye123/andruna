@@ -40,9 +40,15 @@ internal static class DebugOverrides
     /// </summary>
     public static bool NoShell => Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_NO_SHELL") == "1";
 
-    /// <summary>The report worker: ANDRUNA_REPORT_ENDPOINT and ANDRUNA_REPORT_KEY, else the built-in one.</summary>
+    /// <summary>
+    /// The report worker: ANDRUNA_REPORT_ENDPOINT and ANDRUNA_REPORT_KEY, else
+    /// the built-in one; with a data tree of its own (tests, screenshots)
+    /// never the built-in one, since the pages ask it by themselves.
+    /// </summary>
     public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint =>
-        Core.Diagnostics.ReportEndpoint.Resolve(Environment.GetEnvironmentVariable);
+        DataRoot is not null && string.IsNullOrEmpty(Environment.GetEnvironmentVariable(Core.Diagnostics.ReportEndpoint.UrlVariable))
+            ? null
+            : Core.Diagnostics.ReportEndpoint.Resolve(Environment.GetEnvironmentVariable);
 #else
     public static Core.Diagnostics.ReportEndpointConfig? ReportEndpoint => Core.Diagnostics.ReportEndpoint.BuiltIn;
 

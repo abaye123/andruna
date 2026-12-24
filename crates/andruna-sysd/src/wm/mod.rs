@@ -97,6 +97,7 @@ use crate::processes::{ProcessKey, Run};
 use crate::{info, warn};
 
 pub mod above_manager;
+mod app_drag;
 pub mod app_input;
 pub mod app_surface;
 pub mod broker;
@@ -414,6 +415,8 @@ pub struct WindowManager {
 
     /// The driver's requests to app-owned windows waiting for answers.
     requests: app_drive::Requests,
+    /// What the apps drag themselves (ADR 0274).
+    drags: app_drag::AppDrags,
 
     /// The window watcher and sysd's location indicators of app-owned
     /// windows ([`crate::hardening`], [`hardened`]), started with the
@@ -493,6 +496,7 @@ impl WindowManager {
             splashes: Default::default(),
 
             requests: Default::default(),
+            drags: Default::default(),
             hardening: std::sync::OnceLock::new(),
             ime: Mutex::new(ImeApps {
                 broker: crate::ime::ImeBroker::system(),
@@ -1814,6 +1818,9 @@ impl WindowManager {
                 }
             }
             Event::JoystickAnchor { window, x, y } => self.joystick_anchor(window, x, y),
+            Event::Drag { window, motion } => {
+                self.app_dragged(window, app_drag::step_of(motion));
+            }
             Event::LocationIndicator { window } => {
                 let task = self
                     .state()
@@ -1943,6 +1950,7 @@ impl WindowManager {
                 self.changed.notify_all();
             }
             Event::Destroyed { window } => {
+                self.drag_window_gone(window);
                 let gone = self.state().tasks.remove(&window);
                 if let Some(t) = gone {
                     info!("task_window_closed", package = t.package, window = window.0);
@@ -2400,6 +2408,7 @@ impl WindowManager {
                         self.hardening_window_gone(pid);
                     }
                     self.ime_close(window);
+                    self.drag_window_gone(window);
                     self.state().tasks.remove(&window);
                     self.slots().remove(&window);
                     info!("task_window_closed", package = package, window = window.0);
@@ -2417,6 +2426,7 @@ impl WindowManager {
                     if let Some(s) = self.slots().get_mut(&window) {
                         s.link = None;
                     }
+                    self.drag_window_gone(window);
                     self.end_splash(window, false);
                     warn!(
                         "app_window_cut_off",
@@ -2428,6 +2438,9 @@ impl WindowManager {
                 Effect::Other(m) if is_ime(&m) => self.ime_message(window, &package, m),
                 Effect::Other(FromApp::JoystickAnchor { x, y }) => {
                     self.joystick_anchor(window, x, y)
+                }
+                Effect::Other(FromApp::Drag(m)) => {
+                    self.app_dragged(window, app_drag::step_of_app(m));
                 }
                 Effect::Other(m) => {
                     // The driver's answers go to their requests.
@@ -2601,6 +2614,7 @@ impl WindowManager {
             if let Some(s) = self.slots().get_mut(&window) {
                 s.link = None;
             }
+            self.drag_window_gone(window);
             warn!(
                 "app_window_cut_off",
                 package = package,

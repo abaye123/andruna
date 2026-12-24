@@ -208,6 +208,10 @@
                                 HorizontalAlignment="Stretch" Click="OnClearCacheClick" />
                         <Button Content="{l:Str Key=AppClearData}" IsEnabled="{x:Bind Vm.CanClearData, Mode=OneWay}"
                                 HorizontalAlignment="Stretch" Click="OnClearDataClick" />
+                        <Button Content="{l:Str Key=AppBackUp}" IsEnabled="{x:Bind Vm.CanClearData, Mode=OneWay}"
+                                HorizontalAlignment="Stretch" Click="OnBackUpClick" />
+                        <Button Content="{l:Str Key=AppRestore}" IsEnabled="{x:Bind Vm.CanClearData, Mode=OneWay}"
+                                HorizontalAlignment="Stretch" Click="OnRestoreClick" />
                         <TextBlock Text="{l:Str Key=AppNotAvailableYet}" Style="{StaticResource CaptionTextBlockStyle}"
                                    Visibility="{x:Bind local:Ui.Visible(Vm.ClearUnavailable), Mode=OneWay}"
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}" />

@@ -250,7 +250,7 @@ fn the_views_answer_decides_what_windows_shows() {
     f.drags.accept(APP, id, true);
     assert!(f.drags.over(&app(), (1, 0)));
     // Another app, or another drag, does not answer for it.
-    f.drags.accept("com.example.other", id, false);
+    f.drags.accept("com.example.notes:mail", id, false);
     f.drags.accept(APP, id + 1, false);
     assert!(f.drags.over(&app(), (1, 0)));
     // The answer goes with the window: back over it, the views are asked
@@ -266,7 +266,7 @@ fn the_views_answer_decides_what_windows_shows() {
 fn every_app_the_drag_came_over_hears_its_end_once() {
     let f = Fixture::new("apps");
     let offer = text("t");
-    let other = "com.example.other";
+    let other = "com.example.notes:mail";
     let second = ProcessKey::new(other, other);
     assert!(!f.drags.is_over());
     assert!(f.drags.enter(&app(), USER, &offer, (0, 0)));
@@ -353,6 +353,116 @@ fn of_moves_in_a_row_the_last_is_sent() {
             n(DragStep::Move { x: 2, y: 2 }),
             n(DragStep::Leave),
             n(DragStep::Move { x: 3, y: 3 }),
+        ]
+    );
+}
+
+/// The windows of apps that drag: every drag starts at its picture's
+/// pixel, but those of the device 9.
+#[derive(Default)]
+struct Dragging(Mutex<Vec<String>>);
+
+impl Dragging {
+    fn log(&self) -> Vec<String> {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
+impl Windows for Dragging {
+    fn start_drag(&self, process: &ProcessKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
+        let n = drag - OWN_DRAG;
+        self.0.lock().unwrap().push(format!("{process} starts {n}"));
+        (d.device != 9).then_some(d.hot)
+    }
+
+    fn end_drag(&self, drag: u64) {
+        let n = drag - OWN_DRAG;
+        self.0.lock().unwrap().push(format!("end {n}"));
+    }
+
+    fn end_drags(&self) {
+        self.0.lock().unwrap().push("end all".into());
+    }
+}
+
+#[test]
+fn an_apps_own_drag_is_started_in_its_window_and_told_of_by_its_number() {
+    let f = Fixture::new("own");
+    let own = |device| OwnDrag {
+        device,
+        pointer: 0,
+        shadow: 3,
+        hot: (4, 5),
+        per_mille: 707,
+    };
+    // Without windows there is no drag.
+    assert_eq!(f.drags.start(&app(), OWN_DRAG + 1, &own(2)), None);
+    let windows = Arc::new(Dragging::default());
+    let weak: Weak<Dragging> = Arc::downgrade(&windows);
+    f.drags.set_windows(weak);
+    // A number of a drag from Windows.
+    assert_eq!(f.drags.start(&app(), 7, &own(2)), None);
+    assert!(windows.log().is_empty());
+    assert_eq!(f.drags.start(&app(), OWN_DRAG + 1, &own(9)), None);
+    assert_eq!(f.drags.start(&app(), OWN_DRAG + 2, &own(2)), Some((4, 5)));
+    f.drags
+        .own(OWN_DRAG + 2, &app(), DragStep::Move { x: 1, y: 2 });
+    f.drags.own(OWN_DRAG + 2, &app(), DragStep::End);
+    let package = APP.to_string();
+    assert_eq!(
+        f.next(),
+        (OWN_DRAG + 2, package.clone(), DragStep::Move { x: 1, y: 2 })
+    );
+    assert_eq!(f.next(), (OWN_DRAG + 2, package, DragStep::End));
+    f.drags.finish(OWN_DRAG + 2);
+    assert_eq!(
+        windows.log(),
+        [
+            format!("{APP} starts 1"),
+            format!("{APP} starts 2"),
+            "end 2".into()
+        ]
+    );
+    // The system server that asked for the drags is gone.
+    f.drags.set_sink(None);
+    assert_eq!(windows.log(), ["end all"]);
+}
+
+#[test]
+fn moves_are_joined_within_one_drag_only() {
+    let (tx, rx) = channel();
+    let n = |drag, process: &str, step| Notice::Drag {
+        drag,
+        package: APP.into(),
+        process: process.into(),
+        step,
+    };
+    let at = |x| DragStep::Move { x, y: 0 };
+    for m in [
+        n(1, APP, at(1)),
+        n(1, APP, at(2)),
+        n(2, APP, at(3)),
+        n(2, "com.example.notes:mail", at(4)),
+        n(2, "com.example.notes:mail", at(5)),
+        n(2, "com.example.notes:mail", DragStep::Leave),
+        n(2, "com.example.notes:mail", at(6)),
+    ] {
+        tx.send(m).unwrap();
+    }
+    drop(tx);
+    let mut ahead = None;
+    let mut got = Vec::new();
+    while let Some(m) = next(&rx, &mut ahead) {
+        got.push(m);
+    }
+    assert_eq!(
+        got,
+        [
+            n(1, APP, at(2)),
+            n(2, APP, at(3)),
+            n(2, "com.example.notes:mail", at(5)),
+            n(2, "com.example.notes:mail", DragStep::Leave),
+            n(2, "com.example.notes:mail", at(6)),
         ]
     );
 }

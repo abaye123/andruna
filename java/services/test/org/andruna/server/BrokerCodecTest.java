@@ -62,6 +62,19 @@ public final class BrokerCodecTest {
                 check(m.kind == BrokerCodec.DRAG_ACCEPT && m.drag == 0x1_0000_0002L && m.flag,
                         name + ": fields");
             }
+            if (name.equals("call.drag_start")) {
+                check(m.kind == BrokerCodec.DRAG_START
+                        && m.process.equals("com.example.notes:mail") && m.drag == BrokerCodec.OWN_DRAG + 1
+                        && m.device == 4 && m.pointer == 1 && m.shadow == 9 && m.x == -3
+                        && m.y == 40 && m.perMille == 707, name + ": fields");
+            }
+            if (name.equals("reply.drag_started")) {
+                check(m.kind == BrokerCodec.DRAG_STARTED && m.flag && m.x == -1 && m.y == 640,
+                        name + ": fields");
+            }
+            if (name.equals("reply.drag_not_started")) {
+                check(m.kind == BrokerCodec.DRAG_STARTED && !m.flag, name + ": fields");
+            }
             if (name.equals("notice.drag_enter")) {
                 check(m.kind == BrokerCodec.DRAG && m.action == BrokerCodec.DRAG_ENTER
                         && m.name.equals("com.example.notes")

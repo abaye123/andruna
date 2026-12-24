@@ -16,6 +16,8 @@ public static class Ui
 
     public static Visibility NotEmpty(string? value) => string.IsNullOrEmpty(value) ? Visibility.Collapsed : Visibility.Visible;
 
+    public static bool HasText(string? value) => !string.IsNullOrEmpty(value);
+
     /// <summary>
     /// A wrapping paragraph of UI text, laid out in the UI language's direction
     /// whatever its first word is ("Andruna ..." stays right to left in Hebrew).

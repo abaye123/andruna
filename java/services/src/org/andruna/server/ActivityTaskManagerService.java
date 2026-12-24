@@ -466,12 +466,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /**
      * Whether {@code intent} asks for what Andruna declines without a
-     * screen (ADR 0215): a role (none is available, ADR 0139) and becoming
-     * a device administrator (Andruna has no device policy). Only as the
-     * system's screen is asked for: by action, without a component or a
-     * package that is installed.
+     * screen (ADR 0215): a role (none is available, ADR 0139), becoming
+     * a device administrator (Andruna has no device policy) and becoming the
+     * device's VPN. Only as the system's screen is asked for: by action,
+     * without a component or a package that is installed; the VPN's by its
+     * component.
      */
     boolean declined(Intent intent) {
+        if (EmptyServices.Vpn.asks(intent)) {
+            return true;
+        }
         String action = intent.getAction();
         if (!ACTION_REQUEST_ROLE.equals(action)
                 && !android.app.admin.DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN.equals(action)) {
@@ -514,8 +518,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (declined(intent)) {
             // ADR 0215: as the screen of a device that declines finishes
             // at once, without being shown.
-            Slog.i(TAG, "startActivity " + intent.getAction() + " from " + callingPackage
-                    + ": declined, RESULT_CANCELED");
+            Slog.i(TAG, "startActivity " + (intent.getComponent() != null
+                    ? intent.getComponent().flattenToShortString() : intent.getAction())
+                    + " from " + callingPackage + ": declined, RESULT_CANCELED");
             if (result != null) {
                 deliverResult(result, resultWho, requestCode, Activity.RESULT_CANCELED, null);
             }

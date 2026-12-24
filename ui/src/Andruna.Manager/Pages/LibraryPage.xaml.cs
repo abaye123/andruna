@@ -111,11 +111,7 @@ public sealed partial class LibraryPage : Page
             return;
         }
 
-        var menu = new MenuFlyout();
-        menu.Items.Add(new MenuFlyoutItem { Text = Loc.Get("AppOpenButton"), Icon = new FontIcon { Glyph = "\uE8A7" }, Command = tile.OpenCommand });
-        var report = new MenuFlyoutItem { Text = Loc.Get("ReportProblemButton"), Icon = new FontIcon { Glyph = "\uEBE8" } };
-        report.Click += (_, _) => App.MainWindow?.Open(new LaunchRequest("report", tile.PackageName));
-        menu.Items.Add(report);
+        var menu = MenuFor(tile);
         if (e.TryGetPosition(sender, out var at))
         {
             menu.ShowAt(sender, new FlyoutShowOptions { Position = at });
@@ -134,5 +130,25 @@ public sealed partial class LibraryPage : Page
         {
             App.MainWindow?.Open(new LaunchRequest("app", tile.PackageName));
         }
+    }
+
+    private void OnMoreClick(object sender, RoutedEventArgs e)
+    {
+        var button = (FrameworkElement)sender;
+        if (button.DataContext is PackageTile tile)
+        {
+            MenuFor(tile).ShowAt(button);
+        }
+    }
+
+    private static MenuFlyout MenuFor(PackageTile tile)
+    {
+        var open = new MenuFlyoutItem { Text = Loc.Get("AppOpenButton"), Icon = new FontIcon { Glyph = "\uE8A7" }, Command = tile.OpenCommand };
+        var report = new MenuFlyoutItem { Text = Loc.Get("ReportProblemButton"), Icon = new FontIcon { Glyph = "\uEBE8" } };
+        report.Click += (_, _) => App.MainWindow?.Open(new LaunchRequest("report", tile.PackageName));
+        var uninstall = new MenuFlyoutItem { Text = Loc.Get("AppUninstallButton"), Icon = new FontIcon { Glyph = "\uE74D" } };
+        // The app's page asks, as its own button does, and shows the result.
+        uninstall.Click += (_, _) => App.MainWindow?.Open(new LaunchRequest("app", tile.PackageName) { AskUninstall = true });
+        return new MenuFlyout { Items = { open, report, uninstall } };
     }
 }

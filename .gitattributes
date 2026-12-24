@@ -13,3 +13,4 @@ installer/lang/*.rtf text eol=crlf
 
 # Binary test fixtures.
 *.apk binary
+*.andbackup binary

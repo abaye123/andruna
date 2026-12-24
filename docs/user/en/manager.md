@@ -21,6 +21,9 @@ does not answer, the pages say so instead of showing an empty list.
 - An app that goes on working without a window, for example one that plays
   music, says "Running in the background".
 - Choose an app to open its page.
+- **More actions** (the button with three dots, or a right click on the app)
+  opens a menu with **Open**, **Report a problem** and
+  **Uninstall**.
 
 ## App page
 
@@ -93,6 +96,12 @@ within five minutes. If Windows Hello is not set up, choosing is enough.
   filled. An app can keep its fields out of this, as some banks do: then
   there is no list and no question to save.
 - Sign-in pages that an app shows as a web page are not filled yet.
+
+## Report center
+
+The public reports about Andruna and the answers to them, your own reports
+and the ones you follow, and a place to reply
+([Reporting a problem](reporting-problems.md#the-report-center)).
 
 ## Diagnostics
 
