@@ -114,16 +114,99 @@ pub fn library_names(soname: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// Host functions the translator calls itself.
-/// `dladdr`: takes a code address to look up, not a callback, so it gets
-/// the guest address, never an entry stub (0: not resolved).
-static DLADDR: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// The arguments (bit n: argument n) that are callbacks, of the functions
+/// of the libraries in [`ADDRESSES`] that take one and are not overridden: a
+/// guest function given there becomes an entry stub. A function missing here
+/// still works, through the execute fault, which costs more per call.
+const CALLBACKS: &[(&str, u8)] = &[
+    ("__cxa_atexit", 0b00001),
+    ("__cxa_thread_atexit_impl", 0b00001),
+    ("__pthread_cleanup_push", 0b00010),
+    ("__register_atfork", 0b00111),
+    ("__system_property_foreach", 0b00001),
+    ("__system_property_read_callback", 0b00010),
+    ("at_quick_exit", 0b00001),
+    ("atexit", 0b00001),
+    ("bsearch", 0b10000),
+    ("call_once", 0b00010),
+    ("clone", 0b00001),
+    ("dl_iterate_phdr", 0b00001),
+    // The loader answers it itself, outside libdl.so.
+    ("dladdr", 0b00000),
+    ("fts_open", 0b00100),
+    ("ftw", 0b00010),
+    ("ftw64", 0b00010),
+    ("funopen", 0b11110),
+    ("funopen64", 0b11110),
+    ("glob", 0b00100),
+    ("lfind", 0b10000),
+    ("lsearch", 0b10000),
+    ("nftw", 0b00010),
+    ("nftw64", 0b00010),
+    ("pthread_atfork", 0b00111),
+    ("pthread_create", 0b00100),
+    ("pthread_key_create", 0b00010),
+    ("pthread_once", 0b00010),
+    ("qsort", 0b01000),
+    ("qsort_r", 0b01000),
+    ("scandir", 0b01100),
+    ("scandir64", 0b01100),
+    ("scandirat", 0b11000),
+    ("scandirat64", 0b11000),
+    ("sigset", 0b00010),
+    ("tdelete", 0b00100),
+    ("tdestroy", 0b00010),
+    ("tfind", 0b00100),
+    ("thrd_create", 0b00010),
+    ("tsearch", 0b00100),
+    ("tss_create", 0b00010),
+    ("twalk", 0b00010),
+];
 
-/// True when host function `f` takes code addresses as addresses.
-pub fn keeps_addresses(f: u64) -> bool {
-    f == DLADDR.load(std::sync::atomic::Ordering::Relaxed)
+/// The libraries whose other functions take an address for what is there:
+/// `memcpy`, `write` or `crc32` of a library's own code (one that decrypts
+/// or checks itself, report #132), a JNI `jlong`. An entry stub in place of
+/// such an address is other bytes.
+const ADDRESSES: &[&str] = &["libc.so", "libz.so", "libdl.so", "libm.so", "libart.so"];
+
+/// Where the libraries of [`ADDRESSES`] are, (start, end).
+static ADDRESS_RANGES: RwLock<Vec<(u64, u64)>> = RwLock::new(Vec::new());
+
+/// The addresses of [`CALLBACKS`] with their arguments.
+static CALLBACK_ARGUMENTS: RwLock<Vec<(u64, u8)>> = RwLock::new(Vec::new());
+
+/// The loader linked the host library `soname` at `[start, end)`.
+pub fn host_library(soname: &str, start: u64, end: u64) {
+    if ADDRESSES.contains(&soname) {
+        let mut r = ADDRESS_RANGES.write().unwrap_or_else(|e| e.into_inner());
+        if !r.contains(&(start, end)) {
+            r.push((start, end));
+        }
+    }
 }
 
+/// The arguments (bit n: argument n) in which host function `f` gets an
+/// entry stub for a guest function's address; in the others it gets the
+/// address itself. The same for each call of `f`: a library finds a
+/// callback it was given before by its address.
+pub fn stub_arguments(f: u64) -> u8 {
+    let known = CALLBACK_ARGUMENTS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .find(|e| e.0 == f)
+        .map(|e| e.1);
+    known.unwrap_or_else(|| {
+        let ranges = ADDRESS_RANGES.read().unwrap_or_else(|e| e.into_inner());
+        if ranges.iter().any(|r| (r.0..r.1).contains(&f)) {
+            0
+        } else {
+            0xff
+        }
+    })
+}
+
+/// Host functions the translator calls itself.
 const CALLED: &[&str] = &[
     "dladdr",
     "__loader_dlsym",
@@ -142,6 +225,7 @@ pub fn needed_names() -> Vec<&'static str> {
         .iter()
         .map(|e| e.0)
         .chain(CALLED.iter().copied())
+        .chain(CALLBACKS.iter().map(|e| e.0))
         .collect()
 }
 
@@ -152,9 +236,13 @@ static TABLE: RwLock<Option<Table>> = RwLock::new(None);
 /// Rebuilds the table from the host symbols the loader resolved.
 pub fn rebuild() {
     registry::HOST_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Release);
-    if let Some(a) = registry::host_symbol("dladdr") {
-        DLADDR.store(a, std::sync::atomic::Ordering::Relaxed);
-    }
+    let callbacks = CALLBACKS
+        .iter()
+        .filter_map(|e| registry::host_symbol(e.0).map(|a| (a, e.1)))
+        .collect();
+    *CALLBACK_ARGUMENTS
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = callbacks;
     let mut t = HashMap::new();
     for (name, h) in BY_NAME
         .iter()
@@ -583,6 +671,17 @@ fn epoll_wait(cpu: &mut Cpu, c: &XlCallRegs) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn libc_reads_what_is_at_an_address() {
+        // Addresses no other test uses.
+        host_library("libc.so", 0x7100_0000, 0x7110_0000);
+        host_library("libandroid.so", 0x7200_0000, 0x7210_0000);
+        assert_eq!(stub_arguments(0x7100_0000), 0);
+        assert_eq!(stub_arguments(0x710f_ffff), 0);
+        assert_eq!(stub_arguments(0x7110_0000), 0xff);
+        assert_eq!(stub_arguments(0x7200_0040), 0xff, "all may be callbacks");
+    }
 
     #[test]
     fn open_flags_round_trip() {
