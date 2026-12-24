@@ -26,7 +26,7 @@ use std::sync::{Mutex, OnceLock};
 use andruna_lx::linux::mman::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_EXEC, PROT_READ, PROT_WRITE};
 use andruna_lx::stack::{Bounds, set_bounds};
 use andruna_lx::{mem, signal};
-use iced_x86::{Code, FlowControl};
+use iced_x86::{Code, FlowControl, Instruction};
 use windows::Win32::System::Diagnostics::Debug::{
     CONTEXT, CONTEXT_CONTROL_AMD64, CONTEXT_FLAGS, CONTEXT_FLOATING_POINT_AMD64,
     CONTEXT_INTEGER_AMD64, CONTEXT_SEGMENTS_AMD64, CONTEXT_XSTATE_AMD64, InitializeContext2,
@@ -34,7 +34,7 @@ use windows::Win32::System::Diagnostics::Debug::{
 };
 use windows::Win32::System::Threading::{TLS_OUT_OF_INDEXES, TlsAlloc, TlsSetValue};
 
-use super::{Range, Text, decode, rewrite};
+use super::{Edit, Range, Text, decode, rewrite};
 use crate::elf::PF_X;
 use crate::image::{PAGE, page_down};
 use crate::object::Object;
@@ -74,6 +74,8 @@ pub(super) struct Jump {
     pub moved: usize,
     /// All the bytes that are replaced.
     pub len: usize,
+    /// Where its own code goes on after those instructions.
+    pub then: u64,
 }
 
 /// The calls among `sites` that a jump can take the place of: the
@@ -83,9 +85,10 @@ pub(super) fn plan(ranges: &[Range<'_>], sites: &[u64]) -> Vec<Jump> {
     let mut jumps: Vec<Jump> = sites
         .iter()
         .filter_map(|&site| {
-            let (moved, len) = movable(&code, site)?;
-            let inside = site + 1..site + len as u64;
-            (!function_branches_to(&code, site, &inside)?).then_some(Jump { site, moved, len })
+            let jump = movable(&code, site)?;
+            let inside = site + 1..site + jump.len as u64;
+            let leads = |i: &Instruction| inside.contains(&i.near_branch_target());
+            (!function(&code, site)?.iter().any(leads)).then_some(jump)
         })
         .collect();
     let taken = far_branches_to(ranges, &jumps);
@@ -93,84 +96,86 @@ pub(super) fn plan(ranges: &[Range<'_>], sites: &[u64]) -> Vec<Jump> {
     jumps
 }
 
-/// The instructions after the `syscall` at `site` that make room for the
-/// jump: `(their bytes, the bytes replaced)`. `None` when one of them
-/// cannot run elsewhere.
-fn movable(code: &Text<'_>, site: u64) -> Option<(usize, usize)> {
+/// The jump for the `syscall` at `site` with the instructions after it that
+/// make room for it. `None` when one of them cannot run elsewhere.
+fn movable(code: &Text<'_>, site: u64) -> Option<Jump> {
     let after = site + 2;
     let end = site + JUMP as u64;
+    // Whether only the padding between functions follows what ends at `ip`.
+    let padded = |ip: u64| -> Option<bool> {
+        let rest = code.at(ip)?.get(..end.saturating_sub(ip) as usize)?;
+        Some(rest.iter().all(|&b| b == 0xcc))
+    };
     let mut ip = after;
     while ip < end {
         let i = decode(code, ip)?;
         if i.code() == Code::Syscall || i.is_ip_rel_memory_operand() {
             return None;
         }
-        ip = i.next_ip();
+        let next = i.next_ip();
         match i.flow_control() {
             FlowControl::Next => {}
-            FlowControl::Return => {
-                // Only the padding between functions may follow it.
-                let rest = code.at(ip)?.get(..end.saturating_sub(ip) as usize)?;
-                if rest.iter().any(|&b| b != 0xcc) {
-                    return None;
-                }
+            FlowControl::Return if padded(next)? => {
+                ip = next;
                 break;
+            }
+            // The code of the call jumps there itself.
+            FlowControl::UnconditionalBranch if padded(next)? => {
+                return Some(Jump {
+                    site,
+                    moved: (ip - after) as usize,
+                    len: (next.max(end) - site) as usize,
+                    then: i.near_branch_target(),
+                });
             }
             _ => return None,
         }
+        ip = next;
     }
-    Some(((ip - after) as usize, (ip.max(end) - site) as usize))
+    Some(Jump {
+        site,
+        moved: (ip - after) as usize,
+        len: (ip.max(end) - site) as usize,
+        then: ip,
+    })
 }
 
-/// The farthest a function's start or end is looked for from a call.
+/// The farthest a function's start or end is looked for from a place in it.
 const FUNCTION: u64 = 4096;
 
-/// Whether a branch of the function around `site` leads to one of the
-/// addresses `inside`. `None` when the function is not found: Go's linker
-/// fills the space between functions with `int3`, so it starts after some,
-/// at a place from where decoding meets the call.
-fn function_branches_to(
-    code: &Text<'_>,
-    site: u64,
-    inside: &core::ops::Range<u64>,
-) -> Option<bool> {
+/// The instructions of the function around the one at `site`. `None` when
+/// the function is not found: Go's linker fills the space between functions
+/// with `int3`, so it starts after some, at a place from where decoding
+/// meets `site`.
+pub(super) fn function(code: &Text<'_>, site: u64) -> Option<Vec<Instruction>> {
     let first = site.saturating_sub(FUNCTION);
     let byte = |a: u64| code.at(a).map(|b| b[0]);
-    let starts = (first..site)
+    let starts = (first..=site)
         .rev()
         .filter(|&a| byte(a) != Some(0xcc) && (a == first || byte(a - 1) == Some(0xcc)));
     'start: for start in starts {
-        let mut leads = false;
+        let mut all = vec![];
         let mut met = false;
         let mut ip = start;
         loop {
             let Some(i) = decode(code, ip).filter(|_| ip < site + FUNCTION) else {
                 continue 'start;
             };
-            if ip == site {
-                met = i.code() == Code::Syscall;
-            }
+            met |= ip == site;
             if ip >= site && !met {
                 continue 'start;
             }
-            let next = i.next_ip();
-            match i.flow_control() {
-                FlowControl::ConditionalBranch | FlowControl::Call => {
-                    leads |= inside.contains(&i.near_branch_target());
-                }
-                FlowControl::UnconditionalBranch | FlowControl::Return => {
-                    leads |=
-                        i.near_branch_target() != 0 && inside.contains(&i.near_branch_target());
-                    if ip > site && byte(next).is_none_or(|b| b == 0xcc) {
-                        return Some(leads);
-                    }
-                }
-                _ => {}
+            all.push(i);
+            ip = i.next_ip();
+            let ends = matches!(
+                i.flow_control(),
+                FlowControl::UnconditionalBranch | FlowControl::Return
+            ) && ip > site;
+            match byte(ip) {
+                Some(0xcc) if ends => return Some(all),
+                Some(_) => {}
+                None => return met.then_some(all),
             }
-            if byte(next).is_none() {
-                return met.then_some(leads);
-            }
-            ip = next;
         }
     }
     None
@@ -225,7 +230,7 @@ const REACH: u64 = 1 << 30;
 /// object, `prot` the protection each of its pages gets back. Returns the
 /// sites that were changed.
 pub(super) fn install(jumps: &[Jump], library: (u64, u64), prot: impl Fn(u64) -> u32) -> Vec<u64> {
-    if jumps.is_empty() || slot().is_none() {
+    if jumps.is_empty() || gate_index().is_none() {
         return vec![];
     }
     // The address of `entry` first, then the pieces.
@@ -248,7 +253,7 @@ pub(super) fn install(jumps: &[Jump], library: (u64, u64), prot: impl Fn(u64) ->
         jump[0] = 0xe9;
         let to = at as u64 + start as u64;
         jump[1..JUMP].copy_from_slice(&distance(j.site + JUMP as u64, to));
-        edits.push((j.site, jump));
+        edits.push(Edit::call(j.site, jump));
     }
     // SAFETY: the mapping made above, writable and nobody else's.
     unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), at as *mut u8, len) };
@@ -290,7 +295,7 @@ fn distance(from: u64, to: u64) -> [u8; 4] {
 ///     dq   site + 2
 ///     lea  rcx, [rip + site + 2] entry returns here
 ///     (the moved instructions)
-///     jmp  (after them)
+///     jmp  then
 /// ```
 fn piece(at: u64, table: u64, j: &Jump, moved: &[u8]) -> Vec<u8> {
     let after = j.site + 2;
@@ -304,7 +309,7 @@ fn piece(at: u64, table: u64, j: &Jump, moved: &[u8]) -> Vec<u8> {
     c.extend_from_slice(moved);
     c.push(0xe9);
     let end = at + c.len() as u64 + 4;
-    c.extend_from_slice(&distance(end, after + moved.len() as u64));
+    c.extend_from_slice(&distance(end, j.then));
     debug_assert!(c.len() <= PIECE);
     c
 }
@@ -354,10 +359,10 @@ impl Gate {
     /// Makes this the calling thread's gate, for good: the thread does not
     /// return from the function that has it.
     pub(crate) fn open(&mut self) {
-        if let Some(i) = slot() {
+        if let Some(i) = gate_index() {
             let top = &raw mut self.0 as u64 + GATE as u64;
             END.with(|c| c.set(top));
-            // SAFETY: the index `slot` allocated; the value is only read by
+            // SAFETY: an index allocated for this; the value is only read by
             // `entry` on this thread.
             let _ = unsafe { TlsSetValue(i, Some(top as *const _)) };
         }
@@ -366,7 +371,7 @@ impl Gate {
 
 /// `TlsSlots` in the TEB: the values of the first 64 indexes of `TlsAlloc`,
 /// the same in every 64-bit Windows.
-const TEB_TLS_SLOTS: u64 = 0x1480;
+const TEB_TLS_SLOTS: u32 = 0x1480;
 
 /// The place in the TEB of the calling thread's free gate: the address of
 /// its end, or 0 while a call uses it or the thread has none.
@@ -377,18 +382,36 @@ thread_local! {
     static END: Cell<u64> = const { Cell::new(0) };
 }
 
-/// The `TlsAlloc` index of the gate, allocated once.
-fn slot() -> Option<u32> {
-    static SLOT: OnceLock<Option<u32>> = OnceLock::new();
-    *SLOT.get_or_init(|| {
-        // SAFETY: allocates an index, 0 in every thread.
-        let i = unsafe { TlsAlloc() };
-        // Later ones are in memory of their own.
-        (i != TLS_OUT_OF_INDEXES && i < 64).then(|| {
-            GATE_AT.store(TEB_TLS_SLOTS + u64::from(i) * 8, Ordering::Release);
-            i
-        })
+/// The `TlsAlloc` indexes of the gate and of Go's goroutine pointer,
+/// allocated once and early: only the values of the first ones are in the
+/// TEB.
+fn indexes() -> [Option<u32>; 2] {
+    static INDEXES: OnceLock<[Option<u32>; 2]> = OnceLock::new();
+    *INDEXES.get_or_init(|| {
+        let [gate, goroutine] = core::array::from_fn(|_| {
+            // SAFETY: allocates an index, 0 in every thread.
+            let i = unsafe { TlsAlloc() };
+            (i != TLS_OUT_OF_INDEXES && i < 64).then_some(i)
+        });
+        if let Some(i) = gate {
+            GATE_AT.store(u64::from(teb_offset(i)), Ordering::Release);
+        }
+        [gate, goroutine]
     })
+}
+
+fn teb_offset(index: u32) -> u32 {
+    TEB_TLS_SLOTS + index * 8
+}
+
+fn gate_index() -> Option<u32> {
+    indexes()[0]
+}
+
+/// The offset in the TEB of the calling thread's goroutine pointer
+/// ([`super::goroutine`]), 0 at first in every thread.
+pub(super) fn goroutine_slot() -> Option<u32> {
+    indexes()[1].map(teb_offset)
 }
 
 // ---- the call ----------------------------------------------------------------
@@ -640,7 +663,7 @@ gfn! {
 /// The calling thread's gate is free again (`gate`: its end) or was in use
 /// already (0).
 fn set_gate(gate: u64) {
-    if let Some(i) = slot() {
+    if let Some(i) = gate_index() {
         // SAFETY: as in `Gate::open`.
         let _ = unsafe { TlsSetValue(i, Some(gate as *const _)) };
     }
@@ -788,13 +811,26 @@ mod tests {
         assert_eq!(jump_of(&b), Some((4, 6)));
         // runtime.osyield: ret, and only padding after it.
         assert_eq!(jump_of(&[0xc3]), Some((1, 5)));
+        // runtime.nanotime1 without a vDSO: jmp back into the function, which
+        // the code of the call does.
+        let (b, site) = function(&[0xeb, 0xf7]);
+        let [j] = plan_one(&b, site)[..] else {
+            panic!("no jump");
+        };
+        assert_eq!((j.moved, j.len, j.then), (0, 5, AT + 2));
+        let code = piece(0x2000, 0x1f00, &j, &[]);
+        let to = i32::from_le_bytes(code[code.len() - 4..].try_into().unwrap());
+        assert_eq!(0x2000 + code.len() as i64 + i64::from(to), AT as i64 + 2);
+        // nop; jmp rel32
+        assert_eq!(jump_of(&[0x90, 0xe9, 0, 1, 0, 0]), Some((1, 8)));
     }
 
     #[test]
     fn a_call_whose_neighbours_cannot_move_stays() {
         // ret; the next function right after it.
         assert_eq!(jump_of(&[0xc3, 0x90, 0x90, 0xc3]), None);
-        // jmp and je to the start; call; int3 (runtime.sigreturn).
+        // jmp to the start with other code after it; je; call; int3
+        // (runtime.sigreturn).
         assert_eq!(jump_of(&[0xeb, 0xf7, 0xc3]), None);
         assert_eq!(jump_of(&[0x74, 0xf7, 0xc3]), None);
         assert_eq!(jump_of(&[0xe8, 0, 0, 0, 0, 0xc3]), None);

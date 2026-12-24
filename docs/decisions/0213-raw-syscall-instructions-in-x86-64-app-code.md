@@ -140,7 +140,8 @@ goroutines.
   code is smaller.
 - **Only where the neighbours allow it.** The instructions after the call must
   work at another address (none relative to the instruction pointer, no
-  branch), and no branch of the library may lead between them. The ones of
+  branch but a jump that ends the function, which the piece of code makes
+  itself), and no branch of the library may lead between them. The ones of
   the runtime's own calls do (`cmp rax, -4095`, a store to the stack, `ret`
   before padding), except `rt_sigreturn`, which Go makes on its signal stack.
   A call whose neighbours do not allow it is trapped.
@@ -150,6 +151,20 @@ goroutines.
 - **A signal's handler starts without an exception:** from the kept
   registers, on the alternate stack if its action asks for that. More
   signals follow when it returns.
+- **The pointer to the running goroutine moves from bionic's slot to one in
+  the TEB** (`crates/andruna-linker/src/rawsys/goroutine.rs`). Windows sets
+  the base of FS to 0 when it takes the processor from a thread (spike S4),
+  so Go's `mov r14, fs:[r14]` after each call of other code was an exception
+  as soon as that code had waited, or another program had the processor:
+  measured in Tailscale and Bitmask, what was left on goroutine stacks after
+  the calls. All of Go's accesses load the slot's
+  offset from one variable, `runtime.tls_g`, so the load becomes one of a TEB
+  slot's offset (`mov r14, imm32`, as long as it was) and the prefix FS
+  becomes GS, whose base always stays. Nothing moves. The accesses must all
+  mean the same slot, so all are changed or, when one use of the variable is
+  not understood, none. The variable keeps its value, which Go's start-up
+  code checks and finds the thread pointer with. bionic's `TLS_SLOT_APP`
+  stays empty; nothing but Go uses it.
 - **Memory is committed when it is mapped** from the time such a library is
   loaded ([ADR 0143](0143-commit-on-first-touch.md), amendment of the same
   day), since a first touch is an exception too.
@@ -167,7 +182,13 @@ are jumps, the tests of `rawsys/direct.rs` make them on a stack in memory
 that shows every write to it, with all registers checked after each call,
 with signals waiting, inside a handler, after a handler that left the call,
 and on four threads that send signals to each other; with the trap in their
-place these tests fail. Measured on a Core Ultra 7 258V, release build: a
+place these tests fail. Those of `rawsys/goroutine.rs` find the accesses in
+hand-made code of the compiler's and the runtime's forms, leave a library
+with any other use alone, and run changed code on threads without a base of
+FS. In a library built with Go 1.25.5 and cgo for Android x86_64
+(`-buildmode=c-shared`, with `net/http`), all 913 loads and the 920 accesses
+that use them are found, and 40 of the 42 calls can be jumps; the other two,
+`exit` of a thread and `rt_sigreturn`, do not return. Measured on a Core Ultra 7 258V, release build: a
 trapped `getpid` takes about 1.0 us against 11 ns dispatched directly. One
 that is a jump took 177 ns in a run on the same PC under load, in which the
 trap took 3.1 us and the direct call 29 ns. The scan of an object without

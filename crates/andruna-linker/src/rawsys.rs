@@ -23,7 +23,8 @@
 //!   the app makes executable (`mprotect`), and [`enter`] also takes a
 //!   `ud2` that the app copied from a trapped site with the code around it.
 //! - In a library made with Go, whose stacks have no room for an exception,
-//!   [`direct`] makes the call a jump where it can.
+//!   [`direct`] makes the call a jump where it can, and [`goroutine`] moves
+//!   the pointer to the running goroutine to where reading it raises none.
 
 use std::collections::BTreeSet;
 use std::sync::RwLock;
@@ -37,6 +38,7 @@ use crate::image::{PAGE, page_down};
 use crate::object::Object;
 
 mod direct;
+mod goroutine;
 
 pub(crate) use direct::{Gate, is_entry as is_direct_entry};
 
@@ -486,25 +488,40 @@ pub fn trap_sites(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
 
 /// [`trap_sites`] without the record.
 fn replace(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
-    let edits: Vec<_> = sites.iter().map(|&s| (s, UD2.to_vec())).collect();
+    let edits: Vec<_> = sites.iter().map(|&s| Edit::call(s, UD2.to_vec())).collect();
     rewrite(&edits, prot)
 }
 
-/// Writes each edit's bytes over the `syscall` at its address and what
-/// follows it, where there still is one; the edits are ascending and
-/// shorter than a page. Returns the addresses written.
-fn rewrite(edits: &[(u64, Vec<u8>)], prot: impl Fn(u64) -> u32) -> Vec<u64> {
+/// A change of code.
+struct Edit {
+    at: u64,
+    /// What stands there, at least its start.
+    old: Vec<u8>,
+    new: Vec<u8>,
+}
+
+impl Edit {
+    /// Of the `syscall` at `at` and what follows it.
+    fn call(at: u64, new: Vec<u8>) -> Self {
+        let old = SYSCALL.to_vec();
+        Self { at, old, new }
+    }
+}
+
+/// Makes each edit where the old bytes still are; the edits are ascending
+/// and shorter than a page. Returns the addresses written.
+fn rewrite(edits: &[Edit], prot: impl Fn(u64) -> u32) -> Vec<u64> {
     let mut done = vec![];
     let mut i = 0;
     while i < edits.len() {
-        let page = page_down(edits[i].0);
+        let page = page_down(edits[i].at);
         let mut j = i;
-        while j < edits.len() && page_down(edits[j].0) == page {
+        while j < edits.len() && page_down(edits[j].at) == page {
             j += 1;
         }
         // An edit may end on the next page.
-        let (last, bytes) = &edits[j - 1];
-        let len = if page_down(last + bytes.len() as u64 - 1) != page {
+        let last = &edits[j - 1];
+        let len = if page_down(last.at + last.new.len() as u64 - 1) != page {
             2 * PAGE
         } else {
             PAGE
@@ -516,15 +533,15 @@ fn rewrite(edits: &[(u64, Vec<u8>)], prot: impl Fn(u64) -> u32) -> Vec<u64> {
         )
         .is_ok()
         {
-            for (s, bytes) in &edits[i..j] {
-                let p = *s as *mut u8;
-                // SAFETY: the pages were just made writable; `s` is a
-                // `syscall` instruction of an object that no thread runs
-                // yet, or of memory the app is making executable.
+            for e in &edits[i..j] {
+                let p = e.at as *mut u8;
+                // SAFETY: the pages were just made writable; they are of an
+                // object that no thread runs yet, or of memory the app is
+                // making executable.
                 unsafe {
-                    if p.cast::<[u8; 2]>().read_unaligned() == SYSCALL {
-                        core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
-                        done.push(*s);
+                    if core::slice::from_raw_parts(p, e.old.len()) == e.old {
+                        core::ptr::copy_nonoverlapping(e.new.as_ptr(), p, e.new.len());
+                        done.push(e.at);
                     }
                 }
             }
@@ -621,6 +638,7 @@ pub fn trap_object(o: &Object, roots: &[u64]) {
     let jumps = if direct::made_with_go(o) {
         // The runtime's stacks lie in memory it maps from now on.
         andruna_lx::mem::commit_new_mappings_at_once();
+        redirect_goroutine(o, &ranges, prot);
         let library = (o.image.base, o.image.base + o.image.size);
         direct::install(&direct::plan(&ranges, &sites), library, prot)
     } else {
@@ -637,6 +655,30 @@ pub fn trap_object(o: &Object, roots: &[u64]) {
         found.high_entropy.len(),
         all - trapped.len() - jumps.len(),
         t0.elapsed().as_millis()
+    ));
+}
+
+/// [`goroutine`] for a library made with Go; reports the result.
+fn redirect_goroutine(o: &Object, ranges: &[Range<'_>], prot: impl Fn(u64) -> u32) {
+    let word = |at: u64| {
+        let b = o.bytes(at.checked_sub(o.addr(0))?, 8).ok()?;
+        Some(u64::from_le_bytes(b.try_into().ok()?))
+    };
+    let uses = goroutine::find(ranges, word);
+    let done = uses
+        .as_ref()
+        .is_some_and(|u| goroutine::redirect(ranges, u, prot));
+    crate::debug::report(format_args!(
+        "{}: the goroutine pointer is {} (ADR 0213)",
+        o.name,
+        match uses {
+            Some(u) if done => format!(
+                "in the TEB, {} loads and {} accesses changed",
+                u.loads.len(),
+                u.accesses.len()
+            ),
+            _ => "where the library has it".into(),
+        }
     ));
 }
 

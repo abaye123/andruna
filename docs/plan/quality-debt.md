@@ -1396,8 +1396,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   each library's sites by build id beside its other installed data.
   (crates/andruna-linker/src/rawsys.rs, fix/raw-syscall-anker, ADR 0213)
 - **Exceptions on a goroutine's stack** - in x86_64 libraries made with Go
-  the system calls and the memory they map no longer raise one (ADR 0213,
-  amendment of 2026-12-24), but two things still do, and Windows writes the
+  the system calls, the memory they map and the pointer to the running
+  goroutine no longer raise one (ADR 0213, amendment of 2026-12-24), but two
+  things still do, and Windows writes the
   record over what lies below the goroutine's few KiB: a fault in Go code
   (the runtime turns a nil pointer into a panic, which programs may recover
   from), and a call that stays a trap because the instructions after it
