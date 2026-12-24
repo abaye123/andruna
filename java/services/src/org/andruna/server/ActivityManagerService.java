@@ -1626,7 +1626,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /**
      * Binds the text to speech engine {@code service} finds, for an app's
      * session with it (ADR 0239): the system binds it on Android too, so the
-     * app needs no access of its own to the service.
+     * app needs no access of its own to the service. The app's call is
+     * oneway and names no process, so the binding is its uid's until the
+     * session, which watches the app's callback, unbinds it.
      */
     boolean bindSpeechEngine(Intent service, IServiceConnection connection, int uid,
             String packageName) {
@@ -1636,16 +1638,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             return false;
         }
         ComponentName cn = found.get(0).getComponentInfo().getComponentName();
-        // The app's call is oneway, so it carries no process id: the binding
-        // counts as its main process's.
-        ProcessRecord client = process(packageName);
-        int pid = client != null && client.uid == uid ? client.pid : 0;
         long ident = Binder.clearCallingIdentity();
         try {
             if (mAppServices.bindApp(cn, service, connection,
                     android.content.Context.BIND_AUTO_CREATE
                             | android.content.Context.BIND_FOREGROUND_SERVICE,
-                    uid, pid, packageName) == 0) {
+                    uid, 0, packageName) == 0) {
                 return false;
             }
             ensureServiceProcess(mPackages.process(found.get(0).serviceInfo), "service");

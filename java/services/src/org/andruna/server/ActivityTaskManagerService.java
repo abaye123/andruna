@@ -644,8 +644,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * The one entry for what the user opens from outside of Android (a link
      * in a browser): {@code intent} for the activity {@code target}, which
      * the caller chose and checked. True when its process runs; false when
-     * the activity waits for sysd to start the process with it. Showing the
-     * window is the caller's.
+     * the activity waits for sysd to start the process with it.
      */
     boolean startByUser(ActivityInfo target, Intent intent) {
         Start s = new Start(Origin.USER, Process.SHELL_UID, null, Process.SHELL_UID, intent,
@@ -653,9 +652,17 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         s.info = target;
         s.shown = true;
         start(List.of(s));
+        ProcessRun run;
         synchronized (this) {
-            return processOf(mPackages.process(target)) != null;
+            AppProcess p = processOf(mPackages.process(target));
+            if (p == null) {
+                return false;
+            }
+            run = runOf(target.packageName, p.pid);
         }
+        // Its window, of the several an app can have.
+        focus(run);
+        return true;
     }
 
     /**
@@ -2571,12 +2578,20 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
-     * Moves {@code r}'s task to the back: sysd minimizes its window, and
-     * the window's state stops the activities.
+     * Moves {@code r}'s task to the back: sysd minimizes each window that
+     * shows it, and the windows' states stop the activities.
      */
     void toBack(ActivityRecord r) {
         Slog.i(TAG, "task of " + r.component.flattenToShortString() + " to the back");
-        Control.reply("task-to-back " + r.run().words() + " " + WINDOW_TASK);
+        List<ProcessRun> runs = new ArrayList<>();
+        synchronized (this) {
+            for (ActivityRecord a : mTasks.shownBy(r)) {
+                runs.add(a.run());
+            }
+        }
+        for (ProcessRun run : runs) {
+            Control.reply("task-to-back " + run.words() + " " + WINDOW_TASK);
+        }
     }
 
     /**

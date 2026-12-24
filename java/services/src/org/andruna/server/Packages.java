@@ -320,9 +320,16 @@ public final class Packages {
         boolean isolated = info instanceof android.content.pm.ServiceInfo
                 && (((android.content.pm.ServiceInfo) info).flags
                         & android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
-        boolean noWindow = info instanceof ActivityInfo && !mOwnWindows;
+        boolean noWindow = info instanceof ActivityInfo && !mOwnWindows
+                && !isReceiver((ActivityInfo) info);
         return info.processName == null || isolated || noWindow ? main
                 : new ProcessKey(info.packageName, info.processName);
+    }
+
+    /** Whether {@code info}, of an activity or a receiver, is a receiver's. */
+    private boolean isReceiver(ActivityInfo info) {
+        PackageParser.Package p = get(info.packageName);
+        return p != null && p.receivers.stream().anyMatch(r -> r.info.name.equals(info.name));
     }
 
     /** Whether each app process has a window of its own (ADR 0172). */
