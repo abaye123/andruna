@@ -670,6 +670,7 @@ fn a_download_and_a_backup_do_not_meet_in_the_apps_data() {
         let r = downloads.start(
             &Caller {
                 uid: 10_000,
+                pid: 0,
                 package: NOTES.into(),
             },
             DownloadRequest {

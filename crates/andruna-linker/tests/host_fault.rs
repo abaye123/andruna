@@ -48,6 +48,8 @@ fn a_host_fault_is_reported_and_ends_the_process_by_its_signal() {
         "{err}"
     );
     assert!(err.contains("read from address 0x10"), "{err}");
+    assert!(err.contains("memory at the address: 0x0+"), "{err}");
+    assert!(err.contains("  fault code: "), "{err}");
     // The frame names the test executable and an offset in it.
     assert!(err.contains("#0 0x"), "{err}");
     assert!(err.contains("process terminated by signal 11"), "{err}");

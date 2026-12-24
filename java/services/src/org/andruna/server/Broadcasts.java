@@ -86,21 +86,22 @@ public final class Broadcasts {
     /** How long a broadcast waits for a receiver's process sysd starts. */
     static final long START_TIMEOUT_MS = 30_000;
 
-    /** The app processes, by package. */
+    /** The app processes. */
     public interface Processes {
+        /** The main process of the package, or null. */
         ProcessRecord running(String packageName);
 
         List<ProcessRecord> all();
 
-        /** The package's process when it is bound and ready for receivers, or null. */
-        ProcessRecord bound(String packageName);
+        /** The process when it is bound and ready for receivers, or null. */
+        ProcessRecord bound(ProcessKey key);
 
         /**
-         * Waits for the package's process to be bound: the running one, else
+         * Waits for the process to be bound: the running one, else
          * one sysd starts without a window for {@code reason} (at most
          * {@code timeoutMs}); null when it did not come.
          */
-        ProcessRecord start(String packageName, String reason, long timeoutMs);
+        ProcessRecord start(ProcessKey key, String reason, long timeoutMs);
 
         /** A receiver runs in {@code process}, or does not any more. */
         void work(ProcessRecord process, boolean begins);
@@ -129,8 +130,21 @@ public final class Broadcasts {
         final ProcessRecord proc;
         final Registered registered;
         final ActivityInfo manifest;
+        /** The process it runs in, which names its queue. */
+        final ProcessKey key;
 
-        Target(ProcessRecord proc, Registered registered, ActivityInfo manifest) {
+        Target(ProcessRecord proc, Registered registered) {
+            this(proc, registered, null, proc.key);
+        }
+
+        /** A manifest receiver, which runs in the process {@code key}. */
+        Target(ActivityInfo manifest, ProcessKey key) {
+            this(null, null, manifest, key);
+        }
+
+        private Target(ProcessRecord proc, Registered registered, ActivityInfo manifest,
+                ProcessKey key) {
+            this.key = key;
             this.proc = proc;
             this.registered = registered;
             this.manifest = manifest;
@@ -138,7 +152,7 @@ public final class Broadcasts {
 
         @Override
         public String process() {
-            return manifest != null ? manifest.packageName : proc.packageName;
+            return key.toString();
         }
 
         @Override
@@ -379,7 +393,7 @@ public final class Broadcasts {
         }
         for (Intent i : sticky) {
             // With the process's other broadcasts, in order.
-            mQueues.enqueue(new Sent(i, List.of(new Target(proc, r, null)), true, null,
+            mQueues.enqueue(new Sent(i, List.of(new Target(proc, r)), true, null,
                     new Result(0, null, null), false, Process.SYSTEM_UID, Packages.FRAMEWORK,
                     null));
         }
@@ -399,7 +413,7 @@ public final class Broadcasts {
      * broadcasts waiting for it.
      */
     public Map<String, Integer> forgetPackage(String packageName) {
-        mQueues.forget(packageName);
+        mQueues.forget(name -> ProcessKey.parse(name).packageName.equals(packageName));
         poke();
         synchronized (this) {
             int before = mRegistered.size();
@@ -413,7 +427,7 @@ public final class Broadcasts {
         synchronized (this) {
             mRegistered.values().removeIf(r -> r.proc == proc);
         }
-        mQueues.died(proc.packageName, proc);
+        mQueues.died(proc.key.toString(), proc);
         poke();
     }
 
@@ -528,7 +542,7 @@ public final class Broadcasts {
                             resolvedType)) {
                         continue;
                     }
-                    out.add(new Target(r.proc, r, null));
+                    out.add(new Target(r.proc, r));
                 }
             }
         }
@@ -574,6 +588,8 @@ public final class Broadcasts {
             return;
         }
         int uid = proc != null ? proc.uid : ai.uid;
+        // Every manifest receiver runs in the main process so far (ADR 0262).
+        ProcessKey main = mPackages.mainProcess(pkg);
         for (PackageParser.Activity a : p.receivers) {
             boolean hit = cn != null ? a.info.name.equals(cn.getClassName())
                     : matches(a.intents, intent, resolvedType);
@@ -595,7 +611,7 @@ public final class Broadcasts {
             info.applicationInfo = ai;
             // The process when the broadcast is delivered: it may start or
             // end in between.
-            out.add(new Target(null, null, info));
+            out.add(new Target(info, main));
         }
     }
 
@@ -646,13 +662,14 @@ public final class Broadcasts {
     private final class Delivery implements BroadcastQueues.Host<ProcessRecord> {
         @Override
         public ProcessRecord running(String name) {
-            return mProcesses.bound(name);
+            return mProcesses.bound(ProcessKey.parse(name));
         }
 
         @Override
         public void start(String name) {
             mStarts.execute(() -> {
-                boolean ok = mProcesses.start(name, "broadcast", START_TIMEOUT_MS) != null;
+                boolean ok = mProcesses.start(ProcessKey.parse(name), "broadcast",
+                        START_TIMEOUT_MS) != null;
                 mQueues.started(name, ok);
                 poke();
             });

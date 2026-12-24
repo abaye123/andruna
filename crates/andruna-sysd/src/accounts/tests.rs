@@ -158,6 +158,7 @@ impl Fixture {
         Caller {
             uid,
             package: package.into(),
+            pid: 0,
         }
     }
 
@@ -348,6 +349,7 @@ fn the_caller_is_who_sysd_says() {
         let c = Caller {
             uid,
             package: package.into(),
+            pid: 0,
         };
         for r in [
             Request::List,
@@ -684,6 +686,7 @@ fn the_user_chooses_among_every_kind_of_account() {
     let microg = Caller {
         uid: 10_999,
         package: crate::gms::MICROG_PACKAGE.into(),
+        pid: 0,
     };
     let google = Account::new("user@example.org", GOOGLE);
     let add = Request::Add {

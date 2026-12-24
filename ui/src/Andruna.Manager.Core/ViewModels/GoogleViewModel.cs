@@ -19,6 +19,9 @@ public sealed class GoogleViewModel : ObservableObject
     /// <summary>microG's package: it takes the name of Google's services so apps find it.</summary>
     public const string MicroGPackage = "com.google.android.gms";
 
+    /// <summary>The package microG's Companion installs, the name of Google's Play Store.</summary>
+    public const string CompanionPackage = "com.android.vending";
+
     /// <summary>How long the page waits before it asks again when sysd did not answer.</summary>
     public static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(2);
 
@@ -27,6 +30,8 @@ public sealed class GoogleViewModel : ObservableObject
     private readonly IStrings _strings;
     private readonly IAppLauncher _launcher;
     private readonly ServiceConnection? _service;
+    private readonly ISysdClient? _packages;
+    private string? _otherServices;
     private readonly object _gate = new();
     private GoogleAccountState? _state;
     private bool _available = true;
@@ -39,13 +44,53 @@ public sealed class GoogleViewModel : ObservableObject
     private string? _notice;
 
     /// <param name="service">When given, checked (and sysd started) before the first request.</param>
-    public GoogleViewModel(IGoogleAccountClient commands, IGoogleAccountClient watch, IStrings strings, IAppLauncher launcher, ServiceConnection? service = null)
+    /// <param name="packages">When given, asked for another build of microG's packages.</param>
+    public GoogleViewModel(IGoogleAccountClient commands, IGoogleAccountClient watch, IStrings strings, IAppLauncher launcher, ServiceConnection? service = null, ISysdClient? packages = null)
     {
         _commands = commands;
         _watch = watch;
         _strings = strings;
         _launcher = launcher;
         _service = service;
+        _packages = packages;
+    }
+
+    /// <summary>
+    /// A package the user installed under the name of one of microG's, such
+    /// as Google's own services, or null. microG cannot be installed beside
+    /// it, and it does not work as an ordinary app. microG's own packages
+    /// are part of Andruna and not in ListPackageInfo (they are in ListPackages).
+    /// </summary>
+    public string? OtherServicesPackage
+    {
+        get => _otherServices;
+        private set
+        {
+            if (SetProperty(ref _otherServices, value))
+            {
+                OnPropertyChanged(nameof(HasOtherServices));
+            }
+        }
+    }
+
+    public bool HasOtherServices => OtherServicesPackage is not null;
+
+    /// <summary>Looks for <see cref="OtherServicesPackage"/>; what sysd does not answer changes nothing.</summary>
+    private async Task FindOtherServicesAsync(CancellationToken ct)
+    {
+        if (_packages is null)
+        {
+            return;
+        }
+
+        var r = await _packages.ListPackageInfoAsync(string.Empty, ct);
+        if (r.IsOk)
+        {
+            OtherServicesPackage = r.Value!.Select(p => p.Package)
+                .Where(n => n is MicroGPackage or CompanionPackage)
+                .OrderByDescending(n => n == MicroGPackage)
+                .FirstOrDefault();
+        }
     }
 
     /// <summary>The state sysd reported last, or null before its first answer.</summary>
@@ -145,6 +190,7 @@ public sealed class GoogleViewModel : ObservableObject
                 await _service.CheckAsync(ct);
             }
 
+            await FindOtherServicesAsync(ct);
             var r = await _watch.GetGoogleAccountAsync(ct);
             while (true)
             {

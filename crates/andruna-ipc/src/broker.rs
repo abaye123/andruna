@@ -38,7 +38,7 @@ use std::fmt;
 pub use crate::account::Secret;
 
 /// Version of the broker channel.
-pub const BROKER_VERSION: u16 = 1;
+pub const BROKER_VERSION: u16 = 2;
 
 /// Header bytes of each part.
 pub const PART_HEADER: usize = 9;
@@ -190,11 +190,25 @@ impl fmt::Display for DecodeError {
 impl std::error::Error for DecodeError {}
 
 /// The app a call is made for: the Binder caller of the system server.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+///
+/// Two callers are equal when they are the same app, whatever process of it
+/// calls: an app may stop in one process what it began in another.
+#[derive(Clone, Debug, Default)]
 pub struct Caller {
     pub uid: u32,
     pub package: String,
+    /// The process that asks (`Binder.getCallingPid`), or 0 when it is not
+    /// known. sysd ends the question it asks the user with it (ADR 0262).
+    pub pid: u32,
 }
+
+impl PartialEq for Caller {
+    fn eq(&self, other: &Self) -> bool {
+        self.uid == other.uid && self.package == other.package
+    }
+}
+
+impl Eq for Caller {}
 
 /// An image in a clip the app sets (an item whose URI is an image the
 /// system server read as the app).
@@ -1271,6 +1285,7 @@ impl W {
     fn caller(&mut self, c: &Caller) {
         self.u32(c.uid);
         self.str(&c.package);
+        self.u32(c.pid);
     }
     fn clip(&mut self, c: &Clip) {
         self.str(&c.label);
@@ -1412,6 +1427,7 @@ impl<'a> R<'a> {
         Ok(Caller {
             uid: self.u32()?,
             package: self.str()?,
+            pid: self.u32()?,
         })
     }
     fn pixel(&mut self) -> Result<i32, DecodeError> {
@@ -2743,6 +2759,7 @@ mod tests {
         Caller {
             uid: 10_042,
             package: "com.example.notes".into(),
+            pid: 0,
         }
     }
 
@@ -3077,6 +3094,24 @@ mod tests {
             let parts = m.encode(17);
             assert_eq!(parts.len(), 1);
             assert_eq!(decode_single(&parts[0]).unwrap(), (17, m));
+        }
+    }
+
+    #[test]
+    fn a_caller_is_the_app_and_says_its_process() {
+        let of = |pid| Caller { pid, ..app() };
+        assert_eq!(of(7), of(8));
+        assert_ne!(
+            of(7),
+            Caller {
+                package: "org.example.b".into(),
+                ..of(7)
+            }
+        );
+        let m = Message::Call(Call::TakePicture { caller: of(4_321) });
+        match decode_single(&m.encode(1)[0]).unwrap() {
+            (1, Message::Call(Call::TakePicture { caller })) => assert_eq!(caller.pid, 4_321),
+            other => panic!("{other:?}"),
         }
     }
 

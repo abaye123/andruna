@@ -146,7 +146,9 @@ impl Run {
         let t = Instant::now();
         loop {
             if let Some(s) = self.sup.system_server() {
-                let _ = s.task_changed(PACKAGE, &TaskChange::State(TaskWindowState::Focused));
+                let pid = self.sup.host_pid(PACKAGE).unwrap_or(0);
+                let run = andruna_sysd::processes::Run::new(PACKAGE, PACKAGE, pid);
+                let _ = s.task_changed(&run, &TaskChange::State(TaskWindowState::Focused));
             }
             let log = std::fs::read_to_string(&self.log_file).unwrap_or_default();
             assert!(

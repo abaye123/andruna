@@ -117,6 +117,15 @@
   <data name="GoogleReasonFormat" xml:space="preserve">
     <value>&#x2068;{0}&#x2069; Reason: &#x2068;{1}&#x2069;</value>
   </data>
+  <data name="GoogleOtherServicesTitle" xml:space="preserve">
+    <value>Another copy of Google's services is installed</value>
+  </data>
+  <data name="GoogleOtherServicesMessage" xml:space="preserve">
+    <value>It was installed as an ordinary app, and Google's own services do not work that way in this version. While it is installed, microG cannot run, and apps that need Google services may close. Uninstall it, and Andruna installs microG in its place.</value>
+  </data>
+  <data name="GoogleOtherServicesButton" xml:space="preserve">
+    <value>Open its page</value>
+  </data>
   <data name="GoogleNotSupportedTitle" xml:space="preserve">
     <value>Not available in this version</value>
   </data>

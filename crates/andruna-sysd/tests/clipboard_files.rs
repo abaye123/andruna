@@ -20,7 +20,8 @@
 //! system server's services jar, servicemanager); skipped without it unless
 //! `ANDRUNA_REQUIRE_FRAMEWORK=1`. Without an unlocked desktop Windows
 //! refuses the clipboard; the paste is then checked only when
-//! `ANDRUNA_REQUIRE_CLIPBOARD=1`.
+//! `ANDRUNA_REQUIRE_CLIPBOARD=1`. On a user's PC the test runs only with
+//! `ANDRUNA_TEST_CLIPBOARD=1`: it replaces what the user copied.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -113,6 +114,9 @@ fn wait_line(log: &Path, prefix: &str, timeout: Duration) -> String {
 
 #[test]
 fn copy_paste_and_open_a_document_from_an_app() {
+    if !common::may_use_the_clipboard() {
+        return;
+    }
     let Some((art, _)) = common::guest() else {
         return;
     };

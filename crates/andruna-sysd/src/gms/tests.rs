@@ -104,6 +104,7 @@ fn caller(package: &str) -> Caller {
     Caller {
         uid: identity(package).and_then(|i| i.uid).unwrap_or(99_999),
         package: package.into(),
+        pid: 0,
     }
 }
 
@@ -251,6 +252,7 @@ fn a_package_is_the_authenticator_by_name_and_certificate() {
     let spoofed = Caller {
         uid: 10_100,
         package: MICROG_PACKAGE.into(),
+        pid: 0,
     };
     let r = call(
         &f.google,
@@ -274,6 +276,7 @@ fn a_package_is_the_authenticator_by_name_and_certificate() {
     let fake_system = Caller {
         uid: 10_100,
         package: "android".into(),
+        pid: 0,
     };
     assert_eq!(
         call(&f.google, &fake_system, account::Request::List),
@@ -342,6 +345,7 @@ fn an_app_reads_only_the_tokens_issued_for_it() {
     let claimed = Caller {
         uid: 10_101,
         package: APP_A.into(),
+        pid: 0,
     };
     assert_eq!(token(&f.google, &claimed, APP_A), Err(ErrorCode::Denied));
     // B invalidating A's token (it knows the string) changes nothing.

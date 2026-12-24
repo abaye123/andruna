@@ -166,12 +166,14 @@ public final class AppServices {
         final IntentBind bind;
         final Instance instance;
         final long flags;
-        /** The client: its uid and package (its process's end unbinds it). */
+        /** The client: its uid, package and process, whose end unbinds it. */
         final int clientUid;
+        final int clientPid;
         final String clientPackage;
 
         Connection(IServiceConnection conn, IntentBind bind, Instance instance, long flags,
-                int clientUid, String clientPackage) {
+                int clientUid, int clientPid, String clientPackage) {
+            this.clientPid = clientPid;
             this.conn = conn;
             this.bind = bind;
             this.instance = instance;
@@ -209,7 +211,7 @@ public final class AppServices {
 
     private final Packages mPackages;
     private final UriGrants mUriGrants;
-    private final Map<String, ProcessRecord> mProcesses = new HashMap<>();
+    private final ProcessTable<ProcessRecord> mProcesses = new ProcessTable<>();
     private final Map<IBinder, Binding> mBindings = new HashMap<>();
     private final Map<ComponentName, Instance> mInstances = new HashMap<>();
     /** The app connections, by the connection's binder. */
@@ -237,7 +239,7 @@ public final class AppServices {
     /** Ended processes whose services wait for a restart: sysd has not said why they ended. */
     private final List<ProcessRecord> mUnexplained = new ArrayList<>();
     private static final int MAX_UNEXPLAINED = 16;
-    /** Has the process of a package started for its pending services. */
+    /** Has the main process of a package started for its pending services. */
     private volatile Consumer<String> mStarter = pkg -> {};
     private final java.util.concurrent.ScheduledExecutorService mRestarts =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
@@ -270,20 +272,23 @@ public final class AppServices {
      * after bindApplication): its pending services are brought up.
      */
     public void attached(ProcessRecord p) {
-        String packageName = p.packageName;
         java.util.List<Consumer<ProcessRecord>> listeners;
         List<Call> calls = new ArrayList<>();
-        ProcessRecord old = process(packageName);
+        ProcessRecord old;
+        synchronized (this) {
+            old = mProcesses.get(p.key);
+        }
         if (old != null) {
             // Its binder's death was not told yet.
             died(old);
         }
         synchronized (this) {
-            mProcesses.put(packageName, p);
+            mProcesses.put(p);
             listeners = new java.util.ArrayList<>(mAttachListeners);
             for (Instance inst : mInstances.values()) {
-                if (inst.process == null
-                        && inst.component.getPackageName().equals(packageName)) {
+                // Every service runs in the main process so far (ADR 0262).
+                if (inst.process == null && p.isMain()
+                        && inst.component.getPackageName().equals(p.packageName)) {
                     inst.process = p;
                     if (inst.wanted()) {
                         // Also one whose restart was due later, as Android.
@@ -311,14 +316,14 @@ public final class AppServices {
                 return;
             }
             p.dead = true;
-            mProcesses.remove(p.packageName, p);
+            mProcesses.remove(p);
             mBindings.values().removeIf(b -> b.process == p);
             // Its connections go first, as when Android's client process
             // dies: they bring back no service, of its own or another's.
             List<IBinder> gone = new ArrayList<>();
             for (Map.Entry<IBinder, List<Connection>> e : mConnections.entrySet()) {
                 Connection c = e.getValue().get(0);
-                if (c.clientUid == p.uid && p.packageName.equals(c.clientPackage)) {
+                if (c.clientUid == p.uid && c.clientPid == p.pid) {
                     gone.add(e.getKey());
                 }
             }
@@ -347,8 +352,8 @@ public final class AppServices {
     private ServiceRestart.Cause causeOf(ProcessRecord p, String word) {
         ServiceRestart.Cause c = ServiceRestart.Cause.of(word);
         if (c == ServiceRestart.Cause.CRASHED
-                && mCrashes.again(p.packageName, SystemClock.uptimeMillis())) {
-            Slog.w(TAG, p.packageName + " crashed twice in a minute: its services stay down");
+                && mCrashes.again(p.key.toString(), SystemClock.uptimeMillis())) {
+            Slog.w(TAG, p.processName + " crashed twice in a minute: its services stay down");
             return ServiceRestart.Cause.STOPPED;
         }
         return c;
@@ -406,15 +411,14 @@ public final class AppServices {
     }
 
     /**
-     * sysd's {@code process-exit}: the process {@code pid} of
-     * {@code packageName} ended for {@code word}. It comes before or after
-     * the process's binder dies.
+     * sysd's {@code process-exit}: {@code run} ended for {@code word}. It
+     * comes before or after the process's binder dies.
      */
-    void exited(String packageName, int pid, String word) {
+    void exited(ProcessRun run, String word) {
         List<Call> calls = new ArrayList<>();
         synchronized (this) {
-            ProcessRecord p = mProcesses.get(packageName);
-            if (p != null && p.pid == pid) {
+            ProcessRecord p = mProcesses.run(run.key, run.pid);
+            if (p != null) {
                 if (p.cause == null) {
                     p.cause = word;
                 }
@@ -422,7 +426,7 @@ public final class AppServices {
             }
             p = null;
             for (ProcessRecord u : mUnexplained) {
-                if (u.pid == pid && u.packageName.equals(packageName)) {
+                if (u.pid == run.pid && u.key.equals(run.key)) {
                     p = u;
                 }
             }
@@ -472,13 +476,13 @@ public final class AppServices {
         }
     }
 
-    /** The running process of {@code packageName}, or null. */
+    /** The running main process of {@code packageName}, or null. */
     public synchronized ProcessRecord process(String packageName) {
-        return mProcesses.get(packageName);
+        return mProcesses.main(packageName);
     }
 
     /**
-     * Binds {@code component} in its package's running process;
+     * Binds {@code component} in its package's running main process;
      * {@code onBound} gets the service's binder (or null when its onBind
      * returned none). Null when the process does not run or the service
      * does not exist.
@@ -833,7 +837,7 @@ public final class AppServices {
             }
             for (IntentBind b : inst.binds.values()) {
                 for (Connection c : b.connections) {
-                    ProcessRecord client = mProcesses.get(c.clientPackage);
+                    ProcessRecord client = mProcesses.byPid(c.clientPid);
                     if (client != null && client.uid == c.clientUid) {
                         // Up to API 29 a client passes on what it may use
                         // without asking for it.
@@ -910,7 +914,7 @@ public final class AppServices {
         List<Call> calls = new ArrayList<>();
         Start args = new Start(new Intent(intent).setComponent(component), grants);
         synchronized (this) {
-            Instance inst = instanceFor(component, info, mProcesses.get(
+            Instance inst = instanceFor(component, info, mProcesses.main(
                     component.getPackageName()));
             inst.starts.start(args);
             inst.startedInUse |= inUse;
@@ -969,26 +973,28 @@ public final class AppServices {
     }
 
     /**
-     * Binds {@code component} for {@code conn} of {@code clientPackage}
+     * Binds {@code component} for {@code conn} of the process
+     * {@code clientPid} of {@code clientPackage}
      * (an app's bindService, the activity manager having checked the
      * caller may): 1 when the binding is made (the connection gets the
      * binder when the service publishes it, after its process attaches
      * when it is pending), 0 when there is no such enabled service.
      */
     public int bindApp(ComponentName component, Intent intent, IServiceConnection conn,
-            long flags, int clientUid, String clientPackage) {
+            long flags, int clientUid, int clientPid, String clientPackage) {
         ServiceInfo info = mPackages.serviceInfo(component, 0);
         if (info == null) {
             return 0;
         }
         List<Call> calls = new ArrayList<>();
         synchronized (this) {
-            Instance inst = instanceFor(component, info, mProcesses.get(
+            Instance inst = instanceFor(component, info, mProcesses.main(
                     component.getPackageName()));
             Intent bound = new Intent(intent).setComponent(component);
             IntentBind b = inst.binds.computeIfAbsent(new Intent.FilterComparison(bound),
                     k -> new IntentBind(bound));
-            Connection c = new Connection(conn, b, inst, flags, clientUid, clientPackage);
+            Connection c = new Connection(conn, b, inst, flags, clientUid, clientPid,
+                    clientPackage);
             b.connections.add(c);
             mConnections.computeIfAbsent(conn.asBinder(), k -> new ArrayList<>()).add(c);
             if ((flags & Context.BIND_AUTO_CREATE) != 0) {

@@ -82,6 +82,7 @@ pub mod pictures;
 pub mod pkg;
 pub mod power;
 pub mod print;
+pub mod processes;
 pub mod protection;
 pub mod proxy;
 pub mod regwatch;
@@ -1033,7 +1034,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         let _ = std::thread::Builder::new()
             .name("microg-install".into())
             .spawn(move || {
-                let running = |p: &str| sup.host_pid(p).is_some();
+                let running = |p: &str| sup.is_running(p);
                 if microg::install_at_start(&store, &exe_dir, &running) {
                     sup.announce_microg();
                 }

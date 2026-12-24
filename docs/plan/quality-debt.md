@@ -2292,3 +2292,31 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **An app's own `BackupAgent` is not run** - its files are saved as they
   are. Proper: run the agent in the app's process, as Android does.
   (crates/andruna-sysd/src/backup.rs)
+
+## Several processes per app (ADR 0262)
+
+- **An asker without a process id** - a oneway Binder call carries none, and
+  the installer's question about an app is asked without one: such a dialog
+  ends with the last process of its app instead of the one that asked. Proper:
+  take the process from the token the call carries. (java/services Broker.java
+  `caller`, InstallRequests.java)
+- **Speech bindings count as the main process's** - `createSession` is oneway,
+  so the binding to a text to speech engine is held for the app's main
+  process. Proper: find the process by the callback the app sends.
+  (java/services ActivityManagerService.java `bindSpeechEngine`)
+- **Idle is asked by process** - whether an app may start a service from the
+  background follows the calling process; Android asks about the app's uid.
+  Right while an app has one process. (java/services
+  ActivityManagerService.java `refusedInBackground`)
+- **Results of ordered broadcasts go to the main process** of the sender, not
+  to the one that sent it. Right while there is no other.
+  (java/services Broadcasts.java `done`)
+
+## Google services
+
+- **Kept data of another build** - when the user uninstalls Google's own
+  services and keeps their data, microG is installed over that data, as at
+  every start of sysd. Android refuses an install over kept data of another
+  signer. Proper: the store remembers the signer of kept data, and microG
+  starts with a directory of its own. (crates/andruna-pkg store.rs,
+  crates/andruna-sysd microg.rs)

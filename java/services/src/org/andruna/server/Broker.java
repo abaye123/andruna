@@ -144,7 +144,7 @@ public final class Broker {
         if (callingPackage != null) {
             for (Control.Pkg p : pkgs) {
                 if (p.name.equals(callingPackage)) {
-                    return new BrokerCodec.Caller(uid, callingPackage);
+                    return new BrokerCodec.Caller(uid, callingPackage, Binder.getCallingPid());
                 }
             }
             // As Android's services: a package the caller does not run as.
@@ -153,7 +153,7 @@ public final class Broker {
         if (pkgs.isEmpty()) {
             throw new SecurityException("uid " + uid + " has no package");
         }
-        return new BrokerCodec.Caller(uid, pkgs.get(0).name);
+        return new BrokerCodec.Caller(uid, pkgs.get(0).name, Binder.getCallingPid());
     }
 
     /**

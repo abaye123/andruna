@@ -28,7 +28,7 @@ use andruna_ipc::broker::{
 use andruna_seqpacket::{Error as PacketError, Send as How, SeqPacket};
 
 use crate::clipboard::{ClipError, Clipboard};
-use crate::dialogs::RequestError;
+use crate::dialogs::{self, RequestError};
 use crate::documents::{self, DocError, Documents};
 use crate::keystore::KeystoreService;
 use crate::{info, warn};
@@ -467,6 +467,8 @@ impl Broker {
 
     /// Answers one call.
     pub fn call(&self, call: Call, peer: &Peer) -> Reply {
+        let c = Self::caller(&call);
+        let _asking = dialogs::asking_for(&c.package, c.pid);
         // The system server asks for the radio for itself too (the
         // adapter's state, one scan for all apps): its caller is `android`.
         // So do the account manager (its own account list, ADR 0181) and

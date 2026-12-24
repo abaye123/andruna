@@ -2170,6 +2170,8 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
         let c = config::initial_client_size(&spec.activity, fixed_dp, work, dpi, spec.size_preset);
         Size::new(c.width, c.height + bar)
     });
+    let saved =
+        saved.map(|p| config::widen_saved(p, &spec.activity, work, dpi, spec.size_preset, bar));
     let hwnd = probe;
     let night = with_state(|s| s.traits.night).unwrap_or(false);
     win::style_frame(

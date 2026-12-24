@@ -277,6 +277,7 @@ fn caller() -> Caller {
     Caller {
         uid: 10_042,
         package: "com.example.store".into(),
+        pid: 0,
     }
 }
 
@@ -516,6 +517,7 @@ fn a_download_without_destination_goes_to_the_cache() {
     let other = Caller {
         uid: 10_043,
         package: "com.other".into(),
+        pid: 0,
     };
     assert!(
         f.downloads

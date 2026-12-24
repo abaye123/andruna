@@ -320,9 +320,10 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
             send(result, AutofillManager.NO_SESSION);
             return;
         }
-        // The package is the activity's, from this server's record.
-        Session s = new Session(mNextSession.getAndIncrement(),
-                Broker.caller(mControl, r.component.getPackageName()));
+        // The package and the process are the activity's, from this server's
+        // record: this call is oneway, so it carries no process id.
+        Session s = new Session(mNextSession.getAndIncrement(), new BrokerCodec.Caller(
+                Binder.getCallingUid(), r.component.getPackageName(), r.pid));
         s.activity = activityToken;
         s.client = IAutoFillManagerClient.Stub.asInterface(appCallback);
         s.manual = (flags & FLAG_MANUAL_REQUEST) != 0;
@@ -775,7 +776,7 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
         if (!s.manual && (s.closed || !value(s, id).isEmpty())) {
             return;
         }
-        TaskWindows.Window w = TaskWindows.INSTANCE.get(s.caller.packageName);
+        TaskWindows.Window w = TaskWindows.INSTANCE.of(s.caller.pid);
         float density = w == null ? 1 : w.density / 160f;
         int rows = (int) Math.min(MAX_ROWS, s.state.count);
         int height = Math.round((rows * ROW_DP + HEADING_DP) * density);
@@ -840,7 +841,7 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
             String pkg = mSession.caller.packageName;
             // Relative to the app's window, from the window of the field.
             Rect frame = p.token == null ? null : WindowSession.frameOf(p.token, pkg);
-            TaskWindows.Window w = TaskWindows.INSTANCE.get(pkg);
+            TaskWindows.Window w = TaskWindows.INSTANCE.of(mSession.caller.pid);
             int left = p.x + (frame != null && w != null ? frame.left - w.left : 0);
             int top = p.y + (frame != null && w != null ? frame.top - w.top : 0);
             // Not larger than asked for, whatever the app answers.

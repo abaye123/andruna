@@ -117,6 +117,15 @@
   <data name="GoogleReasonFormat" xml:space="preserve">
     <value>&#x200F;&#x2068;{0}&#x2069; הסיבה: &#x2068;{1}&#x2069;</value>
   </data>
+  <data name="GoogleOtherServicesTitle" xml:space="preserve">
+    <value>מותקן עותק אחר של שירותי &#x2066;Google&#x2069;</value>
+  </data>
+  <data name="GoogleOtherServicesMessage" xml:space="preserve">
+    <value>העותק הותקן כאפליקציה רגילה, והשירותים של &#x2066;Google&#x2069; עצמה לא עובדים כך בגרסה הזו. כל עוד הוא מותקן, &#x2066;microG&#x2069; לא יכולה לפעול, ואפליקציות שצריכות את שירותי &#x2066;Google&#x2069; עלולות להיסגר. הסירו אותו, ו-&#x2066;Andruna&#x2069; תתקין במקומו את &#x2066;microG&#x2069;.</value>
+  </data>
+  <data name="GoogleOtherServicesButton" xml:space="preserve">
+    <value>פתיחת העמוד שלו</value>
+  </data>
   <data name="GoogleNotSupportedTitle" xml:space="preserve">
     <value>לא זמין בגרסה הזו</value>
   </data>

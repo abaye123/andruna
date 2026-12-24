@@ -128,13 +128,13 @@ public final class NfcService extends UnsupportedINfcAdapter {
         mCoverage = new Coverage(NAME, getClass(), INfcAdapter.Stub.class);
         control.addTaskListener(new Control.TaskListener() {
             @Override
-            public void onTaskDisplay(String packageName, Control.DisplaySpec display) {}
+            public void onTaskDisplay(ProcessRun run, Control.DisplaySpec display) {}
 
             @Override
-            public void onTaskConfig(String packageName, TaskConfig config) {}
+            public void onTaskConfig(ProcessRun run, TaskConfig config) {}
 
             @Override
-            public void onWindowState(String packageName, Lifecycle.Window state) {
+            public void onWindowState(ProcessRun run, Lifecycle.Window state) {
                 if (state == Lifecycle.Window.FOCUSED) {
                     mWork.execute(NfcService.this::focused);
                 }
