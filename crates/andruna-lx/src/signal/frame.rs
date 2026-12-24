@@ -533,8 +533,9 @@ unsafe fn setup(
     }
     let top = if use_alt {
         // Below the frames of the host's translated code on that stack.
-        super::guest_on(alt_sp, alt_size)
-            .map_or(alt_sp + alt_size, |g| g - RED_ZONE.min(g - alt_sp))
+        super::guest_on(alt_sp, alt_size).map_or(alt_sp + alt_size, |g| {
+            g.saturating_sub(RED_ZONE).max(alt_sp)
+        })
     } else {
         let mut top = sp - RED_ZONE;
         if here < sp {
