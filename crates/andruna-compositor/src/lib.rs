@@ -44,5 +44,6 @@ pub mod producer;
 pub mod surface;
 pub mod sys;
 pub mod toast;
+pub mod touch_keyboard;
 pub mod vsync;
 pub mod wire;

@@ -14,6 +14,7 @@ import android.view.IWindowFocusObserver;
 import android.view.IWindowId;
 import android.view.IWindowSession;
 import android.view.InputChannel;
+import android.view.InsetsSource;
 import android.view.InsetsState;
 import android.view.SurfaceControl;
 import android.view.View;
@@ -21,6 +22,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowManagerGlobal;
 import android.view.WindowRelayoutResult;
+import android.view.inputmethod.ImeTracker;
 import android.window.OnBackInvokedCallbackInfo;
 
 import org.andruna.server.gen.UnsupportedIWindowSession;
@@ -32,7 +34,8 @@ import java.util.Map;
 /**
  * One app process's window session (ADR 0085). A window of a package with a
  * task window (sysd's {@code window} line, {@link TaskWindows}) gets that
- * window's frame, with no insets (the title bar is above it, ADR 0163) and,
+ * window's frame, with no insets (the title bar is above it, ADR 0163) but
+ * for Windows' touch keyboard ({@link TouchKeyboard}, ADR 0271) and,
  * when visible, a
  * SurfaceControl naming the compositor surface sysd handed to the app's
  * process; the app's Andruna view natives make its Surface from that id, so
@@ -52,7 +55,8 @@ import java.util.Map;
  * finishDrawing, remove, setOnBackInvokedCallbackInfo, onRectangleOnScreenRequested
  * (nothing acts on it); for drags from Windows (ADR 0241) and an app's own
  * (ADR 0274) performDrag, cancelDragAndDrop, reportDropResult,
- * dragRecipientEntered and dragRecipientExited; getWindowId. Other methods: Android's
+ * dragRecipientEntered and dragRecipientExited; getWindowId;
+ * updateRequestedVisibleTypes (the touch keyboard, no bars). Other methods: Android's
  * unsupported path.
  */
 public final class WindowSession extends UnsupportedIWindowSession
@@ -173,6 +177,85 @@ public final class WindowSession extends UnsupportedIWindowSession
     /** {@code run} ended: nothing is kept for it. */
     static void processEnded(ProcessRun run) {
         sSecure.ended(run.words());
+        KEYBOARD.closed(run);
+    }
+
+    /** The touch keyboard at the apps' task windows (ADR 0271), by IWindow. */
+    static final TouchKeyboard<IBinder> KEYBOARD = new TouchKeyboard<>(
+            new TouchKeyboard.Host<IBinder>() {
+                @Override
+                public void send(String line) {
+                    Control.reply(line);
+                }
+
+                @Override
+                public void request(IBinder window, boolean visible) {
+                    requestIme(window, visible);
+                }
+
+                @Override
+                public void insets(ProcessRun run) {
+                    TaskWindows.INSTANCE.insetsChanged(run);
+                }
+
+                @Override
+                public IBinder focused(ProcessRun run) {
+                    // Of this process alone: another one of the package has
+                    // a task window of its own.
+                    State top = null;
+                    synchronized (mStates) {
+                        for (State s : mStates.values()) {
+                            boolean focusable = s.attrs == null || (s.attrs.flags
+                                    & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+                            if (run.equals(s.run) && s.window != null && s.surface >= 0
+                                    && focusable && (top == null || layer(s) > layer(top))) {
+                                top = s;
+                            }
+                        }
+                    }
+                    return top == null ? null : top.window.asBinder();
+                }
+            });
+
+    /** Changes what the window itself asks for: the framework reports only changes of it. */
+    private static void requestIme(IBinder window, boolean visible) {
+        IWindow w = IWindow.Stub.asInterface(window);
+        try {
+            if (visible) {
+                w.showInsets(WindowInsets.Type.ime(), null);
+            } else {
+                w.hideInsets(WindowInsets.Type.ime(), null);
+            }
+        } catch (RemoteException e) {
+            Slog.w(TAG, "keyboard request not changed", e);
+        }
+    }
+
+    /**
+     * What the window asks to be shown: only the keyboard is there to show
+     * or hide, the task window has no system bars (ADR 0163).
+     */
+    @Override
+    public void updateRequestedVisibleTypes(IWindow window, int requestedVisibleTypes,
+            ImeTracker.Token imeStatsToken) {
+        State s;
+        synchronized (mStates) {
+            s = window != null ? mStates.get(window.asBinder()) : null;
+        }
+        // Oneway: there is nobody to throw to.
+        if (s != null && s.uid == Binder.getCallingUid()) {
+            requestedTypes(s, window.asBinder(), requestedVisibleTypes);
+        }
+    }
+
+    private void requestedTypes(State s, IBinder token, int types) {
+        boolean ime = (types & WindowInsets.Type.ime()) != 0;
+        if (taskWindow(s) != null) {
+            KEYBOARD.requested(s.run, token, ime);
+        } else if (ime) {
+            // Headless: no keyboard comes.
+            requestIme(token, false);
+        }
     }
 
     /**
@@ -462,7 +545,17 @@ public final class WindowSession extends UnsupportedIWindowSession
             // No sources: the task window's title bar and bottom bar are
             // outside the app's window, as a desktop program's frame is
             // (ADR 0163), so it has no caption bar, status bar or
-            // navigation bar insets.
+            // navigation bar insets. But the touch keyboard may be over
+            // it (ADR 0271); a floating one shows and covers nothing.
+            TouchKeyboard.Cover k = w != null ? KEYBOARD.cover(w.run)
+                    : TouchKeyboard.Cover.HIDDEN;
+            if (k.visible) {
+                InsetsSource ime = state.getOrCreateSource(InsetsSource.ID_IME,
+                        WindowInsets.Type.ime());
+                ime.setFrame(frame.left, k.top(frame.top, frame.bottom), frame.right,
+                        frame.bottom);
+                ime.setVisible(true);
+            }
         }
         if (r.mergedConfiguration != null) {
             // The configuration activities of the task window get (ADR
@@ -509,6 +602,7 @@ public final class WindowSession extends UnsupportedIWindowSession
             return WindowManagerGlobal.ADD_APP_EXITING;
         }
         TaskWindows.Window w = taskWindow(s);
+        requestedTypes(s, token, requestedVisibleTypes);
         if (outInputChannel != null) {
             inputChannel(s, w, attrs, outInputChannel);
         }
@@ -607,6 +701,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         if (s != null) {
             if (s.run != null) {
+                KEYBOARD.hidden(s.run, clientToken);
                 sSecure.remove(s.run.words(), clientToken);
             }
             releaseControl(s);
@@ -672,6 +767,9 @@ public final class WindowSession extends UnsupportedIWindowSession
             secureFlag(s, window.asBinder(), attrs);
         }
         TaskWindows.Window w = taskWindow(s);
+        if (s != null && s.run != null && viewVisibility != View.VISIBLE) {
+            KEYBOARD.hidden(s.run, window.asBinder());
+        }
         fill(outRelayoutResult, w);
         // The activity's window draws into the task window's main surface;
         // the others (dialogs, popups) get surfaces of their own in the
@@ -805,6 +903,10 @@ public final class WindowSession extends UnsupportedIWindowSession
             }
             s.childFrame = rel;
             s.dim = -1;
+            if ((attrs.flags & (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)) == 0) {
+                KEYBOARD.focused(s.run, s.window.asBinder());
+            }
         } else if (!rel.equals(s.childFrame)) {
             mWindows.layoutSurface(s.run, s.child, rel);
             s.childFrame = rel;
@@ -834,7 +936,9 @@ public final class WindowSession extends UnsupportedIWindowSession
             Rect inputFrame = new Rect(frame);
             inputFrame.offset(-w.left, -w.top);
             int flags = 0;
-            if ((attrs.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL) == 0) {
+            // Not a window that cannot get the focus (LayoutParams.isModal): a
+            // field's cursor handle took every touch while it was shown.
+            if (s.modal) {
                 flags |= TaskWindows.CHILD_TOUCH_MODAL;
             }
             if ((attrs.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0) {

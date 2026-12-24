@@ -39,7 +39,10 @@
  *     its window takes the focus and onStartInputResult with the result
  *     Android's service gives when no Android input method is installed
  *     (ERROR_NO_IME: text comes from the Windows input method through the
- *     compositor, not from an input method process)
+ *     compositor, not from an input method process). What the window's
+ *     softInputMode says of the on-screen keyboard (soft_input.h) goes to
+ *     the client as setImeVisibility, before that: the client asks the
+ *     window service for the keyboard (ADR 0271)
  *   getImeTrackerService(): null, no IME request tracker (the framework
  *     then drops its ImeTracker events, as it allows)
  * Every other method is answered the same way as those of `input`: there
@@ -120,6 +123,7 @@
 #include "IInputMethodClient_codes.h"
 #include "IInputMethodManager_codes.h"
 #include "IRemoteInputConnection_codes.h"
+#include "soft_input.h"
 
 using namespace android;
 
@@ -530,6 +534,8 @@ sp<IBinder> gConnection;
 uint32_t gConnectionUid = kNoEditor;
 // The client (IInputMethodClient) of the focused window.
 sp<IBinder> gActiveClient;
+// The window (its token) that started input last.
+sp<IBinder> gFocusedWindow;
 const int32_t gSessionId = 0;
 
 const char16_t* const kClient = u"com.android.internal.inputmethod.IInputMethodClient";
@@ -541,6 +547,17 @@ void setClientActive(const sp<IBinder>& client, bool active) {
     data.writeBool(active);
     data.writeBool(false);  // fullscreen
     client->transact(input_method_client::TRANSACTION_setActive, data, &reply,
+                     IBinder::FLAG_ONEWAY);
+}
+
+// IInputMethodClient.setImeVisibility(visible, statsToken), one-way: the
+// client's window asks for WindowInsets.Type.ime(), or not any more.
+void setImeVisibility(const sp<IBinder>& client, bool visible) {
+    Parcel data, reply;
+    data.writeInterfaceToken(String16(kClient));
+    data.writeBool(visible);
+    data.writeInt32(0);  // ImeTracker.Token: null
+    client->transact(input_method_client::TRANSACTION_setImeVisibility, data, &reply,
                      IBinder::FLAG_ONEWAY);
 }
 
@@ -621,6 +638,11 @@ private:
         data.readNullableStrongBinder(&client);
         sp<IBinder> windowToken;
         data.readNullableStrongBinder(&windowToken);
+        soft_input::Start soft{};
+        soft.startInputFlags = data.readInt32();
+        soft.softInputMode = data.readInt32();
+        soft.windowFlags = data.readInt32();
+        bool tailRead = false;
         int32_t startInputSeq = 0;
         if (end >= start + 4) {
             data.setDataPosition(end - 4);
@@ -639,11 +661,17 @@ private:
             size_t tail = 3 * fbo + 2 * 4 + (hasReceiver ? 4 + fbo : 4) + 2 * 4;
             data.setDataPosition(end - tail);
             data.readNullableStrongBinder(&conn);
+            data.setDataPosition(end - tail + 3 * fbo);
+            soft.targetSdkVersion = data.readInt32();
+            data.setDataPosition(end - 8);
+            soft.requestedVisible = data.readInt32() != 0;
+            tailRead = true;
         }
         data.setDataPosition(start);
         // Text that names a uid goes only to a connection of that uid.
         const uint32_t uid = static_cast<uint32_t>(IPCThreadState::self()->getCallingUid());
         bool focusChanged = false;
+        soft_input::Do keyboard = soft_input::Do::kNothing;
         {
             std::lock_guard<std::mutex> g(gImeLock);
             gConnection = conn;
@@ -655,11 +683,19 @@ private:
                 gActiveClient = client;
                 focusChanged = true;
             }
+            if (client != nullptr && windowToken != nullptr && tailRead) {
+                soft.windowChanged = gFocusedWindow != windowToken;
+                gFocusedWindow = windowToken;
+                keyboard = soft_input::decide(soft);
+            }
         }
         fprintf(stderr, "andruna_inputd: startInput connection=%s uid=%u seq=%d\n",
                 conn ? "set" : "none", uid, startInputSeq);
         if (client == nullptr) return;
         if (focusChanged) setClientActive(client, true);
+        if (keyboard != soft_input::Do::kNothing) {
+            setImeVisibility(client, keyboard == soft_input::Do::kShow);
+        }
         sendStartInputResult(client, startInputSeq);
     }
 

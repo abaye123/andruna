@@ -1557,8 +1557,12 @@ public final class Control {
                     if (shown != null && (shown.pid == 0 || shown.pid == run.pid)) {
                         mWindowStates.remove(run.key);
                     }
+                    WindowSession.KEYBOARD.closed(run);
                     return TaskWindows.INSTANCE.apply(w);
                 }
+                case "keyboard":
+                    // Windows' touch keyboard (ADR 0271).
+                    return WindowSession.KEYBOARD.apply(w);
                 case "window":
                 case "input-channel":
                 case "surface":

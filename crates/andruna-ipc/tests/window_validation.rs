@@ -701,6 +701,26 @@ fn joystick_anchors_are_fractions_of_the_window() {
 }
 
 #[test]
+fn a_keyboard_covers_a_part_of_a_window_or_nothing() {
+    let k = |visible, bottom| FromApp::Keyboard {
+        asked: 1,
+        visible,
+        bottom,
+    };
+    for ok in [k(true, 0), k(true, 300), k(false, 0)] {
+        assert!(FromApp::decode_untrusted(&ok.encode()).is_ok(), "{ok:?}");
+    }
+    for bad in [
+        k(true, -1),
+        k(true, i32::MAX),
+        k(false, 1),
+        k(true, i32::MIN),
+    ] {
+        refused(&bad, "bottom");
+    }
+}
+
+#[test]
 fn drags_come_only_after_their_start_and_end_with_the_drop() {
     let start = |id| ToApp::StartDrag {
         id,

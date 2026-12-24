@@ -45,8 +45,10 @@ use crate::sys::gfx::{
 };
 use crate::sys::shm::EventWatch;
 use crate::sys::toast::Tooltip;
+use crate::sys::touch_keyboard::{WM_APP_TOUCH_KEYBOARD, WindowsPane};
 use crate::sys::win::{self, Hwnd, Msg};
 use crate::sys::{capture, dmanip, ime, pointer, shell, uia, vsync};
+use crate::touch_keyboard::{self, Cover, Keyboard, Pane};
 use crate::wire::{ChildGeometry, SurfaceMessage, WireConfiguration};
 
 pub use crate::sys::vsync::TargetId;
@@ -281,6 +283,14 @@ pub enum Event {
         window: WindowId,
         motion: DragMotion,
     },
+    /// The touch keyboard came, went or covers another part of the window,
+    /// or the answer to [`Compositor::show_touch_keyboard`] number `asked`
+    /// (0: none yet), the last one the window handled (ADR 0271).
+    TouchKeyboard {
+        window: WindowId,
+        asked: u32,
+        cover: Cover,
+    },
     /// A window that replaces a starting window was shown over it
     /// ([`WindowSpec::starting_window`]); the starting window can go.
     Shown {
@@ -350,6 +360,9 @@ enum Cmd {
     InputIdle(WindowId, Sender<Option<bool>>),
     StartDrag(WindowId, DragSpec, Sender<Option<(i32, i32)>>),
     EndDrag(WindowId),
+    ShowTouchKeyboard(WindowId, u32, bool),
+    SetTouchKeyboard(WindowId, Box<dyn Pane + Send>),
+    TouchKeyboardChanged(WindowId),
     FirstFrame(WindowId),
     SetImeCaret(WindowId, Rect),
     FinishComposition(WindowId),
@@ -390,6 +403,8 @@ const WM_APP_RELAYOUT: u32 = 0x8000 + 2;
 const WM_APP_CHANNEL: u32 = 0x8000 + 3;
 /// Shows a window that replaces a starting window.
 const WM_APP_REVEAL: u32 = 0x8000 + 4;
+/// Posted to a window that got the focus on a PC with a touch screen.
+const WM_APP_NEED_KEYBOARD: u32 = 0x8000 + 5;
 /// Windows' accent color changed (`WM_DWMCOLORIZATIONCOLORCHANGED`).
 const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 const SPLASH_TIMER: usize = 1;
@@ -411,6 +426,12 @@ pub const STARTING_REVEAL_MS: u32 = 20_000;
 const TOUCHPAD_TIMER: usize = 7;
 /// Reports the last move of the app's drag (ADR 0274).
 const DRAG_TIMER: usize = 8;
+/// Ends the wait for a touch keyboard that is to come or go (ADR 0271).
+const KEYBOARD_TIMER: usize = 9;
+const KEYBOARD_WAIT_MS: u32 = 1500;
+/// Looks where the touch keyboard is, while it shows.
+const KEYBOARD_PLACE_TIMER: usize = 10;
+const KEYBOARD_PLACE_MS: u32 = 300;
 /// About a frame; Windows' timers round it up to their resolution.
 const TOUCHPAD_UPDATE_MS: u32 = 8;
 /// How long a touchpad contact may show nothing before the pulling stops.
@@ -715,6 +736,25 @@ impl Compositor {
         self.call(|r| Cmd::StartDrag(w, d, r))
     }
 
+    /// The window's app asks for the touch keyboard or lets go of it
+    /// (`WindowInsets.Type.ime()`, ADR 0271), with a number of its own.
+    /// [`Event::TouchKeyboard`] says what came of it: the keyboard opens
+    /// only after a tap with a finger or a pen, and when Windows agrees.
+    pub fn show_touch_keyboard(&self, w: WindowId, asked: u32, show: bool) -> io::Result<()> {
+        self.send(Cmd::ShowTouchKeyboard(w, asked, show))
+    }
+
+    /// Gives the window another touch keyboard than Windows' (tests); its
+    /// changes are told with [`Compositor::touch_keyboard_changed`].
+    pub fn set_touch_keyboard(&self, w: WindowId, pane: Box<dyn Pane + Send>) -> io::Result<()> {
+        self.send(Cmd::SetTouchKeyboard(w, pane))
+    }
+
+    /// The keyboard of [`Compositor::set_touch_keyboard`] changed.
+    pub fn touch_keyboard_changed(&self, w: WindowId) -> io::Result<()> {
+        self.send(Cmd::TouchKeyboardChanged(w))
+    }
+
     /// The window's drag is over: its shadow goes. When the pointer is
     /// still down, the rest of its gesture does not reach the app.
     pub fn end_drag(&self, w: WindowId) -> io::Result<()> {
@@ -975,6 +1015,21 @@ struct Win {
     gesture: crate::child_input::Target,
     /// The app's drag (ADR 0274), with its shadow while that shows.
     drag: Option<(AppDrag, Option<SurfaceId>)>,
+    /// The touch keyboard (ADR 0271), from when the window may need it on.
+    keyboard: Option<Box<dyn Pane>>,
+    /// It is being called, or made.
+    keyboard_busy: bool,
+    /// It changed meanwhile.
+    keyboard_missed: bool,
+    /// What it said last.
+    keyboard_now: Keyboard,
+    /// The app's last request for it, and what that waits for.
+    keyboard_asked: u32,
+    keyboard_wait: KeyboardWait,
+    /// What the app was told of it last.
+    keyboard_cover: Cover,
+    /// What the user pressed last in the app's window.
+    last_pointer: Option<PointerKind>,
     /// Whether the Windows window has the keyboard focus, and which of
     /// the task's windows gets it.
     has_focus: bool,
@@ -1377,6 +1432,16 @@ fn command(c: Cmd) {
         }
         Cmd::StartDrag(w, d, reply) => {
             let _ = reply.send(with_window(w, |s, win| start_drag(s, win, d)).flatten());
+        }
+        Cmd::ShowTouchKeyboard(w, asked, show) => show_touch_keyboard(w, asked, show),
+        Cmd::SetTouchKeyboard(w, pane) => {
+            // The one before goes here, outside the state.
+            drop(with_window(w, |_, win| win.keyboard.replace(pane)));
+        }
+        Cmd::TouchKeyboardChanged(w) => {
+            if let Some(h) = with_window(w, |_, win| win.hwnd) {
+                keyboard_changed(h);
+            }
         }
         Cmd::EndDrag(w) => {
             with_window(w, end_drag);
@@ -2374,6 +2439,14 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 commit_wait: None,
                 gesture: crate::child_input::Target::Main,
                 drag: None,
+                keyboard: None,
+                keyboard_busy: false,
+                keyboard_missed: false,
+                keyboard_now: Keyboard::default(),
+                keyboard_asked: 0,
+                keyboard_wait: KeyboardWait::None,
+                keyboard_cover: Cover::default(),
+                last_pointer: None,
                 has_focus: false,
                 focus: crate::child_input::Target::Main,
                 presented: Vec::new(),
@@ -2689,6 +2762,12 @@ fn relayout(h: Hwnd) {
                 layout,
                 changes,
             });
+        }
+        // The window moved or has another size: the keyboard covers
+        // another part of it.
+        if let Some(mut w) = s.wins.remove(&h.0) {
+            tell_keyboard(s, &mut w, false);
+            s.wins.insert(h.0, w);
         }
     });
     if done.is_none() {
@@ -3290,6 +3369,238 @@ fn move_shadow(s: &State, w: &mut Win) {
     send_occluders(w, false);
 }
 
+/// What a window waits for from its touch keyboard. Windows says later
+/// that it came or went; until then what it shows is not the answer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum KeyboardWait {
+    #[default]
+    None,
+    /// Windows agreed to show it.
+    Show,
+    /// It was closed; `seen` once it showed. One that is closed before it
+    /// came may still come, and is closed then.
+    Hide { seen: bool },
+    /// Asked for again while it closes: shown once it is gone.
+    Reshow,
+}
+
+/// Makes the window's touch keyboard ([`WindowsPane`]) if it has none.
+/// Windows' calls run without the state: they may send the window messages.
+fn need_keyboard(h: Hwnd) {
+    let missing = with_state(|s| {
+        s.wins.get_mut(&h.0).is_some_and(|w| {
+            let missing = w.keyboard.is_none() && !w.keyboard_busy;
+            w.keyboard_busy |= missing;
+            missing
+        })
+    });
+    if missing != Some(true) {
+        return;
+    }
+    let mut made = WindowsPane::new(h)
+        .inspect_err(|e| eprintln!("andruna-compositor: no touch keyboard: {e}"))
+        .ok()
+        .map(|p| Box::new(p) as Box<dyn Pane>);
+    let now = made.as_ref().map(|p| p.keyboard()).unwrap_or_default();
+    // Without its window it goes here, outside the state.
+    with_state(|s| {
+        if let Some(w) = s.wins.get_mut(&h.0) {
+            w.keyboard_busy = false;
+            w.keyboard_now = now;
+            w.keyboard = made.take();
+        }
+    });
+}
+
+/// The touch keyboard came, went or moved.
+fn keyboard_changed(h: Hwnd) {
+    let busy = with_state(|s| {
+        s.wins.get_mut(&h.0).is_some_and(|w| {
+            w.keyboard_missed |= w.keyboard_busy;
+            w.keyboard_busy
+        })
+    });
+    if busy == Some(true) {
+        // Looked at again when the call that is running returns.
+        return;
+    }
+    with_keyboard(h, |p| {
+        p.refresh();
+        true
+    });
+    let now = with_state(|s| {
+        s.wins
+            .get(&h.0)
+            .map(|w| (w.id, w.keyboard_asked, w.keyboard_wait, w.keyboard_now))
+    });
+    let Some((id, asked, wait, k)) = now.flatten() else {
+        return;
+    };
+    match wait {
+        KeyboardWait::Hide { seen: false } if k.visible => {
+            with_keyboard(h, |p| p.try_hide());
+        }
+        KeyboardWait::Reshow if !k.visible => {
+            with_window(id, |_, w| w.keyboard_wait = KeyboardWait::None);
+            show_touch_keyboard(id, asked, true);
+            return;
+        }
+        _ => {}
+    }
+    with_window(id, |s, w| tell_keyboard(s, w, false));
+}
+
+/// Windows said nothing for [`KEYBOARD_WAIT_MS`]: what it shows now is the
+/// answer.
+fn keyboard_timeout(h: Hwnd) {
+    win::kill_timer(h, KEYBOARD_TIMER);
+    keyboard_changed(h);
+    with_state(|s| {
+        if let Some(mut w) = s.wins.remove(&h.0) {
+            let late = KeyboardWait::Hide { seen: false };
+            match std::mem::take(&mut w.keyboard_wait) {
+                KeyboardWait::None => {}
+                // Answered when it was asked.
+                wait if wait == late && !w.keyboard_now.visible => {}
+                _ => tell_keyboard(s, &mut w, true),
+            }
+            s.wins.insert(h.0, w);
+        }
+    });
+}
+
+/// Calls the window's touch keyboard, without the state.
+fn with_keyboard(h: Hwnd, f: impl FnOnce(&mut dyn Pane) -> bool) -> bool {
+    let pane = with_state(|s| {
+        s.wins.get_mut(&h.0).and_then(|w| {
+            let pane = w.keyboard.take();
+            w.keyboard_busy |= pane.is_some();
+            pane
+        })
+    })
+    .flatten();
+    let Some(mut pane) = pane else { return false };
+    let r = f(pane.as_mut());
+    let now = pane.keyboard();
+    // Without its window it goes here, outside the state.
+    let mut pane = Some(pane);
+    let missed = with_state(|s| {
+        s.wins.get_mut(&h.0).is_some_and(|w| {
+            w.keyboard_busy = false;
+            w.keyboard_now = now;
+            w.keyboard = pane.take();
+            std::mem::take(&mut w.keyboard_missed)
+        })
+    });
+    if missed == Some(true) {
+        win::post(h, WM_APP_TOUCH_KEYBOARD);
+    }
+    r
+}
+
+/// [`Compositor::show_touch_keyboard`].
+fn show_touch_keyboard(window: WindowId, asked: u32, show: bool) {
+    let known = with_window(window, |_, w| {
+        w.keyboard_asked = asked;
+        let waited = std::mem::take(&mut w.keyboard_wait);
+        (w.hwnd, touch_keyboard::opens_for(w.last_pointer), waited)
+    });
+    let Some((h, may_open, waited)) = known else {
+        return;
+    };
+    win::kill_timer(h, KEYBOARD_TIMER);
+    let closing = matches!(waited, KeyboardWait::Hide { .. } | KeyboardWait::Reshow);
+    let mut visible = false;
+    let wait = if show && closing {
+        KeyboardWait::Reshow
+    } else if show {
+        let agreed = may_open && {
+            need_keyboard(h);
+            with_keyboard(h, |p| !p.keyboard().visible && p.try_show())
+        };
+        // Windows took the request, which is not yet a keyboard: with a
+        // hardware keyboard there none comes.
+        if agreed {
+            KeyboardWait::Show
+        } else {
+            KeyboardWait::None
+        }
+    } else {
+        // Also one that Windows agreed to and that is still to come.
+        let pending = waited != KeyboardWait::None;
+        let hides = with_keyboard(h, |p| {
+            visible = p.keyboard().visible;
+            (visible || pending) && p.try_hide()
+        });
+        if if visible { hides || closing } else { pending } {
+            KeyboardWait::Hide { seen: visible }
+        } else {
+            KeyboardWait::None
+        }
+    };
+    if wait != KeyboardWait::None {
+        win::set_timer(h, KEYBOARD_TIMER, KEYBOARD_WAIT_MS);
+    }
+    let answer = matches!(
+        wait,
+        KeyboardWait::None | KeyboardWait::Hide { seen: false }
+    );
+    with_window(window, |s, w| {
+        w.keyboard_wait = wait;
+        tell_keyboard(s, w, answer);
+    });
+}
+
+/// Tells the app what the touch keyboard covers, when that is new or
+/// `answer`s a request. While a request waits for Windows, that nothing
+/// happened yet is no news.
+fn tell_keyboard(s: &State, w: &mut Win, mut answer: bool) {
+    let k = w.keyboard_now;
+    if k.visible {
+        // Windows does not say when the user moves or docks it.
+        win::set_timer(w.hwnd, KEYBOARD_PLACE_TIMER, KEYBOARD_PLACE_MS);
+    } else {
+        win::kill_timer(w.hwnd, KEYBOARD_PLACE_TIMER);
+    }
+    if !answer {
+        match (w.keyboard_wait, k.visible) {
+            (KeyboardWait::Hide { .. }, true) => {
+                w.keyboard_wait = KeyboardWait::Hide { seen: true };
+                return;
+            }
+            (KeyboardWait::Show, false) | (KeyboardWait::Reshow, _) => return,
+            (KeyboardWait::Show, true) | (KeyboardWait::Hide { seen: true }, false) => {
+                w.keyboard_wait = KeyboardWait::None;
+                win::kill_timer(w.hwnd, KEYBOARD_TIMER);
+                answer = true;
+            }
+            (KeyboardWait::None, _) | (KeyboardWait::Hide { seen: false }, false) => {}
+        }
+    }
+    let cover = w.layout.map_or_else(Cover::default, |l| {
+        let m = win::monitor_of(w.hwnd);
+        let place = touch_keyboard::Place {
+            app: l.content.offset(w.origin.0, w.origin.1),
+            scale: l.scale,
+            size: l.config.window.app_bounds.size(),
+            work: m.work,
+            monitor: m.rect,
+        };
+        touch_keyboard::cover(&place, k)
+    });
+    if answer || cover != w.keyboard_cover {
+        w.keyboard_cover = cover;
+        emit(
+            s,
+            Event::TouchKeyboard {
+                window: w.id,
+                asked: w.keyboard_asked,
+                cover,
+            },
+        );
+    }
+}
+
 /// The window's drag is over ([`Compositor::end_drag`]).
 fn end_drag(s: &State, w: &mut Win) {
     let Some((d, shadow)) = w.drag.as_mut() else {
@@ -3578,6 +3889,10 @@ fn handle_message(m: Msg) -> Option<isize> {
             Some(0)
         }
         wm::WM_DESTROY => {
+            // Windows' keyboard is let go without the state.
+            let keyboard =
+                with_state(|s| s.wins.get_mut(&m.hwnd.0).and_then(|w| w.keyboard.take()));
+            drop(keyboard);
             with_state(|s| {
                 if let Some(w) = s.wins.remove(&m.hwnd.0) {
                     s.ids.remove(&w.id);
@@ -3625,6 +3940,18 @@ fn handle_message(m: Msg) -> Option<isize> {
                     emit(s, Event::Drag { window, motion });
                 }
             });
+            Some(0)
+        }
+        WM_APP_TOUCH_KEYBOARD => {
+            keyboard_changed(m.hwnd);
+            Some(0)
+        }
+        wm::WM_TIMER if m.wparam == KEYBOARD_PLACE_TIMER => {
+            keyboard_changed(m.hwnd);
+            Some(0)
+        }
+        wm::WM_TIMER if m.wparam == KEYBOARD_TIMER => {
+            keyboard_timeout(m.hwnd);
             Some(0)
         }
         wm::WM_TIMER if m.wparam == TOOLTIP_TIMER => {
@@ -3769,7 +4096,18 @@ fn handle_message(m: Msg) -> Option<isize> {
                     s.wins.insert(m.hwnd.0, w);
                 }
             });
+            // The user can open the touch keyboard without the app: listen
+            // for it, on a PC that has a touch screen.
+            if focus && win::has_touch() {
+                win::post(m.hwnd, WM_APP_NEED_KEYBOARD);
+            }
             None
+        }
+        WM_APP_NEED_KEYBOARD => {
+            need_keyboard(m.hwnd);
+            // It may show already.
+            keyboard_changed(m.hwnd);
+            Some(0)
         }
         wm::WM_POINTERDOWN => {
             win::focus_from_children(m.hwnd);
@@ -4000,6 +4338,12 @@ enum PointerOutcome {
 /// location indicator asks for the manual location choice, the report
 /// button for the report page.
 fn press(h: Hwnd, b: Button) {
+    // Back closes the touch keyboard first, as on Android.
+    if matches!(b, Button::CaptionBack | Button::BarBack)
+        && with_keyboard(h, |p| p.keyboard().visible && p.try_hide())
+    {
+        return;
+    }
     with_state(|s| {
         let Some(mut w) = s.wins.remove(&h.0) else {
             return;
@@ -4348,6 +4692,13 @@ fn stick_input(s: &State, w: &mut Win, time: i64) {
 fn pointer_input(s: &State, w: &mut Win, kind: PointerKind, frames: Vec<PointerFrame>, meta: i32) {
     if (w.picking || w.pick_swallow) && pick_anchor(s, w, kind, &frames) {
         return;
+    }
+    let pressed = |p: &PointerSample| match kind {
+        PointerKind::Mouse => p.buttons != 0,
+        _ => p.in_contact && !p.canceled,
+    };
+    if frames.iter().flat_map(|f| &f.pointers).any(pressed) {
+        w.last_pointer = Some(kind);
     }
     // Around a letterboxed app, downs do not start gestures.
     let app_size = w

@@ -265,6 +265,30 @@ fn input_and_input_method_services() {
         text.contains("CLIENT onStartInputResult flags=oneway nonNull=1 result=6 method=null a11y=-1 channel=0 id=null sequence=-1 suppress=0 startInputSeq=1 rest=0"),
         "{text}"
     );
+    // What a window's softInputMode says of the on-screen keyboard (ADR
+    // 0271), as Android decides it.
+    assert!(
+        text.contains("CLIENT setImeVisibility flags=oneway visible=1 token=0 rest=0"),
+        "{text}"
+    );
+    for line in [
+        "SOFT_INPUT visible-forward=show",
+        "SOFT_INPUT visible-back=nothing",
+        "SOFT_INPUT visible-no-editor=nothing",
+        "SOFT_INPUT visible-no-editor-old-app=show",
+        "SOFT_INPUT always-visible-back=show",
+        "SOFT_INPUT always-visible-same-window=nothing",
+        "SOFT_INPUT hidden-forward=nothing",
+        "SOFT_INPUT always-hidden=nothing",
+        "SOFT_INPUT unspecified-forward=show",
+        "SOFT_INPUT unspecified-back=nothing",
+        "SOFT_INPUT unspecified-no-editor=hide",
+        "SOFT_INPUT unspecified-popup=nothing",
+        "SOFT_INPUT same-window-no-editor=hide",
+        "SOFT_INPUT unchanged-no-editor-requested=hide",
+    ] {
+        assert!(text.contains(line), "{line} missing in\n{text}");
+    }
     // No IME request tracker: null, which the framework allows.
     assert!(text.contains("IME_TRACKER null"), "{text}");
 
