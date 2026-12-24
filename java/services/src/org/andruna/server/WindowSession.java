@@ -302,9 +302,9 @@ public final class WindowSession extends UnsupportedIWindowSession
 
     @Override
     public void cancelDragAndDrop(IBinder dragToken, boolean skipAnimation) {
-        ProcessRun run = callingRun();
-        if (mDrags != null && run != null) {
-            mDrags.cancel(run.key, dragToken);
+        // A one-way call: it says the uid, not the process.
+        if (mDrags != null) {
+            mDrags.cancel(Binder.getCallingUid(), dragToken);
         }
     }
 
