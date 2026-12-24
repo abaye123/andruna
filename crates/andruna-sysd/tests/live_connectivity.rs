@@ -286,7 +286,8 @@ fn network_changes_reach_apps() {
     app.expect("job", &[]);
 
     // No Wi-Fi adapter: WifiManager exists and Wi-Fi is disabled; nothing
-    // can be turned on, scanned or added.
+    // can be turned on or scanned and no network added. Suggestions are
+    // kept for when there is one (ADR 0267), as with Wi-Fi switched off.
     app.wifi(1, "0.0.0.0");
     app.expect(
         "ops",
