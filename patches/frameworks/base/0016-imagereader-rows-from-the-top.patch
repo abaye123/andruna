@@ -1,0 +1,33 @@
+ImageReader: images with the first row on top.
+
+EGL in Andruna renders in OpenGL's row order and queues its buffers with a
+vertical flip as their transform, which SurfaceTexture and the compositor
+apply. An ImageReader's images have a transform that no app reads: planes and
+HardwareBuffers are taken as they are. The reader's consumer therefore says
+with a usage bit that it wants the rows in Android's order
+(docs/decisions/0278).
+--- a/core/jni/android_media_ImageReader.cpp
++++ b/core/jni/android_media_ImageReader.cpp
+@@ -55,6 +55,10 @@
+ 
+ #include "android_media_Utils.h"
+ 
++#if defined(ANDRUNA)
++#include <andruna/gralloc.h>
++#endif
++
+ #define ANDROID_MEDIA_IMAGEREADER_CTX_JNI_ID       "mNativeContext"
+ #define ANDROID_MEDIA_SURFACEIMAGE_BUFFER_JNI_ID   "mNativeBuffer"
+ #define ANDROID_MEDIA_SURFACEIMAGE_TS_JNI_ID       "mTimestamp"
+@@ -453,6 +457,11 @@
+             android_hardware_HardwareBuffer_convertToGrallocUsageBits(ndkUsage);
+ #else
+     uint64_t consumerUsage = 0;
++#endif
++#if defined(ANDRUNA)
++    // The app gets the images without their transform, so EGL is not to queue
++    // any that need one.
++    consumerUsage |= ANDRUNA_GRALLOC_USAGE_TOP_DOWN;
+ #endif
+ 
+     auto [bufferConsumer, surface] =

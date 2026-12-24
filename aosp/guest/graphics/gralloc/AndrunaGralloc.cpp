@@ -1,5 +1,6 @@
 /*
- * libui's allocator and mapper back end in Andruna (ADR 0062, ADR 0072).
+ * libui's allocator and mapper back end in Andruna (ADR 0062, ADR 0072,
+ * ADR 0278).
  * See AndrunaGralloc.h and andruna/gralloc.h.
  */
 
@@ -26,7 +27,7 @@ namespace {
 // is not one (a foreign handle cannot be imported here).
 struct HandleInfo {
     uint64_t id;
-    uint32_t width, height, stride, layers;
+    uint32_t width, height, stride, layers, bytes;
     int32_t format;
     uint64_t usage;
 };
@@ -44,7 +45,26 @@ bool readHandle(const native_handle_t* h, HandleInfo* out) {
             (static_cast<uint64_t>(static_cast<uint32_t>(d[ANDRUNA_GRALLOC_INT_USAGE_HI])) << 32);
     out->stride = static_cast<uint32_t>(d[ANDRUNA_GRALLOC_INT_STRIDE]);
     out->layers = static_cast<uint32_t>(d[ANDRUNA_GRALLOC_INT_LAYERS]);
+    out->bytes = static_cast<uint32_t>(d[ANDRUNA_GRALLOC_INT_BYTES]);
     return true;
+}
+
+// The bytes per pixel, or -1 for the formats that have no such number.
+int32_t pixelSize(int32_t format) {
+    switch (format) {
+        case HAL_PIXEL_FORMAT_IMPLEMENTATION_DEFINED:  // RGBA_8888
+            return 4;
+        case HAL_PIXEL_FORMAT_Y8:
+        case HAL_PIXEL_FORMAT_BLOB:
+            return 1;
+        case HAL_PIXEL_FORMAT_Y16:
+        case HAL_PIXEL_FORMAT_RAW16:
+            return 2;
+        default: {
+            const uint32_t bpp = bytesPerPixel(format);
+            return bpp == 0 ? -1 : static_cast<int32_t>(bpp);
+        }
+    }
 }
 
 native_handle_t* makeHandle(const andruna_gralloc_info& i) {
@@ -61,6 +81,7 @@ native_handle_t* makeHandle(const andruna_gralloc_info& i) {
     d[ANDRUNA_GRALLOC_INT_USAGE_HI] = static_cast<int>(i.usage >> 32);
     d[ANDRUNA_GRALLOC_INT_STRIDE] = static_cast<int>(i.stride);
     d[ANDRUNA_GRALLOC_INT_LAYERS] = static_cast<int>(i.layers);
+    d[ANDRUNA_GRALLOC_INT_BYTES] = static_cast<int>(i.bytes);
     return h;
 }
 
@@ -75,8 +96,9 @@ std::string AndrunaGrallocMapper::dumpBuffer(buffer_handle_t bufferHandle, bool)
     HandleInfo i;
     if (!readHandle(bufferHandle, &i)) return "not an Andruna buffer\n";
     return base::StringPrintf("Andruna buffer %" PRIu64 ": %ux%u (stride %u) format %#x usage %#"
-                              PRIx64 " layers %u (Direct3D 11 texture)\n",
-                              i.id, i.width, i.height, i.stride, i.format, i.usage, i.layers);
+                              PRIx64 " layers %u, %u bytes\n",
+                              i.id, i.width, i.height, i.stride, i.format, i.usage, i.layers,
+                              i.bytes);
 }
 
 void AndrunaGrallocMapper::adoptOnImport(uint64_t id) const {
@@ -145,18 +167,50 @@ status_t AndrunaGrallocMapper::lock(buffer_handle_t bufferHandle, uint64_t usage
     status_t r = andruna_gralloc_lock(i.id, usage, bounds.left, bounds.top, bounds.width(),
                                       bounds.height(), &data);
     if (r != 0) return r;
-    const int32_t bpp = static_cast<int32_t>(bytesPerPixel(i.format));
+    const int32_t bpp = pixelSize(i.format);
     if (outData) *outData = data;
     if (outBytesPerPixel) *outBytesPerPixel = bpp;
-    if (outBytesPerStride) *outBytesPerStride = bpp * static_cast<int32_t>(i.stride);
+    if (outBytesPerStride) {
+        *outBytesPerStride = bpp > 0 ? bpp * static_cast<int32_t>(i.stride) : -1;
+    }
     return NO_ERROR;
 }
 
-status_t AndrunaGrallocMapper::lock(buffer_handle_t, uint64_t, const Rect&, int acquireFence,
-                                    android_ycbcr*) const {
-    // No YCbCr format can be allocated here.
+// The planes are where buffer.rs (memory_layout) has them.
+status_t AndrunaGrallocMapper::lock(buffer_handle_t bufferHandle, uint64_t usage,
+                                    const Rect& bounds, int acquireFence,
+                                    android_ycbcr* ycbcr) const {
     if (acquireFence >= 0) close(acquireFence);
-    return BAD_VALUE;
+    HandleInfo i;
+    if (!readHandle(bufferHandle, &i)) return BAD_VALUE;
+    const bool p010 = i.format == HAL_PIXEL_FORMAT_YCBCR_P010;
+    const bool crFirst = i.format == HAL_PIXEL_FORMAT_YCrCb_420_SP;
+    const bool planar = i.format == HAL_PIXEL_FORMAT_YV12;
+    if (!p010 && !crFirst && !planar && i.format != HAL_PIXEL_FORMAT_YCbCr_420_888) {
+        return BAD_VALUE;
+    }
+    void* data = nullptr;
+    status_t r = andruna_gralloc_lock(i.id, usage, bounds.left, bounds.top, bounds.width(),
+                                      bounds.height(), &data);
+    if (r != 0) return r;
+    uint8_t* y = static_cast<uint8_t*>(data);
+    const size_t sample = p010 ? 2 : 1;
+    uint8_t* chroma = y + sample * i.stride * i.height;
+    *ycbcr = {};
+    ycbcr->y = y;
+    ycbcr->ystride = sample * i.stride;
+    if (planar) {
+        ycbcr->cstride = (i.stride / 2 + 15) & ~size_t{15};
+        ycbcr->chroma_step = 1;
+        ycbcr->cr = chroma;
+        ycbcr->cb = chroma + ycbcr->cstride * ((i.height + 1) / 2);
+    } else {
+        ycbcr->cstride = ycbcr->ystride;
+        ycbcr->chroma_step = 2 * sample;
+        ycbcr->cb = crFirst ? chroma + 1 : chroma;
+        ycbcr->cr = crFirst ? chroma : chroma + sample;
+    }
+    return NO_ERROR;
 }
 
 int AndrunaGrallocMapper::unlock(buffer_handle_t bufferHandle) const {
@@ -190,8 +244,7 @@ ANDRUNA_GETTER(getHeight, uint64_t, i.height)
 ANDRUNA_GETTER(getLayerCount, uint64_t, i.layers)
 ANDRUNA_GETTER(getPixelFormatRequested, ui::PixelFormat, static_cast<ui::PixelFormat>(i.format))
 ANDRUNA_GETTER(getUsage, uint64_t, i.usage)
-ANDRUNA_GETTER(getAllocationSize, uint64_t,
-               static_cast<uint64_t>(i.stride) * i.height * bytesPerPixel(i.format))
+ANDRUNA_GETTER(getAllocationSize, uint64_t, i.bytes)
 ANDRUNA_GETTER(getProtectedContent, uint64_t, 0)
 ANDRUNA_GETTER(getStride, uint32_t, i.stride)
 
@@ -201,7 +254,8 @@ AndrunaGrallocAllocator::AndrunaGrallocAllocator(const GrallocMapper& mapper)
       : mMapper(static_cast<const AndrunaGrallocMapper&>(mapper)) {}
 
 std::string AndrunaGrallocAllocator::dumpDebugInfo(bool) const {
-    return "Andruna gralloc: Direct3D 11 textures on ANGLE's device (ADR 0062)\n";
+    return "Andruna gralloc: Direct3D 11 textures on ANGLE's device and buffers in memory (ADR "
+           "0062, ADR 0278)\n";
 }
 
 status_t AndrunaGrallocAllocator::allocate(std::string /*requestorName*/, uint32_t width,

@@ -58,7 +58,8 @@ BufferQueue; neither was registered.
   images in CPU memory that is itself an `ANativeWindow`, so the framework
   sees an ordinary Surface; `PublicFormatUtils` maps formats itself (libui is
   not linked into libandroid_runtime). `SurfaceUtils` answers from the window's
-  queries. The result metadata queue is empty: results come with each
+  queries. Amended 2026-12-24 (ADR 0278): the readers have the framework's
+  natives on a BufferQueue, and the device queues NV12 and JPEG into it. The result metadata queue is empty: results come with each
   callback.
 
 ## Consequences
@@ -68,11 +69,9 @@ BufferQueue; neither was registered.
   crates/andruna-sysd/tests/camera2_app.rs check the ids, the
   characteristics, the preview frames and a picture saved through the
   media store.
-- An `ImageReader` is not a BufferQueue: a producer other than the camera
-  (a `MediaCodec` decoder, `ImageWriter`, a GPU producer) cannot dequeue
-  its buffers (`-ENOSYS`), and `HardwareBuffer`s of images are null.
-  Recorded in quality debt with the proper fix (gralloc buffers in CPU
-  memory for YCbCr and BLOB).
+- An `ImageReader` is a BufferQueue since ADR 0278, so other producers (a
+  `MediaCodec` decoder, `ImageWriter`, a GPU producer) can fill one, and its
+  images have a `HardwareBuffer`.
 - `JPEG_ORIENTATION` is written as the JPEG's EXIF orientation, as a
   camera does that does not turn the pixels. There is no thumbnail and no
   other EXIF. Recorded in quality debt.

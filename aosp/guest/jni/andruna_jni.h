@@ -49,7 +49,7 @@ int register_andruna_audio_wasapi(JNIEnv* env);
 int register_andruna_camera_legacy(JNIEnv* env);
 // camera2_metadata.cpp
 int register_andruna_camera2_metadata(JNIEnv* env);
-// image_reader.cpp
-int register_andruna_image_reader(JNIEnv* env);
+// public_format.cpp
+int register_andruna_public_format(JNIEnv* env);
 // camera2_device.cpp
 int register_andruna_camera2(JNIEnv* env);

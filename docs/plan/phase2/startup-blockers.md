@@ -40,7 +40,7 @@ classes, 33 not built, 11 classes, 44 services.
 - HardwareBuffer: no HardwareBuffer can be made in an app process yet
   (nCreateHardwareBuffer needs gralloc through libui, nIsSupported asks
   the composer service), so the parcel and getter natives have nothing to
-  act on; they belong with the graphics JNI (ADR 0076).
+  act on; they belong with the graphics JNI (ADR 0076). Built since ADR 0278.
 - Debug.dumpNativeHeap, dumpNativeMallocInfo, getUnreachableMemory
   (debuggerd and libmemunreachable are not built); OverlayConfig.createIdmap
   (zygote only).

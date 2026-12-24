@@ -1,12 +1,9 @@
-// Andruna: the NDK's AImageReader and AImage (ADR 0198) on the image queues
-// android.media.ImageReader has (jni/image_queue.h, ADR 0156), so that the
-// camera, CPU drawing and video decoders fill both alike.
-//
-// Images are CPU memory: AImage_getHardwareBuffer is
-// AMEDIA_ERROR_UNSUPPORTED, and producers that need graphic buffers (EGL)
-// cannot queue (docs/plan/quality-debt.md).
+// Andruna: the NDK's AImageReader and AImage (ADR 0198) on a buffer queue of
+// libandruna_view.so (view/andruna_images.h, ADR 0278), as
+// android.media.ImageReader's, so that the camera, video decoders, EGL and
+// CPU drawing fill both alike.
 
-#include <errno.h>
+#include <dlfcn.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -17,13 +14,27 @@
 #include <system/graphics.h>
 
 #include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <thread>
 
-#include "../jni/image_queue.h"
+#include "../view/andruna_images.h"
 
 namespace {
+
+// The functions of libandruna_view.so, which libandroid_runtime opens at
+// start; null in a process without it.
+const andruna_image_functions* images() {
+    static const andruna_image_functions* functions = [] {
+        void* view = dlopen("libandruna_view.so", RTLD_NOW | RTLD_NOLOAD);
+        auto get = view != nullptr ? reinterpret_cast<decltype(&andruna_view_images)>(
+                                             dlsym(view, "andruna_view_images"))
+                                   : nullptr;
+        return get != nullptr ? get() : nullptr;
+    }();
+    return functions;
+}
 
 constexpr int32_t kMaxSlots = 64;  // BufferQueueDefs::NUM_BUFFER_SLOTS
 constexpr int32_t kYcbcrP010 = 0x36;
@@ -107,60 +118,77 @@ int32_t publicFormatOf(int32_t halFormat, int32_t dataspace) {
     return halFormat;
 }
 
-// Calls the app's listener on a thread of the reader, once for each frame,
-// as AOSP does on the reader's looper. Shared with the thread, so that a
-// reader deleted from its own callback ends cleanly.
+// Calls the app's listeners on a thread of the reader, as AOSP does on the
+// reader's looper: once for each frame, and for each buffer the queue no
+// longer uses. Shared with the thread, so that a reader deleted from its
+// own callback ends cleanly.
 struct Listener {
     std::mutex mu;
     std::condition_variable cv;
     AImageReader* reader = nullptr;
-    AImageReader_ImageListener listener{};
-    int frames = 0;
+    AImageReader_ImageListener image{};
+    AImageReader_BufferRemovedListener removed{};
+    std::deque<AHardwareBuffer*> events;  // null: a frame
     bool quit = false;
 
-    static void frame(void* context) {
+    ~Listener() { drop(); }
+
+    void drop() {
+        for (AHardwareBuffer* b : events) {
+            if (b != nullptr) images()->release_hardware_buffer(b);
+        }
+        events.clear();
+    }
+
+    void add(AHardwareBuffer* event) {
+        events.push_back(event);
+        cv.notify_one();
+    }
+
+    // Events without a listener are not announced later.
+    static void onFrame(void* context) {
         auto* l = static_cast<Listener*>(context);
         std::lock_guard<std::mutex> g(l->mu);
-        // Frames without a listener are not announced later.
-        if (l->listener.onImageAvailable == nullptr) return;
-        l->frames++;
-        l->cv.notify_one();
+        if (l->image.onImageAvailable != nullptr) l->add(nullptr);
+    }
+    static void onRemoved(void* context, AHardwareBuffer* buffer) {
+        auto* l = static_cast<Listener*>(context);
+        std::lock_guard<std::mutex> g(l->mu);
+        if (l->removed.onBufferRemoved != nullptr) {
+            l->add(buffer);
+        } else {
+            images()->release_hardware_buffer(buffer);
+        }
     }
 
     static void run(std::shared_ptr<Listener> l) {
         std::unique_lock<std::mutex> g(l->mu);
         while (true) {
-            l->cv.wait(g, [&] { return l->quit || l->frames > 0; });
+            l->cv.wait(g, [&] { return l->quit || !l->events.empty(); });
             if (l->quit) return;
-            l->frames--;
-            const AImageReader_ImageListener cb = l->listener;
+            AHardwareBuffer* const buffer = l->events.front();
+            l->events.pop_front();
+            const AImageReader_ImageListener image = l->image;
+            const AImageReader_BufferRemovedListener removed = l->removed;
             AImageReader* reader = l->reader;
-            if (cb.onImageAvailable == nullptr) continue;
             g.unlock();
-            cb.onImageAvailable(cb.context, reader);
+            if (buffer == nullptr) {
+                if (image.onImageAvailable != nullptr) image.onImageAvailable(image.context, reader);
+            } else {
+                if (removed.onBufferRemoved != nullptr) {
+                    removed.onBufferRemoved(removed.context, reader, buffer);
+                }
+                images()->release_hardware_buffer(buffer);
+            }
             g.lock();
         }
     }
 };
 
-int bytesPerPixel(int32_t halFormat) {
-    switch (halFormat) {
-        case HAL_PIXEL_FORMAT_RGBA_8888:
-        case HAL_PIXEL_FORMAT_RGBX_8888:
-            return 4;
-        case HAL_PIXEL_FORMAT_RGB_888:
-            return 3;
-        case HAL_PIXEL_FORMAT_RGB_565:
-            return 2;
-        default:
-            return 0;
-    }
-}
-
 }  // namespace
 
 struct AImageReader {
-    ANativeWindow* queue = nullptr;
+    andruna_image_queue* queue = nullptr;
     mutable std::mutex mu;
     int32_t width, height, format, maxImages;
     int32_t dataspace;
@@ -170,7 +198,7 @@ struct AImageReader {
 };
 
 struct AImage {
-    void* image;
+    andruna_image* image;
     andruna_image_info info;
     int32_t format;
     int32_t planes;
@@ -180,27 +208,31 @@ struct AImage {
 namespace {
 
 media_status_t acquire(AImageReader* r, AImage** out) {
-    void* image = nullptr;
+    andruna_image* image = nullptr;
     andruna_image_info info{};
-    info.size = sizeof(info);
-    switch (andruna_image_queue_acquire(r->queue, &image, &info)) {
+    switch (images()->acquire(r->queue, &image, &info)) {
         case 0: break;
         case 1: return AMEDIA_IMGREADER_NO_BUFFER_AVAILABLE;
-        default: return AMEDIA_IMGREADER_MAX_IMAGES_ACQUIRED;
+        case 2: return AMEDIA_IMGREADER_MAX_IMAGES_ACQUIRED;
+        default: return AMEDIA_ERROR_UNKNOWN;
     }
     std::lock_guard<std::mutex> g(r->mu);
-    info.dataspace = r->dataspace;
+    if (info.width == 0) {  // an encoded picture
+        info.crop_right = info.width = r->width;
+        info.crop_bottom = info.height = r->height;
+    }
     *out = new AImage{image, info, r->format, planesOf(r->format), r->usage};
     return AMEDIA_OK;
 }
 
-// The checks AOSP makes before it reads an image's planes.
-media_status_t readable(const AImage* image, int plane) {
+// The plane of an image, after the checks AOSP makes.
+media_status_t readPlane(const AImage* image, int plane, andruna_image_plane* out) {
     if ((image->usage & AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN) == 0) {
         return AMEDIA_IMGREADER_CANNOT_LOCK_IMAGE;
     }
     if (plane < 0 || plane >= image->planes) return AMEDIA_ERROR_INVALID_PARAMETER;
-    return AMEDIA_OK;
+    return images()->plane(image->image, plane, out) ? AMEDIA_OK
+                                                     : AMEDIA_IMGREADER_CANNOT_LOCK_IMAGE;
 }
 
 }  // namespace
@@ -217,17 +249,22 @@ media_status_t AImageReader_newWithUsage(int32_t width, int32_t height, int32_t 
         (format == AIMAGE_FORMAT_PRIVATE && (usage & AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN))) {
         return AMEDIA_ERROR_INVALID_PARAMETER;
     }
+    if (images() == nullptr) return AMEDIA_ERROR_UNSUPPORTED;
+    const int32_t dataspace = dataspaceOf(format);
+    andruna_image_queue* queue = images()->create(width, height, halFormatOf(format), dataspace,
+                                                  usage, maxImages);
+    if (queue == nullptr) return AMEDIA_ERROR_UNKNOWN;
     auto* r = new AImageReader();
     r->width = width;
     r->height = height;
     r->format = format;
     r->maxImages = maxImages;
     r->usage = usage;
-    r->dataspace = dataspaceOf(format);
-    r->queue = andruna_image_queue_create(width, height, halFormatOf(format), r->dataspace, usage,
-                                          maxImages);
+    r->dataspace = dataspace;
+    r->queue = queue;
     r->listener->reader = r;
-    andruna_image_queue_listen(r->queue, Listener::frame, r->listener.get());
+    const andruna_image_events events = {Listener::onFrame, Listener::onRemoved};
+    images()->listen(queue, &events, r->listener.get());
     *reader = r;
     return AMEDIA_OK;
 }
@@ -248,7 +285,7 @@ media_status_t AImageReader_newWithDataSpace(int32_t width, int32_t height, uint
 
 void AImageReader_delete(AImageReader* r) {
     if (r == nullptr) return;
-    andruna_image_queue_listen(r->queue, nullptr, nullptr);
+    images()->listen(r->queue, nullptr, nullptr);
     {
         std::lock_guard<std::mutex> g(r->listener->mu);
         r->listener->quit = true;
@@ -261,13 +298,13 @@ void AImageReader_delete(AImageReader* r) {
             r->thread.join();
         }
     }
-    andruna_image_queue_close(r->queue);
+    images()->close(r->queue);
     delete r;
 }
 
 media_status_t AImageReader_getWindow(AImageReader* r, ANativeWindow** window) {
     if (r == nullptr || window == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
-    *window = r->queue;
+    *window = images()->window(r->queue);
     return AMEDIA_OK;
 }
 
@@ -324,25 +361,29 @@ media_status_t AImageReader_acquireLatestImage(AImageReader* r, AImage** image) 
 media_status_t AImageReader_setImageListener(AImageReader* r, AImageReader_ImageListener* listener) {
     if (r == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
     std::lock_guard<std::mutex> g(r->listener->mu);
-    r->listener->listener = listener != nullptr ? *listener : AImageReader_ImageListener{};
-    if (listener == nullptr) r->listener->frames = 0;
+    r->listener->image = listener != nullptr ? *listener : AImageReader_ImageListener{};
     if (listener != nullptr && !r->thread.joinable()) {
         r->thread = std::thread(Listener::run, r->listener);
     }
     return AMEDIA_OK;
 }
 
-// Buffers are the reader's own memory and never graphic buffers, so none
-// is ever removed.
 media_status_t AImageReader_setBufferRemovedListener(AImageReader* r,
-                                                     AImageReader_BufferRemovedListener*) {
-    return r == nullptr ? AMEDIA_ERROR_INVALID_PARAMETER : AMEDIA_OK;
+                                                     AImageReader_BufferRemovedListener* listener) {
+    if (r == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
+    std::lock_guard<std::mutex> g(r->listener->mu);
+    r->listener->removed = listener != nullptr ? *listener : AImageReader_BufferRemovedListener{};
+    if (listener != nullptr && !r->thread.joinable()) {
+        r->thread = std::thread(Listener::run, r->listener);
+    }
+    return AMEDIA_OK;
 }
 
 __attribute__((visibility("default"))) media_status_t AImageReader_setUsage(AImageReader* r,
                                                                            uint64_t usage) {
     if (r == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
     std::lock_guard<std::mutex> g(r->mu);
+    if (!images()->set_usage(r->queue, usage)) return AMEDIA_ERROR_UNKNOWN;
     r->usage = usage;
     return AMEDIA_OK;
 }
@@ -351,23 +392,24 @@ __attribute__((visibility("default"))) media_status_t AImageReader_setMaxImages(
                                                                                int32_t maxImages) {
     if (r == nullptr || maxImages < 1 || maxImages > kMaxSlots) return AMEDIA_ERROR_INVALID_PARAMETER;
     std::lock_guard<std::mutex> g(r->mu);
+    if (!images()->set_max_images(r->queue, maxImages)) return AMEDIA_ERROR_INVALID_PARAMETER;
     r->maxImages = maxImages;
-    andruna_image_queue_set(r->queue, 0, 0, 0, maxImages);
     return AMEDIA_OK;
 }
 
 media_status_t AImageReader_setDefaultBufferSize(AImageReader* r, int32_t width, int32_t height) {
     if (r == nullptr || width < 1 || height < 1) return AMEDIA_ERROR_INVALID_PARAMETER;
     std::lock_guard<std::mutex> g(r->mu);
+    if (!images()->set_size(r->queue, width, height)) return AMEDIA_ERROR_UNKNOWN;
     r->width = width;
     r->height = height;
-    andruna_image_queue_set(r->queue, width, height, 0, 0);
     return AMEDIA_OK;
 }
 
 media_status_t AImageReader_setDefaultBufferDataSpace(AImageReader* r, int32_t dataSpace) {
     if (r == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
     std::lock_guard<std::mutex> g(r->mu);
+    if (!images()->set_dataspace(r->queue, dataSpace)) return AMEDIA_ERROR_UNKNOWN;
     r->dataspace = dataSpace;
     return AMEDIA_OK;
 }
@@ -375,8 +417,8 @@ media_status_t AImageReader_setDefaultBufferDataSpace(AImageReader* r, int32_t d
 media_status_t AImageReader_setDefaultAHardwareBufferFormat(AImageReader* r, int32_t format) {
     if (r == nullptr || format < 1) return AMEDIA_ERROR_INVALID_PARAMETER;
     std::lock_guard<std::mutex> g(r->mu);
+    if (!images()->set_format(r->queue, format)) return AMEDIA_ERROR_UNKNOWN;
     r->format = format;
-    andruna_image_queue_set(r->queue, 0, 0, format, 0);
     return AMEDIA_OK;
 }
 
@@ -386,7 +428,7 @@ media_status_t AImageReader_setDefaultAHardwareBufferFormat(AImageReader* r, int
 void AImage_deleteAsync(AImage* image, int releaseFenceFd) {
     if (releaseFenceFd >= 0) close(releaseFenceFd);
     if (image == nullptr) return;
-    andruna_image_queue_release(image->image);
+    images()->release(image->image);
     delete image;
 }
 
@@ -405,40 +447,33 @@ GETTER(AImage_getTimestamp, int64_t, image->info.timestamp)
 GETTER(AImage_getNumberOfPlanes, int32_t, image->planes)
 GETTER(AImage_getDataSpace, int32_t, image->info.dataspace)
 GETTER(AImage_getCropRect, AImageCropRect,
-       (AImageCropRect{0, 0, image->info.width, image->info.height}))
+       (AImageCropRect{image->info.crop_left, image->info.crop_top, image->info.crop_right,
+                       image->info.crop_bottom}))
 #undef GETTER
 
 media_status_t AImage_getTransform(AImage* image, int32_t* transform) {
     if (image == nullptr || transform == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
-    *transform = 0;
+    *transform = image->info.transform;
     return AMEDIA_OK;
 }
 
 media_status_t AImage_getPlanePixelStride(const AImage* image, int plane, int32_t* pixelStride) {
     if (image == nullptr || pixelStride == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
-    const media_status_t s = readable(image, plane);
+    andruna_image_plane p{};
+    const media_status_t s = readPlane(image, plane, &p);
     if (s != AMEDIA_OK) return s;
-    if (image->info.format == HAL_PIXEL_FORMAT_YCBCR_420_888) {
-        *pixelStride = plane == 0 ? 1 : 2;
-        return AMEDIA_OK;
-    }
-    const int bpp = bytesPerPixel(image->info.format);
-    if (bpp == 0) return AMEDIA_ERROR_UNSUPPORTED;  // encoded: no strides, as on Android
-    *pixelStride = bpp;
+    if (p.pixel_stride == 0) return AMEDIA_ERROR_UNSUPPORTED;  // as on Android
+    *pixelStride = p.pixel_stride;
     return AMEDIA_OK;
 }
 
 media_status_t AImage_getPlaneRowStride(const AImage* image, int plane, int32_t* rowStride) {
     if (image == nullptr || rowStride == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
-    const media_status_t s = readable(image, plane);
+    andruna_image_plane p{};
+    const media_status_t s = readPlane(image, plane, &p);
     if (s != AMEDIA_OK) return s;
-    if (image->info.format == HAL_PIXEL_FORMAT_YCBCR_420_888) {
-        *rowStride = image->info.stride;
-        return AMEDIA_OK;
-    }
-    const int bpp = bytesPerPixel(image->info.format);
-    if (bpp == 0) return AMEDIA_ERROR_UNSUPPORTED;
-    *rowStride = image->info.stride * bpp;
+    if (p.row_stride == 0) return AMEDIA_ERROR_UNSUPPORTED;
+    *rowStride = p.row_stride;
     return AMEDIA_OK;
 }
 
@@ -446,25 +481,18 @@ media_status_t AImage_getPlaneData(const AImage* image, int plane, uint8_t** dat
     if (image == nullptr || data == nullptr || length == nullptr) {
         return AMEDIA_ERROR_INVALID_PARAMETER;
     }
-    const media_status_t s = readable(image, plane);
+    andruna_image_plane p{};
+    const media_status_t s = readPlane(image, plane, &p);
     if (s != AMEDIA_OK) return s;
-    uint8_t* d = image->info.data;
-    if (image->info.format == HAL_PIXEL_FORMAT_YCBCR_420_888) {
-        const size_t y = size_t(image->info.stride) * size_t(image->info.height);
-        const size_t c = size_t(image->info.stride) * size_t(image->info.height / 2);
-        *data = plane == 0 ? d : d + y + (plane - 1);
-        *length = int(plane == 0 ? y : c - 1);
-        return AMEDIA_OK;
-    }
-    *data = d;
-    *length = int(image->info.bytes);
+    *data = p.data;
+    *length = int(p.bytes);
     return AMEDIA_OK;
 }
 
 media_status_t AImage_getHardwareBuffer(const AImage* image, AHardwareBuffer** buffer) {
     if (image == nullptr || buffer == nullptr) return AMEDIA_ERROR_INVALID_PARAMETER;
-    *buffer = nullptr;
-    return AMEDIA_ERROR_UNSUPPORTED;
+    *buffer = images()->hardware_buffer(image->image);
+    return AMEDIA_OK;
 }
 
 }  // extern "C"

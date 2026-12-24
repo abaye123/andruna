@@ -19,9 +19,12 @@ libRS, libvulkan and parts of libandroid.
   need a codec service and Codec2. AImageReader and AImage are Andruna's on
   libandroid_runtime's image queues (ADR 0156), so a decoder or the CPU
   draws into their window; EGL, which needs graphic buffers, cannot.
+  Amended 2026-12-24 (ADR 0278): AImageReader is on libgui's queues, EGL can
+  draw into it, and images have their hardware buffers.
 - **What is not there fails with the NDK's own errors.** Encoders are not
   found (null); secure decoding, persistent input surfaces, graphic buffers
-  of images and muxer tracks are `AMEDIA_ERROR_UNSUPPORTED`; no DRM scheme is
+  of images (ADR 0278: supported) and muxer tracks are
+  `AMEDIA_ERROR_UNSUPPORTED`; no DRM scheme is
   supported, and no AMediaDrm or AMediaCrypto is made.
 - **Every public symbol exists.** The library is linked with AOSP's
   `libmediandk.map.txt`, and a name of the list without a definition fails the

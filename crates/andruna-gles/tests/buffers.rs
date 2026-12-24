@@ -134,7 +134,7 @@ fn egl() -> Egl {
 /// libui would make for an allocation.
 struct GuestBuffer {
     info: Info,
-    _handle: Box<[i32; 13]>,
+    _handle: Box<[i32; 14]>,
     anwb: Box<NativeWindowBuffer>,
 }
 
@@ -165,6 +165,7 @@ fn guest_buffer(w: u32, h: u32) -> GuestBuffer {
         0,
         info.stride as i32,
         1,
+        info.bytes as i32,
     ]);
     let anwb = Box::new(NativeWindowBuffer {
         common: NativeBase {
@@ -378,6 +379,10 @@ struct QueueState {
     usage: u64,
     format: i32,
     refs: i32,
+    /// `NATIVE_WINDOW_CONSUMER_USAGE_BITS`.
+    consumer: u64,
+    /// `NATIVE_WINDOW_DEFAULT_WIDTH` and `_HEIGHT`.
+    size: [c_int; 2],
 }
 
 fn state(w: usize) -> std::sync::MutexGuard<'static, QueueState> {
@@ -395,9 +400,20 @@ gfn! {
     fn q_interval(_w: usize, _i: c_int) -> c_int { 0 }
 }
 gfn! {
-    fn q_query(_w: usize, what: c_int, v: *mut c_int) -> c_int {
+    fn q_query(w: usize, what: c_int, v: *mut c_int) -> c_int {
+        let (consumer, size) = {
+            let s = state(w);
+            (s.consumer as c_int, s.size)
+        };
+        let r = match what {
+            0 => 32,
+            1 => 16,
+            6 | 7 => size[what as usize - 6],
+            10 => consumer,
+            _ => 0,
+        };
         // SAFETY: the caller's out parameter.
-        unsafe { v.write(match what { 0 => 32, 1 => 16, _ => 0 }) };
+        unsafe { v.write(r) };
         0
     }
 }
@@ -445,18 +461,9 @@ gfn! {
     fn q_unused(_w: usize) -> c_int { -38 }
 }
 
-/// HWUI's offscreen path: an EGL window surface on a buffer queue renders
-/// into the dequeued buffers, which are queued with the vertical flip, and
-/// the guest's surface handle follows each new buffer.
-#[test]
-fn window_surface_on_a_buffer_queue() {
-    if !setup() {
-        return;
-    }
-    let _s = SERIAL.lock().unwrap();
-    let e = egl();
-    let bufs = [guest_buffer(32, 16), guest_buffer(32, 16)];
-    let win = Box::new(QueueWindow {
+/// A window whose queue has these buffers and a consumer with this usage.
+fn queue_window(bufs: &[GuestBuffer], consumer: u64) -> Box<QueueWindow> {
+    Box::new(QueueWindow {
         anw: ANativeWindow {
             common: NativeBase {
                 magic: ANDROID_NATIVE_WINDOW_MAGIC,
@@ -482,13 +489,30 @@ fn window_surface_on_a_buffer_queue() {
             queue_buffer: q_queue as usize,
             cancel_buffer: q_cancel as usize,
         },
-        state: Mutex::new(QueueState::default()),
-    });
+        state: Mutex::new(QueueState {
+            free: bufs
+                .iter()
+                .map(|b| &*b.anwb as *const NativeWindowBuffer as usize)
+                .collect(),
+            consumer,
+            ..QueueState::default()
+        }),
+    })
+}
+
+/// HWUI's offscreen path: an EGL window surface on a buffer queue renders
+/// into the dequeued buffers, which are queued with the vertical flip, and
+/// the guest's surface handle follows each new buffer.
+#[test]
+fn window_surface_on_a_buffer_queue() {
+    if !setup() {
+        return;
+    }
+    let _s = SERIAL.lock().unwrap();
+    let e = egl();
+    let bufs = [guest_buffer(32, 16), guest_buffer(32, 16)];
+    let win = queue_window(&bufs, 0);
     let w = &*win as *const QueueWindow as usize;
-    state(w).free.extend(
-        bufs.iter()
-            .map(|b| &*b.anwb as *const NativeWindowBuffer as usize),
-    );
 
     let create = f!(
         "eglCreateWindowSurface",
@@ -558,4 +582,132 @@ fn window_surface_on_a_buffer_queue() {
     for b in &bufs {
         release(b);
     }
+}
+
+/// An `ImageReader`'s queue (ADR 0278): the first row of every buffer is the
+/// top of the image, there is no transform to apply, and what the guest sees
+/// of its surface is as with any other, also when the buffers change size. A
+/// buffer is taken from the queue for the swap only.
+#[test]
+fn a_consumer_that_ignores_the_transform_has_the_top_row_first() {
+    if !setup() {
+        return;
+    }
+    let _s = SERIAL.lock().unwrap();
+    let e = egl();
+    let bufs = [guest_buffer(32, 16), guest_buffer(20, 24)];
+    let win = queue_window(&bufs, 0x3 | buffer::TOP_DOWN);
+    let w = &*win as *const QueueWindow as usize;
+    let create = f!(
+        "eglCreateWindowSurface",
+        fn(usize, usize, usize, *const i32) -> usize
+    );
+    let destroy = f!("eglDestroySurface", fn(usize, usize) -> u32);
+    let make_current = f!("eglMakeCurrent", fn(usize, usize, usize, usize) -> u32);
+    let swap = f!("eglSwapBuffers", fn(usize, usize) -> u32);
+    let current = f!("eglGetCurrentSurface", fn(i32) -> usize);
+    let current_context = f!("eglGetCurrentContext", fn() -> usize);
+    let query_surface = f!("eglQuerySurface", fn(usize, usize, i32, *mut i32) -> u32);
+    let error = f!("glGetError", fn() -> u32);
+    let clear_color = f!("glClearColor", fn(f32, f32, f32, f32));
+    let clear = f!("glClear", fn(u32));
+    let enable = f!("glEnable", fn(u32));
+    let scissor = f!("glScissor", fn(i32, i32, i32, i32));
+    let read = f!(
+        "glReadPixels",
+        fn(i32, i32, i32, i32, u32, u32, *mut c_void)
+    );
+    // SAFETY: EGL and GL calls with valid arguments; the window outlives
+    // the surface.
+    unsafe {
+        let s = create(e.dpy, e.cfg, w, [EGL_NONE].as_ptr());
+        assert_ne!(s, 0);
+        assert_eq!(make_current(e.dpy, s, s, e.ctx), 1);
+        // The state of the guest's context stays on over the swaps.
+        enable(GL_SCISSOR_TEST);
+        for (width, height, blue, next) in [
+            (32, 16, 0.0, [20, 24]),
+            (20, 24, 1.0, [32, 16]),
+            (32, 16, 1.0, [32, 16]),
+        ] {
+            assert_eq!(state(w).free.len(), 2, "none is dequeued");
+            let mut v = [0; 2];
+            assert_eq!(query_surface(e.dpy, s, 0x3057, &mut v[0]), 1);
+            assert_eq!(query_surface(e.dpy, s, 0x3056, &mut v[1]), 1);
+            assert_eq!(v, [width, height], "the size of the buffer");
+            // Red or magenta, and OpenGL's top four rows (y up) white, but
+            // green at the left.
+            scissor(0, 0, width, height);
+            clear_color(1.0, 0.0, blue, 1.0);
+            clear(GL_COLOR_BUFFER_BIT);
+            scissor(0, height - 4, width, 4);
+            clear_color(1.0, 1.0, 1.0, 1.0);
+            clear(GL_COLOR_BUFFER_BIT);
+            scissor(0, height - 4, 5, 4);
+            clear_color(0.0, 1.0, 0.0, 1.0);
+            clear(GL_COLOR_BUFFER_BIT);
+            let mut px = [0u8; 4];
+            let p = px.as_mut_ptr().cast();
+            read(0, height - 1, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+            assert_eq!(px, [0, 255, 0, 255], "the guest reads y up");
+            // From the next frame on.
+            state(w).size = next;
+            assert_eq!(swap(e.dpy, s), 1);
+            assert_eq!((current(0x3059), current(0x305A)), (s, s));
+            assert_eq!(current_context(), e.ctx);
+            assert_eq!(error(), 0);
+        }
+        assert_eq!(make_current(e.dpy, 0, 0, 0), 1);
+        assert_eq!(destroy(e.dpy, s), 1);
+    }
+    let st = state(w);
+    assert_eq!(st.refs, 0);
+    let queued: Vec<u32> = st.queued.iter().map(|(_, t)| *t).collect();
+    assert_eq!(queued, [0; 3], "no transform");
+    drop(st);
+    for (b, blue) in [(&bufs[0], 255), (&bufs[1], 255)] {
+        let (width, height) = (b.info.width as usize, b.info.height as usize);
+        let rows = read_buffer(b);
+        for (y, row) in rows.chunks(width).enumerate() {
+            let left = if y < 4 {
+                [0, 255, 0, 255]
+            } else {
+                [255, 0, blue, 255]
+            };
+            let right = if y < 4 { [255; 4] } else { [255, 0, blue, 255] };
+            assert_eq!(row[..5], [left; 5], "{width}x{height} row {y}");
+            assert_eq!(row[5..], vec![right; width - 5], "{width}x{height} row {y}");
+        }
+        release(b);
+    }
+}
+
+/// A buffer in memory has no texture, so no EGL image either.
+#[test]
+fn a_buffer_in_memory_is_no_image() {
+    if !setup() {
+        return;
+    }
+    let _s = SERIAL.lock().unwrap();
+    let e = egl();
+    let mut b = guest_buffer(16, 8);
+    let i = buffer::allocate(16, 8, buffer::YCBCR_420_888, 0x33, 1).unwrap();
+    let texture = std::mem::replace(&mut b.info, i);
+    (b._handle[4], b._handle[5]) = (i.id as i32, (i.id >> 32) as i32);
+    let create_image = f!(
+        "eglCreateImageKHR",
+        fn(usize, usize, u32, usize, *const i32) -> usize
+    );
+    let error = f!("eglGetError", fn() -> i32);
+    let buffer = &*b.anwb as *const NativeWindowBuffer as usize;
+    // SAFETY: EGL calls with valid arguments.
+    unsafe {
+        assert_eq!(
+            create_image(e.dpy, 0, 0x3140, buffer, [EGL_NONE].as_ptr()),
+            0
+        );
+        assert_eq!(error(), 0x300C, "EGL_BAD_PARAMETER");
+    }
+    buffer::release(i.id);
+    buffer::release(texture.id);
 }

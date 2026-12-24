@@ -6,7 +6,7 @@
 # of libmedia they use and libstagefright_foundation's messages. Andruna's
 # (media/mediandk_*.cpp): the codec list, AMediaCodec, AMediaExtractor and
 # AMediaDataSource on the host's decoders and extractors (ADR 0150),
-# AImageReader on libandroid_runtime's image queues (ADR 0156), and the
+# AImageReader on libandruna_view's buffer queues (ADR 0278), and the
 # answers of a device without DRM plugins or muxers.
 #
 # Linked with AOSP's libmediandk.map.txt without --undefined-version: a
