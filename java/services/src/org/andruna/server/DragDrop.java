@@ -52,8 +52,8 @@ final class DragDrop {
     private final UriGrants mGrants;
     private final Function<IBinder, ActivityTaskManagerService.ActivityRecord> mActivities;
     private final Windows mWindows;
-    /** The drags by package; the lock of their state too. */
-    private final Map<String, Drag> mDrags = new HashMap<>();
+    /** The drags by the process whose window they are over; the lock of their state too. */
+    private final Map<ProcessKey, Drag> mDrags = new HashMap<>();
     /** Calls to sysd, in order, and the timeouts. */
     private final ScheduledThreadPoolExecutor mWork;
 
@@ -71,9 +71,10 @@ final class DragDrop {
         });
     }
 
-    /** One drag over one app. */
+    /** One drag over one window. */
     private final class Drag implements DragTargets.Out<IBinder> {
         final long id;
+        final ProcessKey key;
         final String packageName;
         final int uid;
         final DragTargets<IBinder> targets = new DragTargets<>(this);
@@ -85,9 +86,10 @@ final class DragDrop {
          */
         BrokerCodec.Message next;
 
-        Drag(long id, String packageName, int uid) {
+        Drag(long id, ProcessKey key, int uid) {
             this.id = id;
-            this.packageName = packageName;
+            this.key = key;
+            this.packageName = key.packageName;
             this.uid = uid;
         }
 
@@ -166,8 +168,9 @@ final class DragDrop {
         if (m.kind != BrokerCodec.DRAG) {
             return;
         }
+        ProcessKey key = new ProcessKey(m.name, m.process);
         synchronized (mDrags) {
-            Drag d = mDrags.get(m.name);
+            Drag d = mDrags.get(key);
             if (d != null && d.id != m.drag && d.targets.awaitsResult()) {
                 // One drag at a time, as DragDropController: the app's
                 // answer names none, and would count for the wrong one. The
@@ -177,7 +180,7 @@ final class DragDrop {
             }
             if (d != null && (d.id != m.drag || d.targets.ended())) {
                 d.targets.end(false);
-                mDrags.remove(m.name);
+                mDrags.remove(key);
                 d = null;
             }
             if (d == null) {
@@ -189,7 +192,7 @@ final class DragDrop {
                 if (ai == null) {
                     return;
                 }
-                d = new Drag(m.drag, m.name, mPackages.uid(m.name));
+                d = new Drag(m.drag, key, mPackages.uid(m.name));
                 if (ai.targetSdkVersion < Build.VERSION_CODES.N) {
                     // Drags between apps came with Android 7: an app for an
                     // older one hears of none (targetWindowSupportsGlobalDrag).
@@ -197,26 +200,26 @@ final class DragDrop {
                     return;
                 }
                 d.description = ClipboardService.description(m.clip);
-                mDrags.put(m.name, d);
+                mDrags.put(key, d);
             }
             switch (m.action) {
                 case BrokerCodec.DRAG_ENTER, BrokerCodec.DRAG_MOVE ->
-                        d.targets.at(mWindows.shown(mPackages.mainProcess(m.name)), m.x, m.y);
+                        d.targets.at(mWindows.shown(key), m.x, m.y);
                 case BrokerCodec.DRAG_LEAVE -> d.targets.leave();
                 case BrokerCodec.DRAG_DROP -> {
                     d.data = ClipboardService.fromBroker(m.clip, true);
                     d.description = d.data.getDescription();
-                    if (d.targets.drop(mWindows.shown(mPackages.mainProcess(m.name)), m.x, m.y)) {
+                    if (d.targets.drop(mWindows.shown(key), m.x, m.y)) {
                         Drag dropped = d;
                         mWork.schedule(() -> timeout(dropped), DROP_TIMEOUT_MS,
                                 TimeUnit.MILLISECONDS);
                     } else {
-                        mDrags.remove(m.name);
+                        mDrags.remove(key);
                     }
                 }
                 default -> {
                     d.targets.end(false);
-                    mDrags.remove(m.name);
+                    mDrags.remove(key);
                 }
             }
         }
@@ -226,7 +229,7 @@ final class DragDrop {
         switch (m.action) {
             case BrokerCodec.DRAG_ENTER -> {
                 d.next = m;
-                new Drag(m.drag, m.name, d.uid).accepting(false);
+                new Drag(m.drag, d.key, d.uid).accepting(false);
             }
             case BrokerCodec.DRAG_MOVE -> {
                 if (d.next != null) {
@@ -244,7 +247,7 @@ final class DragDrop {
 
     /** The drop of {@code d} is answered, or was not in time. */
     private void done(Drag d) {
-        if (mDrags.remove(d.packageName, d) && d.next != null) {
+        if (mDrags.remove(d.key, d) && d.next != null) {
             notice(d.next);
         }
     }
@@ -260,9 +263,9 @@ final class DragDrop {
     }
 
     /** IWindowSession.dragRecipientEntered and dragRecipientExited. */
-    void recipient(String packageName, IBinder window, boolean entered) {
+    void recipient(ProcessKey key, IBinder window, boolean entered) {
         synchronized (mDrags) {
-            Drag d = mDrags.get(packageName);
+            Drag d = mDrags.get(key);
             if (d != null) {
                 d.targets.recipient(window, entered);
             }
@@ -270,12 +273,12 @@ final class DragDrop {
     }
 
     /** IWindowSession.reportDropResult. */
-    void dropResult(String packageName, IBinder window, boolean consumed) {
+    void dropResult(ProcessKey key, IBinder window, boolean consumed) {
         synchronized (mDrags) {
-            Drag d = mDrags.get(packageName);
+            Drag d = mDrags.get(key);
             if (d == null) {
                 // Too late: the drag ended without it.
-                Slog.w(TAG, "a drop result of " + packageName + " with no drag");
+                Slog.w(TAG, "a drop result of " + key + " with no drag");
                 return;
             }
             if (!d.targets.result(window, consumed)) {

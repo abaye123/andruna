@@ -132,8 +132,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         public final ActivityInfo info;
         public final int uid;
         /**
-         * The process it runs in: its package's main one, whatever its
-         * manifest names, until the others can be started (ADR 0262).
+         * The process it runs in, which its manifest names (ADR 0262); its
+         * window is that process's.
          */
         final ProcessKey process;
         /** The id of its process; {@link Tasks#NO_PROCESS} and null until that attached. */
@@ -649,7 +649,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         s.shown = true;
         start(List.of(s));
         synchronized (this) {
-            return processOf(target.packageName) != null;
+            return processOf(mPackages.process(target)) != null;
         }
     }
 
@@ -662,10 +662,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     boolean openApp(String packageName, String activity, boolean shown) {
         if (activity == null) {
             synchronized (this) {
-                AppProcess p = processOf(packageName);
-                if (p != null && mTasks.running(packageName, p.pid)) {
-                    if (!shown) {
-                        focus(new ProcessRun(p.key, p.pid));
+                ActivityRecord front = mTasks.front(packageName);
+                AppProcess p = front != null ? processOf(front.process) : null;
+                if (p != null && p.pid == front.pid) {
+                    // sysd brought a window of the app forward: with several,
+                    // the one the user was in last is the right one.
+                    if (!shown || severalWindows(packageName)) {
+                        focus(front.run());
                     }
                     return true;
                 }
@@ -940,9 +943,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private synchronized boolean allowed(Start s) {
         boolean own = s.info != null && s.info.applicationInfo != null
                 && s.info.applicationInfo.uid == s.uid;
-        AppProcess p = own ? processOf(s.info.packageName) : null;
+        ActivityRecord front = own ? mTasks.front(s.info.packageName) : null;
         return ActivityStarts.allowed(s.origin, seen(s.asker), seen(s.uid),
-                p != null && mTasks.running(s.info.packageName, p.pid));
+                front != null && processOf(front.process) != null);
     }
 
     /**
@@ -966,9 +969,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** Whether a window of {@code packageName} has Windows' focus. */
     boolean inFront(String packageName) {
         synchronized (this) {
-            AppProcess p = processOf(packageName);
-            return p != null && mTasks.running(packageName, p.pid)
-                    && mControl.windowState(p.key) == Lifecycle.Window.FOCUSED;
+            for (AppProcess p : mProcesses.of(packageName)) {
+                if (processOf(p.key) != null && mTasks.running(packageName, p.pid)
+                        && mControl.windowState(p.key) == Lifecycle.Window.FOCUSED) {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 
@@ -1022,7 +1029,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (s.source == null) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         }
-        AppProcess p = processOf(packageName);
+        ProcessKey key = mPackages.process(info);
+        AppProcess p = processOf(key);
         Tasks.Spec spec = new Tasks.Spec(packageName, packageName + "/"
                 + (info.targetActivity != null ? info.targetActivity : info.name),
                 info.taskAffinity, info.launchMode, new Intent.FilterComparison(intent),
@@ -1031,8 +1039,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 new ActivityStarts.Request<>(spec, intent.getFlags(), info.documentLaunchMode,
                         intent.getData(), s.source, s.result,
                         p != null ? p.pid : Tasks.NO_PROCESS),
-                () -> new ActivityRecord(info, intent, s.uid, s.packageName,
-                        mPackages.mainProcess(packageName), p));
+                () -> new ActivityRecord(info, intent, s.uid, s.packageName, key, p));
         boolean created = out.result == ActivityStarts.Result.STARTED;
         ActivityRecord r = out.activity;
         if (created) {
@@ -1084,7 +1091,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             mTimer.schedule(() -> notStarted(key, waiting), PROCESS_WAIT_MS,
                     TimeUnit.MILLISECONDS);
-        } else if (!s.shown && (s.origin == Origin.USER || r.uid != s.asker)) {
+        } else if (!s.shown && (s.origin == Origin.USER || r.uid != s.asker
+                || (s.source != null && s.source.pid != r.pid))) {
+            // For the user, or in another window than what started it.
             focus(r.run());
         }
     }
@@ -1131,9 +1140,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
-     * sysd started the process {@code p} with a window, for {@code named}: the activities that wait for it are
-     * launched. When no start of an app asked for {@code named}, the user
-     * did ({@code launcher}: without naming an activity).
+     * sysd started the process {@code p} with a window, for {@code named}:
+     * the activities that wait for it are launched. When no start of an app
+     * asked for {@code named}, the user did ({@code launcher}: without
+     * naming an activity); one that runs in another process is started
+     * there, and this window closes.
      */
     void attached(ProcessRecord p, ActivityInfo named, boolean launcher) {
         ProcessKey key = p.key;
@@ -1156,8 +1167,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         if (!requested) {
             Start s = openStart(named, launcher);
-            s.shown = true;
+            s.shown = mPackages.process(named).equals(key);
             start(List.of(s));
+            if (!s.shown) {
+                closeIfEmpty(packageName, pid, false);
+            }
         } else if (empty) {
             // Who asked for it finished meanwhile.
             closeIfEmpty(packageName, pid, false);
@@ -1166,9 +1180,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
-    /** The process of {@code packageName} that can show activities, or null; lock held. */
-    private AppProcess processOf(String packageName) {
-        AppProcess p = mProcesses.main(packageName);
+    /** Whether activities of {@code packageName} are in more than one window; lock held. */
+    private boolean severalWindows(String packageName) {
+        int n = 0;
+        for (AppProcess p : mProcesses.of(packageName)) {
+            n += mTasks.running(packageName, p.pid) ? 1 : 0;
+        }
+        return n > 1;
+    }
+
+    /** The process {@code key} if it can show activities, or null; lock held. */
+    private AppProcess processOf(ProcessKey key) {
+        AppProcess p = mProcesses.get(key);
         return p != null && !mEmptied.contains(p.pid) && !mClosing.contains(p.pid) ? p : null;
     }
 
@@ -1621,6 +1644,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /** The activity on top in a window of the app {@code uid}, or null. */
     private synchronized ActivityRecord topOf(int uid) {
+        for (Control.Pkg p : mControl.packagesForUid(uid)) {
+            ActivityRecord front = mTasks.front(p.name);
+            if (front != null) {
+                return front;
+            }
+        }
         for (ActivityRecord a : mActivities.values()) {
             if (a.uid == uid) {
                 ActivityRecord top = mTasks.top(a.component.getPackageName(), a.pid);
@@ -1718,7 +1747,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         @Override
         public boolean held(ActivityRecord r) {
             return r.holds > 0 || (r.handoff != null && r.handoff.holds())
-                    || mTasks.underAnotherPackage(r);
+                    || mTasks.underAnotherWindow(r);
         }
 
         @Override
@@ -2358,17 +2387,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     }
 
     /**
-     * When the activities {@code finished} leave another app's on top of
-     * their task, its window comes forward, if the user was in theirs. With
-     * the lock held.
+     * When the activities {@code finished} leave one of another window on
+     * top of their task (another app's, or of another process), that window
+     * comes forward, if the user was in theirs. With the lock held.
      */
     private void comeBack(List<ActivityRecord> finished) {
         for (ActivityRecord r : finished) {
             Tasks.Task<ActivityRecord> task = mTasks.taskOf(r);
             ActivityRecord next = task != null ? task.top() : null;
-            String from = r.component.getPackageName();
-            if (next != null && next.app != null
-                    && !next.component.getPackageName().equals(from)
+            if (next != null && next.app != null && next.pid != r.pid
                     && mControl.windowState(r.process) == Lifecycle.Window.FOCUSED) {
                 focus(next.run());
                 return;
@@ -2652,7 +2679,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 if (r.component.getPackageName().equals(packageName) && r.pid == run.pid
                         && !mEmptied.contains(r.pid) && mClosing.add(r.pid)) {
                     ActivityRecord root = taskRoot(r);
-                    if (root != null && root.component.getPackageName().equals(packageName)) {
+                    // A window above the root's: the task goes on in that one.
+                    if (root != null && root.pid == run.pid) {
                         removed.add(new Intent(root.intent));
                     }
                     changed.addAll(mTasks.members(r));

@@ -112,14 +112,20 @@ impl WindowManager {
         let Some(h) = self.running_hardening() else {
             return;
         };
-        let Some(package) = self.state().tasks.get(&window).map(|t| t.package.clone()) else {
+        let task = {
+            let g = self.state();
+            g.tasks
+                .get(&window)
+                .map(|t| (t.package.clone(), g.broker.pid(window)))
+        };
+        let Some((package, Some(pid))) = task else {
             return;
         };
         // Checked again: still a window of the app's process.
         let Some(hwnd) = self.state().broker.hwnd(window, &Win32) else {
             return;
         };
-        if let Err(e) = h.window_created(&package, hwnd) {
+        if let Err(e) = h.window_created(pid, hwnd) {
             warn!("app_window_not_hardened", package = package, error = e);
         }
     }
@@ -131,17 +137,17 @@ impl WindowManager {
         }
     }
 
-    /// The app-owned task window of `package` is gone.
-    pub(super) fn hardening_window_gone(&self, package: &str) {
+    /// The app-owned task window of the process `pid` is gone.
+    pub(super) fn hardening_window_gone(&self, pid: u32) {
         if let Some(h) = self.running_hardening() {
-            h.window_destroyed(package);
+            h.window_destroyed(pid);
         }
     }
 
-    /// The process of `package` ended: its windows are no longer watched.
-    pub fn app_exited(&self, package: &str) {
+    /// The app process `pid` ended: its windows are no longer watched.
+    pub fn app_exited(&self, pid: u32) {
         if let Some(h) = self.running_hardening() {
-            h.app_exited(package);
+            h.app_exited(pid);
         }
     }
 
@@ -289,7 +295,7 @@ mod tests {
         send(&mut to_sysd, FromApp::Destroyed);
         assert!(wm.wait_closed(w, Duration::from_secs(5)));
         assert_eq!(wm.location_indicator(package), None);
-        wm.app_exited(package);
+        wm.app_exited(me);
         drop(own);
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -209,8 +209,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         return out;
     }
 
-    /** The package of the caller's window {@code window}; an exception when it is not. */
-    private String ownWindow(IWindow window) {
+    /** The process of the caller's window {@code window}; an exception when it is not one. */
+    private ProcessKey ownWindow(IWindow window) {
         State s;
         synchronized (mStates) {
             s = window != null ? mStates.get(window.asBinder()) : null;
@@ -218,7 +218,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         if (s == null || s.run == null || s.uid != Binder.getCallingUid()) {
             throw new IllegalArgumentException("not a window of the caller");
         }
-        return s.packageName;
+        return s.run.key;
     }
 
     @Override

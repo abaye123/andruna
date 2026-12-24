@@ -37,6 +37,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use andruna_ipc::is_valid_package_name;
+use andruna_pkg::process::Processes;
 
 use crate::Layout;
 use crate::appcontainer::Salt;
@@ -99,8 +100,11 @@ pub trait PackageStore: Send + Sync {
     /// (`ApplicationInfo.processName`, ADR 0262). The default: the package's
     /// name, as Android's for a manifest without one.
     fn main_process(&self, package: &str) -> io::Result<String> {
-        Ok(package.to_string())
+        self.processes(package).map(|p| p.main.clone())
     }
+
+    /// The names of the package's processes.
+    fn processes(&self, package: &str) -> io::Result<std::sync::Arc<Processes>>;
 
     /// Waits until no install, update or uninstall of `package` goes on, so
     /// that its files and its record belong together. The default: there is
@@ -435,6 +439,11 @@ pub fn parse_record(
 }
 
 impl PackageStore for RecordStore {
+    /// A record names no processes: only the main one, named as the package.
+    fn processes(&self, package: &str) -> io::Result<std::sync::Arc<Processes>> {
+        Ok(std::sync::Arc::new(Processes::only(package)))
+    }
+
     fn get(&self, package: &str) -> io::Result<Option<InstalledPackage>> {
         if !is_valid_package_name(package)
             || !crate::packages::is_installed(&self.layout.app_dir(), package)
@@ -487,9 +496,10 @@ pub struct DatabaseStore {
     db: std::sync::Arc<andruna_pkg::store::Store>,
     records: RecordStore,
     microg: std::sync::Arc<crate::microg::Visibility>,
-    /// The names of the main processes read from the installed APKs, with
-    /// the time of the install they are of.
-    main_processes: std::sync::Mutex<std::collections::HashMap<String, (u64, String)>>,
+    /// The names of the processes read from the installed APKs, with the
+    /// time of the install they are of.
+    processes:
+        std::sync::Mutex<std::collections::HashMap<String, (u64, std::sync::Arc<Processes>)>>,
 }
 
 impl DatabaseStore {
@@ -499,7 +509,7 @@ impl DatabaseStore {
             db,
             records,
             microg,
-            main_processes: Default::default(),
+            processes: Default::default(),
         }
     }
 
@@ -556,25 +566,21 @@ impl PackageStore for DatabaseStore {
         self.db.packages()
     }
 
-    fn main_process(&self, package: &str) -> io::Result<String> {
+    fn processes(&self, package: &str) -> io::Result<std::sync::Arc<Processes>> {
         let Some(r) = self.db.get(package) else {
-            return self.records.main_process(package);
+            return self.records.processes(package);
         };
-        let known = || {
-            self.main_processes
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-        };
-        if let Some((of, name)) = known().get(package)
+        let known = || self.processes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((of, p)) = known().get(package)
             && *of == r.updated_ms
         {
-            return Ok(name.clone());
+            return Ok(p.clone());
         }
         let apk = self.db.app_dir(package).join("base.apk");
-        let name = andruna_pkg::process::main_process(&apk)
-            .map_err(|e| io::Error::other(e.to_string()))?;
-        known().insert(package.to_string(), (r.updated_ms, name.clone()));
-        Ok(name)
+        let p = andruna_pkg::process::read(&apk).map_err(|e| io::Error::other(e.to_string()))?;
+        let p = std::sync::Arc::new(p);
+        known().insert(package.to_string(), (r.updated_ms, p.clone()));
+        Ok(p)
     }
 
     fn wait_settled(&self, package: &str) {

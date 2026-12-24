@@ -2,6 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.andruna.remote">
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <application android:name=".App" android:label="Remote" android:hasCode="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar">
@@ -10,6 +11,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".PageActivity" android:process=":page"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name=".RemotePage" android:process=":remote"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name=".TopActivity"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <!-- A process of its own, private to the package. -->
         <service android:name=".RemoteService" android:process=":remote" />
         <service android:name=".RemoteJob" android:process=":remote"

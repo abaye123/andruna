@@ -13,7 +13,7 @@ import java.util.Objects;
  * <p>The tasks are ordered, the front one last. A task holds activities of
  * one package, and of others that were started into it (for a result, or
  * without {@code FLAG_ACTIVITY_NEW_TASK}). Each activity shows in its own
- * package's window: a window shows the activities of its process, those of
+ * process's window: a window shows the activities of its process, those of
  * the front task on top ({@link #stack}). Which task an activity goes to is
  * {@link ActivityStarts}' decision.
  *
@@ -288,6 +288,23 @@ final class Tasks<A> {
         return out;
     }
 
+    /**
+     * The activity of {@code packageName} the user saw last: the topmost one
+     * in the front task that has one, or null.
+     */
+    A front(String packageName) {
+        for (int i = mTasks.size() - 1; i >= 0; i--) {
+            List<Entry<A>> all = mTasks.get(i).mStack;
+            for (int j = all.size() - 1; j >= 0; j--) {
+                Entry<A> e = all.get(j);
+                if (!e.finishing && e.spec.packageName.equals(packageName)) {
+                    return e.activity;
+                }
+            }
+        }
+        return null;
+    }
+
     /** {@code a}'s task, or null. */
     Task<A> taskOf(A a) {
         for (Task<A> t : mTasks) {
@@ -536,10 +553,11 @@ final class Tasks<A> {
     }
 
     /**
-     * Whether another package's activity is above {@code a} in its task:
+     * Whether an activity of another window is above {@code a} in its task,
+     * another package's or of another process of its own (ADR 0262):
      * {@code a} stays paused, though its window may show beside that one's.
      */
-    boolean underAnotherPackage(A a) {
+    boolean underAnotherWindow(A a) {
         Task<A> t = taskOf(a);
         if (t == null) {
             return false;
@@ -547,7 +565,8 @@ final class Tasks<A> {
         Entry<A> mine = t.entry(a);
         for (int i = t.mStack.indexOf(mine) + 1; i < t.mStack.size(); i++) {
             Entry<A> e = t.mStack.get(i);
-            if (!e.finishing && !e.spec.packageName.equals(mine.spec.packageName)) {
+            if (!e.finishing && (e.pid != mine.pid
+                    || !e.spec.packageName.equals(mine.spec.packageName))) {
                 return true;
             }
         }

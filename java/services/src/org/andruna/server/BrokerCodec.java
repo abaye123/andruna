@@ -609,6 +609,8 @@ public final class BrokerCodec {
         public int retryAfter;
         // DRAG and DRAG_ACCEPT (with name, action and clip).
         public long drag;
+        /** DRAG: the process whose window it is over. */
+        public String process;
         public int x;
         public int y;
         // Notices.
@@ -788,7 +790,7 @@ public final class BrokerCodec {
             case TAKE_PICTURE -> w.caller(m.caller);
             case DRAG_ACCEPT -> w.caller(m.caller).u64(m.drag).bool(m.flag);
             case DRAG -> {
-                w.u64(m.drag).str(m.name).u8(m.action);
+                w.u64(m.drag).str(m.name).str(m.process).u8(m.action);
                 if (m.action == DRAG_ENTER || m.action == DRAG_MOVE || m.action == DRAG_DROP) {
                     w.u64(m.x).u64(m.y);
                 }
@@ -1212,6 +1214,7 @@ public final class BrokerCodec {
             case DRAG -> {
                 m.drag = r.u64();
                 m.name = r.str();
+                m.process = r.str();
                 m.action = r.u8();
                 if (m.action < DRAG_ENTER || m.action > DRAG_END) {
                     throw new DecodeException("drag step " + m.action);

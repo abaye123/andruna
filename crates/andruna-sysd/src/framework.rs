@@ -55,6 +55,8 @@
 //!                                                     the activity there (ADR 0187)
 //! start-failed <package> <process> <reason...>        a `start-process` or `start` was refused
 //!                                                     (ADR 0187)
+//! process-windows own|main                            whether each process has a window for its
+//!                                                     activities, or the main one for all (ADR 0262)
 //! process-limits <cached> <cached per app> <cached memory, bytes>
 //!                                                     how many processes nobody needs are kept
 //!                                                     (ADR 0262, [`crate::process_limits`])
@@ -205,12 +207,12 @@
 //! A line about a run that is over does nothing (it was on its way when the
 //! process ended), also when the process runs again meanwhile.
 //!
-//! A `start-process` names any process of the package: its services,
-//! receivers and providers run in the process their manifest names, each
-//! process once (ADR 0262). Activities run in the main process only so far:
-//! a `start` for another one is answered with `start-failed`. So is a
-//! `start-process` sysd got before the package was stopped, or while it is
-//! being stopped: no process of it comes in between.
+//! Every component runs in the process its manifest names, each process
+//! once, and one with activities has a window of its own (ADR 0262). When
+//! sysd owns the windows a package has one window, so its activities all
+//! run in the main process (`process-windows main`). A `start-process` sysd
+//! got before the package was stopped, or while it is being stopped, is
+//! answered with `start-failed`: no process of it comes in between.
 //!
 //! sysd answers `activity` with the task window's `task-config` once the
 //! compositor applied the attributes (a non-resizable activity's fixed
@@ -1154,6 +1156,12 @@ pub fn process_limits_line(l: &crate::process_limits::ProcessLimits) -> String {
     )
 }
 
+/// The control line saying whether activities of another process than the
+/// main one run in it, in its own window, or in the main one.
+pub fn process_windows_line(own: bool) -> String {
+    format!("process-windows {}\n", if own { "own" } else { "main" })
+}
+
 /// The control line with the private memory of a process that became
 /// cached.
 pub fn process_memory_line(run: &Run, bytes: u64) -> String {
@@ -1464,6 +1472,8 @@ struct State {
     closed: bool,
     /// The sequence number of each process's last launch.
     launched: HashMap<ProcessKey, u64>,
+    /// The process of each package that got a window last.
+    shown: HashMap<String, ProcessKey>,
     /// The launch of each process's last run that attached, and its id.
     attached: HashMap<ProcessKey, (u64, u32)>,
     resumed: HashMap<ProcessKey, Resumed>,
@@ -1503,6 +1513,20 @@ fn of_package<'a, V>(m: &'a HashMap<ProcessKey, V>, package: &str) -> Option<&'a
         .filter(|(k, _)| k.package == package)
         .min_by_key(|(k, _)| (k.process.contains(':'), *k))
         .map(|(_, v)| v)
+}
+
+/// What `m` has of the process of `package` that got a window last: how a
+/// process beside it fared says nothing about that window. With none known
+/// so far, as [`of_package`].
+fn of_shown<'a, V>(
+    shown: &HashMap<String, ProcessKey>,
+    m: &'a HashMap<ProcessKey, V>,
+    package: &str,
+) -> Option<&'a V> {
+    match shown.get(package) {
+        Some(key) => m.get(key),
+        None => of_package(m, package),
+    }
 }
 
 /// At most this many bytes of control lines wait for the system server
@@ -2435,7 +2459,7 @@ impl SystemServer {
         activity: Option<&str>,
         background: bool,
     ) -> io::Result<()> {
-        self.begin_launch(key, Some(seq));
+        self.begin_launch(key, Some(seq), !background);
         self.send(&launch_line(seq, key, uid, activity, background))
     }
 
@@ -2443,8 +2467,11 @@ impl SystemServer {
     /// `seq` is the new process's launch; without one the process of the
     /// last launch goes on, and its end still fails what waits for it
     /// ([`Self::app_ended`]).
-    fn begin_launch(&self, key: &ProcessKey, seq: Option<u64>) {
+    fn begin_launch(&self, key: &ProcessKey, seq: Option<u64>, window: bool) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if window {
+            s.shown.insert(key.package.clone(), key.clone());
+        }
         if let Some(seq) = seq {
             s.launched.insert(key.clone(), seq);
         }
@@ -2455,13 +2482,19 @@ impl SystemServer {
 
     /// Has `activity` launched in the running process of `run`, which has a window now ([`window_opened_line`]).
     pub fn window_opened(&self, run: &Run, activity: Option<&str>) -> io::Result<()> {
-        self.begin_launch(&run.key, None);
+        self.begin_launch(&run.key, None, true);
         self.send(&window_opened_line(run, activity))
     }
 
     /// Tells the activity manager whether the PC is short of memory.
     pub fn memory(&self, low: bool) -> io::Result<()> {
         self.send(&memory_line(low))
+    }
+
+    /// Tells the activity manager whether every process shows its activities
+    /// in a window of its own (ADR 0262).
+    pub fn process_windows(&self, own: bool) -> io::Result<()> {
+        self.send(&process_windows_line(own))
     }
 
     /// Tells the activity manager how many processes may be kept.
@@ -2565,7 +2598,7 @@ impl SystemServer {
         let end = Instant::now() + timeout;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if let Some(t) = of_package(&s.drawn, package) {
+            if let Some(t) = of_shown(&s.shown, &s.drawn, package) {
                 return Some(*t);
             }
             if s.closed {
@@ -2592,7 +2625,7 @@ impl SystemServer {
         let end = Instant::now() + timeout;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if let Some(v) = of_package(&s.configured, package)
+            if let Some(v) = of_shown(&s.shown, &s.configured, package)
                 && v.len() > seen
             {
                 return Ok(v.clone());
@@ -2618,10 +2651,10 @@ impl SystemServer {
         let end = Instant::now() + timeout;
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if let Some(r) = of_package(&s.resumed, package) {
+            if let Some(r) = of_shown(&s.shown, &s.resumed, package) {
                 return Ok(r.clone());
             }
-            if let Some(f) = of_package(&s.failed, package) {
+            if let Some(f) = of_shown(&s.shown, &s.failed, package) {
                 return Err(format!("the launch of {package} failed: {f}"));
             }
             if s.closed {
@@ -3713,6 +3746,8 @@ mod tests {
     }
     #[test]
     fn the_lines_of_the_process_limits() {
+        assert_eq!(process_windows_line(true), "process-windows own\n");
+        assert_eq!(process_windows_line(false), "process-windows main\n");
         assert_eq!(
             process_limits_line(&crate::process_limits::ProcessLimits::DEFAULT),
             "process-limits 4 2 536870912\n"
@@ -3783,5 +3818,13 @@ mod tests {
         s.on_line("@andruna resumed a.b a.b 71 a.b/.Late");
         s.on_line("@andruna resumed a.b a.b 73 a.b/.Main");
         assert_eq!(s.wait_resumed("a.b", soon).unwrap().pid, 73);
+        // Both end and the app opens again: the end of the one beside it is
+        // not the new launch's.
+        s.launch(4, push, 10_001, None, true).unwrap();
+        s.app_ended(push, 4, "stopped");
+        s.app_ended(main, 3, "stopped");
+        s.launch(5, main, 10_001, None, false).unwrap();
+        let e = s.wait_resumed("a.b", soon).unwrap_err();
+        assert!(e.starts_with("no activity"), "{e}");
     }
 }

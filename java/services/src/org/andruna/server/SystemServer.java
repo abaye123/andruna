@@ -39,7 +39,6 @@ public final class SystemServer {
         }
         Packages packages = new Packages(control);
         control.setPackageFilesListener(packages::forget);
-        control.setMainProcess(packages::mainProcess);
         // Component enabled states apps set, kept across runs in the
         // system server's data, forgotten when the package is uninstalled.
         packages.setComponentStates(new ComponentStates(new java.io.File(
@@ -239,6 +238,11 @@ public final class SystemServer {
             @Override
             public void onProcessLimits(ProcessRanking.Limits limits) {
                 am.states().setLimits(limits);
+            }
+
+            @Override
+            public void onOwnWindows(boolean own) {
+                packages.setOwnWindows(own);
             }
 
             @Override

@@ -2278,15 +2278,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   so the binding to a text to speech engine is held for the app's main
   process. Proper: find the process by the callback the app sends.
   (java/services ActivityManagerService.java `bindSpeechEngine`)
-- **Activities and isolated services run in the main process** whatever the
-  manifest says, until stages 4 and 5. An app whose service shares static
-  state with an activity of the same named process does not find it there.
+- **Isolated services run in the main process**, until stage 5.
   (java/services Packages.java `process`)
-- **A web view's data directory has no suffix** - every process of an app has
-  the same browser profile, so a second process gets Android's exception
-  also after `WebView.setDataDirectorySuffix`. Proper: a profile for each
-  suffix, stage 4. (java/webkit DataDirLock.java,
-  crates/andruna-app/src/host.rs `start_framework`)
 - **A futex wake does not reach other processes** - a wait on shared memory
   looks at the word every 10 ms instead (every millisecond at first), and
   `FUTEX_WAKE` does not count waiters elsewhere. A wake without a change of

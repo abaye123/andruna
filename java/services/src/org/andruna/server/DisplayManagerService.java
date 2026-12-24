@@ -98,15 +98,10 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
         return super.onTransact(code, data, reply, flags);
     }
 
-    /** The package of {@code uid}, or null (the system, unknown uids). */
-    private String packageOf(int uid) {
-        List<Control.Pkg> p = mControl.packagesForUid(uid);
-        return p.isEmpty() ? null : p.get(0).name;
-    }
-
-    /** The display {@code uid}'s windows are on. */
-    Control.DisplaySpec displayOf(int uid) {
-        return mControl.displayFor(packageOf(uid));
+    /** The display the window of the process {@code pid} is on. */
+    Control.DisplaySpec displayOf(int pid) {
+        ProcessRun run = mControl.runs().of(pid);
+        return mControl.displayFor(run != null ? run.key : null);
     }
 
     /** The display's DisplayInfo. */
@@ -210,7 +205,7 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
         if (displayId != Display.DEFAULT_DISPLAY) {
             return null;
         }
-        return info(displayOf(Binder.getCallingUid()));
+        return info(displayOf(Binder.getCallingPid()));
     }
 
     @Override

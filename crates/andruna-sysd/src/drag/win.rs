@@ -72,6 +72,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, PCWSTR, Ref, implement, w};
 
 use super::{Drags, MAX_FILES, MAX_TEXT, Offer, Source};
+use crate::processes::ProcessKey;
 use crate::{info, warn};
 
 /// The class of the window OLE captures the mouse with while `DoDragDrop`
@@ -93,7 +94,8 @@ const SETTLED: Duration = Duration::from_millis(500);
 /// An app's window drags can go to.
 #[derive(Clone, Debug)]
 pub struct Target {
-    pub package: String,
+    /// Whose window it is.
+    pub process: ProcessKey,
     pub hwnd: isize,
     /// Where the app's surfaces are, in client coordinates: left, top,
     /// right, bottom.
@@ -125,7 +127,7 @@ impl Place {
 #[implement(IDropTarget)]
 struct DropTarget {
     drags: Arc<Drags>,
-    package: String,
+    process: ProcessKey,
     place: std::rc::Rc<Cell<Place>>,
     /// Who drags, instead of the COM caller: tests, which call in process.
     source: Option<Source>,
@@ -178,7 +180,7 @@ impl IDropTarget_Impl for DropTarget_Impl {
             let source = self.source();
             let offer = offer(data.as_ref(), source);
             self.drags
-                .enter(&self.package, source, &offer, self.place.get().local(at))
+                .enter(&self.process, source, &offer, self.place.get().local(at))
         });
         Ok(())
     }
@@ -190,14 +192,14 @@ impl IDropTarget_Impl for DropTarget_Impl {
         effect: *mut DROPEFFECT,
     ) -> windows::core::Result<()> {
         answer(effect, || {
-            self.drags.over(&self.package, self.place.get().local(at))
+            self.drags.over(&self.process, self.place.get().local(at))
         });
         Ok(())
     }
 
     fn DragLeave(&self) -> windows::core::Result<()> {
         if !busy() {
-            self.drags.leave(&self.package);
+            self.drags.leave(&self.process);
         }
         Ok(())
     }
@@ -217,30 +219,30 @@ impl IDropTarget_Impl for DropTarget_Impl {
         answer(effect, || {
             let source = self.source();
             let offer = offer(data.as_ref(), source);
-            self.drags.drop_at(&self.package, source, &offer, at)
+            self.drags.drop_at(&self.process, source, &offer, at)
         });
         if !nested {
             // Not taken (a move only): the app still hears that it left.
-            self.drags.leave(&self.package);
+            self.drags.leave(&self.process);
         }
         Ok(())
     }
 }
 
-/// The drop target sysd puts over `package`'s window whose content starts
+/// The drop target sysd puts over the window of `process` whose content starts
 /// at `origin` on the screen, for tests that call it in this process: a
 /// drag by `source`.
 #[doc(hidden)]
 pub fn target_for_test(
     drags: Arc<Drags>,
-    package: &str,
+    process: &ProcessKey,
     origin: (i32, i32),
     scale: f32,
     source: Source,
 ) -> IDropTarget {
     DropTarget {
         drags,
-        package: package.to_string(),
+        process: process.clone(),
         place: std::rc::Rc::new(Cell::new(Place {
             x: origin.0,
             y: origin.1,
@@ -794,7 +796,7 @@ fn cover(drags: &Arc<Drags>, target: Target) -> windows::core::Result<Cover> {
     };
     let t: IDropTarget = DropTarget {
         drags: drags.clone(),
-        package: target.package,
+        process: target.process,
         place,
         source: None,
     }

@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 
 use andruna_compositor::android::keycode;
 use andruna_compositor::compositor::WindowId;
+use andruna_compositor::drive::Gesture;
+use andruna_compositor::sys::win::{self, Hwnd};
 use andruna_sysd::process_limits::ProcessLimits;
 
 #[allow(dead_code)]
@@ -29,6 +31,7 @@ use apps::{Env, STEP};
 const APP: &str = "org.andruna.remote";
 const REMOTE: &str = "org.andruna.remote:remote";
 const COMMON: &str = "org.andruna.common";
+const PAGE: &str = "org.andruna.remote:page";
 const OTHER: &str = "org.andruna.remoteother";
 
 struct T {
@@ -83,9 +86,50 @@ impl T {
     /// The main process, its window and nothing of a crash.
     fn main_lives(&self) {
         assert_eq!(self.env.supervisor.host_pid(APP), Some(self.main));
-        assert_eq!(
-            self.env.supervisor.windows().window_of(APP),
-            Some(self.window)
+        let wm = self.env.supervisor.windows();
+        assert_eq!(wm.windows_of_process(APP, self.main), [self.window]);
+    }
+
+    /// Opens an activity with `key` in the main process, waits until the
+    /// one that reports as `who` is resumed and focuses its window; the
+    /// process and the window.
+    fn page(&self, key: i32, who: &str, process: &str) -> (u32, WindowId) {
+        let from = self.now();
+        self.env.key(self.window, key);
+        let made = self.after(from, &format!("{who} created in "));
+        self.after(from, &format!("{who} resumed"));
+        self.after(from, "main paused");
+        assert!(made.contains(" root false by "), "{made}");
+        let pid = self.pid(process);
+        assert_eq!(number(&made, "in"), pid);
+        let wm = self.env.supervisor.windows();
+        let own = wm.windows_of_process(APP, pid);
+        assert_eq!(own.len(), 1, "{who}: {own:?}");
+        wm.first_frame(own[0], STEP).expect("its first frame");
+        self.env.focus(own[0]);
+        self.after(from, &format!("{who} focus true"));
+        (pid, own[0])
+    }
+
+    /// Presses a key that closes the window, which may be gone before the
+    /// key is up.
+    fn last_key(&self, window: WindowId, code: i32) {
+        let key = Gesture::Key {
+            code,
+            modifiers: vec![],
+        };
+        let _ = self.env.supervisor.windows().drive(window, &key);
+    }
+
+    fn hwnd(&self, window: WindowId) -> Hwnd {
+        let wm = self.env.supervisor.windows();
+        Hwnd(wm.native_window(window).expect("a native window"))
+    }
+
+    fn closed(&self, window: WindowId) {
+        assert!(
+            self.env.supervisor.windows().wait_closed(window, STEP),
+            "the window stays"
         );
     }
 
@@ -312,7 +356,7 @@ fn a_stop_reaches_every_process() {
     t.env.focus(window);
     let from = t.now();
     s.stop(APP).expect("stop");
-    assert!(names(&t.env, APP).is_empty(), "{:?}", s.process_ids(APP));
+    until(&t.env, APP, &[], STEP);
     std::thread::sleep(Duration::from_secs(3));
     assert!(names(&t.env, APP).is_empty(), "{:?}", s.process_ids(APP));
     let after: Vec<String> = t.env.reports().split_off(from);
@@ -391,5 +435,202 @@ fn a_second_process_gets_androids_webview_exception() {
         r.starts_with("main web Using WebView from more than one process at once"),
         "{r}"
     );
+    t.main_lives();
+}
+
+/// Clearing the data and taking a permission back end every process of the
+/// app, and none comes back by itself with what it had.
+#[test]
+fn clearing_data_and_a_revoked_permission_reach_every_process() {
+    const CALENDAR: &str = "android.permission-group.CALENDAR";
+    let Some(t) = T::new("remote-cleared") else {
+        return;
+    };
+    let s = t.env.supervisor.clone();
+    s.set_permission(APP, CALENDAR, true).expect("allow");
+    assert_eq!(names(&t.env, APP), [APP], "allowing ends nothing");
+    t.ask(keycode::S, ":remote service start first");
+    let pids = s.process_ids(APP);
+    assert_eq!(pids.len(), 2, "{pids:?}");
+    s.set_permission(APP, CALENDAR, false).expect("take back");
+    for (name, pid) in &pids {
+        let r = s.wait_exit(APP, *pid, STEP).expect("its end");
+        assert_eq!(&r.key.process, name);
+        assert!(r.stopped && r.crash.is_none(), "{r:?}");
+    }
+
+    // The files of both processes go.
+    until(&t.env, APP, &[], STEP);
+    let (window, _) = t.env.open(APP);
+    t.env.focus(window);
+    let from = t.now();
+    t.env.key(window, keycode::B);
+    t.after(from, "main connected");
+    t.env.key(window, keycode::F);
+    t.after(from, "main files free ");
+    t.env.key(window, keycode::S);
+    t.after(from, ":remote service start first");
+    assert_eq!(s.process_ids(APP).len(), 2);
+    let data = t.env.store.data_dir(APP);
+    let ctx = andruna_sysd::Context {
+        layout: t.env.layout.clone(),
+        activity: std::sync::Arc::new(andruna_sysd::Activity::new(Duration::from_secs(3600))),
+        supervisor: s.clone(),
+        store: t.env.store.clone(),
+        started: Instant::now(),
+        test_dialogs: false,
+        test_automation: false,
+        installs: Default::default(),
+    };
+    let from = t.now();
+    let r = andruna_sysd::pkg::clear_data(&ctx, APP, false);
+    assert!(
+        matches!(r, andruna_ipc::Response::DataCleared { .. }),
+        "{r:?}"
+    );
+    let left: Vec<_> = std::fs::read_dir(&data).unwrap().flatten().collect();
+    assert!(left.is_empty(), "{left:?}");
+    // The sticky service does not come back after a clear.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(names(&t.env, APP).is_empty(), "{:?}", s.process_ids(APP));
+    let after: Vec<String> = t.env.reports().split_off(from);
+    assert!(!after.iter().any(|l| l.contains("starts in")), "{after:?}");
+}
+
+/// An activity whose manifest names another process runs there, in a window
+/// of that process over the app's, in the caller's task: its result comes
+/// back, and its end uncovers the caller.
+#[test]
+fn an_activity_of_another_process_has_a_window_there() {
+    let Some(t) = T::new("remote-activity") else {
+        return;
+    };
+    let (pid, page) = t.page(keycode::A, ":page PageActivity", PAGE);
+    assert_ne!(pid, t.main);
+    assert_ne!(page, t.window);
+    let task = |r: &str| number(r, "task");
+    let first = t.after(0, ":page PageActivity created");
+    let (over, under) = (t.hwnd(page), t.hwnd(t.window));
+    assert_eq!(win::window_rect(over), win::window_rect(under));
+
+    // An activity of the main process above it: in the main one's window.
+    let from = t.now();
+    t.env.key(page, keycode::T);
+    let top = t.after(from, "main TopActivity created");
+    assert_eq!(task(&top), task(&first), "one task");
+    t.after(from, ":page PageActivity paused");
+    t.after(from, "main TopActivity resumed");
+    assert_eq!(t.env.supervisor.windows().windows_of(APP).len(), 2);
+    t.env.focus(t.window);
+    t.after(from, "main TopActivity focus true");
+    let from = t.now();
+    t.env.key(t.window, keycode::Y);
+    t.after(from, ":page PageActivity resumed");
+    assert!(
+        !t.env.reports()[from..].iter().any(|l| l == "main resumed"),
+        "the one below was resumed: {:?}",
+        t.env.reports()
+    );
+
+    // Its result, from its process.
+    t.env.focus(page);
+    let from = t.now();
+    t.last_key(page, keycode::Y);
+    let r = t.after(from, "main page result ");
+    assert_eq!(r, format!("main page result 1 5 from {pid}"));
+    t.after(from, "main resumed");
+    t.closed(page);
+    t.main_lives();
+
+    // Once more, in the same process.
+    let (again, page) = t.page(keycode::A, ":page PageActivity", PAGE);
+    assert_eq!(again, pid, "a second process");
+    assert_eq!(t.count(":page starts in "), 1);
+
+    // The user closes that window: the caller hears of it as of a cancel.
+    let from = t.now();
+    win::post(t.hwnd(page), 0x0010 /* WM_CLOSE */);
+    t.after(from, "main page result 1 0 from 0");
+    t.after(from, "main resumed");
+    t.closed(page);
+    t.main_lives();
+}
+
+/// The crash of a process with an activity: the one below comes back, and
+/// the main process goes on.
+#[test]
+fn the_crash_of_an_activitys_process_uncovers_the_caller() {
+    let Some(t) = T::new("remote-page-crash") else {
+        return;
+    };
+    let (pid, page) = t.page(keycode::A, ":page PageActivity", PAGE);
+    let from = t.now();
+    t.last_key(page, keycode::X);
+    let r = t.env.supervisor.wait_exit(APP, pid, STEP);
+    let r = r.expect("its end");
+    assert_eq!(r.key.process, PAGE);
+    assert!(r.crash.is_some(), "{r:?}");
+    t.after(from, "main page result 1 0 from 0");
+    t.after(from, "main resumed");
+    t.closed(page);
+    t.main_lives();
+    t.env.focus(t.window);
+
+    // And opens again.
+    let (next, page) = t.page(keycode::A, ":page PageActivity", PAGE);
+    assert_ne!(next, pid);
+
+    // A stop ends both, with their windows.
+    t.env.supervisor.stop(APP).expect("stop");
+    until(&t.env, APP, &[], STEP);
+    t.closed(page);
+    t.closed(t.window);
+}
+
+/// A process that runs for its service gets a window for an activity, and
+/// goes on without it.
+#[test]
+fn a_services_process_shows_an_activity() {
+    let Some(t) = T::new("remote-service-activity") else {
+        return;
+    };
+    t.ask(keycode::S, ":remote service start first");
+    let service = t.pid(REMOTE);
+    let (pid, window) = t.page(keycode::R, ":remote RemotePage", REMOTE);
+    assert_eq!(pid, service, "the service's process");
+    let from = t.now();
+    t.last_key(window, keycode::Y);
+    t.after(from, &format!("main page result 2 5 from {pid}"));
+    t.closed(window);
+    t.env.focus(t.window);
+    t.ask(keycode::B, "main connected");
+    let who = t.ask(keycode::Q, "main who ");
+    assert_eq!(who, format!("main who {service} created 1"));
+    t.main_lives();
+}
+
+/// `WebView.setDataDirectorySuffix` gives a process web views of its own
+/// beside the main process's.
+#[test]
+fn a_process_with_a_suffix_has_web_views_of_its_own() {
+    let Some(t) = T::new("remote-suffix") else {
+        return;
+    };
+    t.ask(keycode::B, "main connected");
+    t.ask(keycode::W, "main web ");
+    let (_, page) = t.page(keycode::A, ":page PageActivity", PAGE);
+    let from = t.now();
+    t.env.key(page, keycode::W);
+    let r = t.after(from, ":page PageActivity web ");
+    assert_eq!(r, ":page PageActivity web made");
+    let data = t.env.store.data_dir(APP);
+    let end = Instant::now() + STEP;
+    while !["webview2", "webview2_page"]
+        .iter()
+        .all(|d| data.join(d).join("EBWebView").is_dir())
+    {
+        assert!(Instant::now() < end, "no profile of its own");
+        std::thread::sleep(Duration::from_millis(50));
+    }
     t.main_lives();
 }

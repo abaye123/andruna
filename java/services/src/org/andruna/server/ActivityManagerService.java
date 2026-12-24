@@ -892,15 +892,15 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             ApplicationInfo ai = mPackages.applicationInfo(l.packageName, 0);
             ComponentName cn = l.background ? null : mPackages.resolve(l.packageName, l.activity);
             ActivityInfo target = cn != null ? mPackages.activityInfo(cn, 0) : null;
-            // Activities run in the main process only (ADR 0262); another
-            // one runs the components whose manifest entry names it.
+            // A process runs the components whose manifest entry names it
+            // (ADR 0262). The main one can be started by package, without
+            // knowing where the activity runs: the launch below then starts
+            // that one's process.
             boolean main = ai != null && l.key.processName.equals(ai.processName);
-            boolean known = main || (ai != null && l.background && mPackages.hasProcess(l.key));
+            boolean known = main || (ai != null && mPackages.hasProcess(l.key));
             if (!known || (target == null && !l.background)) {
                 String why = ai == null ? "the package cannot be read"
-                        : !known && l.background ? "no component runs in the process "
-                                + l.key.processName
-                        : !known ? "its activities run in the process " + ai.processName
+                        : !known ? "no component runs in the process " + l.key.processName
                         : !ai.enabled ? "the app is disabled"
                         : l.activity == null ? "it has no launcher activity"
                         : "it has no activity " + l.activity;

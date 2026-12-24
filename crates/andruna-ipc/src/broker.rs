@@ -1209,11 +1209,12 @@ pub enum Notice {
     /// 0136, ADR 0153). Empty: every app's. The location service asks
     /// again for the package's registrations at once.
     LocationChanged { package: String },
-    /// A drag from Windows over `package`'s window (ADR 0241); `drag` is
-    /// the same number for all of one drag.
+    /// A drag from Windows over the window of `package`'s process
+    /// `process` (ADR 0241); `drag` is the same number for all of one drag.
     Drag {
         drag: u64,
         package: String,
+        process: String,
         step: DragStep,
     },
     /// The accounts sysd keeps changed without a call of the system
@@ -2180,10 +2181,12 @@ impl Message {
             Message::Notice(Notice::Drag {
                 drag,
                 package,
+                process,
                 step,
             }) => {
                 w.u64(*drag);
                 w.str(package);
+                w.str(process);
                 let (what, at, clip) = match step {
                     DragStep::Enter { x, y, clip } => (0, Some((x, y)), Some(clip)),
                     DragStep::Move { x, y } => (1, Some((x, y)), None),
@@ -2489,6 +2492,7 @@ impl Message {
             kind::DRAG => {
                 let drag = r.u64()?;
                 let package = r.str()?;
+                let process = r.str()?;
                 let what = r.u8()?;
                 let (mut x, mut y) = (0, 0);
                 if matches!(what, 0 | 1 | 3) {
@@ -2514,6 +2518,7 @@ impl Message {
                 Message::Notice(Notice::Drag {
                     drag,
                     package,
+                    process,
                     step,
                 })
             }

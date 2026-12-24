@@ -3,8 +3,8 @@
 **Status:** proposed, until the maintainer's review. Supporting
 `android:process` is the maintainer's wish, and the points that were open are
 decided (2026-12-24, below). Built so far: the keys (stage 2) and the
-processes of services, receivers, providers and jobs (stage 3). Activities
-and isolated services still run in the main process.
+processes of services, receivers, providers and jobs (stage 3) and of
+activities (stage 4). Isolated services still run in the main process.
 
 ## Context
 An Android app can give a component a process of its own
@@ -43,7 +43,8 @@ name of the process everywhere, in sysd and in the system server.
 3. **Services, receivers, providers and jobs in their own process (built)**;
    clients and results of ordered broadcasts by process;
    `Process.killProcess` of a sibling, `/proc` and shared futexes.
-4. Activities in another process; the web view's data directory suffix.
+4. **Activities in another process; the web view's data directory suffix
+   (built).**
 5. Isolated services: an id of 99000 to 99999, an AppContainer of their own,
    no permissions, nothing allowed by default.
 6. Stream sockets between processes.
@@ -82,8 +83,27 @@ name of the process everywhere, in sysd and in the system server.
   does not cross processes.
 - **Web view.** The first process that uses it holds a lock on
   `app_webview/webview_data.lock`; another gets Android's exception (only a
-  log line when the app targets an API below 28), with a
-  `setDataDirectorySuffix` too until stage 4.
+  log line when the app targets an API below 28).
+
+## Stage 4, as built
+- **A window per process.** Each process with activities has one window and
+  draws only that one. A task can go through several: its activities are one
+  stack in the system server, each process shows its part, and only the
+  activity on top of the task is resumed. A new window opens where the
+  package's visible one is and in its size; from there the user moves it.
+- **The window closes** with the last activity of its process in it, when
+  its process ends, or by the user, who then finishes that window's
+  activities only; when the task began in that window, the whole task.
+- **Opening the app** brings forward the window of the activity on top.
+- **Which window is meant** is always said by the process: focus, drags,
+  secure content, the title bar's color, the size and the state. What the
+  user sets for an app (its size, "always on top") stays by package.
+- **`window_owner=sysd`**: sysd says `process-windows main`, and all
+  activities run in the main process, as before.
+- **Web view.** `WebView.setDataDirectorySuffix` gives the process a
+  directory, a lock and a browser profile of its own
+  (`webview2_<suffix>`). The Google sign-in keeps its one profile, which
+  sysd deletes.
 
 ## Decided by the maintainer on 2026-12-24
 | Question | Decision |
@@ -99,12 +119,10 @@ name of the process everywhere, in sysd and in the system server.
 - With stage 3 an app whose manifest names processes uses more memory: each
   is a whole runtime. microG can have three beside its main one:
   `:persistent` with the push connection, `com.google.android.gms.unstable`,
-  and `:ui` for its one service there, while the activities of `:ui` stay in
-  the main one until stage 4.
-- A service of `:ui` that shares static state with that process's activities
-  does not find them there until stage 4.
+  and `:ui` with its screens, the sign-in among them.
+- An app that opens an activity of another process shows two windows, one
+  over the other, and two buttons in the taskbar's group.
 - Not known yet: whether an isolated container can read the runtime it needs,
-  what a container per run costs at start, and whether several processes can
-  share one web view data directory.
+  and what a container per run costs at start.
 - What stage 2 left simpler is in
   [quality-debt.md](../plan/quality-debt.md).

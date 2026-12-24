@@ -310,30 +310,39 @@ public final class Packages {
     }
 
     /**
-     * The process {@code info}, a service, a receiver or a provider, runs in
-     * (ADR 0262): the one its manifest names, by default the main one. An
-     * isolated service has no process of its own yet and runs in the main
-     * one.
+     * The process the component {@code info} runs in (ADR 0262): the one its
+     * manifest names, by default the main one. An isolated service has no
+     * process of its own yet and runs in the main one; so do activities
+     * while sysd's own process has the windows ({@link #setOwnWindows}).
      */
     ProcessKey process(ComponentInfo info) {
         ProcessKey main = mainProcess(info.packageName);
         boolean isolated = info instanceof android.content.pm.ServiceInfo
                 && (((android.content.pm.ServiceInfo) info).flags
                         & android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
-        return info.processName == null || isolated ? main
+        boolean noWindow = info instanceof ActivityInfo && !mOwnWindows;
+        return info.processName == null || isolated || noWindow ? main
                 : new ProcessKey(info.packageName, info.processName);
     }
 
+    /** Whether each app process has a window of its own (ADR 0172). */
+    private volatile boolean mOwnWindows = true;
+
+    void setOwnWindows(boolean own) {
+        mOwnWindows = own;
+    }
+
     /**
-     * Whether a service, a receiver or a provider of the package runs in
-     * {@code process}, which is not its main one.
+     * Whether a component of the package runs in {@code process}, which is
+     * not its main one.
      */
     boolean hasProcess(ProcessKey process) {
         PackageParser.Package p = get(process.packageName);
         if (p == null) {
             return false;
         }
-        return p.services.stream().anyMatch(s -> process.equals(process(s.info)))
+        return p.activities.stream().anyMatch(a -> process.equals(process(a.info)))
+                || p.services.stream().anyMatch(s -> process.equals(process(s.info)))
                 || p.receivers.stream().anyMatch(r -> process.equals(process(r.info)))
                 || p.providers.stream().anyMatch(r -> process.equals(process(r.info)));
     }

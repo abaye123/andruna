@@ -227,7 +227,8 @@ public final class NfcService extends UnsupportedINfcAdapter {
     // --- who gets cards --------------------------------------------------------
 
     private boolean hasFocus(Ask a) {
-        return mControl.windowState(a.packageName) == Lifecycle.Window.FOCUSED;
+        ProcessRun run = mControl.runs().of(a.pid);
+        return run != null && mControl.windowState(run.key) == Lifecycle.Window.FOCUSED;
     }
 
     /** What the app with the focus asked for: its reader mode first. */

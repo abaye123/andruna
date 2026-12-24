@@ -71,6 +71,15 @@ impl PackageStore for Offline {
     fn get_installed(&self, package: &str) -> io::Result<Option<InstalledPackage>> {
         offline(self.0.get_installed(package))
     }
+    fn processes(&self, package: &str) -> io::Result<Arc<andruna_pkg::process::Processes>> {
+        self.0.processes(package)
+    }
+    fn wait_settled(&self, package: &str) {
+        self.0.wait_settled(package);
+    }
+    fn is_changing(&self, package: &str) -> bool {
+        self.0.is_changing(package)
+    }
     fn microg(&self) -> Option<Arc<microg::Visibility>> {
         self.0.microg()
     }

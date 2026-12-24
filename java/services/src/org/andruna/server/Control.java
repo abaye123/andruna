@@ -38,6 +38,8 @@ import java.util.Map;
  * process-exit &lt;run&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
  * start-failed &lt;package&gt; &lt;process&gt; &lt;reason...&gt;
  * process-limits &lt;cached&gt; &lt;cached per app&gt; &lt;cached memory&gt;
+ * process-windows own|main (whether activities of another process than the
+ *     main one run in it, in a window of its own, ADR 0262)
  * process-memory &lt;run&gt; &lt;bytes&gt;
  * window-opened &lt;run&gt; &lt;activity|-&gt;
  * package-changed &lt;package&gt;
@@ -539,6 +541,9 @@ public final class Control {
         /** How many processes nobody needs are kept (ADR 0262). */
         void onProcessLimits(ProcessRanking.Limits limits);
 
+        /** Whether each process shows its activities in a window of its own (ADR 0262). */
+        void onOwnWindows(boolean own);
+
         /** The private memory of {@code run}, which became cached. */
         void onProcessMemory(ProcessRun run, long bytes);
     }
@@ -548,20 +553,6 @@ public final class Control {
 
     ProcessRuns runs() {
         return mRuns;
-    }
-
-    /** The key of a package's main process ({@link Packages#mainProcess}). */
-    private volatile java.util.function.Function<String, ProcessKey> mMainProcess =
-            pkg -> new ProcessKey(pkg, pkg);
-
-    /** {@code f} reads the package, which can ask this object under a lock of its own. */
-    void setMainProcess(java.util.function.Function<String, ProcessKey> f) {
-        mMainProcess = f;
-    }
-
-    /** Not with this object locked: see {@link #setMainProcess}. */
-    private ProcessKey mainProcess(String packageName) {
-        return packageName != null ? mMainProcess.apply(packageName) : null;
     }
 
     private volatile ProcessListener mProcessListener;
@@ -1095,6 +1086,16 @@ public final class Control {
                     Integer.parseInt(w[2]), Long.parseLong(w[3]));
             if (l != null) {
                 l.onProcessLimits(limits);
+            }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("process-windows")) {
+            ProcessListener l = mProcessListener;
+            if (w.length != 2 || !(w[1].equals("own") || w[1].equals("main"))) {
+                return false;
+            }
+            if (l != null) {
+                l.onOwnWindows(w[1].equals("own"));
             }
             return true;
         }
@@ -1705,20 +1706,10 @@ public final class Control {
         return mDisplay;
     }
 
-    /** The monitor of the main process's task window, else the primary display. */
-    public DisplaySpec displayFor(String packageName) {
-        return displayFor(mainProcess(packageName));
-    }
-
     /** The monitor of the process's task window, else the primary display. */
     synchronized DisplaySpec displayFor(ProcessKey key) {
         DisplaySpec d = key != null ? mTaskDisplays.get(key) : null;
         return d != null ? d : mDisplay;
-    }
-
-    /** The configuration of the main process's task window, or null when it has none. */
-    public TaskConfig taskConfig(String packageName) {
-        return taskConfig(mainProcess(packageName));
     }
 
     /** The configuration of the process's task window, or null when it has none. */
@@ -1732,14 +1723,9 @@ public final class Control {
     }
 
     /**
-     * How Windows shows the task window of the package's main process;
-     * visible until sysd said so, and without a window.
+     * How Windows shows the task window of the process {@code key}; visible
+     * until sysd said so, and without a window.
      */
-    Lifecycle.Window windowState(String packageName) {
-        return windowState(mainProcess(packageName));
-    }
-
-    /** {@link #windowState(String)} of one process. */
     synchronized Lifecycle.Window windowState(ProcessKey key) {
         Shown s = mWindowStates.get(key);
         return s != null ? s.state : Lifecycle.Window.VISIBLE;

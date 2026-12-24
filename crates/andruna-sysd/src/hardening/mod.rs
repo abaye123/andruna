@@ -49,11 +49,13 @@ pub type LocationClick = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct Hardening {
     watcher: Watcher,
     on_location_click: LocationClick,
-    apps: Mutex<HashMap<String, App>>,
+    /// By the process that has the window: a package can have several (ADR
+    /// 0262).
+    apps: Mutex<HashMap<u32, App>>,
 }
 
 struct App {
-    pid: u32,
+    package: String,
     look: Look,
     indicator: Option<Indicator>,
 }
@@ -69,7 +71,7 @@ impl Hardening {
         })
     }
 
-    fn apps(&self) -> std::sync::MutexGuard<'_, HashMap<String, App>> {
+    fn apps(&self) -> std::sync::MutexGuard<'_, HashMap<u32, App>> {
         self.apps.lock().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -78,9 +80,9 @@ impl Hardening {
     pub fn app_started(&self, package: &str, pid: u32, job: Option<Arc<PackageJob>>, look: Look) {
         self.watcher.watch(package, pid, job);
         self.apps().insert(
-            package.to_string(),
+            pid,
             App {
-                pid,
+                package: package.to_string(),
                 look,
                 indicator: None,
             },
@@ -90,23 +92,23 @@ impl Hardening {
     /// The app reported its task window (`FromApp::Created`). Refused when
     /// the window is not a top-level window of the app's process: the
     /// handle comes from the app.
-    pub fn window_created(&self, package: &str, hwnd: isize) -> io::Result<()> {
+    pub fn window_created(&self, pid: u32, hwnd: isize) -> io::Result<()> {
         let mut apps = self.apps();
         let app = apps
-            .get_mut(package)
+            .get_mut(&pid)
             .ok_or_else(|| io::Error::other("the app is not running"))?;
         let facts = win::window_facts(hwnd);
-        if win::window_pid(hwnd) != app.pid || !facts.is_some_and(|f| f.top_level) {
+        if win::window_pid(hwnd) != pid || !facts.is_some_and(|f| f.top_level) {
             return Err(io::Error::other(
                 "not a top-level window of the app's process",
             ));
         }
-        self.watcher.sanction(package, hwnd);
+        self.watcher.sanction(pid, hwnd);
         let click = self.on_location_click.clone();
-        let name = package.to_string();
+        let name = app.package.clone();
         app.indicator = Some(Indicator::start(
-            package,
-            app.pid,
+            &app.package,
+            pid,
             hwnd,
             app.look.clone(),
             Arc::new(move || click(&name)),
@@ -116,39 +118,38 @@ impl Hardening {
 
     /// The location broker's report of a use by `package`.
     pub fn location_used(&self, package: &str, u: LocationUse) {
-        if let Some(i) = self.apps().get(package).and_then(|a| a.indicator.as_ref()) {
-            i.location_used(u);
+        for a in self.apps().values().filter(|a| a.package == package) {
+            if let Some(i) = &a.indicator {
+                i.location_used(u);
+            }
         }
     }
 
     /// The bottom bar setting, the language or the indicator's name
     /// changed.
     pub fn set_look(&self, package: &str, look: Look) {
-        if let Some(a) = self.apps().get_mut(package) {
+        for a in self.apps().values_mut().filter(|a| a.package == package) {
             a.look = look.clone();
             if let Some(i) = &a.indicator {
-                i.set_look(look);
+                i.set_look(look.clone());
             }
         }
     }
 
-    /// The app's task window is gone (`FromApp::Destroyed`).
-    pub fn window_destroyed(&self, package: &str) {
-        let indicator = self
-            .apps()
-            .get_mut(package)
-            .and_then(|a| a.indicator.take());
+    /// The task window of the process `pid` is gone (`FromApp::Destroyed`).
+    pub fn window_destroyed(&self, pid: u32) {
+        let indicator = self.apps().get_mut(&pid).and_then(|a| a.indicator.take());
         // Joined outside the lock: the indicator's thread may be in the
         // click handler.
         drop(indicator);
-        self.watcher.unsanction(package);
+        self.watcher.unsanction(pid);
     }
 
-    /// The app's process ended.
-    pub fn app_exited(&self, package: &str) {
-        let app = self.apps().remove(package);
+    /// The app's process `pid` ended.
+    pub fn app_exited(&self, pid: u32) {
+        let app = self.apps().remove(&pid);
         drop(app);
-        self.watcher.unwatch(package);
+        self.watcher.unwatch(pid);
     }
 
     /// The watcher (tests).
@@ -159,8 +160,9 @@ impl Hardening {
     /// What the package's indicator shows now (tests).
     pub fn indicator(&self, package: &str) -> Option<indicator::Snapshot> {
         self.apps()
-            .get(package)
-            .and_then(|a| a.indicator.as_ref())
+            .values()
+            .filter(|a| a.package == package)
+            .find_map(|a| a.indicator.as_ref())
             .map(Indicator::snapshot)
     }
 }

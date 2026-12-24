@@ -48,6 +48,8 @@ pub struct Env {
     prefix: &'static str,
     pub supervisor: Arc<Supervisor>,
     pub store: Arc<Store>,
+    #[allow(dead_code)] // Some tests use it.
+    pub layout: Layout,
     _inputd: Option<Arc<InputServices>>,
     _sm: KillOnDrop,
     _binder: Binder,
@@ -164,6 +166,7 @@ impl Env {
             prefix,
             supervisor,
             store,
+            layout,
             _inputd: inputd,
             _sm: sm,
             _binder: binder,

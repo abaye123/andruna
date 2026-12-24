@@ -996,8 +996,7 @@ Findings and corrections:
   container without the package's data and a uid of the isolated range.
   sysd's `hosts` is keyed by process name.
 - Its ADR is [0262](../decisions/0262-several-processes-per-app.md), which has
-  stages of its own. Built: services, receivers, providers and jobs. Not
-  built: activities and isolated services.
+  stages of its own. Not built: isolated services.
 
 ## 5. Debt entries
 

@@ -927,6 +927,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Drag {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
+                process: format!("{}:mail", c.package),
                 step: DragStep::Enter {
                     x: -3,
                     y: 640,
@@ -943,6 +944,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Drag {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
+                process: format!("{}:mail", c.package),
                 step: DragStep::Move { x: 12, y: 13 },
             }),
         ),
@@ -952,6 +954,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Drag {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
+                process: format!("{}:mail", c.package),
                 step: DragStep::Leave,
             }),
         ),
@@ -961,6 +964,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Drag {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
+                process: format!("{}:mail", c.package),
                 step: DragStep::Drop {
                     x: 14,
                     y: 15,
@@ -974,6 +978,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Drag {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
+                process: format!("{}:mail", c.package),
                 step: DragStep::End,
             }),
         ),

@@ -1,12 +1,14 @@
-//! The name of a package's main process, as Android's package parser
-//! resolves `<application android:process>` into
-//! `ApplicationInfo.processName` (ADR 0262).
+//! The names of the processes a package's main process and its activities
+//! run in, as Android's package parser resolves `android:process` into
+//! `ComponentInfo.processName` (ADR 0262).
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use crate::arsc::{Preferences, ResTable};
 use crate::axml::{self, Element, Value};
 use crate::error::{Code, Error, Result};
+use crate::manifest;
 use crate::sys::MappedFile;
 use crate::zip::Archive;
 
@@ -69,35 +71,125 @@ pub fn resolve(package: &str, name: Option<&str>) -> Result<String> {
     }
 }
 
-fn main_of(root: &Element, table: impl FnOnce() -> Result<Option<ResTable>>) -> Result<String> {
+/// Which processes an app's activities run in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Processes {
+    /// The main process: `ApplicationInfo.processName`.
+    pub main: String,
+    /// The activity a launch by package opens, by its full class name.
+    launch: Option<String>,
+    /// The activities, by full class name, that name another process.
+    activities: HashMap<String, String>,
+}
+
+impl Processes {
+    /// Only a main process, named `main`.
+    pub fn only(main: &str) -> Self {
+        Self {
+            main: main.to_string(),
+            ..Self::default()
+        }
+    }
+
+    /// The process of `activity`, a class name as in a manifest (`None`: the
+    /// activity a launch by package opens). The main one for an activity the
+    /// package does not have.
+    pub fn of_activity(&self, package: &str, activity: Option<&str>) -> &str {
+        let name = match activity {
+            Some(a) => Some(manifest::class_name(package, a)),
+            None => self.launch.clone(),
+        };
+        name.and_then(|n| self.activities.get(&n))
+            .unwrap_or(&self.main)
+    }
+}
+
+/// The value of `android:process` of `e`, looked up in `table` when it is a
+/// resource.
+fn process_attr(e: &Element, table: &mut Table<'_>) -> Result<Option<String>> {
+    Ok(match e.android_attr(PROCESS, "process").map(|a| &a.value) {
+        Some(Value::Reference(id)) => Some(table.string(*id)?),
+        v => v.and_then(|v| v.as_str().map(str::to_string)),
+    })
+}
+
+/// The resource table, read when a name first needs it.
+struct Table<'a> {
+    read: Option<Box<dyn FnOnce() -> Result<Option<ResTable>> + 'a>>,
+    table: Option<ResTable>,
+}
+
+impl Table<'_> {
+    fn string(&mut self, id: u32) -> Result<String> {
+        if let Some(read) = self.read.take() {
+            self.table = read()?;
+        }
+        self.table
+            .as_ref()
+            .and_then(|t| {
+                let prefs = Preferences::for_locale("en");
+                t.resolve(id, &prefs)?.value.as_str().map(str::to_string)
+            })
+            .ok_or_else(|| {
+                Error::new(
+                    Code::InvalidManifest,
+                    format!("the process name {id:#x} is not a string of the APK"),
+                )
+            })
+    }
+}
+
+fn processes_of<'a>(
+    root: &Element,
+    table: impl FnOnce() -> Result<Option<ResTable>> + 'a,
+) -> Result<Processes> {
+    let mut table = Table {
+        read: Some(Box::new(table)),
+        table: None,
+    };
     let package = root
         .plain_attr("package")
         .and_then(|a| a.value.as_str())
         .ok_or_else(|| Error::new(Code::InvalidManifest, "<manifest> has no package attribute"))?;
-    let attr = root
-        .children_named("application")
-        .next()
-        .and_then(|a| a.android_attr(PROCESS, "process"));
-    let name = match attr.map(|a| &a.value) {
-        Some(Value::Reference(id)) => {
-            let prefs = Preferences::for_locale("en");
-            table()?
-                .and_then(|t| t.resolve(*id, &prefs)?.value.as_str().map(str::to_string))
-                .ok_or_else(|| {
-                    Error::new(
-                        Code::InvalidManifest,
-                        format!("the process name {id:#x} is not a string of the APK"),
-                    )
-                })
-                .map(Some)?
-        }
-        v => v.and_then(|v| v.as_str().map(str::to_string)),
+    let Some(app) = root.children_named("application").next() else {
+        return Ok(Processes::only(package));
     };
-    resolve(package, name.as_deref())
+    let mut p = Processes::only(&resolve(
+        package,
+        process_attr(app, &mut table)?.as_deref(),
+    )?);
+    for a in app.children_named("activity") {
+        let name = a
+            .android_attr(manifest::attr::NAME, "name")
+            .and_then(|n| n.value.as_str());
+        if let (Some(name), Some(own)) = (name, process_attr(a, &mut table)?) {
+            let own = match own.as_str() {
+                "" => continue,
+                own => resolve(package, Some(own))?,
+            };
+            if own != p.main {
+                p.activities
+                    .insert(manifest::class_name(package, name), own);
+            }
+        }
+    }
+    if p.activities.is_empty() {
+        return Ok(p);
+    }
+    let m = manifest::from_element(root)?;
+    p.launch = m.launch_activity().map(|a| a.name.clone());
+    // An alias runs where its target does, whatever it says itself.
+    for a in &m.activities {
+        let target = a.target.as_ref().and_then(|t| p.activities.get(t)).cloned();
+        if let Some(process) = target {
+            p.activities.insert(a.name.clone(), process);
+        }
+    }
+    Ok(p)
 }
 
-/// The name of the main process of the installed base APK at `path`.
-pub fn main_process(path: &Path) -> Result<String> {
+/// The processes of the installed base APK at `path`.
+pub fn read(path: &Path) -> Result<Processes> {
     let bytes = MappedFile::open(path)
         .map_err(|e| Error::new(Code::Io, format!("{}: {e}", path.display())))?;
     let apk = Archive::parse(&bytes)?;
@@ -105,7 +197,7 @@ pub fn main_process(path: &Path) -> Result<String> {
         .find("AndroidManifest.xml")
         .ok_or_else(|| Error::new(Code::InvalidManifest, "the APK has no AndroidManifest.xml"))?;
     let root = axml::parse(&apk.read_limited(entry, MAX_META)?)?;
-    main_of(&root, || {
+    processes_of(&root, || {
         apk.find("resources.arsc")
             .map(|e| ResTable::parse(&apk.read_limited(e, MAX_META)?))
             .transpose()
@@ -127,7 +219,7 @@ mod tests {
             .attr(XmlAttr::plain_str("package", "a.b"))
             .child(app);
         let root = axml::parse(&write_xml(&doc, true)).unwrap();
-        main_of(&root, || table.map(|t| ResTable::parse(&t)).transpose())
+        processes_of(&root, || table.map(|t| ResTable::parse(&t)).transpose()).map(|p| p.main)
     }
 
     fn named(n: &str) -> Result<String> {
@@ -154,6 +246,52 @@ mod tests {
         assert_eq!(main(attr(id), Some(t.build())).unwrap(), "a.b:res");
         assert!(main(attr(id + 1), Some(t.build())).is_err());
         assert!(main(attr(id), None).is_err());
+    }
+
+    #[test]
+    fn an_activity_and_its_alias_run_in_the_process_it_names() {
+        use crate::manifest::{ACTION_MAIN, CATEGORY_LAUNCHER, attr};
+        let name = |n: &str| XmlAttr::android_str("name", attr::NAME, n);
+        let in_process = |p: &str| XmlAttr::android_str("process", PROCESS, p);
+        let launcher = XmlElement::new("intent-filter")
+            .child(XmlElement::new("action").attr(name(ACTION_MAIN)))
+            .child(XmlElement::new("category").attr(name(CATEGORY_LAUNCHER)));
+        let activity = |n: &str| XmlElement::new("activity").attr(name(n));
+        let doc = XmlElement::new("manifest")
+            .attr(XmlAttr::plain_str("package", "a.b"))
+            .child(
+                XmlElement::new("application")
+                    .attr(in_process(":main"))
+                    .child(activity(".Plain"))
+                    .child(activity(".Same").attr(in_process("a.b:main")))
+                    .child(activity("Ui").attr(in_process(":ui")))
+                    .child(activity("c.d.Global").attr(in_process("c.d.shared")))
+                    .child(
+                        XmlElement::new("activity-alias")
+                            .attr(name(".Start"))
+                            .attr(in_process(":ignored"))
+                            .attr(XmlAttr::android_str(
+                                "targetActivity",
+                                attr::TARGET_ACTIVITY,
+                                ".Ui",
+                            ))
+                            .child(launcher),
+                    ),
+            );
+        let root = axml::parse(&write_xml(&doc, true)).unwrap();
+        let p = processes_of(&root, || Ok(None)).unwrap();
+        for (activity, process) in [
+            (Some(".Plain"), "a.b:main"),
+            (Some("a.b.Same"), "a.b:main"),
+            (Some(".Ui"), "a.b:ui"),
+            (Some("a.b.Ui"), "a.b:ui"),
+            (Some("c.d.Global"), "c.d.shared"),
+            (Some(".Start"), "a.b:ui"),
+            (Some(".Missing"), "a.b:main"),
+            (None, "a.b:ui"),
+        ] {
+            assert_eq!(p.of_activity("a.b", activity), process, "{activity:?}");
+        }
     }
 
     #[test]

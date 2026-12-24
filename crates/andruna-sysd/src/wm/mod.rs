@@ -93,6 +93,7 @@ use andruna_compositor::sys::toast::{
 use andruna_compositor::toast::{Anchor, Toast};
 
 use crate::framework::ActivityApplied;
+use crate::processes::{ProcessKey, Run};
 use crate::{info, warn};
 
 pub mod above_manager;
@@ -124,6 +125,9 @@ const PLACEMENTS_WAIT: Duration = Duration::from_secs(5);
 #[derive(Clone, Debug, Default)]
 pub struct TaskSpec {
     pub package: String,
+    /// The process the window is for (ADR 0262; `None`: the one named as
+    /// the package).
+    pub process: Option<String>,
     /// The activity (`None`: the launcher activity).
     pub activity: Option<String>,
     /// The window title (the app's label).
@@ -143,6 +147,13 @@ pub struct TaskSpec {
     pub caption_dark: Option<u32>,
     /// Client size in pixels instead of the default (tests).
     pub client_size: Option<andruna_compositor::geom::Size>,
+}
+
+impl TaskSpec {
+    fn key(&self) -> ProcessKey {
+        let process = self.process.as_deref().unwrap_or(&self.package);
+        ProcessKey::new(&self.package, process)
+    }
 }
 
 /// A task window opened for an app process that is about to start.
@@ -241,9 +252,10 @@ impl OpenedTask {
     }
 }
 
-/// Called when the user closes a task window: (package, app process id). The
-/// handler also closes the window, once the app had its time to end.
-pub type CloseHandler = Box<dyn Fn(&str, Option<u32>) + Send + Sync>;
+/// Called when the user closes a task window: the process it is for, and its
+/// id once it runs. The handler also closes the window, once the app had its
+/// time to end.
+pub type CloseHandler = Box<dyn Fn(&ProcessKey, Option<u32>) + Send + Sync>;
 
 /// Called when the user clicks a task window's location indicator:
 /// (package, the window's title).
@@ -255,13 +267,12 @@ pub enum WindowNotice {
     /// The window's layout changed (configuration, size); the main
     /// surface was resized to it.
     Layout {
-        package: String,
-        pid: u32,
+        run: Run,
         surface: SurfaceId,
         layout: WindowLayout,
     },
     /// The window is gone.
-    Closed { package: String, pid: u32 },
+    Closed { run: Run },
 }
 
 /// Receives [`WindowNotice`]s, on the compositor's event thread.
@@ -306,13 +317,16 @@ pub struct TaskInfo {
     pub native: Option<isize>,
 }
 
-/// Called with each [`TaskChange`] of a package's task window, and the
-/// window's process once it has one.
-pub type TaskHandler = Box<dyn Fn(&str, Option<u32>, TaskChange) + Send + Sync>;
+/// Called with each [`TaskChange`] of a task window, the process it is for
+/// and that one's id once it runs.
+pub type TaskHandler = Box<dyn Fn(&ProcessKey, Option<u32>, TaskChange) + Send + Sync>;
 
 #[derive(Debug)]
 struct Task {
     package: String,
+    /// The process the window is for: a package has one for each of its
+    /// processes that shows activities (ADR 0262).
+    process: ProcessKey,
     /// The window's title (the app's label).
     title: String,
     pid: Option<u32>,
@@ -434,6 +448,18 @@ struct TitleBarSetting {
 /// How often open windows look for a change of the title bar setting.
 const SETTINGS_POLL: Duration = Duration::from_millis(500);
 
+/// Where a window is now; `None` for one that is minimized or maximized,
+/// whose place is not the user's.
+fn current_placement(h: isize) -> Option<andruna_compositor::config::Placement> {
+    use andruna_compositor::sys::win;
+    let h = win::Hwnd(h);
+    // The window may be the app's, and sysd's threads are not DPI aware.
+    let _physical = win::PhysicalPixels::enter();
+    let size = win::client_size(h);
+    (!win::is_minimized(h) && !win::is_maximized(h) && size.width > 0 && size.height > 0)
+        .then(|| andruna_compositor::config::placement_of(win::window_rect(h), size, win::dpi(h)))
+}
+
 fn content_rect(l: &WindowLayout) -> Rect {
     let b = l.config.window.app_bounds;
     Rect::new(0, 0, b.width().max(1), b.height().max(1))
@@ -490,23 +516,24 @@ impl WindowManager {
     }
 
     /// `package` used the device's location (sysd's location broker): its
-    /// task window shows the location indicator while it does (ADR 0145).
+    /// task windows show the location indicator while it does (ADR 0145).
     /// Nothing happens without a window.
     pub fn location_used(&self, package: &str, u: LocationUse) {
-        let Some(window) = self.window_of(package) else {
-            return;
-        };
-        if self.brokered(window) {
-            let m = to_proto::location_use(u);
-            if let Some(s) = self.slots().get_mut(&window) {
-                s.location = Some(m);
+        let mut hardened = false;
+        for window in self.windows_of(package) {
+            if self.brokered(window) {
+                let m = to_proto::location_use(u);
+                if let Some(s) = self.slots().get_mut(&window) {
+                    s.location = Some(m);
+                }
+                self.send(window, ToApp::LocationUsed(m));
+                hardened = true;
+            } else if let Some(c) = self.running() {
+                let _ = c.location_used(window, u);
             }
-            self.send(window, ToApp::LocationUsed(m));
-            self.hardening_location_used(package, u);
-            return;
         }
-        if let Some(c) = self.running() {
-            let _ = c.location_used(window, u);
+        if hardened {
+            self.hardening_location_used(package, u);
         }
     }
 
@@ -541,18 +568,11 @@ impl WindowManager {
     /// bar color, else its theme's primary color (`None`: neither, the
     /// Windows style). The window shows it while the manager's setting is
     /// on; the app is told nothing.
-    pub fn set_app_color(&self, package: &str, color: Option<u32>) {
-        let window = {
-            let mut g = self.state();
-            let Some((w, t)) = g.tasks.iter_mut().find(|(_, t)| t.package == package) else {
-                return;
-            };
-            if t.app_color == color {
-                return;
-            }
-            t.app_color = color;
-            *w
-        };
+    pub fn set_app_color(&self, window: WindowId, color: Option<u32>) {
+        match self.state().tasks.get_mut(&window) {
+            Some(t) if t.app_color != color => t.app_color = color,
+            _ => return,
+        }
         self.apply_caption_color(window, self.shown_color(color));
     }
 
@@ -636,8 +656,23 @@ impl WindowManager {
         s.forget(package)
     }
 
-    /// How `package`'s next window opens.
+    /// How `package`'s next window opens: over the one it has, when that
+    /// is on the screen (an activity of another process, ADR 0262), else as
+    /// the user left the last one.
     fn opening(&self, package: &str) -> WindowOpening {
+        let mut o = self.opening_alone(package);
+        let now = self
+            .window_of(package)
+            .and_then(|w| self.native_window(w))
+            .and_then(current_placement);
+        if now.is_some() {
+            o.placement = now;
+        }
+        o
+    }
+
+    /// How the only window of `package` opens.
+    fn opening_alone(&self, package: &str) -> WindowOpening {
         let Some(s) = self.window_settings() else {
             return WindowOpening {
                 preset: Default::default(),
@@ -723,39 +758,44 @@ impl WindowManager {
         *self.on_task.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(h));
     }
 
-    fn task_changed(&self, package: &str, pid: Option<u32>, change: TaskChange) {
+    fn task_changed(&self, process: &ProcessKey, pid: Option<u32>, change: TaskChange) {
         let h = self
             .on_task
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(h) = h {
-            h(package, pid, change);
+            h(process, pid, change);
         }
     }
 
-    /// The latest configuration and display of `package`'s task window.
+    /// The latest configuration and display of `package`'s task window, the
+    /// front one of several.
     pub fn task_state(&self, package: &str) -> Option<(Option<WindowLayout>, Option<TaskDisplay>)> {
+        self.window_task_state(self.window_of(package)?)
+    }
+
+    /// [`WindowManager::task_state`] of one window.
+    pub fn window_task_state(
+        &self,
+        window: WindowId,
+    ) -> Option<(Option<WindowLayout>, Option<TaskDisplay>)> {
         self.state()
             .tasks
-            .values()
-            .find(|t| t.package == package)
+            .get(&window)
             .map(|t| (t.layout, t.display))
     }
 
-    /// The activity of `package`'s task window as its manifest declares it
+    /// The activity of a task window as its manifest declares it
     /// (the system server parsed it, ADR 0088): applied to the window
     /// (size compatibility for a non-resizable activity, minimum size),
     /// then the window's configuration afterwards. A window its app owns
     /// answers with its next configuration.
     pub fn set_activity(
         self: &Arc<Self>,
-        package: &str,
+        window: WindowId,
         activity: andruna_compositor::config::ActivitySpec,
     ) -> io::Result<ActivityApplied> {
-        let Some(window) = self.window_of(package) else {
-            return Ok(ActivityApplied::NoWindow);
-        };
         if self.brokered(window) {
             // A window not connected yet gets it in its spec.
             self.send(window, ToApp::Activity(to_proto::activity(&activity)));
@@ -830,7 +870,14 @@ impl WindowManager {
         let end = Instant::now() + timeout;
         let mut g = self.state();
         loop {
-            match g.tasks.values().find(|t| t.package == package) {
+            // The one that opened last: another process of the package can
+            // have a window already.
+            match g
+                .tasks
+                .values()
+                .filter(|t| t.package == package)
+                .max_by_key(|t| t.opened)
+            {
                 None => return TaskWindowState::Gone,
                 Some(t) if t.shown => return TaskWindowState::Shown,
                 Some(_) => {}
@@ -1000,6 +1047,7 @@ impl WindowManager {
             window,
             Task {
                 package: spec.package.clone(),
+                process: spec.key(),
                 title: label.to_string(),
                 pid: None,
                 surface: None,
@@ -1301,7 +1349,7 @@ impl WindowManager {
                 let layout = self.state().tasks.get(&t.window)?.layout?;
                 let c = layout.content;
                 (layout.scale > 0.0).then_some(crate::drag::win::Target {
-                    package: t.package,
+                    process: self.state().tasks.get(&t.window)?.process.clone(),
                     hwnd: t.native?,
                     content: [c.left, c.top, c.right, c.bottom],
                     scale: layout.scale,
@@ -1361,23 +1409,31 @@ impl WindowManager {
         }
     }
 
-    /// The task window of `package`.
+    /// The task window of `package`: of several, the one the user is in,
+    /// else the one that opened last.
     pub fn window_of(&self, package: &str) -> Option<WindowId> {
-        self.state()
-            .tasks
+        let all = self.windows_of(package);
+        if all.len() < 2 {
+            return all.first().copied();
+        }
+        let front = crate::sys::foreground_root_owner();
+        let focused = all
             .iter()
-            .find(|(_, t)| t.package == package)
-            .map(|(w, _)| *w)
+            .find(|w| front.is_some() && self.native_window(**w) == front);
+        focused.or(all.first()).copied()
     }
 
-    /// The package's task windows.
+    /// The package's task windows, the one that opened last first.
     pub fn windows_of(&self, package: &str) -> Vec<WindowId> {
-        self.state()
+        let mut all: Vec<(Instant, WindowId)> = self
+            .state()
             .tasks
             .iter()
             .filter(|(_, t)| t.package == package)
-            .map(|(w, _)| *w)
-            .collect()
+            .map(|(w, t)| (t.opened, *w))
+            .collect();
+        all.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        all.into_iter().map(|(_, w)| w).collect()
     }
 
     /// The task windows of the package's process `pid`. One that is open for
@@ -1391,19 +1447,29 @@ impl WindowManager {
             .collect()
     }
 
-    /// The task window of the package's process `pid`, or the one that is
-    /// open for a process still starting: it can be that one.
-    pub fn window_of_process(&self, package: &str, pid: u32) -> Option<WindowId> {
-        self.state()
-            .tasks
-            .iter()
-            .find(|(_, t)| t.package == package && t.pid.is_none_or(|p| p == pid))
+    /// The task window of the process `run`, or the one that is open for a
+    /// run of it still starting: it can be that one.
+    pub fn window_of_run(&self, run: &Run) -> Option<WindowId> {
+        let g = self.state();
+        let mut mine = g.tasks.iter().filter(|(_, t)| t.process == run.key);
+        mine.clone()
+            .find(|(_, t)| t.pid == Some(run.pid))
+            .or_else(|| mine.find(|(_, t)| t.pid.is_none()))
             .map(|(w, _)| *w)
+    }
+
+    /// The process a task window is for.
+    pub fn process_of(&self, window: WindowId) -> Option<ProcessKey> {
+        self.state().tasks.get(&window).map(|t| t.process.clone())
     }
 
     /// Brings the package's window forward: `None` when it has none.
     pub fn focus_package(&self, package: &str) -> Option<bool> {
-        let w = self.window_of(package)?;
+        self.focus_window(self.window_of(package)?)
+    }
+
+    /// Brings a task window forward.
+    pub fn focus_window(&self, w: WindowId) -> Option<bool> {
         if self.brokered(w) {
             // sysd holds the foreground right from the launcher's request:
             // it passes it on to the app before asking it to come forward
@@ -1442,10 +1508,14 @@ impl WindowManager {
     /// waiting for it: the handle is checked as for every other use, and
     /// the window's own thread does it. False when it has none.
     pub fn minimize_package(&self, package: &str) -> bool {
-        let Some(h) = self.window_of(package).and_then(|w| self.native_window(w)) else {
-            return false;
-        };
-        crate::sys::minimize_window(h)
+        self.window_of(package)
+            .is_some_and(|w| self.minimize_window(w))
+    }
+
+    /// [`WindowManager::minimize_package`] of one window.
+    pub fn minimize_window(&self, window: WindowId) -> bool {
+        self.native_window(window)
+            .is_some_and(crate::sys::minimize_window)
     }
 
     /// The user closed the window of `package`'s process `pid` and its app
@@ -1651,13 +1721,13 @@ impl WindowManager {
                 layout,
                 changes,
             } => {
-                let (surface, package, owner) = {
+                let (surface, process, owner) = {
                     let mut g = self.state();
                     let Some(t) = g.tasks.get_mut(&window) else {
                         return;
                     };
                     t.layout = Some(layout);
-                    (t.surface, t.package.clone(), t.pid)
+                    (t.surface, t.process.clone(), t.pid)
                 };
                 if let (Some(sid), true, Some(c)) = (surface, changes != 0, self.running()) {
                     let r = content_rect(&layout);
@@ -1666,7 +1736,7 @@ impl WindowManager {
                 // The task's configuration first: the window service's
                 // IWindow.resized for the new frame carries it (ADR 0088).
                 self.task_changed(
-                    &package,
+                    &process,
                     owner,
                     TaskChange::Configuration { layout, changes },
                 );
@@ -1675,8 +1745,7 @@ impl WindowManager {
                 }
                 if let (Some(sid), Some(pid)) = (surface, owner) {
                     self.notify(WindowNotice::Layout {
-                        package: package.clone(),
-                        pid,
+                        run: Run { key: process, pid },
                         surface: sid,
                         layout,
                     });
@@ -1697,23 +1766,23 @@ impl WindowManager {
                         .filter(|p| *p > 0)
                         .map_or(60.0, |p| (1e9 / p as f64) as f32),
                 };
-                let (package, owner) = {
+                let (process, owner) = {
                     let mut g = self.state();
                     let Some(t) = g.tasks.get_mut(&window) else {
                         return;
                     };
                     t.display = Some(d);
-                    (t.package.clone(), t.pid)
+                    (t.process.clone(), t.pid)
                 };
                 info!(
                     "task_display",
-                    package = package,
+                    package = process.package,
                     width = d.width,
                     height = d.height,
                     dpi = d.dpi,
                     hz = format!("{:.2}", d.refresh_hz)
                 );
-                self.task_changed(&package, owner, TaskChange::Display(d));
+                self.task_changed(&process, owner, TaskChange::Display(d));
             }
             Event::SurfacePresented {
                 window,
@@ -1774,11 +1843,11 @@ impl WindowManager {
                     .state()
                     .tasks
                     .get(&window)
-                    .map(|t| (t.package.clone(), t.pid));
-                if let Some((package, pid)) = task {
+                    .map(|t| (t.process.clone(), t.pid));
+                if let Some((process, pid)) = task {
                     info!(
                         "task_window_close_requested",
-                        package = package,
+                        package = process.package,
                         window = window.0
                     );
                     let h = self
@@ -1790,7 +1859,7 @@ impl WindowManager {
                         // The handler may wait for the app to end.
                         let _ = std::thread::Builder::new()
                             .name("task-close".into())
-                            .spawn(move || h(&package, pid));
+                            .spawn(move || h(&process, pid));
                         return;
                     }
                 }
@@ -1878,10 +1947,11 @@ impl WindowManager {
                 if let Some(t) = gone {
                     info!("task_window_closed", package = t.package, window = window.0);
                     if let (Some(pid), Some(_)) = (t.pid, t.surface) {
-                        self.notify(WindowNotice::Closed {
-                            package: t.package,
+                        let run = Run {
+                            key: t.process,
                             pid,
-                        });
+                        };
+                        self.notify(WindowNotice::Closed { run });
                     }
                 }
                 self.changed.notify_all();
@@ -2009,6 +2079,7 @@ impl WindowManager {
                 window,
                 Task {
                     package: spec.package.clone(),
+                    process: spec.key(),
                     title: label.to_string(),
                     pid: None,
                     surface: None,
@@ -2234,14 +2305,15 @@ impl WindowManager {
     /// Carries out what the broker decided for `window`.
     fn apply_effects(&self, window: WindowId, effects: Vec<Effect>) {
         for e in effects {
-            let Some((package, title, pid)) = self
+            let Some((process, title, pid)) = self
                 .state()
                 .tasks
                 .get(&window)
-                .map(|t| (t.package.clone(), t.title.clone(), t.pid))
+                .map(|t| (t.process.clone(), t.title.clone(), t.pid))
             else {
                 return;
             };
+            let package = process.package.clone();
             match e {
                 Effect::TaskChanged(change) => {
                     if let Some(t) = self.state().tasks.get_mut(&window) {
@@ -2254,11 +2326,10 @@ impl WindowManager {
                     if matches!(change, TaskChange::Configuration { changes: 0, .. }) {
                         self.look_at_windows();
                     }
-                    self.task_changed(&package, pid, change);
+                    self.task_changed(&process, pid, change);
                 }
                 Effect::WindowLine { pid, layout } => self.notify(WindowNotice::Layout {
-                    package,
-                    pid,
+                    run: Run { key: process, pid },
                     surface: APP_MAIN_SURFACE,
                     layout,
                 }),
@@ -2302,7 +2373,7 @@ impl WindowManager {
                     if let Some(h) = h {
                         let _ = std::thread::Builder::new()
                             .name("task-close".into())
-                            .spawn(move || h(&package, pid));
+                            .spawn(move || h(&process, pid));
                     }
                 }
                 Effect::LocationChoice => {
@@ -2325,13 +2396,17 @@ impl WindowManager {
                     }
                 }
                 Effect::Gone { pid, announced } => {
-                    self.hardening_window_gone(&package);
+                    if let Some(pid) = pid {
+                        self.hardening_window_gone(pid);
+                    }
                     self.ime_close(window);
                     self.state().tasks.remove(&window);
                     self.slots().remove(&window);
                     info!("task_window_closed", package = package, window = window.0);
                     if let (true, Some(pid)) = (announced, pid) {
-                        self.notify(WindowNotice::Closed { package, pid });
+                        self.notify(WindowNotice::Closed {
+                            run: Run { key: process, pid },
+                        });
                     }
                     self.end_splash(window, false);
                     self.changed.notify_all();
@@ -2618,7 +2693,7 @@ mod tests {
         let changes = Arc::new(Mutex::new(Vec::new()));
         let notices = Arc::new(Mutex::new(Vec::new()));
         let c2 = changes.clone();
-        wm.set_task_handler(Box::new(move |p: &str, _, c| {
+        wm.set_task_handler(Box::new(move |p: &ProcessKey, _, c| {
             // How Windows shows the window is told from another thread, at
             // any time (tests of its own: `window_state`).
             if !matches!(c, TaskChange::State(_)) {
@@ -2684,12 +2759,12 @@ mod tests {
         assert!(matches!(got[1].1, TaskChange::Display(_)));
         assert!(matches!(
             notices.lock().unwrap()[..],
-            [WindowNotice::Layout { pid, surface: APP_MAIN_SURFACE, .. }] if pid == me
+            [WindowNotice::Layout { ref run, surface: APP_MAIN_SURFACE, .. }] if run.pid == me
         ));
         assert!(wm.surface_of(w).is_some());
 
         // Title color and focus go to the app.
-        wm.set_app_color("org.example.notes", Some(0x336699));
+        wm.set_app_color(w, Some(0x336699));
         assert_eq!(wm.focus_package("org.example.notes"), Some(true));
         assert_eq!(
             link.take(),
@@ -2719,7 +2794,7 @@ mod tests {
         assert_eq!(wm.window_of("org.example.notes"), None);
         assert!(matches!(
             notices.lock().unwrap().last(),
-            Some(WindowNotice::Closed { pid, .. }) if *pid == me
+            Some(WindowNotice::Closed { run }) if run.pid == me
         ));
 
         // A second window claims a window of another process: refused, cut
@@ -2900,7 +2975,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            wm.set_activity("org.example.pipes", a).unwrap(),
+            wm.set_activity(w, a).unwrap(),
             ActivityApplied::Later,
             "the app answers"
         );

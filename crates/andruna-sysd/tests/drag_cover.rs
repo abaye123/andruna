@@ -19,6 +19,7 @@ use andruna_sysd::dialogs::Dialogs;
 use andruna_sysd::documents::Documents;
 use andruna_sysd::drag::win::{Target, run};
 use andruna_sysd::drag::{Drags, HOLDER};
+use andruna_sysd::processes::ProcessKey;
 
 #[path = "common/contained.rs"]
 mod contained;
@@ -135,7 +136,7 @@ fn a_drag_from_another_process_reaches_the_window_it_is_over() {
     }
     ready.recv_timeout(Duration::from_secs(10)).unwrap();
     let target = |hwnd| Target {
-        package: APP.into(),
+        process: ProcessKey::new(APP, APP),
         hwnd,
         content: [20, 40, 400, 300],
         scale: 2.0,

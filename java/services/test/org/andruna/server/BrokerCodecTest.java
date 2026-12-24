@@ -64,7 +64,8 @@ public final class BrokerCodecTest {
             }
             if (name.equals("notice.drag_enter")) {
                 check(m.kind == BrokerCodec.DRAG && m.action == BrokerCodec.DRAG_ENTER
-                        && m.name.equals("com.example.notes") && m.x == -3 && m.y == 640
+                        && m.name.equals("com.example.notes")
+                        && m.process.equals("com.example.notes:mail") && m.x == -3 && m.y == 640
                         && m.clip.items.isEmpty() && m.clip.mimeTypes.size() == 1,
                         name + ": fields");
             }

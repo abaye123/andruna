@@ -10,9 +10,10 @@ public class RemoteReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent i) {
         App.report("event " + i.getAction());
+        boolean ordered = isOrderedBroadcast();
         PendingResult result = goAsync();
         new Thread(() -> {
-            if (isOrderedBroadcast()) {
+            if (ordered) {
                 result.setResultCode(Process.myPid());
             }
             result.finish();

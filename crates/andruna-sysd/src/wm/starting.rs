@@ -236,11 +236,11 @@ impl WindowManager {
             .state()
             .tasks
             .get(&task)
-            .map(|t| (t.package.clone(), t.pid));
-        if let Some((package, pid)) = t {
+            .map(|t| (t.process.clone(), t.pid));
+        if let Some((process, pid)) = t {
             info!(
                 "task_window_close_requested",
-                package = package,
+                package = process.package,
                 window = task.0,
                 splash = window.0
             );
@@ -253,7 +253,7 @@ impl WindowManager {
                 // The handler may wait for the app to end.
                 let _ = std::thread::Builder::new()
                     .name("task-close".into())
-                    .spawn(move || h(&package, pid));
+                    .spawn(move || h(&process, pid));
             }
         }
         self.close(task);
@@ -275,6 +275,7 @@ mod tests {
     use super::super::broker::{ScriptedLink, to_proto};
     use super::super::{WindowOwner, WindowSettings};
     use super::*;
+    use crate::processes::ProcessKey;
 
     /// A window manager whose next windows the app owns; `None` when the
     /// environment chooses sysd's windows for the whole run.
@@ -486,8 +487,8 @@ mod tests {
         let package = "org.example.cancelled";
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        wm.set_close_handler(Box::new(move |p: &str, pid| {
-            let _ = tx.lock().unwrap().send((p.to_string(), pid));
+        wm.set_close_handler(Box::new(move |p: &ProcessKey, pid| {
+            let _ = tx.lock().unwrap().send((p.package.clone(), pid));
         }));
         let w = wm.open_task(&task(package)).unwrap().window;
         let splash = wm.splash_of(w).expect("no splash");

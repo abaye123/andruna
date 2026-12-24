@@ -54,6 +54,7 @@ public final class TasksTest {
         severalAtOnce();
         processes();
         otherPackages();
+        otherProcesses();
         severalTasks();
         up();
         if (sFailures > 0) {
@@ -165,15 +166,15 @@ public final class TasksTest {
         launch(t, "home");
         Tasks.Spec pick = spec(Q, "pick", Q, false);
         t.add(t.taskOf("home"), "pick", pick, Tasks.NO_PROCESS);
-        check(t.underAnotherPackage("home"), "home is paused below the other package's");
-        check(!t.underAnotherPackage("pick"), "nothing is above that one");
+        check(t.underAnotherWindow("home"), "home is paused below the other package's");
+        check(!t.underAnotherWindow("pick"), "nothing is above that one");
         same(t.stack(P, 7), List.of("home"), "its window has its own activities only");
         same(t.stack(Q, 9), List.of(), "not attached yet");
         t.attached("pick", 9);
         same(t.stack(Q, 9), List.of("pick"), "the other window");
         same(t.back("pick"), Tasks.Back.FINISH, "Back there finishes it");
         same(t.finish("pick"), "home", "and goes back to the caller");
-        check(!t.underAnotherPackage("home"), "home is not covered any more");
+        check(!t.underAnotherWindow("home"), "home is not covered any more");
         t.remove("pick");
 
         // The caller's window closes: what it asked for closes with it.
@@ -192,6 +193,37 @@ public final class TasksTest {
         u.add(u.taskOf("home"), "pick3", pick, 9);
         same(u.processDied(7), List.of("home"), "only that process's");
         check(u.isRoot("pick3"), "now the root: the one being destroyed does not count");
+    }
+
+    /** Activities of one package in two processes, each with its window (ADR 0262). */
+    private static void otherProcesses() {
+        Tasks<String> t = new Tasks<>();
+        launch(t, "home");
+        Tasks.Spec mail = spec(P, "mail", P, false);
+        t.add(t.taskOf("home"), "mail", mail, Tasks.NO_PROCESS);
+        t.attached("mail", 9);
+        check(t.underAnotherWindow("home"), "home is paused below the other process's");
+        same(t.stack(P, 7), List.of("home"), "its window has its own activities only");
+        same(t.stack(P, 9), List.of("mail"), "and the other window the other's");
+        same(t.front(P), "mail", "the one on top is in front");
+        same(t.front(Q), null, "no other package's");
+        check(!t.isRoot("mail"), "one task");
+
+        // The first process shows one more, above the other window's.
+        t.add(t.taskOf("home"), "home2", spec(P, "home2", P, false), 7);
+        check(t.underAnotherWindow("mail"), "the other window is covered now");
+        same(t.front(P), "home2", "in front");
+        same(t.finish("home2"), "mail", "back in the other window");
+        t.remove("home2");
+
+        // The other window closes, or its process dies: home comes back.
+        same(t.finishWindow(9), List.of("mail"), "only its part");
+        check(!t.underAnotherWindow("home"), "home is not covered any more");
+        same(t.front(P), "home", "and in front");
+        t.remove("mail");
+        t.add(t.taskOf("home"), "mail2", mail, 9);
+        same(t.processDied(9), List.of("mail2"), "only that process's");
+        same(t.front(P), "home", "the first process goes on");
     }
 
     private static void severalTasks() {

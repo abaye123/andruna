@@ -69,6 +69,24 @@ public class MainActivity extends Activity {
         App.report("focus " + focus);
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        App.report("resumed");
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        App.report("paused");
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        App.report("page result " + request + " " + result + " from "
+                + (data != null ? data.getIntExtra("pid", 0) : 0));
+    }
+
     private Intent to(Class<?> c, String action) {
         return new Intent(action).setComponent(new ComponentName(this, c));
     }
@@ -211,6 +229,12 @@ public class MainActivity extends Activity {
                 return true;
             case KeyEvent.KEYCODE_F:
                 step("files", this::files);
+                return true;
+            case KeyEvent.KEYCODE_A:
+                startActivityForResult(new Intent(this, PageActivity.class), 1);
+                return true;
+            case KeyEvent.KEYCODE_R:
+                startActivityForResult(new Intent(this, RemotePage.class), 2);
                 return true;
             case KeyEvent.KEYCODE_W:
                 mWeb = new WebView(this);
