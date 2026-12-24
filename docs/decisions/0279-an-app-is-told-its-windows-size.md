@@ -23,6 +23,11 @@ written for phones take the display and their window for the same thing.
   at bind, at each launch, and when its window changes
   (`LocaleManagerService.processConfiguration`). Each carries a higher
   sequence number than the one before, or the process would drop it.
+- Of several windows (ADR 0270) it is the one of the activity launched last
+  that is still there, whichever window changes; when that activity is
+  destroyed, the one before it. A process without an activity has the
+  primary monitor's. Only `ActivityTaskManagerService.follow` decides this;
+  the window service passes on what the process was given.
 - `maxBounds` is the task window's bounds for every app. Almost every app
   here was written for a phone; the case Android limits to its
   compatibility mode is the usual one on a PC.

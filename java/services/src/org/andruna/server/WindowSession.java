@@ -656,15 +656,19 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         if (r.mergedConfiguration != null) {
             // The configuration activities of the task window get (ADR
-            // 0088): the process's configuration and the task window's own
+            // 0088): the configuration its process has, which may be that
+            // of another window (ADR 0279), and the task window's own
             // as the override, as ActivityTaskManagerService
             // launches them, with the app's own locales; headless: the
             // display's.
             String pkg = w != null ? w.packageName : null;
             Control.DisplaySpec d = w != null ? mControl.displayFor(w.run) : mDisplay;
             TaskConfig task = w != null ? mControl.taskConfig(w.run) : null;
+            Configuration process = w != null
+                    ? ActivityTaskManagerService.givenConfiguration(w.run.pid) : null;
             r.mergedConfiguration.setConfiguration(
-                    LocaleManagerService.processConfiguration(d, task, pkg),
+                    process != null ? process
+                            : LocaleManagerService.globalConfiguration(d, pkg),
                     LocaleManagerService.overrideConfiguration(task, pkg));
         }
     }

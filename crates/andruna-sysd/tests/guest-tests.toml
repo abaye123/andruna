@@ -34,6 +34,7 @@ apps = [
     "server",
     "servicemanager",
     "several_windows",
+    "window_configuration",
     "shortcuts",
     "special_access",
     "local_network",
