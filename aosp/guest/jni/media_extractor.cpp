@@ -94,28 +94,6 @@ void release(JNIEnv* env, jobject thiz) {
     close(x);
 }
 
-std::vector<std::pair<std::string, std::string>> headers(JNIEnv* env, jobjectArray keys,
-                                                         jobjectArray values) {
-    std::vector<std::pair<std::string, std::string>> out;
-    if (!keys || !values) return out;
-    jsize n = std::min(env->GetArrayLength(keys), env->GetArrayLength(values));
-    for (jsize i = 0; i < n; ++i) {
-        auto str = [&](jobjectArray a) {
-            jstring s = static_cast<jstring>(env->GetObjectArrayElement(a, i));
-            std::string r;
-            if (s) {
-                const char* c = env->GetStringUTFChars(s, nullptr);
-                if (c) r = c;
-                env->ReleaseStringUTFChars(s, c);
-                env->DeleteLocalRef(s);
-            }
-            return r;
-        };
-        out.emplace_back(str(keys), str(values));
-    }
-    return out;
-}
-
 void dataSourceUrl(JNIEnv* env, jobject thiz, jobject, jstring path, jobjectArray keys,
                    jobjectArray values) {
     const auto x = need(env, thiz);
@@ -127,7 +105,7 @@ void dataSourceUrl(JNIEnv* env, jobject thiz, jobject, jstring path, jobjectArra
     const char* s = env->GetStringUTFChars(path, nullptr);
     std::string uri = s ? s : "";
     env->ReleaseStringUTFChars(path, s);
-    open(env, x, uriSource(env, uri, headers(env, keys, values)));
+    open(env, x, uriSource(env, uri, headerPairs(env, keys, values)));
 }
 
 void dataSourceFd(JNIEnv* env, jobject thiz, jobject fileDescriptor, jlong offset, jlong length) {

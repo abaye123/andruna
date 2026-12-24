@@ -590,6 +590,28 @@ std::unique_ptr<Source> uriSource(JNIEnv* env, const std::string& uri,
     return pathSource(uri);
 }
 
+std::vector<std::pair<std::string, std::string>> headerPairs(JNIEnv* env, jobjectArray keys,
+                                                             jobjectArray values) {
+    std::vector<std::pair<std::string, std::string>> out;
+    if (!keys || !values) return out;
+    jsize n = std::min(env->GetArrayLength(keys), env->GetArrayLength(values));
+    for (jsize i = 0; i < n; ++i) {
+        auto str = [&](jobjectArray a) {
+            jstring s = static_cast<jstring>(env->GetObjectArrayElement(a, i));
+            std::string r;
+            if (s) {
+                const char* c = env->GetStringUTFChars(s, nullptr);
+                if (c) r = c;
+                env->ReleaseStringUTFChars(s, c);
+                env->DeleteLocalRef(s);
+            }
+            return r;
+        };
+        out.emplace_back(str(keys), str(values));
+    }
+    return out;
+}
+
 int32_t extractorRun(uint64_t h, uint32_t op, int64_t arg, Source* src) {
     andruna_media_io io{};
     io.size = sizeof(io);

@@ -410,17 +410,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stage's shared objects, then bionic's rule in the default namespace too.
   (p5-native-libs, ADR 0112)
 - **libandroid coverage** - absent from libandroid.so (an app that needs one
-  fails to load): the system fonts (ASystemFontIterator, AFont,
-  AFontMatcher), AInputTransferToken and AInputReceiver, ADisplayLuts,
-  ANativeService, and the system's own AActivityManager,
-  APermissionManager and ADynamicInstrumentationManager. The resolver of a
+  fails to load): AInputTransferToken and AInputReceiver, ADisplayLuts,
+  ANativeService, ANpuManager, and the system's own AActivityManager and
+  ADynamicInstrumentationManager (the list that
+  crates/andruna-linker/tests/ndk_symbols.rs checks). The resolver of a
   given network (`android_res_*`) and socket tags answer ENOSYS.
   AStorageManager needs a "mount" service with OBB support; without it
   `AStorageManager_new` gives null. AChoreographer and ASurfaceTexture are
   libnativedisplay's exports found through libandroid (p5-native-graphics,
   ADR 0121), which needs libnativewindow.so and libnativedisplay.so through
-  link-only placeholders instead of holding them. Proper: the fonts on
-  libhwui's minikin, the rest of libandroid on the hwui stage's libraries
+  link-only placeholders instead of holding them; the system fonts are in
+  libhwui.so with minikin, and found the same way. Proper: the rest of
+  libandroid on the hwui stage's libraries
   (one stage with the framework's natives), libnativewindow and
   libnativedisplay folded in as on Android. (p5-native-libs, ADR 0113,
   ADR 0198)
@@ -495,6 +496,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   CPU memory: `AImage_getHardwareBuffer` is unsupported, and so are usages
   that need a graphic buffer. No DRM or crypto. Proper: one
   codec core for both, images on graphic buffers. (ADR 0198)
+- **MediaMetadataRetriever's pictures** - every picture makes a decoder and
+  decodes from the sync sample before it, and one by index also reads the
+  times of all samples first, so an app that takes many in a row waits for
+  the same work again. Without a time, the first sync sample is taken, not
+  the one a file marks as its thumbnail (Android's extractors choose the
+  largest of the first ones). Pixels that are not square stay so, pictures of
+  10 bits come out as 8, and HEIF images, the capture frame rate, the
+  languages of subtitles and XMP are not given. Proper: keep the decoder and
+  the sample times between calls, and a reader for HEIF. (ADR 0269)
 - **Libraries loaded at a reserved address are copied** - Windows maps files
   at 64 KiB steps, so a library that android_dlopen_ext loads into a caller's
   reservation is mostly read into private memory instead of mapped, and its

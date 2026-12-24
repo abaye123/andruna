@@ -22,6 +22,9 @@
 //!   MediaCodecList ([`codecs`]) on Media Foundation (ADR 0150), whose host
 //!   functions are in [`host_codec`]; MediaCodec's encoders ([`encoder`])
 //!   and MediaMuxer ([`mux`], [`host_mux`], ADR 0258);
+//! - MediaMetadataRetriever ([`retriever`], ADR 0269) on the extractor, the
+//!   codecs and what a file says of itself ([`filemeta`], also for sysd's
+//!   media index);
 //! - MediaRecorder's audio ([`recorder`], ADR 0176): the brokered capture
 //!   encoded by Media Foundation's sink writer, host functions in
 //!   [`host_recorder`].
@@ -70,6 +73,7 @@ pub mod codecs;
 pub mod decode;
 pub mod devices;
 pub mod extractor;
+pub mod filemeta;
 pub mod format;
 pub mod host;
 pub mod host_codec;
@@ -85,6 +89,7 @@ pub mod pump;
 pub mod recfile;
 pub mod recorder;
 pub mod remote;
+pub mod retriever;
 pub mod ring;
 pub mod stream;
 pub mod synth;
