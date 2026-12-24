@@ -26,7 +26,8 @@ import java.util.List;
  * reported to them (docs/plan/quality-debt.md). Every package is fully
  * loaded (no incremental installs) and enabled.
  *
- * <p>Implemented: addOnAppsChangedListener, removeOnAppsChangedListener,
+ * <p>Implemented: getUserProfiles (the one user), addOnAppsChangedListener,
+ * removeOnAppsChangedListener,
  * getLauncherActivities, resolveLauncherActivityInternal,
  * isPackageEnabled, isActivityEnabled, getApplicationInfo. Other methods: Android's
  * unsupported path.
@@ -52,6 +53,11 @@ public final class LauncherAppsService extends UnsupportedILauncherApps {
             return false;
         }
         return super.onTransact(code, data, reply, flags);
+    }
+
+    @Override
+    public List<UserHandle> getUserProfiles() {
+        return List.of(UserHandle.of(Packages.USER));
     }
 
     @Override

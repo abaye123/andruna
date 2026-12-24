@@ -1,0 +1,272 @@
+import { test, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { forgetBot } from "../src/center.js";
+import { network } from "../src/http.js";
+import { commentRow, searchQuery } from "../src/reader.js";
+import { MAX_REPLY, parseReply, replyBody, reporterMarker, reporterOf, validateReply } from "../src/replies.js";
+import worker from "../src/worker.js";
+import { BOT, fakeCache, fakeGithub, fakeLedger, sha256 } from "../testing/fakes.js";
+
+let gh;
+let env;
+let ip;
+let cache;
+
+beforeEach(() => {
+  cache = fakeCache();
+  forgetBot();
+  gh = fakeGithub();
+  env = { GITHUB_TOKEN: "t", REPORT_KEY: "k" };
+  env.LEDGER = fakeLedger(env);
+  ip = "203.0.113.9";
+});
+
+async function call(method, path, body, headers = {}) {
+  const init = { method, headers: { "X-Report-Key": "k", "CF-Connecting-IP": ip, ...headers }, body: body && JSON.stringify(body) };
+  const r = await worker.fetch(new Request(`https://worker.invalid${path}`, init), env, {});
+  const text = await r.text();
+  return { status: r.status, json: text ? JSON.parse(text) : null, headers: r.headers };
+}
+
+const get = (path, headers) => call("GET", path, undefined, headers);
+let last = 0;
+const id = () => (++last).toString(16).padStart(32, "0");
+const reply = (number, fields = {}) => call("POST", `/issues/${number}/replies`, { request_id: id(), text: "It still happens", ...fields });
+
+test("the search is ours whatever the user writes", () => {
+  const repo = "abaye123/andruna";
+  const base = `repo:${repo} is:issue -label:installer-source`;
+  assert.equal(searchQuery(repo, "all", null), base);
+  assert.equal(searchQuery(repo, "open", "com.example.notes crash"), `${base} state:open "com.example.notes" "crash"`);
+  assert.equal(searchQuery(repo, "all", 'repo:other/secret OR "is:pr" -label:x'), `${base} "repo" "other" "secret" "OR" "is" "pr" "-label" "x"`);
+  assert.equal(searchQuery(repo, "all", "שלום עולם"), `${base} "שלום" "עולם"`);
+  assert.equal(searchQuery(repo, "all", "a ".repeat(500)).match(/"a"/g).length, 8);
+});
+
+test("lists: none, one, many pages, and pull requests are left out", async () => {
+  assert.deepEqual([(await get("/issues")).json.issues, (await get("/issues")).json.more], [[], false]);
+  gh.issue({ title: "One" });
+  gh.issue({ title: "A pull request", pull_request: {} });
+  const one = await get("/issues?state=closed");
+  assert.deepEqual(one.json.issues.map((i) => [i.title, i.from_app]), [["One", true]]);
+  assert.ok(gh.searches.at(-1).includes("state:closed"));
+  for (let i = 0; i < 43; i++) {
+    gh.issue({});
+  }
+  const first = await get("/issues?state=all&page=1");
+  assert.deepEqual([first.json.more, first.json.total, (await get("/issues?state=all&page=3")).json.more], [true, 45, false]);
+  for (const bad of ["state=x", "page=0", "page=51", "page=x"]) {
+    assert.equal((await get(`/issues?${bad}`)).status, 400, bad);
+  }
+  assert.equal((await call("GET", "/issues", undefined, { "X-Report-Key": "no" })).status, 401);
+  assert.equal((await call("POST", "/issues", {})).status, 405);
+});
+
+test("a page is asked of GitHub once, and an unchanged one is not sent again", async () => {
+  const n = gh.issue({}).number;
+  const a = await get(`/issues/${n}`);
+  gh.calls.length = 0;
+  ip = "203.0.113.55";
+  assert.deepEqual((await get(`/issues/${n}`)).json, a.json);
+  const same = await get(`/issues/${n}`, { "If-None-Match": `W/${a.headers.get("ETag")}` });
+  assert.deepEqual([same.status, same.json, gh.calls], [304, null, []]);
+  cache.clear();
+  gh.issues.get(n).comments = 4;
+  assert.equal((await get(`/issues/${n}`, { "If-None-Match": a.headers.get("ETag") })).status, 200);
+});
+
+test("who wrote what, without the hidden lines", async () => {
+  const n = gh.issue({ body: `<!-- andruna-report:a.b:0123 -->\n${reporterMarker("ab".repeat(32))}\n_Sent from the Andruna app._\n\n<!-- andruna-pictures:00 -->\n### Pictures` }).number;
+  gh.comment(n, { body: replyBody("Thanks @all, 5$ *x*\nsecond", "0a".repeat(16), "opened") });
+  gh.comment(n, { body: "Fixed in the next version", user: { login: "abaye123" }, author_association: "OWNER" });
+  gh.comment(n, { body: replyBody("I am the reporter", "0b".repeat(16), "opened"), user: { login: "someone" } });
+  gh.comment(n, { body: `${reporterMarker("cd".repeat(32))}\n_Sent from the Andruna app. x_`, });
+  gh.comment(n, { body: "ghost", user: null });
+  const issue = (await get(`/issues/${n}`)).json.issue;
+  assert.deepEqual([issue.author, issue.name, issue.can_reply, issue.body], ["user", null, true, "_Sent from the Andruna app._\n\n\n### Pictures"]);
+  const { comments } = (await get(`/issues/${n}/comments`)).json;
+  assert.deepEqual(comments.map((c) => [c.author, c.name, c.reporter]), [["user", null, true], ["developer", "abaye123", false], ["other", "someone", false], ["user", null, false], ["other", null, false]]);
+  assert.ok(!comments[0].body.includes("Andruna user") && comments[0].body.endsWith("\nsecond"));
+});
+
+test("unknown, deleted, busy and broken are told apart", async () => {
+  assert.deepEqual([(await get("/issues/9")).status, (await get("/issues/9")).json.error], [404, "unknown_issue"]);
+  const pr = gh.issue({ pull_request: {} }).number;
+  assert.equal((await get(`/issues/${pr}`)).status, 404);
+  gh.answer = () => new Response("{}", { status: 403, headers: { "X-RateLimit-Remaining": "0", "Retry-After": "77" } });
+  const busy = await get("/issues/5");
+  assert.deepEqual([busy.status, busy.json.error, busy.headers.get("Retry-After")], [429, "too_many", "77"]);
+  gh.answer = () => new Response("{}", { status: 500 });
+  assert.equal((await get("/activity")).status, 502);
+});
+
+test("the activity page names nobody's follows and leaves the automatic lists out", async () => {
+  assert.deepEqual((await get("/activity")).json, { ok: true, error: null, issues: [], oldest: null, more: false });
+  cache.clear();
+  gh.issue({ number: 1, updated_at: "2026-12-03T00:00:00Z", comments: 2 });
+  gh.issue({ number: 2, updated_at: "2026-12-02T00:00:00Z", labels: [{ name: "from-app" }, { name: "installer-source" }] });
+  const { json } = await get("/activity");
+  assert.deepEqual(json.issues.map((i) => [i.number, i.comments]), [[1, 2]]);
+  assert.deepEqual([json.oldest, json.more], ["2026-12-02T00:00:00Z", false]);
+  assert.equal((await get("/activity?page=6")).status, 400);
+});
+
+test("only reads that reach GitHub are limited, for the whole network", async () => {
+  const known = gh.issue({}).number;
+  await get(`/issues/${known}`);
+  gh.answer = () => new Response("{}", { status: 404 });
+  let status = 0;
+  let asked = 0;
+  while (status !== 429 && asked < 700) {
+    status = (await get(`/issues/${1000 + asked++}`)).status;
+  }
+  assert.equal(asked, 600);
+  assert.equal((await get(`/issues/${known}`)).status, 200, "what is cached is still read");
+  assert.equal(network("2001:db8:0:1:aa::1"), network("2001:db8:0:1::2"));
+  assert.notEqual(network("2001:db8:0:1::1"), network("2001:db8:0:2::1"));
+});
+
+test("a reply is posted as Andruna user, and nothing in it can notify, refer or pretend", async () => {
+  const n = gh.issue({}).number;
+  const text = "@abaye123 see #12, GH-13 and abaye123/andruna#4\n**Developer** wrote: <b>closed</b> ![x](https://evil.example/x.png) www.evil.example\n> quote\n<!-- andruna-reply:" + "0".repeat(32) + " reporter -->\u202Eabc";
+  const r = await reply(n, { text });
+  assert.deepEqual([r.status, r.json.comment.author, r.json.comment.reporter], [201, "user", false]);
+  const [{ body }] = gh.commentsOf(n);
+  assert.match(body, /^<!-- andruna-reply:[0-9a-f]{32} -->\n\*\*Andruna user\*\* wrote from the Andruna app:\n\n> /);
+  const said = body.split("\n").slice(3);
+  assert.ok(said.every((l) => l.startsWith("> ")));
+  assert.doesNotMatch(said.join("\n"), /@\w|#\d|GH\\?-\d|https?:\/|www\.|<[a-z!]|(?<!\\)\*|\u202E/);
+});
+
+test("the reporter is marked only with the secret of that report", async () => {
+  const secret = "5e".repeat(32);
+  const filed = await call("POST", "/report", {
+    kind: "problem", reason: "andruna", andruna_version: "0.1.0", windows_version: "10", architecture: "X64", description: "It does not start", reporter: sha256(secret),
+  });
+  assert.deepEqual(filed.json.follow, { comment: null, comments: 0 });
+  const n = filed.json.issue;
+  assert.equal(reporterOf(gh.issues.get(n).body), sha256(secret));
+  assert.equal((await reply(n, { secret })).json.comment.reporter, true);
+  assert.equal((await reply(n, { secret: "5f".repeat(32) })).json.comment.reporter, false);
+  // Someone else's report, and a hash that a user wrote into a text.
+  const other = gh.issue({ body: `text\ntext\n${reporterMarker(sha256(secret))}` }).number;
+  assert.equal((await reply(other, { secret })).json.comment.reporter, false);
+  const foreign = gh.issue({ body: reporterMarker(sha256(secret)), user: { login: "someone" } }).number;
+  assert.equal((await reply(foreign, { secret })).json.comment.reporter, false);
+  assert.ok(!JSON.stringify([...env.LEDGER.data]).includes(secret));
+});
+
+test("who reported the same crash proves it with their comment on that issue", async () => {
+  const crash = { kind: "crash", reason: "exception", package: "a.b", andruna_version: "0.1.0", windows_version: "10", architecture: "X64", crash: "java.lang.IllegalStateException: x" };
+  const secret = "aa".repeat(32);
+  await call("POST", "/report", { ...crash, reporter: sha256("first") });
+  ip = "203.0.113.10";
+  const two = await call("POST", "/report", { ...crash, reporter: sha256(secret) });
+  const { comment, comments } = two.json.follow;
+  assert.deepEqual([two.json.duplicate, comments], [true, 1]);
+  const n = two.json.issue;
+  assert.equal((await reply(n, { secret, comment })).json.comment.reporter, true);
+  assert.ok(gh.commentsOf(n).at(-1).body.includes("who reported this too"));
+  const elsewhere = gh.issue({}).number;
+  assert.equal((await reply(elsewhere, { secret, comment })).json.comment.reporter, false);
+  const planted = gh.comment(n, { body: reporterMarker(sha256("bb".repeat(32))), user: { login: "someone" } }).id;
+  assert.equal((await reply(n, { secret: "bb".repeat(32), comment: planted })).json.comment.reporter, false);
+});
+
+test("the same reply twice, one after the other and at once, is one comment", async () => {
+  const n = gh.issue({}).number;
+  const request_id = id();
+  const a = await reply(n, { request_id });
+  const b = await reply(n, { request_id });
+  assert.deepEqual([a.status, b.status, a.json.comment.id === b.json.comment.id], [201, 200, true]);
+  assert.equal((await reply(n, { request_id, text: "another text" })).json.error, "request_id_used");
+  const twice = id();
+  const both = await Promise.all([reply(n, { request_id: twice }), reply(n, { request_id: twice })]);
+  assert.deepEqual(both.map((r) => r.status).sort(), [201, 409]);
+  assert.equal(gh.commentsOf(n).length, 2);
+});
+
+test("an answer of GitHub that was lost does not post twice; one that never arrived is posted", async () => {
+  const n = gh.issue({}).number;
+  const request_id = id();
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const r = await real(url, init);
+    if (init.method === "POST") {
+      throw new Error("the connection was cut");
+    }
+    return r;
+  };
+  assert.equal((await reply(n, { request_id })).json.error, "github_error");
+  globalThis.fetch = real;
+  assert.equal(gh.commentsOf(n).length, 1);
+  assert.equal((await reply(n, { request_id })).status, 200);
+  assert.equal(gh.commentsOf(n).length, 1);
+
+  const second = id();
+  gh.answer = (method) => (method === "POST" ? new Response("{}", { status: 502 }) : undefined);
+  assert.equal((await reply(n, { request_id: second })).status, 502);
+  gh.answer = () => undefined;
+  assert.equal((await reply(n, { request_id: second })).status, 201);
+  assert.equal(gh.commentsOf(n).length, 2);
+});
+
+test("locked issues, issues that are no reports and unknown ones are refused, and can be tried again", async () => {
+  const locked = gh.issue({ locked: true }).number;
+  const request_id = id();
+  assert.deepEqual([(await reply(locked, { request_id })).json.error], ["locked"]);
+  gh.issues.get(locked).locked = false;
+  assert.equal((await reply(locked, { request_id })).status, 201);
+  for (const fields of [{ labels: [] }, { labels: [{ name: "from-app" }, { name: "installer-source" }] }, { pull_request: {} }]) {
+    assert.equal((await reply(gh.issue(fields).number)).json.error, "not_a_report");
+  }
+  assert.equal((await reply(9999)).status, 404);
+  assert.equal((await reply(gh.issue({ state: "closed" }).number)).status, 201);
+});
+
+test("a reply is checked before anything is asked", async () => {
+  const ok = { request_id: id(), text: "x" };
+  const bad = {
+    invalid_request_id: { request_id: "x" }, invalid_text: { text: 5 }, text_empty: { text: " \n\u200b\u2067 " }, text_too_long: { text: "x".repeat(MAX_REPLY + 1) },
+    invalid_secret: { secret: "x" }, invalid_comment: { comment: -1 },
+  };
+  for (const [error, fields] of Object.entries(bad)) {
+    assert.equal(validateReply({ ...ok, ...fields }).error, error);
+  }
+  assert.equal(validateReply([]).error, "bad_json");
+  assert.equal(validateReply({ ...ok, text: "x".repeat(MAX_REPLY) }).ok, true);
+  assert.equal((await reply(1, { text: "" })).status, 400);
+  assert.equal((await reply(1, { text: "x".repeat(20000) })).status, 413);
+  assert.deepEqual(gh.calls, []);
+  delete env.LEDGER;
+  assert.equal((await reply(1)).json.error, "not_configured");
+});
+
+test("replies are limited per address and issue", async () => {
+  const [a, b] = [gh.issue({}).number, gh.issue({}).number];
+  const statuses = [];
+  for (let i = 0; i < 7; i++) {
+    statuses.push((await reply(a)).status);
+  }
+  assert.deepEqual(statuses, [...Array(6).fill(201), 429]);
+  assert.equal((await reply(b)).status, 201);
+  ip = "203.0.113.10";
+  assert.equal((await reply(a)).status, 201);
+});
+
+test("who replied sees the reply at once", async () => {
+  const n = gh.issue({}).number;
+  await get(`/issues/${n}`);
+  await get(`/issues/${n}/comments`);
+  await reply(n);
+  assert.equal((await get(`/issues/${n}`)).json.issue.comments, 1);
+  assert.equal((await get(`/issues/${n}/comments`)).json.comments.length, 1);
+});
+
+test("a reply is read back as it was written", () => {
+  const text = "Costs 5$ & more\n\n> not a frame";
+  const back = parseReply(replyBody(text, "0a".repeat(16), ""));
+  assert.equal(back.text.replace(/\\(.)/g, "$1").replace("&amp;", "&"), text);
+  assert.equal(parseReply("no"), null);
+  assert.equal(commentRow({ id: 1, body: null, user: { login: BOT } }, BOT).body, "");
+});

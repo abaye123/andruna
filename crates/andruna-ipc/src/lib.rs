@@ -55,4 +55,8 @@ pub use proto::{
     is_valid_activity_name, is_valid_package_name,
 };
 pub use proto::{AdapterInfo, AppNetworkState, ProxyMode};
+pub use proto::{
+    BackupKeys, BackupProgress, BackupRequest, BackupResponse, BackupStage, MAX_BACKUP_PASSWORD,
+    MIN_BACKUP_PASSWORD,
+};
 pub use sys::{Sid, process_is_app_container};

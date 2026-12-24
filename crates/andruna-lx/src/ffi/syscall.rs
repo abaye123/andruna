@@ -130,6 +130,8 @@ pub(crate) unsafe fn dispatch_plain(sysno: Sysno, a: [i64; 6]) -> SysResult<i64>
             Sysno::Rmdir => fs::unlinkat(AT_FDCWD, path(ptr(0))?, fs::AT_REMOVEDIR).map(|()| 0),
             Sysno::Mkdirat => fs::mkdirat(int(0), path(ptr(1))?, uint(2)).map(|()| 0),
             Sysno::Mkdir => fs::mkdirat(AT_FDCWD, path(ptr(0))?, uint(1)).map(|()| 0),
+            Sysno::Mknodat => fs::mknodat(int(0), path(ptr(1))?, uint(2)).map(|()| 0),
+            Sysno::Mknod => fs::mknodat(AT_FDCWD, path(ptr(0))?, uint(1)).map(|()| 0),
             Sysno::Renameat => {
                 fs::renameat2(int(0), path(ptr(1))?, int(2), path(ptr(3))?, 0).map(|()| 0)
             }
@@ -549,6 +551,80 @@ mod tests {
         assert_eq!(call(Sysno::Nanosleep, [zp, 0, 0, 0, 0, 0]), Ok(0));
         assert_eq!(call(Sysno::ClockNanosleep, [1, 0, zp, 0, 0, 0]), Ok(0));
         assert_eq!(call(Sysno::SchedYield, [0; 6]), Ok(0));
+    }
+
+    /// The argument order of the calls that move file data.
+    #[test]
+    fn file_data_through_syscall() {
+        use crate::linux::fcntl::{O_CREAT, O_RDWR};
+        let d = fs::tests::test_dir("data-syscalls");
+        let open = |n: &str| {
+            let p = format!("{d}/{n}");
+            fs::openat(AT_FDCWD, p.as_bytes(), O_RDWR | O_CREAT, 0o644).unwrap()
+        };
+        let (fa, fb) = (open("a"), open("b"));
+        let (a, b) = (i64::from(fa), i64::from(fb));
+        let (x, y) = (*b"0123", *b"456789");
+        let iov = [[x.as_ptr() as i64, 4], [y.as_ptr() as i64, 6]];
+        let v = iov.as_ptr() as i64;
+        // The high half of the offset is only for 32-bit callers.
+        assert_eq!(call(Sysno::Pwritev, [a, v, 2, 5, 7, 0]), Ok(10));
+        assert_eq!(call(Sysno::Pwritev2, [a, v, 1, 0, 0, 0]), Ok(4));
+        assert_eq!(
+            call(Sysno::Pwritev, [a, v, 2, -1, 0, 0]),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(
+            call(Sysno::Pwritev2, [a, v, 2, 0, 0, 0x10]),
+            Err(Errno::EOPNOTSUPP)
+        );
+        let (mut p, mut q) = ([0u8; 3], [0u8; 20]);
+        let iov = [[p.as_mut_ptr() as i64, 3], [q.as_mut_ptr() as i64, 20]];
+        let v = iov.as_ptr() as i64;
+        assert_eq!(call(Sysno::Preadv, [a, v, 2, 4, 0, 0]), Ok(11));
+        assert_eq!(&p, b"\x0001");
+        assert_eq!(&q[..8], b"23456789");
+        // Offset -1: the file's own, which the calls above left at 0.
+        assert_eq!(call(Sysno::Preadv2, [a, v, 1, -1, -1, 0]), Ok(3));
+        assert_eq!(&p, b"012");
+        assert_eq!(fs::lseek(fa, 0, 1), Ok(3));
+
+        let mut at = 5i64;
+        let atp = &mut at as *mut i64 as i64;
+        assert_eq!(call(Sysno::Sendfile, [b, a, atp, 4, 0, 0]), Ok(4));
+        assert_eq!(at, 9);
+        assert_eq!(call(Sysno::Sendfile, [b, a, 0, 1, 0, 0]), Ok(1));
+        assert_eq!(fs::lseek(fa, 0, 1), Ok(4));
+        let mut to = 20i64;
+        let top = &mut to as *mut i64 as i64;
+        assert_eq!(call(Sysno::CopyFileRange, [a, atp, b, top, 2, 0]), Ok(2));
+        assert_eq!((at, to), (11, 22));
+        let [r, w] = crate::pipe::pipe2(0).unwrap();
+        let (rl, wl) = (i64::from(r), i64::from(w));
+        assert_eq!(call(Sysno::Splice, [a, atp, wl, 0, 3, 0]), Ok(3));
+        assert_eq!(call(Sysno::Splice, [rl, 0, b, top, 9, 0]), Ok(3));
+        assert_eq!((at, to), (14, 25));
+
+        assert_eq!(call(Sysno::Fallocate, [b, 0, 30, 20, 0, 0]), Ok(0));
+        assert_eq!(fs::fstat(fb).unwrap().size, 50);
+        assert_eq!(call(Sysno::Fadvise64, [b, 0, 0, 3, 0, 0]), Ok(0));
+        assert_eq!(
+            call(Sysno::Fadvise64, [b, 0, 0, 9, 0, 0]),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(call(Sysno::Readahead, [b, 0, 10, 0, 0, 0]), Ok(0));
+        assert_eq!(call(Sysno::SyncFileRange, [b, 0, 10, 2, 0, 0]), Ok(0));
+        assert_eq!(call(Sysno::Syncfs, [b, 0, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(call(Sysno::Sync, [0; 6]), Ok(0));
+
+        let p = std::ffi::CString::new(format!("{d}/fifo")).unwrap();
+        let (at, p) = (i64::from(AT_FDCWD), p.as_ptr() as i64);
+        assert_eq!(call(Sysno::Mknodat, [at, p, 0o010600, 0, 0, 0]), Ok(0));
+        let mode = fs::fstatat(AT_FDCWD, format!("{d}/fifo").as_bytes(), 0);
+        assert_eq!(mode.unwrap().mode, 0o010600);
+        for fd in [fa, fb, r, w] {
+            fs::close(fd).unwrap();
+        }
     }
 
     #[test]

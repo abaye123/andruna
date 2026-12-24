@@ -81,7 +81,7 @@ Mica, Fluent icons), in Hebrew (RTL) and English.
 | --- | --- | --- | --- |
 | M-1 | Library | Installed apps as tiles: search, running state, size; install by drag and drop | M |
 | M-2 | App page | Permissions, storage (clear cache, clear data), default window size, GPU preference, start with Windows, uninstall | M |
-| M-3 | Diagnostics | Why an app failed, in plain language; the list of missing functions the app called most; one-click problem report with logs, sent from the app as a public GitHub issue after the user reviews exactly what is sent, the only network connection the manager makes besides the manual location map (ADR 0161) | M |
+| M-3 | Diagnostics | Why an app failed, in plain language; the list of missing functions the app called most; one-click problem report with logs, sent from the app as a public GitHub issue after the user reviews exactly what is sent, through the report service, which also serves the report center: the public reports, replies and news of followed ones (ADR 0161, ADR 0266) | M |
 | M-4 | Google | Account sign-in, tier selection, the real-services setup wizard, device registration helper | S |
 | M-5 | Settings | Language, updates, background activity, storage location, default window size and remembered sizes (ADR 0109), telemetry (off by default) | M |
 | M-6 | About | Version, licenses, links | M |

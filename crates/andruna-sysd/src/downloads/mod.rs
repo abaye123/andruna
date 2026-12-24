@@ -32,8 +32,12 @@
 //! - A download stops at its next read when it is removed (its partial
 //!   file is deleted), paused (the file is kept and the end is told) or
 //!   when the system server that asked is gone (the file is kept).
+//! - A download into the shared storage waits while the app's data is being
+//!   saved or restored, and one that runs keeps that from beginning
+//!   ([`HoldData`], ADR 0263).
 
 mod http;
+mod removals;
 mod resume;
 
 use std::collections::HashMap;
@@ -51,11 +55,14 @@ use andruna_ipc::{Notification, Progress};
 
 use andruna_lx::inet::local;
 
+use crate::backup::{Held, HoldData};
 use crate::documents::shared::Place;
 use crate::documents::{self, DocError};
 use crate::l10n::{Lang, text};
 use crate::notifications::{Change, Posted};
+
 use crate::{info, warn};
+use removals::{Removal, Removals};
 
 /// `Downloads.Impl.STATUS_*`.
 pub mod status {
@@ -527,12 +534,15 @@ pub struct Downloads {
     notify: Notify,
     local_network: LocalNetwork,
     way: DownloadWay,
+    hold_data: HoldData,
     sink: Mutex<Option<Sink>>,
     state: Mutex<State>,
     slots: Condvar,
     /// The files attempts write now, with the download's id. Held while a
     /// file is made, opened or deleted, after a job's `file`.
     names: Mutex<HashMap<Name, u64>>,
+    /// Files to delete once the app's data is free.
+    removals: Removals,
 }
 
 /// Whether a package may use the local network, after asking the user when
@@ -547,6 +557,9 @@ fn is_local_host(url: &Url) -> bool {
     let host = url.host.trim_start_matches('[').trim_end_matches(']');
     crate::app_proxy::addresses(host, url.port).is_ok_and(|l| l.iter().any(local::is_local))
 }
+
+/// The longest time between two looks whether an app's data is free.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
 
 /// How a download leaves the PC (ADR 0250).
 pub enum Via {
@@ -647,25 +660,32 @@ impl End {
 impl Downloads {
     /// Downloads into the packages' shared storage (`shared`) and the
     /// provider's cache below `cache`; `notify` shows the notifications;
-    /// `local_network` says what may come from there.
+    /// `local_network` says what may come from there; `hold_data` is asked
+    /// before anything of a package's shared storage is touched.
     pub fn new(
         shared: SharedStorage,
         cache: PathBuf,
         notify: Notify,
         local_network: LocalNetwork,
         way: DownloadWay,
+        hold_data: HoldData,
     ) -> Arc<Self> {
-        Arc::new(Self {
+        let removals = Removals::new(cache.with_file_name("download-removals.txt"));
+        let me = Arc::new(Self {
             shared,
             cache,
             notify,
             local_network,
             way,
+            hold_data,
             sink: Mutex::new(None),
             state: Mutex::new(State::default()),
             slots: Condvar::new(),
             names: Mutex::new(HashMap::new()),
-        })
+            removals,
+        });
+        me.wait_for_removals();
+        me
     }
 
     /// Where events go from now on (the broker channel being served).
@@ -837,10 +857,33 @@ impl Downloads {
 
     /// Deletes a downloaded file of the caller, but not one that a
     /// download writes: a download that took the name since.
-    pub fn delete(&self, caller: &Caller, area: DownloadArea, path: &str) -> Reply {
+    /// While the app's data is being saved or restored it is noted, and done
+    /// after that.
+    pub fn delete(self: &Arc<Self>, caller: &Caller, area: DownloadArea, path: &str) -> Reply {
         if !Self::path_ok(&caller.package, area, path) {
             return Reply::error(ErrorCode::Invalid, "not a download's file");
         }
+        let _data = match area {
+            DownloadArea::Cache => None,
+            DownloadArea::Shared => match (self.hold_data)(&caller.package) {
+                Ok(held) => {
+                    self.do_removals(&caller.package);
+                    Some(held)
+                }
+                Err(n) => {
+                    let noted = self.removals.add(Removal {
+                        made_before: n.since,
+                        package: caller.package.clone(),
+                        path: path.to_string(),
+                    });
+                    if !noted {
+                        return Reply::error(ErrorCode::Io, n.why);
+                    }
+                    self.wait_for_removals();
+                    return Reply::Done;
+                }
+            },
+        };
         let names = lock(&self.names);
         if names.contains_key(&name_of(&caller.package, area, path)) {
             return Reply::Done;
@@ -851,6 +894,87 @@ impl Downloads {
         {
             Ok(()) => Reply::Done,
             Err(e) => doc_reply(e),
+        }
+    }
+
+    /// Deletes the files of `package` that were noted. The caller holds the
+    /// app's data; before anything new is made in it, so that no new file
+    /// has a noted name.
+    fn do_removals(&self, package: &str) {
+        let mut list = self.removals.list();
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut list.files)
+            .into_iter()
+            .partition(|r| r.package == package);
+        list.files = rest;
+        if due.is_empty() {
+            return;
+        }
+        let names = lock(&self.names);
+        for r in due {
+            if names.contains_key(&name_of(&r.package, DownloadArea::Shared, &r.path)) {
+                continue;
+            }
+            let its = |f: &File, _: &Path| match f.metadata()?.created()? < r.made_before {
+                true => Ok(()),
+                false => Err(DocError::NotFound),
+            };
+            let deleted = self
+                .place(&r.package, DownloadArea::Shared, &r.path)
+                .and_then(|p| documents::shared::delete_checked(&p.root, &p.path, &its));
+            match deleted {
+                Ok(()) => info!("download_removed_late", package = r.package),
+                Err(DocError::NotFound) => {}
+                Err(e) => warn!("download_cleanup_failed", path = r.path, error = e),
+            }
+        }
+        drop(names);
+        self.removals.keep(&list);
+    }
+
+    /// Has a thread do what was noted as soon as the apps' data is free;
+    /// one is enough.
+    fn wait_for_removals(self: &Arc<Self>) {
+        {
+            let mut list = self.removals.list();
+            if list.files.is_empty() || list.waited_for {
+                return;
+            }
+            list.waited_for = true;
+        }
+        let me = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new()
+            .name("download-removals".into())
+            .spawn(move || {
+                let mut pause = Duration::from_millis(500);
+                while let Some(me) = me.upgrade() {
+                    let mut packages: Vec<String> = {
+                        let mut list = me.removals.list();
+                        if list.files.is_empty() {
+                            list.waited_for = false;
+                            return;
+                        }
+                        list.files.iter().map(|r| r.package.clone()).collect()
+                    };
+                    packages.sort();
+                    packages.dedup();
+                    for p in packages {
+                        if let Ok(_data) = (me.hold_data)(&p) {
+                            me.do_removals(&p);
+                        }
+                    }
+                    if me.removals.list().files.is_empty() {
+                        continue;
+                    }
+                    drop(me);
+                    std::thread::sleep(pause);
+                    pause = (pause * 2).min(LOOK_EVERY);
+                }
+            });
+        if let Err(e) = spawned {
+            // The next download or removal of the app does them, or sysd's
+            // next start.
+            warn!("download_removals_wait", error = e);
+            self.removals.list().waited_for = false;
         }
     }
 
@@ -967,6 +1091,7 @@ impl Downloads {
 
     fn run(self: Arc<Self>, job: Arc<Job>) {
         let key = (job.caller.package.clone(), job.request.id);
+        let data = self.wait_for_data(&job);
         {
             let mut st = lock(&self.state);
             let wait = |st| {
@@ -1020,6 +1145,8 @@ impl Downloads {
                 id = job.request.id
             );
         }
+        // The file is closed.
+        drop(data);
         {
             let mut st = lock(&self.state);
             st.running -= 1;
@@ -1029,6 +1156,38 @@ impl Downloads {
             }
         }
         self.slots.notify_all();
+    }
+
+    /// Waits until the app's data is not being saved or restored, and keeps
+    /// that from beginning until the answer is dropped. `None` for a file
+    /// that is not in the app's data, and for a job that was stopped.
+    fn wait_for_data(&self, job: &Job) -> Option<Held> {
+        if job.request.area != DownloadArea::Shared {
+            return None;
+        }
+        let mut pause = Duration::ZERO;
+        while !job.stopped() {
+            match (self.hold_data)(&job.caller.package) {
+                Ok(held) => {
+                    self.do_removals(&job.caller.package);
+                    return Some(held);
+                }
+                Err(n) if pause.is_zero() => info!(
+                    "download_waits_for_data",
+                    package = job.caller.package,
+                    id = job.request.id,
+                    why = n.why
+                ),
+                Err(_) => {}
+            }
+            pause = (pause + Duration::from_secs(1)).min(LOOK_EVERY);
+            let st = lock(&self.state);
+            // A stop is heard at once.
+            if !job.stopped() {
+                drop(self.slots.wait_timeout(st, pause));
+            }
+        }
+        None
     }
 
     /// One attempt at the job's URL. Its file is kept when the download

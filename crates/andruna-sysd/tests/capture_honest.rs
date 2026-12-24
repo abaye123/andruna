@@ -7,7 +7,8 @@
 //! - no microphone on the machine (CI runners have none): the open fails
 //!   with `ENODEV`, never a stream of silence;
 //! - with a microphone: sysd reports that the app uses it from its first
-//!   start to its last stop or close.
+//!   start to its last stop or close, and while an app mutes it the
+//!   capture delivers silence (ADR 0273).
 //!
 //! Runs on every machine: which of the last two holds depends on whether
 //! Windows has a default capture endpoint, and the test says which ran.
@@ -27,6 +28,7 @@ struct Recorded {
     windows_off: AtomicBool,
     /// Every `in_use` call, in order.
     uses: Mutex<Vec<bool>>,
+    muted: Arc<AtomicBool>,
 }
 
 impl Hooks for Recorded {
@@ -40,6 +42,10 @@ impl Hooks for Recorded {
 
     fn in_use(&self, active: bool) {
         self.uses.lock().unwrap().push(active);
+    }
+
+    fn muted(&self) -> Arc<AtomicBool> {
+        self.muted.clone()
     }
 }
 
@@ -96,6 +102,16 @@ fn capture_is_refused_honestly_and_its_use_is_reported() {
         let mut buf = vec![0i16; 1600];
         let n = andruna_media::host::audio_read(h, buf.as_mut_ptr().cast(), 1600, 2_000_000_000);
         assert_eq!(n, 1600, "100 ms of 16 kHz mono");
+        // Muted while it captures: once what was captured before is read,
+        // the frames go on coming and are silent.
+        hooks.muted.store(true, Ordering::SeqCst);
+        for _ in 0..5 {
+            let n =
+                andruna_media::host::audio_read(h, buf.as_mut_ptr().cast(), 1600, 2_000_000_000);
+            assert_eq!(n, 1600);
+        }
+        assert_eq!(buf, vec![0i16; 1600]);
+        hooks.muted.store(false, Ordering::SeqCst);
         assert_eq!(andruna_media::host::audio_stop(h), 0);
         assert_eq!(*hooks.uses.lock().unwrap(), vec![true, false]);
         assert_eq!(andruna_media::host::audio_start(h), 0);

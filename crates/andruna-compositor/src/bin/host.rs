@@ -465,6 +465,7 @@ fn main() {
             Event::ReportProblem { window } => {
                 println!("event=report_problem window={}", window.0);
             }
+            Event::Drag { motion, .. } => println!("event=drag motion={motion:?}"),
             Event::JoystickAnchor { x, y, .. } => {
                 println!("event=joystick_anchor x={x} y={y}");
             }

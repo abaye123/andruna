@@ -28,6 +28,12 @@ These files stay when you uninstall the app or Andruna.
 To open the folder, paste `%LOCALAPPDATA%\Andruna` into File Explorer's
 address bar.
 
+- **Backing up an app**: on its page in the Andruna app, "Back up data..."
+  saves the app's files, settings and sign-ins to one file, encrypted with a
+  password you choose. "Restore data..." puts them back, also on another PC
+  where the app is installed. Nobody can recover the password. An app's
+  security keys never leave the PC, so on another PC it may ask you to sign
+  in again. Some apps, such as banks, do not allow a backup.
 - **Uninstalling an app** removes its `app` folder, and its `data` folder
   unless you chose to keep the data. Its saved passwords stay unless you
   chose to delete them.
@@ -48,4 +54,4 @@ cache\clipboard, cache\boot-image); ui/README.md "Settings file"
 (system\manager.json); crates/andruna-sysd/src/log.rs (MAX_FILE_BYTES 1 MiB,
 KEEP_FILES 4); ui/src/Andruna.Manager.Core/ViewModels/DiagnosticsViewModel.cs
 (sysd.log, host.log); crates/andruna-sysd/src/appcontainer/mod.rs (data
-directory DACL). -->
+directory DACL); docs/decisions/0263-backup-of-an-apps-data.md. -->

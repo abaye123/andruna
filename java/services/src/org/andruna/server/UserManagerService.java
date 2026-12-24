@@ -1,6 +1,8 @@
 package org.andruna.server;
 
 import android.content.pm.UserInfo;
+import android.os.Binder;
+import android.os.Bundle;
 import android.os.IUserManager;
 import android.os.Parcel;
 import android.os.RemoteException;
@@ -13,14 +15,20 @@ import org.andruna.server.gen.UnsupportedIUserManager;
  * unlocked while Andruna runs (Windows has unlocked the session).
  *
  * <p>Implemented: getUserInfo, getProfileIds, getUserSerialNumber, getUserHandle,
- * isUserRunning, isUserUnlocked, isUserUnlockingOrUnlocked. Other methods:
+ * isUserRunning, isUserUnlocked, isUserUnlockingOrUnlocked,
+ * isUserForeground, isAdminUser; no organization manages the device and no user
+ * is restricted ({@link RestrictionsService}), so
+ * getUserRestrictions, getApplicationRestrictions and
+ * getApplicationRestrictionsForUser are empty, never null. Other methods:
  * Android's unsupported path.
  */
 public final class UserManagerService extends UnsupportedIUserManager {
     public static final String NAME = "user";
+    private final Control mControl;
     private final Coverage mCoverage;
 
-    public UserManagerService() {
+    public UserManagerService(Control control) {
+        mControl = control;
         mCoverage = new Coverage(NAME, getClass(), IUserManager.Stub.class);
     }
 
@@ -77,6 +85,33 @@ public final class UserManagerService extends UnsupportedIUserManager {
 
     @Override
     public boolean isUserUnlockingOrUnlocked(int userId) {
+        return userId == Packages.USER;
+    }
+
+    @Override
+    public Bundle getUserRestrictions(int userId) {
+        return new Bundle();
+    }
+
+    @Override
+    public Bundle getApplicationRestrictions(String packageName) {
+        return getApplicationRestrictionsForUser(packageName, Packages.USER);
+    }
+
+    /** An app asks about itself only. */
+    @Override
+    public Bundle getApplicationRestrictionsForUser(String packageName, int userId) {
+        Callers.checkPackage(mControl, Binder.getCallingUid(), packageName);
+        return new Bundle();
+    }
+
+    @Override
+    public boolean isUserForeground(int userId) {
+        return userId == Packages.USER;
+    }
+
+    @Override
+    public boolean isAdminUser(int userId) {
         return userId == Packages.USER;
     }
 }

@@ -5,8 +5,10 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.BluetoothStatusCodes;
 import android.bluetooth.IBluetooth;
+import android.bluetooth.IBluetoothProfileCallback;
 import android.content.AttributionSource;
 import android.os.Binder;
+import android.os.Build;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.ParcelUuid;
@@ -21,13 +23,13 @@ import java.util.List;
 /**
  * The adapter's service (IBluetooth, ADR 0135), which {@code
  * bluetooth_manager} hands to {@code BluetoothAdapter}: the devices paired
- * with Windows, their names, types and classes, and the LE scanner and GATT
- * client services.
+ * with Windows, their names, types and classes, the audio profiles and the
+ * LE scanner and GATT client services.
  *
  * <p>Not supported, answered as by an adapter without them: classic
  * discovery ({@code startDiscovery} false), bonding from an app ({@code
- * createBond} false; pairing is Windows'), profiles (A2DP, headset and the
- * others: Windows uses the devices itself), LE advertising, RFCOMM and
+ * createBond} false; pairing is Windows'), profiles other than A2DP and
+ * headset ({@link BluetoothAudioProfiles}), LE advertising, RFCOMM and
  * L2CAP sockets (docs/plan/quality-debt.md).
  */
 public final class BluetoothAdapterService extends UnsupportedIBluetooth {
@@ -36,6 +38,7 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
     private final BluetoothRadio mRadio;
     private final BluetoothScanService mScan;
     private final BluetoothGattClientService mGatt;
+    private final BluetoothAudioProfiles mAudio;
     private final Coverage mCoverage;
 
     public BluetoothAdapterService(BluetoothRadio radio, BluetoothScanService scan,
@@ -43,6 +46,7 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
         mRadio = radio;
         mScan = scan;
         mGatt = gatt;
+        mAudio = new BluetoothAudioProfiles(radio, this::bonded);
         mCoverage = new Coverage(NAME, getClass(), IBluetooth.Stub.class);
     }
 
@@ -201,7 +205,26 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
 
     @Override
     public int getProfileConnectionState(int profile, AttributionSource source) {
-        return BluetoothProfile.STATE_DISCONNECTED;
+        // Android asks apps targeting API 34 or later for BLUETOOTH_CONNECT.
+        if (mRadio.targetSdk(Binder.getCallingUid()) >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            mRadio.enforceConnect("getProfileConnectionState");
+        }
+        return mAudio.connected(profile) ? BluetoothProfile.STATE_CONNECTED
+                : BluetoothProfile.STATE_DISCONNECTED;
+    }
+
+    @Override
+    public void getProfileOneway(int profile, IBluetoothProfileCallback callback) {
+        // As Android: no reply for a profile the device does not have.
+        IBinder service = mAudio.service(profile);
+        if (service == null || callback == null) {
+            return;
+        }
+        try {
+            callback.getProfileReply(service);
+        } catch (RemoteException ignored) {
+            // The app is gone.
+        }
     }
 
     @Override
@@ -212,7 +235,7 @@ public final class BluetoothAdapterService extends UnsupportedIBluetooth {
 
     @Override
     public int[] getSupportedProfiles(AttributionSource source) {
-        return new int[0];
+        return new int[] {BluetoothProfile.HEADSET, BluetoothProfile.A2DP};
     }
 
     @Override

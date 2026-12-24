@@ -54,7 +54,8 @@ output needs no capability and no broker.
 - **Endpoints.** Streams follow the default output when it changes
   (`IMMNotificationClient`); an AAudio stream reports
   `AAUDIO_ERROR_DISCONNECTED` instead, as on Android. With no endpoint at
-  all an output consumes its frames in real time so writers never hang.
+  all an output consumes its frames in real time so writers never hang
+  (amended 2026-12-23: also one that is opened then).
   Device ids are a hash of the Windows endpoint id, the same in every
   process; kinds come from the endpoint's form factor and bus.
 - **Decoding.** SoundPool's sounds, MediaPlayer's and OpenSL ES file
@@ -235,3 +236,16 @@ through its execution alias, on Windows 11 build 26300:
   the installer's rights, which the maintainer makes.
 - **Decided 2026-12-23:** not now. sysd ends an app that opens the microphone
   itself (ADR 0254).
+
+## An output on a PC without one (2026-12-23)
+
+An output that was opened while the PC had no endpoint failed: an
+AudioTrack could not be made, a video with sound did not play in a player
+built on it, and `AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE`, which apps
+take for a number, was null. A desktop PC with nothing plugged in, a
+virtual machine and a remote session are such PCs. Now the stream opens at
+the rate asked for (48 kHz when it asks for the endpoint's), plays into
+nothing in real time as one whose endpoint went away does, and is heard once
+an endpoint appears (an AAudio stream is disconnected then and the app opens
+another). `AudioManager.getDevices` stays empty. The microphone has no such
+stand-in: without one, recording fails.

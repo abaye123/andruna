@@ -67,3 +67,24 @@ on the PC's radio, with Android's permissions.
   `tests/bluetooth_app.rs` for what the production path verified.
 - Location joined the runtime permissions with this change: apps
   targeting API 23 or later now ask for it.
+
+## Amendment, 2026-12-23: audio profiles and the GATT server's answer
+
+Apps for headphones and speakers ask Android's A2DP and headset profiles
+which device is connected (`getProfileProxy`, `getProfileConnectionState`)
+and go on when they are told. Nothing answered: the listener was never
+called and every profile read as disconnected, with the headphones playing.
+
+- **A2DP and headset** have a service each (`BluetoothAudioProfiles`): the
+  paired devices with the profile, and which are connected. Windows tells
+  that a device is connected, not with which profile, so a connected device
+  counts for each audio profile its class of device stands for, by the
+  framework's own rule (`BluetoothClass.doesClassMatch`). Connecting,
+  choosing and controlling a device stay Windows': those calls are not
+  implemented. A profile without a service gets no reply, as on Android.
+- `getProfileConnectionState` asks apps targeting API 34 or later for
+  `BLUETOOTH_CONNECT`, as Android does since then.
+- **The GATT server's calls** fail at once (`GATT_FAILURE`).
+  `openGattServer` waits for the answer on the app's thread, 10 seconds
+  without one. Android's client hands the server out with any status, so an
+  app learns of the failure from `onServiceAdded`.

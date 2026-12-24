@@ -11,6 +11,8 @@ import android.credentials.IClearCredentialStateCallback;
 import android.credentials.ICreateCredentialCallback;
 import android.credentials.ICredentialManager;
 import android.credentials.IGetCredentialCallback;
+import android.credentials.IPrepareGetCredentialCallback;
+import android.credentials.PrepareGetCredentialResponseInternal;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.ICancellationSignal;
@@ -19,6 +21,7 @@ import android.os.RemoteException;
 import android.util.Slog;
 
 import java.io.IOException;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicLong;
 
 import org.andruna.server.gen.UnsupportedICredentialManager;
@@ -39,6 +42,10 @@ import org.andruna.server.gen.UnsupportedICredentialManager;
  *       TYPE_NO_CREDENTIAL (no credential provider services).
  *   <li>A request with an origin of its own: refused (it needs
  *       CREDENTIAL_MANAGER_SET_ORIGIN, which no app holds).
+ *   <li>executePrepareGetCredential: no credential is known before Windows'
+ *       dialog asks for one. Without a passkey option the answer is that
+ *       there is none; with one it is an error, after which an app makes
+ *       the plain request.
  *   <li>clearCredentialState: succeeds (nothing is kept);
  *       isServiceEnabled: true.
  * </ul>
@@ -175,13 +182,9 @@ public final class CredentialManagerService extends UnsupportedICredentialManage
                     "Setting the origin needs CREDENTIAL_MANAGER_SET_ORIGIN");
             return null;
         }
-        String json = null;
-        for (CredentialOption o : request.getCredentialOptions()) {
-            if (PasskeyRules.isPasskey(o.getType())) {
-                json = o.getCredentialRetrievalData().getString(PasskeyRules.KEY_REQUEST_JSON);
-                break;
-            }
-        }
+        CredentialOption option = passkeyOption(request);
+        String json = option == null ? null
+                : option.getCredentialRetrievalData().getString(PasskeyRules.KEY_REQUEST_JSON);
         if (json == null) {
             getError(callback, PasskeyRules.GET_NO_CREDENTIAL,
                     "No credential provider for these options");
@@ -202,6 +205,35 @@ public final class CredentialManagerService extends UnsupportedICredentialManage
                 Slog.w(TAG, "the app is gone: " + e.getMessage());
             }
         });
+    }
+
+    /** The first passkey option of a request, or null. */
+    private static CredentialOption passkeyOption(GetCredentialRequest request) {
+        for (CredentialOption o : request.getCredentialOptions()) {
+            if (PasskeyRules.isPasskey(o.getType())) {
+                return o;
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public ICancellationSignal executePrepareGetCredential(GetCredentialRequest request,
+            IPrepareGetCredentialCallback prepared, IGetCredentialCallback callback,
+            String callingPackage) {
+        Broker.caller(mControl, callingPackage);
+        try {
+            if (passkeyOption(request) != null) {
+                prepared.onError(PasskeyRules.errorType(false, "NotSupportedError"),
+                        "Passkeys are not listed before they are asked for");
+            } else {
+                prepared.onResponse(new PrepareGetCredentialResponseInternal(false, Set.of(),
+                        false, false, null));
+            }
+        } catch (RemoteException e) {
+            Slog.w(TAG, "the app is gone: " + e.getMessage());
+        }
+        return null;
     }
 
     @Override

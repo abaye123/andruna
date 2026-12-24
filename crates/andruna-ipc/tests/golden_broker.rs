@@ -9,7 +9,7 @@ use andruna_ipc::account;
 use andruna_ipc::broker::{
     Call, Caller, ChooseTarget, Clip, ClipImage, ClipItem, DocumentInfo, DownloadArea,
     DownloadEvent, DownloadPart, DownloadRequest, DragStep, ErrorCode, Fix, Grant, HelloState,
-    InstallPart, KeptInstall, LocationAnswer, LocationMode, Message, Notice, PickAction,
+    InstallPart, KeptInstall, LocationAnswer, LocationMode, Message, Notice, OWN_DRAG, PickAction,
     PrintOutcome, PrintSetup, Reply, Secret, decode_single, doc_flags, fix_source, hello, passkey,
 };
 use andruna_ipc::contacts;
@@ -934,6 +934,37 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 caller: c.clone(),
                 drag: 0x1_0000_0002,
                 on: true,
+            }),
+        ),
+        (
+            "call.drag_start",
+            171,
+            Message::Call(Call::DragStart {
+                caller: c.clone(),
+                drag: OWN_DRAG + 1,
+                device: 4,
+                pointer: 1,
+                shadow: 9,
+                hot: (-3, 40),
+                per_mille: 707,
+            }),
+        ),
+        (
+            "reply.drag_started",
+            171,
+            Message::Reply(Reply::DragStarted(Some((-1, 640)))),
+        ),
+        (
+            "reply.drag_not_started",
+            172,
+            Message::Reply(Reply::DragStarted(None)),
+        ),
+        (
+            "call.drag_finish",
+            173,
+            Message::Call(Call::DragFinish {
+                caller: c.clone(),
+                drag: OWN_DRAG + 1,
             }),
         ),
         (

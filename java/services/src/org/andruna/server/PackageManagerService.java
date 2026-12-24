@@ -11,14 +11,18 @@ import android.content.pm.PackageManager;
 import android.content.pm.PackageParser;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
+import android.content.pm.VersionedPackage;
 import android.os.Binder;
 import android.os.Parcel;
+import android.os.ParcelableException;
+import android.os.Process;
 import android.os.RemoteException;
 import android.util.Slog;
 
 import org.andruna.server.gen.UnsupportedIPackageManager;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -43,7 +47,10 @@ import java.util.Map;
  * ({@link ComponentStates}), queryIntentContentProviders,
  * queryIntentReceivers, checkSignatures, checkUidSignatures,
  * hasSigningCertificate, hasUidSigningCertificate, isInstantApp (no
- * package is one), notifyDexLoad,
+ * package is one), notifyDexLoad, getPackageUid, getPackageGids,
+ * getTargetSdkVersion, getPackageInfoVersioned, queryContentProviders,
+ * canPackageQuery, currentToCanonicalPackageNames,
+ * canonicalToCurrentPackageNames,
  * getPackageInstaller ({@link PackageInstallerService}). Every
  * other method is Android's unsupported path ({@link Coverage}).
  */
@@ -570,5 +577,80 @@ public final class PackageManagerService extends UnsupportedIPackageManager {
     private String callerPackage(int uid) {
         List<Control.Pkg> p = mControl.packagesForUid(uid);
         return p.isEmpty() ? null : p.get(0).name;
+    }
+
+    // --- single facts of a package -----------------------------------------------
+
+    /** The uid getApplicationInfo gives; {@code INVALID_UID} for no installed package. */
+    @Override
+    public int getPackageUid(String packageName, long flags, int userId) {
+        ApplicationInfo ai = getApplicationInfo(packageName, flags, userId);
+        return ai != null ? ai.uid : Process.INVALID_UID;
+    }
+
+    /** None, as getPackageInfo's {@code gids}: no permission is a Linux group here. */
+    @Override
+    public int[] getPackageGids(String packageName, long flags, int userId) {
+        return getApplicationInfo(packageName, flags, userId) != null ? new int[0] : null;
+    }
+
+    /** -1 for a package that is not installed, as Android. */
+    @Override
+    public int getTargetSdkVersion(String packageName) {
+        ApplicationInfo ai = getApplicationInfo(packageName, 0, Packages.USER);
+        return ai != null ? ai.targetSdkVersion : -1;
+    }
+
+    /**
+     * The version code only chooses between the versions of a static shared
+     * library, which cannot be installed; Android ignores it for an app.
+     */
+    @Override
+    public PackageInfo getPackageInfoVersioned(VersionedPackage versionedPackage, long flags,
+            int userId) {
+        return getPackageInfo(versionedPackage.getPackageName(), flags, userId);
+    }
+
+    /**
+     * The providers of a process of {@code uid}, or every one without a
+     * process name, highest {@code initOrder} first.
+     */
+    @Override
+    public android.content.pm.ParceledListSlice queryContentProviders(String processName, int uid,
+            long flags, String metaDataKey) {
+        return new android.content.pm.ParceledListSlice<>(
+                mPackages.contentProviders(processName, uid, (int) flags, metaDataKey));
+    }
+
+    /**
+     * Every installed package sees every other one (no answer of this
+     * service depends on the caller's {@code <queries>}).
+     */
+    @Override
+    public boolean[] canPackageQuery(String sourcePackageName, String[] targetPackageNames,
+            int userId) {
+        boolean known = getPackageUid(sourcePackageName, 0, userId) >= 0;
+        for (String target : targetPackageNames) {
+            known &= getPackageUid(target, 0, userId) >= 0;
+        }
+        if (!known) {
+            throw new ParcelableException(new PackageManager.NameNotFoundException("Package(s) "
+                    + sourcePackageName + " and/or " + Arrays.toString(targetPackageNames)
+                    + " not found."));
+        }
+        boolean[] out = new boolean[targetPackageNames.length];
+        Arrays.fill(out, true);
+        return out;
+    }
+
+    /** A package has another name only after a system update renamed it: none has. */
+    @Override
+    public String[] currentToCanonicalPackageNames(String[] names) {
+        return names;
+    }
+
+    @Override
+    public String[] canonicalToCurrentPackageNames(String[] names) {
+        return names;
     }
 }

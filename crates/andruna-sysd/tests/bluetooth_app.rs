@@ -266,6 +266,29 @@ fn the_app_uses_the_pcs_bluetooth_after_asking() {
         "Windows' paired devices"
     );
     if radio.on {
+        // The headphones and speakers among them: any with the rendering
+        // service in its class of device has both audio profiles.
+        for profile in ["a2dp", "headset"] {
+            let line = find(&seen, &format!("profile {profile} "));
+            assert!(line.ends_with(" agrees=true"), "{line}");
+            let rendering = paired
+                .iter()
+                .filter(|b| !b.low_energy && b.class_of_device & 0x04_0000 != 0);
+            assert!(
+                num(line, "devices") >= rendering.clone().count() as i64,
+                "{line}"
+            );
+            // Some may connect or disconnect while the app runs.
+            println!(
+                "{line}; connected now: {}",
+                rendering.filter(|b| b.connected).count()
+            );
+        }
+        assert_eq!(
+            find(&seen, "gatt_server "),
+            // BluetoothGatt.GATT_FAILURE.
+            "gatt_server at_once=true added=257"
+        );
         let scan = find(&seen, "scan devices=");
         assert_eq!(num(scan, "failed"), 0, "{scan}");
         if num(scan, "devices") > 0 {

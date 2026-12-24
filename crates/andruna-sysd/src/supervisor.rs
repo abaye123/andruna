@@ -140,6 +140,8 @@ pub struct Supervisor {
     /// The Android Keystore (ADR 0091), opened by [`Supervisor::keystore`]'s
     /// `start` at sysd start.
     keystore: Arc<crate::keystore::KeystoreService>,
+    /// Saving and restoring the apps' data (ADR 0263).
+    backups: Arc<crate::backup::Backups>,
     /// Windows' handlers for intents no Android app handles (ADR 0160).
     uri_handoff: Arc<crate::uri::UriHandoff>,
     /// The links Windows hands to apps (ADR 0199), set by sysd's start.
@@ -421,6 +423,7 @@ impl Supervisor {
             user_folders: std::sync::OnceLock::new(),
             alarms: std::sync::OnceLock::new(),
             app_installs: std::sync::OnceLock::new(),
+            backups: Default::default(),
             keystore: crate::keystore::KeystoreService::new(crate::Layout::new(
                 layout_root.clone(),
             )),
@@ -1068,6 +1071,7 @@ impl Supervisor {
         self.wire_locales();
         let _ = server.locales_changed(&crate::locales::current());
         let _ = server.clock_changed(crate::locales::clock());
+        let _ = server.auto_time_changed(crate::auto_time::current());
         if !server.wait_ready(framework::READY_TIMEOUT) {
             if let Some(h) = self.main_host(framework::SYSTEM_PACKAGE) {
                 h.kill(StopCause::StartFailed);
@@ -1818,11 +1822,20 @@ impl Supervisor {
         self.package_for_pid(pid)
     }
 
-    /// Drags from Windows onto apps' windows, whoever owns those (ADR
-    /// 0241).
+    /// Drags over apps' windows, whoever owns those: from Windows (ADR
+    /// 0241) and the apps' own (ADR 0274).
     pub fn drags(self: &Arc<Self>) -> &Arc<crate::drag::Drags> {
         self.drags.get_or_init(|| {
             let drags = crate::drag::Drags::new(self.documents.clone());
+            let own = Arc::downgrade(&drags);
+            self.windows
+                .set_drag_handler(Arc::new(move |drag, package, step| {
+                    if let Some(d) = own.upgrade() {
+                        d.own(drag, package, step);
+                    }
+                }));
+            let shown: std::sync::Weak<crate::wm::WindowManager> = Arc::downgrade(&self.windows);
+            drags.set_windows(shown);
             let watched = drags.clone();
             let windows = Arc::downgrade(&self.windows);
             let started = std::thread::Builder::new()
@@ -1862,6 +1875,30 @@ impl Supervisor {
     /// The Android Keystore service (ADR 0091).
     pub fn keystore(&self) -> &Arc<crate::keystore::KeystoreService> {
         &self.keystore
+    }
+
+    /// Saving and restoring the apps' data (ADR 0263).
+    pub fn backups(&self) -> &Arc<crate::backup::Backups> {
+        &self.backups
+    }
+
+    /// Waits until the start of an app that goes on now has ended. A start
+    /// after it sees what was claimed before this call.
+    pub fn finish_starts(&self) {
+        drop(self.starting.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+
+    /// Refuses the start of an app whose data is being saved or restored
+    /// (ADR 0263).
+    fn refuse_during_backup(&self, package: &str) -> Result<(), Failure> {
+        if self.backups.is_working_on(package) {
+            info!("start_refused_backup", package = package);
+            return Err(Failure::new(
+                ErrorCode::Busy,
+                format!("the data of {package} is being saved or restored"),
+            ));
+        }
+        Ok(())
     }
 
     /// Sets up the links from Windows to apps (once, at sysd's start).
@@ -1928,7 +1965,35 @@ impl Supervisor {
         }))
     }
 
-    /// Where `path` of the shared storage of `package` is.
+    /// Keeps the data of `package` from being saved or restored until the
+    /// answer is dropped; an error while that goes on (ADR 0263). For all
+    /// that reads or writes in an app's data directory outside of the app.
+    pub(crate) fn use_app_data(
+        &self,
+        package: &str,
+    ) -> Result<crate::backup::DataUse, crate::documents::DocError> {
+        self.backups.use_data(&self.layout, package).map_err(|n| {
+            crate::documents::DocError::Io(std::io::Error::new(
+                std::io::ErrorKind::ResourceBusy,
+                n.why,
+            ))
+        })
+    }
+
+    /// [`Supervisor::use_app_data`] for the services that have work there.
+    fn data_holder(self: &Arc<Self>) -> crate::backup::HoldData {
+        let me = Arc::downgrade(self);
+        Box::new(move |package| {
+            // Without the supervisor no backup runs.
+            let Some(s) = me.upgrade() else {
+                return Ok(Box::new(()));
+            };
+            Ok(Box::new(s.backups.use_data(&s.layout, package)?))
+        })
+    }
+
+    /// Where `path` of the shared storage of `package` is. The app's data is
+    /// neither saved nor restored while the place is held.
     pub(crate) fn shared_place(
         &self,
         package: &str,
@@ -1939,8 +2004,10 @@ impl Supervisor {
             .store
             .get_installed(package)?
             .ok_or(DocError::NotFound)?;
+        let data_use = self.use_app_data(package)?;
         self.with_folder_app(&pkg, |app| self.user_folders().place(app, path))
             .map_err(|e| DocError::Io(std::io::Error::other(e.to_string())))?
+            .map(|p| p.holding(data_use))
     }
 
     pub fn site_links(&self) -> Option<Arc<crate::site_links::SiteLinks>> {
@@ -2173,6 +2240,7 @@ impl Supervisor {
                     data_dir: Box::new(move |package: &str| {
                         crate::appcontainer::data_dir(&layout, package)
                     }),
+                    hold_data: self.data_holder(),
                     stop: Box::new(move |package: &str| {
                         if let Some(s) = me2.upgrade() {
                             s.stop_and_wait(package);
@@ -2340,7 +2408,9 @@ impl Supervisor {
             Arc::downgrade(self),
             Arc::downgrade(self),
         );
+        let hold = self.data_holder();
         let screen = signin::Screen {
+            hold_data: Box::new(move || hold(MICROG_PACKAGE)),
             start: Box::new(move || {
                 let s = a.upgrade().ok_or("sysd is stopping")?;
                 // A window of the stopped process may still be closing.
@@ -2525,6 +2595,7 @@ impl Supervisor {
                     lan.upgrade().is_some_and(|s| s.use_local_network(package))
                 }),
                 Box::new(move |package| way.upgrade().ok_or(111)?.download_way(package)),
+                self.data_holder(),
             )
         })
     }
@@ -3548,12 +3619,18 @@ impl Supervisor {
         // An app that is being installed, updated or uninstalled starts when
         // that ended; other apps start meanwhile.
         let _starting = loop {
+            // At once, not after the hours a large backup can take.
+            self.refuse_during_backup(package)?;
             self.store.wait_settled(package);
             let g = self.starting.lock().unwrap_or_else(|e| e.into_inner());
+            self.refuse_during_backup(package)?;
             if !self.store.is_changing(package) {
                 break g;
             }
         };
+        // After a restore that was cut off and could not be ended at sysd's
+        // start, the app must not run with half of its data.
+        crate::backup::settle(&self.layout, package).map_err(|(c, m)| Failure::new(c, m))?;
         // Every start is one of the main process so far (ADR 0262).
         if let Some(h) = self.main_host(package) {
             // The user just closed its window: it gets a new one after that.
@@ -3963,13 +4040,20 @@ impl Supervisor {
         crate::proxy::watch();
     }
 
-    /// Passes changes of the user's languages on (ADR 0139).
+    /// Passes changes of the user's languages (ADR 0139), and of what
+    /// Windows sets by itself (ADR 0203), on.
     fn wire_locales(self: &Arc<Self>) {
         if self.locales_wired.swap(true, Ordering::SeqCst) {
             return;
         }
         let me = Arc::downgrade(self);
         let on_clock = me.clone();
+        let on_auto_time = me.clone();
+        crate::auto_time::watch(move |a| {
+            if let Some(s) = on_auto_time.upgrade().and_then(|sup| sup.system_server()) {
+                let _ = s.auto_time_changed(a);
+            }
+        });
         crate::locales::watch(
             move |tags| {
                 if let Some(sup) = me.upgrade() {
@@ -4226,6 +4310,11 @@ impl Supervisor {
                 }
             }) as crate::apps::UseSink
         });
+        // An app muted the microphone, for every app (ADR 0273).
+        let microphone_muted = self
+            .system_server()
+            .map(|s| s.microphone_muted())
+            .unwrap_or_default();
         // Cameras too, after the CAMERA check (ADR 0151).
         let camera: Option<crate::apps::CaptureCheck> = if matches!(pkg.launch, Launchable::System)
         {
@@ -4290,6 +4379,7 @@ impl Supervisor {
             capture,
             microphone_use,
             in_use,
+            microphone_muted,
             camera,
             camera_images,
             storage,
@@ -4522,6 +4612,13 @@ impl Supervisor {
         }
         // Nobody says any more what the apps may use.
         if package == framework::SYSTEM_PACKAGE && !replaced {
+            // An app's mute of the microphone goes with it (ADR 0273).
+            if let Some(server) = self
+                .framework()
+                .and_then(|fw| fw.server.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            {
+                server.microphone_muted().store(false, Ordering::SeqCst);
+            }
             let processes = self.processes();
             for h in processes.all() {
                 h.in_use.set(Default::default());
