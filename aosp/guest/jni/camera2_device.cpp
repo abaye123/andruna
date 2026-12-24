@@ -313,6 +313,8 @@ struct Output {
     int kind = KIND_WINDOW;
     // The window is drawn into: a window, or a reader without such pictures.
     bool drawn = false;
+    // It was, so this output is its producer.
+    bool drew = false;
     int width = 0;
     int height = 0;
     std::vector<uint8_t> scaled;
@@ -354,7 +356,7 @@ void releaseOutput(JNIEnv*, jclass, jlong output) {
     const andruna_picture_functions* api = pictureFunctions();
     if (api != nullptr) {
         api->disconnect(o->pictures);
-        if (o->drawn) api->drawing_done(o->window);
+        if (o->drew) api->drawing_done(o->window);
     }
     releaseWindow(o->window);
     delete o;
@@ -366,6 +368,7 @@ jint draw(Output* o, const Frame& frame, int w, int h) {
         api->drawing_time(o->window, frame.timestamp);
     }
     cropScale(frame, w & ~1, h & ~1, &o->scaled);
+    o->drew = true;
     return drawFrame(o->window, o->scaled.data(), w & ~1, h & ~1, 0, false) ? 0 : -EIO;
 }
 
