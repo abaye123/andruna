@@ -438,6 +438,14 @@ fn a_reader_reads_a_page_in_a_webview() {
     let button = client.find(&element, "X");
     assert_eq!(kind(&button), UIA_ButtonControlTypeId);
     let from = env.reports().len();
-    invoke(&button).expect("invoked");
-    env.wait_for(from, "click-console press click", STEP);
+    // The engine takes no input for a page it has not painted yet: a press
+    // of the first second can be lost there, a later one is not.
+    until("a press on the page", || {
+        invoke(&button).expect("invoked");
+        std::thread::sleep(Duration::from_millis(500));
+        env.reports()[from..]
+            .iter()
+            .any(|l| l.starts_with("click-console press click"))
+            .then_some(())
+    });
 }

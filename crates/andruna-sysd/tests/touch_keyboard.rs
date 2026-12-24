@@ -343,6 +343,11 @@ fn a_field_stays_visible_above_the_keyboard() {
     assert_eq!(asked(), ["show"]);
     env.key(app.window, 4);
     app.wait(start, "writing destroyed");
+    // The app's report and the request to Windows come on different ways.
+    let end = Instant::now() + STEP;
+    while said.lock().unwrap().asked.is_empty() && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     assert_eq!(asked(), ["hide"]);
     let start = app.tap("read");
     app.wait(start, "reading height ");
