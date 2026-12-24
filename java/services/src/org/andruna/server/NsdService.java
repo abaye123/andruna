@@ -169,21 +169,23 @@ public final class NsdService extends UnsupportedINsdManager {
         }
     }
 
-    private Network network() {
+    /** The network that {@code caller} uses; it is not always the one that calls now. */
+    private Network network(BrokerCodec.Caller caller) {
         long token = Binder.clearCallingIdentity();
         try {
-            return mConnectivity != null ? mConnectivity.getActiveNetwork() : null;
+            return mConnectivity == null ? null
+                    : mConnectivity.getActiveNetworkForUid(caller.uid, false);
         } finally {
             Binder.restoreCallingIdentity(token);
         }
     }
 
     /** A service found or lost by a browse, as Android reports it. */
-    private NsdServiceInfo found(NsdWire.Event e) {
+    private NsdServiceInfo found(BrokerCodec.Caller caller, NsdWire.Event e) {
         // "For consistency with historical behavior, discovered service
         // types have a dot at the end" (Android's NsdService).
         NsdServiceInfo s = new NsdServiceInfo(e.name, e.serviceType + ".");
-        s.setNetwork(network());
+        s.setNetwork(network(caller));
         if (e.iface > 0) {
             s.setInterfaceIndex(e.iface);
         }
@@ -191,7 +193,7 @@ public final class NsdService extends UnsupportedINsdManager {
     }
 
     /** A resolved service; {@code type} as the request reports it. */
-    private NsdServiceInfo resolved(NsdWire.Info i, String type) {
+    private NsdServiceInfo resolved(BrokerCodec.Caller caller, NsdWire.Info i, String type) {
         NsdServiceInfo s = new NsdServiceInfo(i.name, type);
         s.setPort(i.port);
         List<InetAddress> addresses = new ArrayList<>();
@@ -216,7 +218,7 @@ public final class NsdService extends UnsupportedINsdManager {
                         + e.getMessage());
             }
         }
-        s.setNetwork(network());
+        s.setNetwork(network(caller));
         if (i.iface > 0) {
             s.setInterfaceIndex(i.iface);
         }
@@ -388,7 +390,7 @@ public final class NsdService extends UnsupportedINsdManager {
                     if (!running(key, this)) {
                         return;
                     }
-                    NsdServiceInfo s = found(e);
+                    NsdServiceInfo s = found(caller, e);
                     call(() -> {
                         if (e.kind == NsdWire.EV_FOUND) {
                             cb.onServiceFound(key, s);
@@ -450,7 +452,7 @@ public final class NsdService extends UnsupportedINsdManager {
                 if (resp.status == 0 && resp.info != null) {
                     // "For consistency with historical behavior, resolved
                     // service types have a dot at the beginning."
-                    NsdServiceInfo s = resolved(resp.info, "." + type);
+                    NsdServiceInfo s = resolved(caller, resp.info, "." + type);
                     call(() -> cb.onResolveServiceSucceeded(key, s));
                 } else {
                     call(() -> cb.onResolveServiceFailed(key,
@@ -512,7 +514,7 @@ public final class NsdService extends UnsupportedINsdManager {
                     }
                     if (e.kind == NsdWire.EV_LOST) {
                         NsdServiceInfo s = new NsdServiceInfo(name, base);
-                        s.setNetwork(network());
+                        s.setNetwork(network(caller));
                         call(() -> cb.onServiceUpdatedLost(key, s));
                         return;
                     }
@@ -520,7 +522,7 @@ public final class NsdService extends UnsupportedINsdManager {
                         Resolve r = new Resolve(Connector.this);
                         NsdWire.Response resp = r.run(name, base, e.iface);
                         if (resp.status == 0 && resp.info != null && running(key, this)) {
-                            NsdServiceInfo s = resolved(resp.info, base);
+                            NsdServiceInfo s = resolved(caller, resp.info, base);
                             call(() -> cb.onServiceUpdated(key, s));
                         }
                     });

@@ -19,6 +19,7 @@ use andruna_compositor::android::keycode;
 use andruna_compositor::compositor::WindowId;
 use andruna_compositor::drive::Gesture;
 use andruna_compositor::sys::win::{self, Hwnd};
+use andruna_sysd::appcontainer::{self, Sid};
 use andruna_sysd::process_limits::ProcessLimits;
 
 #[allow(dead_code)]
@@ -276,6 +277,31 @@ fn starts_at_the_same_time_make_one_process() {
     t.main_lives();
 }
 
+/// The container of the process `pid`.
+fn container(pid: u32) -> Sid {
+    let sid = appcontainer::pid_sid(pid).expect("its token");
+    sid.expect("a container")
+}
+
+fn in_container(sid: &Sid) -> Vec<u32> {
+    appcontainer::container_pids(sid).expect("its processes")
+}
+
+/// A program that an app started ends with the app's process.
+#[test]
+fn a_program_ends_with_its_app() {
+    let Some(t) = T::new("remote-program") else {
+        return;
+    };
+    let sid = container(t.main);
+    let before = in_container(&sid).len();
+    t.ask(keycode::V, "main program true");
+    assert!(in_container(&sid).len() > before);
+    t.env.supervisor.stop(APP).expect("stop");
+    t.until(&[], STEP);
+    assert!(in_container(&sid).is_empty(), "the program goes on");
+}
+
 /// The services of isolated processes: one for each instance, strangers to
 /// their app, with nothing left of them afterwards.
 #[test]
@@ -299,6 +325,8 @@ fn isolated_services_are_strangers_to_their_app() {
         let from = t.now();
         t.env.key(t.window, keycode::I);
         t.after(from, "main isolated bind true true true");
+        // Its process has the name of a page's, with the app's data.
+        t.after(from, "main isolated twin false");
         t.after(
             from,
             "main isolated refused Can't use instance name 'one' with non-isolated",
@@ -325,10 +353,7 @@ fn isolated_services_are_strangers_to_their_app() {
         .iter()
         .map(|(pid, _)| *pid)
         .chain([t.main])
-        .map(|pid| {
-            let sid = andruna_sysd::appcontainer::pid_sid(pid).expect("its token");
-            sid.expect("a container").to_string_sid()
-        })
+        .map(|pid| container(pid).to_string_sid())
         .collect();
     assert_eq!(sids.len(), 4, "{sids:?}");
     assert_eq!(folders().len(), 3);
@@ -353,6 +378,8 @@ fn isolated_services_are_strangers_to_their_app() {
             "provider",
             "refused SecurityException Isolated process not allowed to call getContentProvider",
         ),
+        ("type", "gives null"),
+        ("program", "gives true"),
         ("permission", "gives -1"),
         ("connectivity", "gives null"),
         ("package", &format!("gives {app_uid}")),
@@ -360,9 +387,15 @@ fn isolated_services_are_strangers_to_their_app() {
         t.after(from, &format!("{who} tries {what} {answer}"));
     }
 
+    // The provider's process was not started for them.
+    t.until(&running, STEP);
+    let sid = container(first[0].0);
+    assert!(in_container(&sid).len() > 1, "it and its program");
+
     // Nobody needs them: they end at once, and the next ones are new.
     t.ask(keycode::N, "main isolated unbound");
     t.until(&[APP], STEP);
+    assert!(in_container(&sid).is_empty(), "its program goes on");
     let end = Instant::now() + STEP;
     while !folders().is_empty() {
         assert!(Instant::now() < end, "left: {:?}", folders());

@@ -1557,7 +1557,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         checkServiceAccess(info, callerUid);
         ComponentName r = mAppServices.start(cn, service,
                 mUriGrants.needed(callerUid, cn.getPackageName(), service), foreground, inUse);
-        ensureServiceProcess(mPackages.process(info), reason);
+        if (r != null) {
+            ensureServiceProcess(mPackages.process(info), reason);
+        }
         return r;
     }
 
@@ -1906,6 +1908,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     @Override
     public void getMimeTypeFilterAsync(android.net.Uri uri, int userId,
             android.os.RemoteCallback resultCallback) {
+        // Here, with the caller's uid: the provider is asked as the system.
+        // The answer to an isolated process, which waits, is that there is none.
+        if (android.os.Process.isIsolated(Binder.getCallingUid())) {
+            Slog.w(TAG, "Isolated process not allowed to call getMimeTypeFilterAsync");
+            resultCallback.sendResult(Bundle.EMPTY);
+            return;
+        }
         android.net.Uri address = android.content.ContentProvider.getUriWithoutUserId(uri);
         mServiceStarts.execute(() -> {
             try {

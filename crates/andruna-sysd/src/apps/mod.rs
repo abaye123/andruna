@@ -947,7 +947,8 @@ pub fn start_host(
         suspended: true,
         less_privileged: None,
     };
-    let (p, package_job) = if ctx.package_job {
+    // An isolated process always has one: nothing of it may outlive it.
+    let (p, package_job) = if ctx.package_job || ctx.isolated.is_some() {
         let (p, job) = crate::hardening::job::launch(&launch).map_err(launch_error)?;
         (p, Some(Arc::new(job)))
     } else {
@@ -1136,6 +1137,8 @@ pub fn start_host(
     let out = spawn_output(h.clone(), "stdout", out_r, on_stdout);
     let err = spawn_output(h.clone(), "stderr", err_r, None);
     let waiter = h.clone();
+    // Its own programs run the same file (as Windows names it).
+    let image = crate::sys::open_process(h.pid).map(|p| p.image);
     thread::Builder::new()
         .name(format!("host-wait-{}", h.pid))
         .spawn(move || {
@@ -1150,6 +1153,19 @@ pub fn start_host(
                 }
             };
             let ended = Instant::now();
+            // The programs it started end with it, as Android kills the
+            // process group: they may hold the pipes, and an isolated one's
+            // user id and container are given up next. WebView2's processes
+            // of an app end by themselves, after they saved what they have.
+            if let Some(job) = &waiter.package_job {
+                let done = match &image {
+                    Ok(exe) if !waiter.isolated => job.end_programs(exe),
+                    _ => job.end_all(),
+                };
+                if let Err(e) = done {
+                    warn!("programs_not_ended", pid = waiter.pid, error = e);
+                }
+            }
             // The readers end with the process's pipe ends; their last
             // lines are in the tail then.
             for t in [channel, out, err].into_iter().flatten() {

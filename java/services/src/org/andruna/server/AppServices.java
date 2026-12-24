@@ -532,7 +532,8 @@ public final class AppServices {
     public Binding bind(ComponentName component, Intent intent, Consumer<IBinder> onBound,
             Runnable onDied) throws RemoteException {
         ServiceInfo info = mPackages.serviceInfo(component, 0);
-        ProcessRecord p = info != null ? process(mPackages.process(info)) : null;
+        ProcessKey key = info != null ? mPackages.process(info) : null;
+        ProcessRecord p = key != null && mayRunIn(info, key) ? process(key) : null;
         if (p == null) {
             return null;
         }
@@ -598,6 +599,16 @@ public final class AppServices {
         }
         inst.lastActivity = SystemClock.uptimeMillis();
         return inst;
+    }
+
+    /** Whether the service {@code info} gets the process {@code key}: an isolated one its own. */
+    private boolean mayRunIn(ServiceInfo info, ProcessKey key) {
+        if (!Packages.isolated(info) || mPackages.isIsolated(key)) {
+            return true;
+        }
+        Slog.w(TAG, "the isolated service " + info.name + " is not started: another component"
+                + " of its package runs in " + key);
+        return false;
     }
 
     /** The instance of {@code component} that is started, or null. Locked. */
@@ -1051,6 +1062,9 @@ public final class AppServices {
         List<Call> calls = new ArrayList<>();
         Start args = new Start(new Intent(intent).setComponent(component), grants);
         ProcessKey key = mPackages.process(info);
+        if (!mayRunIn(info, key)) {
+            return null;
+        }
         synchronized (this) {
             Instance inst = instanceFor(component, null, info, key);
             inst.starts.start(args);
@@ -1132,6 +1146,9 @@ public final class AppServices {
         }
         List<Call> calls = new ArrayList<>();
         ProcessKey key = mPackages.process(info, instance);
+        if (!mayRunIn(info, key)) {
+            return 0;
+        }
         synchronized (this) {
             Instance inst = instanceFor(component, instance, info, key);
             Intent bound = new Intent(intent).setComponent(component);

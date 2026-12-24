@@ -13,6 +13,9 @@ final class ServiceNames {
         if (instance == null) {
             return;
         }
+        if (instance.isEmpty()) {
+            throw new IllegalArgumentException("Illegal instanceName");
+        }
         for (int i = 0; i < instance.length(); i++) {
             char c = instance.charAt(i);
             if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
