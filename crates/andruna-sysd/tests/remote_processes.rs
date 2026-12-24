@@ -655,6 +655,32 @@ fn an_activity_of_another_process_has_a_window_there() {
     t.main_lives();
 }
 
+/// A task goes to the back with each window that shows it, and the app
+/// comes forward where the user was.
+#[test]
+fn a_task_goes_to_the_back_with_all_its_windows() {
+    let Some(t) = T::new("remote-back") else {
+        return;
+    };
+    let (_, page) = t.page(keycode::A, ":page PageActivity", PAGE);
+    let from = t.now();
+    t.last_key(page, keycode::M);
+    t.after(from, ":page PageActivity back true");
+    for w in [page, t.window] {
+        let (h, at) = (t.hwnd(w), Instant::now());
+        while !win::is_minimized(h) {
+            assert!(at.elapsed() < STEP, "a window of the task stays");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    let from = t.now();
+    t.env.supervisor.focus(APP).expect("the app has a window");
+    t.after(from, ":page PageActivity resumed");
+    assert!(win::is_minimized(t.hwnd(t.window)), "the one below it");
+    assert!(!win::is_minimized(t.hwnd(page)));
+    t.main_lives();
+}
+
 /// The crash of a process with an activity: the one below comes back, and
 /// the main process goes on.
 #[test]

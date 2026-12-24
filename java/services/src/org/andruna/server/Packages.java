@@ -322,7 +322,8 @@ public final class Packages {
     /** {@link #process(ComponentInfo)} for the {@code instance} of an isolated service, or null. */
     ProcessKey process(ComponentInfo info, String instance) {
         ProcessKey main = mainProcess(info.packageName);
-        boolean noWindow = info instanceof ActivityInfo && !mOwnWindows;
+        boolean noWindow = info instanceof ActivityInfo && !mOwnWindows
+                && !isReceiver((ActivityInfo) info);
         ProcessKey named = info.processName == null || noWindow ? main
                 : new ProcessKey(info.packageName, info.processName);
         return isolated(info) ? new ProcessKey(info.packageName,
@@ -341,6 +342,12 @@ public final class Packages {
         PackageParser.Package p = get(process.packageName);
         return p != null && p.services.stream().anyMatch(s -> isolated(s.info)
                 && ServiceNames.isProcess(process(s.info).processName, process.processName));
+    }
+
+    /** Whether {@code info}, of an activity or a receiver, is a receiver's. */
+    private boolean isReceiver(ActivityInfo info) {
+        PackageParser.Package p = get(info.packageName);
+        return p != null && p.receivers.stream().anyMatch(r -> r.info.name.equals(info.name));
     }
 
     /** Whether each app process has a window of its own (ADR 0172). */
