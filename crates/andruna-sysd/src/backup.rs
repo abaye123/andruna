@@ -586,12 +586,27 @@ fn end_app(work: &Work, record: &PackageRecord) -> Result<(), Refusal> {
     if let Some(Response::Error { code, message }) = stopped {
         return Err((code, message));
     }
-    // WebView2's processes run in the app's container and end a moment
-    // after it.
+    end_container(record, Duration::ZERO)
+}
+
+/// Ends what still runs in the container of an app that was stopped, and
+/// only there: WebView2's processes end a moment after the app, and hold
+/// files of its data until then. They get `grace` to end by themselves,
+/// which saves what they have.
+pub(crate) fn end_container(record: &PackageRecord, grace: Duration) -> Result<(), Refusal> {
+    let package = record.package.as_str();
     let sid = appcontainer::Salt::parse(&record.install_salt)
-        .and_then(|salt| appcontainer::sandbox(&work.package, &salt))
+        .and_then(|salt| appcontainer::sandbox(package, &salt))
         .map_err(|e| (ErrorCode::Internal, e.to_string()))?
         .sid;
+    let until = Instant::now() + grace;
+    while Instant::now() < until {
+        // An error is told below.
+        if crate::sys::processes_in_container(&sid).map_or(true, |p| p.is_empty()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     end_all(
         END_ALL_WAIT,
         || {
@@ -599,13 +614,13 @@ fn end_app(work: &Work, record: &PackageRecord) -> Result<(), Refusal> {
                 .map_err(|e| (ErrorCode::Internal, format!("the processes: {e}")))
         },
         |p| {
-            info!("app_process_ended", package = work.package, pid = p.pid);
+            info!("app_process_ended", package = package, pid = p.pid);
             if p.terminate(END_WAIT_MS) {
                 return Ok(());
             }
             Err((
                 ErrorCode::Busy,
-                format!("process {} of {} did not end", p.pid, work.package),
+                format!("process {} of {package} did not end", p.pid),
             ))
         },
     )

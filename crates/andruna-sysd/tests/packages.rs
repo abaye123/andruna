@@ -2,6 +2,7 @@
 //! start activity, uninstall, with APKs built and signed at test time.
 
 use std::fs;
+use std::os::windows::io::AsHandle;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use andruna_ipc::{
 use andruna_pkg::testkit::apk::{ActivitySpec, ApkSpec};
 use andruna_pkg::testkit::disk::HeldFile;
 use andruna_pkg::testkit::sign::{KeyKind, SignConfig, TestKey};
+use andruna_sysd::appcontainer::{self, ContainedProcess, Launch, Salt};
 use andruna_sysd::apps::HostConfig;
 use andruna_sysd::apps::store::{DatabaseStore, RecordStore};
 use andruna_sysd::{Activity, Context, Layout, Server, Supervisor};
@@ -444,6 +446,156 @@ fn clear_cache_and_clear_data() {
         other(&mut c, "not a package"),
         ErrorCode::InvalidPackageName
     );
+}
+
+/// Ends with the test, also with one that fails.
+struct Holder(ContainedProcess);
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        self.0.kill();
+        let _ = self.0.wait(Duration::from_secs(5));
+    }
+}
+
+/// A process in the container of `pkg`, in no job of its app, as a browser
+/// that outlives it: it keeps `files\\held.txt` open and shares it with
+/// nobody who wants to delete it.
+fn holds_a_file(f: &Fixture, pkg: &str) -> Holder {
+    let salt = f.ctx.store.get(pkg).expect("installed").install_salt;
+    let salt = Salt::parse(&salt).unwrap();
+    let data = f.ctx.store.data_dir(pkg);
+    let dir = data.join(r"data\user\0").join(pkg).join("files");
+    fs::create_dir_all(&dir).unwrap();
+    let cmd = PathBuf::from(std::env::var("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+    let args = "/d /c (for /l %i in (0,0,1) do @set x=1 ) > held.txt".split(' ');
+    // cmd keeps its own output aside while it writes to the file.
+    let nul = fs::File::options()
+        .read(true)
+        .write(true)
+        .open("NUL")
+        .unwrap();
+    let p = appcontainer::launch(&Launch {
+        sandbox: &appcontainer::sandbox(pkg, &salt).unwrap(),
+        capabilities: &[],
+        exe: &cmd,
+        args: &args.map(String::from).collect::<Vec<_>>(),
+        stdio: [Some(nul.as_handle()); 3],
+        inherit: &[],
+        job: None,
+        environment: Some(&appcontainer::container_environment(&dir)),
+        handle_env: None,
+        current_dir: Some(&dir),
+        suspended: false,
+        less_privileged: None,
+    })
+    .unwrap();
+    let p = Holder(p);
+    let held = dir.join("held.txt");
+    let end = Instant::now() + Duration::from_secs(20);
+    while !held.exists() {
+        assert_eq!(p.0.wait(Duration::from_millis(20)).unwrap(), None);
+        assert!(Instant::now() < end, "it opens no file");
+    }
+    assert!(fs::remove_file(&held).is_err(), "it does not hold the file");
+    p
+}
+
+fn runs(p: &Holder) -> bool {
+    p.0.wait(Duration::ZERO).unwrap().is_none()
+}
+
+/// A process of an app that still ends when its data is deleted does not
+/// keep any of it; another app's goes on with its own.
+#[test]
+fn what_still_runs_of_an_app_keeps_none_of_its_data() {
+    let f = Fixture::new("held");
+    let key = TestKey::generate(KeyKind::P256, "sysd held");
+    let mut c = f.client();
+    let (pkg, other) = ("org.example.holds", "org.example.beside");
+    let mut install = |name: &str| {
+        let p = f.apk(&format!("{name}.apk"), &ApkSpec::new(name), &key);
+        let r = c.request(&Request::InstallPackage { paths: vec![p] });
+        assert!(matches!(r, Ok(Response::Installed(_))), "{r:?}");
+    };
+    install(pkg);
+    install(other);
+    let data = f.ctx.store.data_dir(pkg);
+    let beside = holds_a_file(&f, other);
+
+    let p = holds_a_file(&f, pkg);
+    let r = andruna_sysd::pkg::clear_data(&f.ctx, pkg, false);
+    assert!(matches!(r, Response::DataCleared { .. }), "{r:?}");
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
+    assert!(!runs(&p));
+
+    // The cache alone leaves it, as it leaves the app.
+    let p = holds_a_file(&f, pkg);
+    let r = andruna_sysd::pkg::clear_data(&f.ctx, pkg, true);
+    assert!(matches!(r, Response::DataCleared { .. }), "{r:?}");
+    assert!(runs(&p));
+
+    // Uninstalled, and installed again: nothing of the first.
+    let r = andruna_sysd::pkg::uninstall(&f.ctx, pkg, false);
+    assert_eq!(r, Response::Uninstalled);
+    assert!(!data.exists(), "its data stays");
+    assert!(!runs(&p));
+    install(pkg);
+
+    // Kept data stays whole.
+    let p = holds_a_file(&f, pkg);
+    let r = andruna_sysd::pkg::uninstall(&f.ctx, pkg, true);
+    assert_eq!(r, Response::Uninstalled);
+    assert!(!runs(&p));
+    let held = |pkg: &str| {
+        let dir = f.ctx.store.data_dir(pkg).join(r"data\user\0").join(pkg);
+        dir.join(r"files\held.txt")
+    };
+    assert!(held(pkg).is_file());
+
+    assert!(runs(&beside), "another app's process was ended");
+    assert!(held(other).is_file());
+}
+
+/// What a program outside Andruna holds of an app's data is said to be
+/// left, and the next request deletes it.
+#[test]
+fn data_that_cannot_be_cleared_is_not_said_to_be() {
+    let f = Fixture::new("unclear");
+    let key = TestKey::generate(KeyKind::P256, "sysd unclear");
+    let pkg = "org.example.unclear";
+    let p = f.apk("unclear.apk", &ApkSpec::new(pkg), &key);
+    let r = f
+        .client()
+        .request(&Request::InstallPackage { paths: vec![p] });
+    assert!(matches!(r, Ok(Response::Installed(_))), "{r:?}");
+    let data = f.ctx.store.data_dir(pkg);
+    fs::write(data.join("held.txt"), b"held").unwrap();
+    let hold = || {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut o = fs::OpenOptions::new();
+        o.read(true)
+            .share_mode(1)
+            .open(data.join("held.txt"))
+            .unwrap()
+    };
+    let held = hold();
+    let r = andruna_sysd::pkg::clear_data(&f.ctx, pkg, false);
+    assert_eq!(code(r), ErrorCode::Internal);
+    assert!(data.join("held.txt").is_file());
+    drop(held);
+
+    // One that lets go soon (a virus scanner) is waited for.
+    let held = hold();
+    std::thread::scope(|s| {
+        s.spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(held);
+        });
+        let r = andruna_sysd::pkg::clear_data(&f.ctx, pkg, false);
+        assert_eq!(r, Response::DataCleared { freed_bytes: 4 });
+    });
+    assert_eq!(fs::read_dir(&data).unwrap().count(), 0);
 }
 
 /// The choice, version code and signers of an InstallerSource answer.

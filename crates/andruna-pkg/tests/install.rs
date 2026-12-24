@@ -1568,6 +1568,54 @@ fn uninstall_succeeds_while_another_program_holds_the_apk() {
     assert!(env.store.get(p).is_some());
 }
 
+/// Data that another program holds at an uninstall goes later, and never
+/// to the next app of that name.
+#[test]
+fn held_data_of_an_uninstalled_app_goes_before_the_next_install() {
+    let env = Env::new("helddata");
+    let p = "org.example.helddata";
+    let apk = env.apk("data.apk", &ApkSpec::new(p), key());
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    let data = env.store.data_dir(p);
+    std::fs::create_dir_all(data.join("a")).unwrap();
+    std::fs::write(data.join(r"a\held.txt"), b"x").unwrap();
+    std::fs::write(data.join(r"a\zfree.txt"), b"x").unwrap();
+    let open = hold_without_delete_sharing(&data.join(r"a\held.txt"));
+    env.store.uninstall(p, false).unwrap();
+    assert!(env.store.get(p).is_none());
+    assert_eq!(files(&data), ["a/held.txt"], "what is free goes at once");
+
+    let e = env.store.install(std::slice::from_ref(&apk)).unwrap_err();
+    assert_eq!(e.code, Code::Io);
+    assert!(e.message.contains(andruna_pkg::store::HELD_FILES), "{e}");
+    assert_eq!(env.store.finish_removals(), [p.to_string()]);
+    drop(open);
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    assert!(
+        !data.join("a").exists(),
+        "the new app has the old one's data"
+    );
+
+    // Or at the next start. An installed app's data is never taken for it.
+    std::fs::write(data.join("own.txt"), b"x").unwrap();
+    let marker = data.with_file_name(format!(".removed-{p}"));
+    std::fs::write(&marker, b"").unwrap();
+    drop(Store::open(StoreConfig::new(env.dir.join("root"))).unwrap());
+    assert!(data.join("own.txt").is_file());
+    assert!(!marker.exists());
+    // Nor is data that is kept.
+    std::fs::write(&marker, b"").unwrap();
+    env.store.uninstall(p, true).unwrap();
+    assert!(env.store.finish_removals().is_empty());
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    let open = hold_without_delete_sharing(&data.join("own.txt"));
+    env.store.uninstall(p, false).unwrap();
+    assert!(data.join("own.txt").is_file());
+    drop(open);
+    drop(Store::open(StoreConfig::new(env.dir.join("root"))).unwrap());
+    assert!(!data.exists() && !marker.exists());
+}
+
 #[test]
 fn a_reinstall_finishes_the_removal_itself() {
     let env = Env::new("heldreinstall");
