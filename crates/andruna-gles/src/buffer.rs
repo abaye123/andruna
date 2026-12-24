@@ -279,7 +279,7 @@ pub fn allocate(
         bytes,
     };
     if let Some((stride, bytes)) = memory_layout(width, height, format) {
-        let memory = Store::Memory(vec![0; bytes as usize]);
+        let memory = Store::Memory(zeroed(bytes)?);
         return Ok(insert(info(stride, bytes), memory));
     }
     let (fmt, bpp) = dxgi_format(format).ok_or(-EINVAL)?;
@@ -333,6 +333,15 @@ pub fn allocate(
         shadow: Vec::new(),
     });
     Ok(insert(info(stride, stride * bpp * height), store))
+}
+
+/// Memory for pixels. An app chooses the size, up to [`MAX_BYTES`]: what the
+/// PC cannot give is an error of its call, not the end of the process.
+fn zeroed(bytes: u32) -> Result<Vec<u8>, c_int> {
+    let mut v = Vec::new();
+    v.try_reserve_exact(bytes as usize).map_err(|_| -ENOMEM)?;
+    v.resize(bytes as usize, 0);
+    Ok(v)
 }
 
 /// Puts a new buffer into the table, with one reference.
@@ -444,7 +453,7 @@ pub fn lock(id: u64, usage: u64, rect: [i32; 4]) -> Result<*mut u8, c_int> {
         Store::Memory(m) => m.as_mut_ptr(),
         Store::Texture(x) => {
             if x.shadow.is_empty() {
-                x.shadow = vec![0u8; b.info.bytes as usize];
+                x.shadow = zeroed(b.info.bytes)?;
             }
             if usage & CPU_READ_MASK != 0 && w > 0 && h > 0 {
                 read_back(x, b.info.stride, l, t, w, h)?;
