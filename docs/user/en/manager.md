@@ -3,8 +3,9 @@
 [עברית](../he/manager.md) | [User guide](README.md)
 
 The Andruna app (in Start: "Andruna") is where you install and manage
-Android apps. It has five pages on the left: **Library**, **Google**,
-**Passwords**, **Diagnostics** and **Settings**.
+Android apps. Its pages are on the left: **Library**, **Google**,
+**Passwords**, **Report a problem**, **Report center**, **Diagnostics** and
+**Settings**.
 
 Andruna's work is done by a background service, the Andruna service. It
 starts when you open the Andruna app or an Android app, and stops by itself
@@ -18,6 +19,8 @@ does not answer, the pages say so instead of showing an empty list.
 - **Search apps** filters the list.
 - **Install APK**, or drag a package file onto the page, opens the install
   dialog ([Installing an Android app](installing-apps.md)).
+- **Where to get apps** names places others run, and can download and install
+  Aurora Store. Andruna does not check what they offer.
 - An app that goes on working without a window, for example one that plays
   music, says "Running in the background".
 - Choose an app to open its page.
@@ -38,11 +41,19 @@ does not answer, the pages say so instead of showing an empty list.
   it off to keep everything in one window.
 - **Pin to Start** makes sure the app's Start menu entry exists and tells
   you how to pin it: Windows lets only you pin apps.
-- **Permissions**: what the app asks for.
+- **Add to desktop** puts a shortcut to the app on the desktop, or removes it.
+- **Permissions**: what the app asks for, with switches to allow it or take it
+  back.
+- **Network**: a proxy and a network adapter for this app
+  ([Permissions and isolation](permissions-and-isolation.md)).
+- **Websites**: whether links to the app's own websites open it, and which
+  websites confirmed that the app is theirs.
 - **Storage**: the size of the app and of its data, and when it was
   installed. **Clear cache** deletes the app's temporary files.
   **Clear data** closes the app and deletes all of its data: files,
   settings, accounts and saved keys. It then starts as if newly installed.
+  **Back up data...** and **Restore data...** save the data to an encrypted
+  file and bring it back ([Where your data lives](data.md)).
 - **Window size**: the size the app's window opens at, and "Reset saved
   size" when Andruna remembered where you left it.
 - **Diagnostics** opens the Diagnostics page for this app.
@@ -117,7 +128,8 @@ and the ones you follow, and a place to reply
   build next.
 - **Logs**: the last 200 lines of the service log and the apps log, and
   **Open logs folder**.
-- **Save problem report** ([Reporting a problem](reporting-problems.md)).
+- **Report a problem** opens the report page
+  ([Reporting a problem](reporting-problems.md)).
 
 ## Settings
 
@@ -126,6 +138,12 @@ and the ones you follow, and a place to reply
 - **Theme**: as Windows, light or dark.
 - **Vulkan for apps**: on. Turn it off if games show a wrong picture, freeze
   or close; it applies the next time an app starts.
+- **Alarms wake the PC from sleep**: off. Turn it on if an app's alarm clock
+  should also ring while the PC sleeps.
+- **Special access**: which apps may draw over other apps, reach all files,
+  install apps and the like, with a switch for each.
+- **Accounts**: your Google account and the accounts of your apps, and which
+  apps see them.
 - **About**: the version, the processor architecture, the service state,
   and **Third-party notices** (the licenses of the components Andruna
   includes).
@@ -133,14 +151,14 @@ and the ones you follow, and a place to reply
 ## Windows Andruna shows for apps
 
 - **Crash dialog.** When an app stops unexpectedly, a small window says
-  which app stopped and why, with **Open again**, **Report a problem**
-  (prepares a problem report for that crash, see
+  which app stopped and why, with **Open again**, **Send report** and
+  **Check with an AI agent** (see
   [Reporting a problem](reporting-problems.md)) and **Close**.
-- **Permission requests.** When an app asks to use the microphone or your
-  location, Andruna asks you in its own window: "While using the app",
+- **Permission requests.** When an app asks to use the microphone, the camera
+  or your location, Andruna asks you in its own window: "While using the app",
   "Only this time" or "Don't allow" (for location also approximate or
-  precise); for nearby devices and your contacts "Allow" or "Don't allow".
-  Other permissions are granted at install. When Windows does not know where the PC is, the
+  precise); for nearby devices, your contacts, notifications, files and other
+  sensitive permissions "Allow" or "Don't allow". When Windows does not know where the PC is, the
   location window offers **Choose a location**: a city from an offline
   list, or a point on a detailed map (downloaded from OpenStreetMap while
   it is open), for that app only or for all apps. A place for one app
@@ -157,7 +175,7 @@ to show these windows and notifications. It exits when the service stops.
 
 <!-- Sources: ui/README.md "Pages", "Command line and instances" (background
 manager exits when sysd is gone), "System dialogs", "Notifications";
-ui/src/Andruna.Manager/MainWindow.xaml (four navigation items);
+ui/src/Andruna.Manager/MainWindow.xaml (navigation items);
 ui/src/Andruna.Manager/Pages/GooglePage.xaml and docs/spec/07-google-services.md (Google page;
 sign-in and sign-out through sysd, ADR 0180 and ADR 0181);
 ui/src/Andruna.Manager/Pages/AppPage.xaml (not available yet: GPU); strings in ui/src/Andruna.Manager/Strings/en-US/Resources.resw.

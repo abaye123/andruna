@@ -9,17 +9,21 @@ sandbox that Windows itself enforces, the same kind Windows uses for apps
 from the Microsoft Store. The app's process runs inside it with low rights.
 In plain terms:
 
-- The app can read and write **only its own data folder**. It can read its
-  own installed files and Andruna's runtime files, and nothing else on
-  your disk.
-- It **cannot see your documents, pictures or other folders**, and it
-  cannot see the data of other Android apps.
+- The app can read and write **only its own data folder**, and the folders
+  with its name that Andruna makes inside `Andruna` in your Downloads,
+  Pictures and similar folders ([Where your data lives](data.md)). It can
+  read its own installed files and Andruna's runtime files, and nothing else
+  on your disk.
+- It **cannot see your other documents, pictures or folders**, and it cannot
+  see the private data of other Android apps. It sees files they saved to
+  shared storage only after you allow it.
 - It cannot change Andruna or Windows.
 - If something goes wrong when Andruna sets up the sandbox, the app does
   not start. Andruna never falls back to running an app without it.
 
 When an app should open one of your files, Windows' own file dialog
-opens, outside the app's box, and the app gets only the file you chose.
+opens, outside the app's box, and the app gets only the file you chose. A
+file you drag onto an app's window reaches that app too, for reading only.
 
 ## Permissions
 
@@ -83,7 +87,14 @@ install dialog and on the app's page.
   may open their window at once when an alarm rings or a call comes in.
   Other apps may only after you allow it. The app's page has a switch for
   each app that asks for this.
-- **Other permissions** are granted when the app is installed.
+- **Other sensitive permissions**, such as notifications, photos, music and
+  other shared files, the calendar, the phone and body sensors, are asked for
+  with "Allow" and "Don't allow". An app for Android 12 or earlier may show
+  notifications until you turn them off on its page. An app for Android 5 or
+  earlier cannot ask and gets most permissions when it is installed, as on a
+  phone; Andruna still asks you before it uses the microphone or the camera.
+- **Permissions that are not sensitive** are granted when the app is
+  installed, as on a phone.
 
 ## An image from your PC in place of the camera
 
@@ -133,6 +144,7 @@ ADR 0100, 0247);
 docs/plan/phase2/app-lifecycle.md (token SID checked); docs/plan/phase4/e2e.md
 step 5; spike S7 docs/plan/spike-results/S7.md. File dialog:
 docs/plan/phase4/clipboard-and-files.md. Permission dialog: ui/README.md
-"System dialogs". Camera, microphone, location: roadmap phase 6; camera
+"System dialogs"; the rules: crates/andruna-pkg/src/permissions.rs `rule`, ADR
+0134 (amendment of 2026-12-23). Camera, microphone, location: roadmap phase 6; camera
 ADR 0151, an image in place of the camera ADR 0175. Package
 trust: docs/plan/phase2/pkg.md "Signatures". -->
