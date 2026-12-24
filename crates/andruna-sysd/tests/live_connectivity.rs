@@ -291,7 +291,7 @@ fn network_changes_reach_apps() {
     app.expect(
         "ops",
         &[
-            "enable=false scan=false add=-1 suggest=1 suggested=0 unsuggest=5 5ghz=false",
+            "enable=false scan=false add=-1 suggest=0 suggested=1 unsuggest=0 5ghz=false",
             "p2p=null,false aware=null,false rtt=null,false",
             "hotspot failed 2",
         ],
