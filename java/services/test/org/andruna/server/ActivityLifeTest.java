@@ -143,26 +143,34 @@ public final class ActivityLifeTest {
     private static void startAgain() {
         List<String> sent = new ArrayList<>();
         ActivityLife a = new ActivityLife();
-        check(a.startAgain(0) && a.fresh(), "it waited for its launch");
-        check(a.launch(true, () -> sent.add("one")) && a.startAgain(10), "launched, no answer");
+        check(a.startAgain() && a.fresh(), "it waited for its launch");
+        check(a.launch(true, () -> sent.add("one")) && a.startAgain(), "launched, no answer");
         check(a.fresh() && a.launch(true, () -> sent.add("two")), "a launch in the next process");
-        check(!a.startAgain(20), "the third process that ends is the last one");
         check(sent.equals(List.of("one", "two")), "sent " + sent);
-
-        ActivityLife slow = new ActivityLife();
-        for (int i = 0; i < 5; i++) {
-            check(slow.launch(true, () -> true)
-                    && slow.startAgain(i * ActivityLife.AGAIN_MS), "one a minute " + i);
-        }
 
         ActivityLife ran = new ActivityLife();
         ran.launch(true, () -> true);
         ran.report(State.RESUMED, 1);
-        check(!ran.startAgain(2), "it was there: gone with its process");
+        check(!ran.startAgain(), "it was there: gone with its process");
 
         ActivityLife finished = new ActivityLife();
         finished.launch(true, () -> true);
         finished.finish();
-        check(!finished.startAgain(1), "it finishes");
+        check(!finished.startAgain(), "it finishes");
+
+        // Of a process, whichever of its activities it was.
+        ActivityLife.Losses<String> l = new ActivityLife.Losses<>();
+        check(l.again("p", 0) && l.again("p", 10), "two processes ended");
+        check(!l.again("p", 20) && !l.again("p", 30), "the third one is the last");
+        check(l.again("q", 20), "another process");
+        check(l.again("p", 30 + ActivityLife.AGAIN_MS), "a minute later");
+        for (int i = 0; i < 5; i++) {
+            check(l.again("r", i), "one that comes up each time " + i);
+            l.resumed("r");
+        }
+        check(!ActivityLife.startsAgain("crash") && !ActivityLife.startsAgain("crash-native")
+                && !ActivityLife.startsAgain("killed") && !ActivityLife.startsAgain("stopped")
+                && !ActivityLife.startsAgain("window-closed"), "not its own end");
+        check(ActivityLife.startsAgain("exit") && ActivityLife.startsAgain("signal"), "its own");
     }
 }

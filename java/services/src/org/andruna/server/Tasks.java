@@ -582,27 +582,37 @@ final class Tasks<A> {
 
     /**
      * As above, but the activities {@code again} takes stay and wait for a
-     * new process, as long as nothing in front of them in their task is
-     * gone: what the user did not get to see does not come up for it. It is
-     * asked from the front of each task on, until it says no.
+     * new process, as long as nothing in front of them is gone with this one
+     * (but for what finishes), in any task, and no other process's activity
+     * covers them in theirs: nothing the user did not ask for comes up. It
+     * is asked from the front on, until the first one that does not stay.
      */
     List<A> processDied(int pid, java.util.function.Predicate<A> again) {
-        List<A> out = new ArrayList<>();
-        for (Task<A> t : new ArrayList<>(mTasks)) {
-            List<Entry<A>> ended = new ArrayList<>(t.mStack);
-            ended.removeIf(e -> e.pid != pid);
-            int keep = ended.size();
-            while (keep > 0 && again.test(ended.get(keep - 1).activity)) {
-                Entry<A> e = ended.get(--keep);
-                e.pid = NO_PROCESS;
-                e.window = AppWindows.NONE;
-            }
-            for (Entry<A> e : ended.subList(0, keep)) {
-                out.add(e.activity);
-                t.mStack.remove(e);
+        // Found from the front on; the answer is the other way round.
+        java.util.LinkedList<A> out = new java.util.LinkedList<>();
+        boolean stay = true;
+        for (int i = mTasks.size() - 1; i >= 0; i--) {
+            Task<A> t = mTasks.get(i);
+            boolean covered = false;
+            for (int j = t.mStack.size() - 1; j >= 0; j--) {
+                Entry<A> e = t.mStack.get(j);
+                if (e.pid != pid) {
+                    covered |= !e.finishing;
+                    continue;
+                }
+                if (!e.finishing) {
+                    stay = stay && !covered && again.test(e.activity);
+                    if (stay) {
+                        e.pid = NO_PROCESS;
+                        e.window = AppWindows.NONE;
+                        continue;
+                    }
+                }
+                out.addFirst(e.activity);
+                t.mStack.remove(j);
             }
             if (t.mStack.isEmpty()) {
-                mTasks.remove(t);
+                mTasks.remove(i);
             }
         }
         return out;

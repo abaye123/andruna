@@ -227,6 +227,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             launchGrants.addAll(grants);
         }
 
+        /** The last {@link #request} it waits for. */
+        private long request;
+
         /** The app has it. */
         void answered() {
             launchResults.clear();
@@ -1209,7 +1212,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             Control.reply("start " + key.packageName + " " + key.processName + " "
                     + r.component.getClassName() + " " + asked);
         }
-        mTimer.schedule(() -> notStarted(key, waiting), PROCESS_WAIT_MS, TimeUnit.MILLISECONDS);
+        long request = ++mRequests;
+        waiting.forEach(a -> a.request = request);
+        mTimer.schedule(() -> {
+            synchronized (this) {
+                // Not what waits for a later process.
+                waiting.removeIf(a -> a.request != request);
+            }
+            notStarted(key, waiting);
+        }, PROCESS_WAIT_MS, TimeUnit.MILLISECONDS);
     }
 
     /**
@@ -2782,6 +2793,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         synchronized (this) {
             expected = r.life.report(state, SystemClock.uptimeMillis());
             r.answered();
+            if (state == ActivityLife.State.RESUMED) {
+                mLosses.resumed(r.process);
+            }
         }
         Slog.i(TAG, r.component.flattenToShortString() + " "
                 + state.name().toLowerCase(java.util.Locale.ROOT)
@@ -2975,8 +2989,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         giveUpWindow(run);
     }
 
-    /** How long the end of a process waits for sysd's word on it. */
-    private static final long EXIT_WAIT_MS = 3_000;
+    /**
+     * How long the end of a process waits for sysd's word on it, which
+     * comes after the programs of the process ended and its output was read
+     * (7 s at most).
+     */
+    private static final long EXIT_WAIT_MS = 10_000;
+    private final ActivityLife.Losses<ProcessKey> mLosses = new ActivityLife.Losses<>();
+    /** How many processes were asked for; with {@code this} held. */
+    private long mRequests;
     /** Activities to start again in a new process, by the pid of the one that ended. */
     private final Map<Integer, List<ActivityRecord>> mLost = new HashMap<>();
     /** Why processes ended ({@code process-exit}) whose end was not handled yet. */
@@ -2988,10 +3009,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     };
 
     /**
-     * sysd's word on the end of the process {@code pid}
-     * ({@link ServiceRestart.Cause}): what it did not get to start is
-     * started again, unless it crashed or someone ended it. Comes before or
-     * after {@link #processDied}; not on the thread that reads sysd's lines.
+     * sysd's word on the end of the process {@code pid}: what it did not get
+     * to start is started again, unless it crashed or someone ended it
+     * ({@link ActivityLife#startsAgain}). Comes before or after {@link #processDied}; not on the thread that reads sysd's lines.
      */
     void processExited(int pid, String word) {
         List<ActivityRecord> lost;
@@ -3021,7 +3041,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             if (lost.isEmpty()) {
                 return;
             }
-            if (ServiceRestart.Cause.of(word) == ServiceRestart.Cause.ENDED) {
+            if (ActivityLife.startsAgain(word)) {
                 ActivityRecord first = lost.get(0);
                 Slog.w(TAG, "the process of " + first.component.flattenToShortString()
                         + " ended (" + word + ") before it was started: it starts again");
@@ -3065,8 +3085,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     mSeen.put(r.uid, now);
                 }
             }
+            // Counted once for the process.
             List<ActivityRecord> gone = mTasks.processDied(pid,
-                    r -> !stopped && r.life.startAgain(now) && lost.add(r));
+                    r -> !stopped && r.life.startAgain()
+                            && (!lost.isEmpty() || mLosses.again(r.process, now))
+                            && lost.add(r));
             for (ActivityRecord r : lost) {
                 mProcessConfig.remove(r.app.asBinder());
                 mUriGrants.end(r.token);
@@ -3100,7 +3123,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                             return;
                         }
                     }
-                    startAgain(lost, "exit");
+                    // Not known to be the app's own end: it may have crashed.
+                    notStarted(lost.get(0).process, lost);
                 }, EXIT_WAIT_MS, TimeUnit.MILLISECONDS);
             }
             mProcesses.removePid(pid);
