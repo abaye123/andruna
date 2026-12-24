@@ -246,7 +246,10 @@ fn arm64_library_matches_x86_64_build() {
     );
     assert!(oa.contains("add(4,5) -> 28"), "{oa}");
     assert!(oa.contains("stack bounds main=1 thread=1"), "{oa}");
-    assert!(oa.contains("code bytes: memcpy 1 memcmp 1 write 1"), "{oa}");
+    assert!(
+        oa.contains("code bytes: memcpy 1 memcmp 1 write 1 thread 1"),
+        "{oa}"
+    );
     assert!(oa.contains("runtime code: 1 2 3 4 5 5"), "{oa}");
     assert!(oa.contains("lse: 4 threads counted 80000"), "{oa}");
     assert!(oa.trim_end().ends_with("done"), "{oa}");

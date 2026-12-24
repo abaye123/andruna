@@ -116,8 +116,8 @@ of time, and that translations are cached and shared.
   host call equal to one becomes its entry stub, so host code calls guest
   callbacks without the execute fault.
   Amended 2026-12-24: not for libc, libz, libdl, libm and libart, except
-  their functions that take callbacks (`overrides.rs`, `CALLBACKS`). The
-  others read what is at the address: a library that decrypts its own code
+  in the callback arguments of their functions (`overrides.rs`,
+  `CALLBACKS`). Their other arguments are read as an address: a library that decrypts its own code
   copied a stub's bytes instead and crashed (report #132).
 - **Variadic JNI calls** (`NewObject`, `Call<Type>Method` and the
   nonvirtual and static variants) are converted like the `V` ones: the
