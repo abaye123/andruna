@@ -2746,8 +2746,7 @@ fn relayout(h: Hwnd) {
         let caption_px = caption_height(dpi);
         let bar_px = chrome::bar_height(w.spec.bottom_bar, dpi);
         let m = WindowMetrics {
-            client: Rect::from_size(ox - mon.rect.left, oy - mon.rect.top, size),
-            display: Rect::new(0, 0, mon.rect.width(), mon.rect.height()),
+            client: size,
             dpi,
             caption_px,
             bottom_bar_px: bar_px,
@@ -2757,23 +2756,18 @@ fn relayout(h: Hwnd) {
             .layout
             .map(|old| config::diff(&old.config, &layout.config));
         w.origin = (ox, oy);
-        if w.layout != Some(layout) {
+        let placed = w.layout != Some(layout);
+        if placed {
             let bar_top = (bar_px > 0).then_some(size.height - bar_px);
             let _ = w
                 .tree
                 .set_content(layout.content, layout.scale, Some(caption_px), bar_top);
-            let raw = (
-                (m.client.left + layout.content.left) as f32,
-                (m.client.top + layout.content.top) as f32,
-            );
-            for t in [&mut w.mouse, &mut w.touch, &mut w.pen] {
-                t.set_raw_offset(raw.0, raw.1);
-            }
-            w.gestures.set_raw_offset(raw.0, raw.1);
         }
+        let mut other_display = false;
         if w.dpi != dpi || w.monitor != mon.handle {
             w.dpi = dpi;
             w.monitor = mon.handle;
+            other_display = true;
             let target = vsync::monitor_target(mon.handle);
             let period = display_period(&s.gfx, target);
             for c in &w.display_events {
@@ -2855,6 +2849,10 @@ fn relayout(h: Hwnd) {
         let changes = match changes {
             _ if first => Some(0),
             Some(c) if c != 0 => Some(c),
+            // Nothing the app knows of its window changed, but sysd learns
+            // where the content is in the window, and of the display of an
+            // app's own window, with this event.
+            _ if placed || other_display => Some(0),
             _ => None,
         };
         if let Some(changes) = changes {

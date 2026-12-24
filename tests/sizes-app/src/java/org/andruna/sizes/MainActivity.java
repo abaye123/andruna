@@ -27,9 +27,14 @@ import android.widget.Spinner;
  * get. The keys open what lies over an activity, at the window's right and
  * bottom edge: D a dialog, P a popup window, S a drop-down list, M a menu.
  * O opens another window, C closes this one, F keeps the process, B
- * starts the one without a window.
+ * starts the one without a window. H lays a view over the activity that
+ * hands each touch to the view whose place on the screen holds the
+ * touch's place in the window, as libraries written for phones do. A click
+ * on the black corner opens the dialog too. It also reports whether the
+ * window is in touch mode, and which view has the focus.
  */
 public class MainActivity extends Activity {
+    private FrameLayout mRoot;
     private View mAnchor;
     private Spinner mSpinner;
 
@@ -50,11 +55,14 @@ public class MainActivity extends Activity {
             super(c);
             mName = name;
             setBackgroundColor(color);
+            getViewTreeObserver().addOnTouchModeChangeListener(
+                    in -> report(mName + " now in touch mode " + in));
             getViewTreeObserver().addOnPreDrawListener(() -> {
                 String at = place();
                 if (!at.equals(mLast)) {
                     mLast = at;
                     report(mName + " at " + at);
+                    report(mName + " drawn in touch mode " + isInTouchMode());
                 }
                 return true;
             });
@@ -91,6 +99,9 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         FrameLayout root = new FrameLayout(this);
+        mRoot = root;
+        root.getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) ->
+                report("focused " + (now == null ? "none" : now.getClass().getSimpleName())));
         root.addView(new Reporter(this, "root", 0xff00897b));
         mSpinner = new Spinner(this);
         mSpinner.setAdapter(new ArrayAdapter<>(this,
@@ -109,6 +120,7 @@ public class MainActivity extends Activity {
         root.addView(mSpinner, new FrameLayout.LayoutParams(dp(140), dp(48), edge));
         mAnchor = new View(this);
         mAnchor.setBackgroundColor(Color.BLACK);
+        mAnchor.setOnClickListener(v -> dialog());
         root.addView(mAnchor, new FrameLayout.LayoutParams(dp(16), dp(16), edge));
         setContentView(root);
         report("created " + sizes());
@@ -137,18 +149,47 @@ public class MainActivity extends Activity {
         report("focus " + focus);
     }
 
+    private void dialog() {
+        Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        d.setContentView(new Reporter(this, "dialog", 0xffc2185b));
+        Window w = d.getWindow();
+        w.setBackgroundDrawable(new ColorDrawable(Color.WHITE));
+        w.setGravity(Gravity.BOTTOM | Gravity.RIGHT);
+        w.setLayout(dp(160), dp(120));
+        d.show();
+    }
+
+    /** The view under the one that hands touches on, by its place on the screen. */
+    private String under(float x, float y) {
+        int[] at = new int[2];
+        for (int i = mRoot.getChildCount() - 2; i >= 0; i--) {
+            View v = mRoot.getChildAt(i);
+            v.getLocationOnScreen(at);
+            if (x >= at[0] && y >= at[1] && x < at[0] + v.getWidth()
+                    && y < at[1] + v.getHeight()) {
+                return v.getClass().getSimpleName();
+            }
+        }
+        return "nothing";
+    }
+
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
         switch (code) {
-            case KeyEvent.KEYCODE_D: {
-                Dialog d = new Dialog(this);
-                d.requestWindowFeature(Window.FEATURE_NO_TITLE);
-                d.setContentView(new Reporter(this, "dialog", 0xffc2185b));
-                Window w = d.getWindow();
-                w.setBackgroundDrawable(new ColorDrawable(Color.WHITE));
-                w.setGravity(Gravity.BOTTOM | Gravity.RIGHT);
-                w.setLayout(dp(160), dp(120));
-                d.show();
+            case KeyEvent.KEYCODE_D:
+                dialog();
+                return true;
+            case KeyEvent.KEYCODE_H: {
+                View over = new View(this);
+                over.setOnTouchListener((v, m) -> {
+                    if (m.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                        report("handed to " + under(m.getX(), m.getY()));
+                    }
+                    return true;
+                });
+                mRoot.addView(over);
+                over.post(() -> report("covered"));
                 return true;
             }
             case KeyEvent.KEYCODE_P: {

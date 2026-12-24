@@ -316,14 +316,12 @@ impl Default for DeviceTraits {
     }
 }
 
-/// The measured state of a Windows window.
+/// The measured state of a Windows window. Its place on the monitor is not
+/// part of it: the app's window is the app's screen (ADR 0279).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowMetrics {
-    /// The client area in display coordinates (relative to the monitor's
-    /// top left corner), physical pixels.
-    pub client: Rect,
-    /// The monitor's rectangle in its own coordinates (origin 0, 0).
-    pub display: Rect,
+    /// The size of the client area, physical pixels.
+    pub client: Size,
     /// The window's DPI (its monitor's DPI).
     pub dpi: u32,
     /// The caption height in physical pixels.
@@ -335,6 +333,8 @@ pub struct WindowMetrics {
 }
 
 /// `android.app.WindowConfiguration`, the fields a freeform window has.
+/// All three rectangles are the app's window, which starts at 0, 0: the
+/// only screen an app knows is its window ([`compute`], ADR 0279).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowConfiguration {
     pub bounds: Rect,
@@ -627,6 +627,12 @@ fn orientation_letterbox(spec: &ActivitySpec, area: Rect) -> Rect {
 /// Computes the configuration and layout of an Android window from the
 /// state of its Windows window. `fixed_dp` is the content size of a
 /// non-resizable app ([`fixed_content_dp`]), ignored for resizable apps.
+///
+/// This decides where an app believes its window is: at 0, 0, wherever
+/// Windows shows it (ADR 0279). The configuration, the window service's
+/// frames and the raw coordinates of pointers all follow it. What needs the
+/// real place (UI Automation, the touch keyboard, WebView windows) takes it
+/// from the Windows window and [`WindowLayout::content`].
 pub fn compute(
     m: &WindowMetrics,
     spec: &ActivitySpec,
@@ -634,17 +640,14 @@ pub fn compute(
     traits: &DeviceTraits,
 ) -> WindowLayout {
     let density = density_dpi(m.dpi);
-    let caption = m.caption_px.clamp(0, m.client.height().max(0));
+    let caption = m.caption_px.clamp(0, m.client.height.max(0));
     // The caption and the bottom bar are not part of the Android window
     // (ADR 0145, ADR 0163): the app's window is the client area between
     // them, here in client coordinates.
-    let bar = m
-        .bottom_bar_px
-        .clamp(0, (m.client.height() - caption).max(0));
-    let area = Rect::new(0, caption, m.client.width(), m.client.height() - bar);
-    let in_display = |r: Rect| r.offset(m.client.left, m.client.top);
+    let bar = m.bottom_bar_px.clamp(0, (m.client.height - caption).max(0));
+    let area = Rect::new(0, caption, m.client.width, m.client.height - bar);
 
-    let (bounds, content, scale, letterboxed, size_dp) = match (spec.resizeable, fixed_dp) {
+    let (size, content, scale, letterboxed, size_dp) = match (spec.resizeable, fixed_dp) {
         (false, Some(f)) => {
             // Centered in the app's area, scaled down only if needed.
             let want = Size::new(dp_to_px(f.width, density), dp_to_px(f.height, density));
@@ -660,14 +663,9 @@ pub fn compute(
                 (want.height as f32 * scale).round() as i32,
             );
             let content = area.center(shown);
-            // Android sees its unscaled window at the content's origin.
-            let bounds = Rect::from_size(
-                m.client.left + content.left,
-                m.client.top + content.top,
-                want,
-            );
             let letterboxed = content != area;
-            (bounds, content, scale, letterboxed, f)
+            // Android sees its unscaled window.
+            (want, content, scale, letterboxed, f)
         }
         _ => {
             let size_dp = Size::new(
@@ -689,14 +687,14 @@ pub fn compute(
                         px_to_dp(content.width(), density),
                         px_to_dp(content.height(), density),
                     );
-                    (in_display(content), content, 1.0, true, size_dp)
+                    (content.size(), content, 1.0, true, size_dp)
                 }
-                _ => (in_display(area), area, 1.0, false, size_dp),
+                _ => (area.size(), area, 1.0, false, size_dp),
             }
         }
     };
     // No decor insets: the app's bounds are its window's bounds.
-    let app_bounds = bounds;
+    let bounds = Rect::from_size(0, 0, size);
 
     let config = Configuration {
         font_scale: traits.font_scale,
@@ -736,8 +734,8 @@ pub fn compute(
         navigation_hidden: NAVIGATIONHIDDEN_NO,
         window: WindowConfiguration {
             bounds,
-            app_bounds,
-            max_bounds: m.display,
+            app_bounds: bounds,
+            max_bounds: bounds,
             windowing_mode: WINDOWING_MODE_FREEFORM,
         },
     };
@@ -850,8 +848,7 @@ mod tests {
 
     fn metrics(w: i32, h: i32, dpi: u32) -> WindowMetrics {
         WindowMetrics {
-            client: Rect::from_size(100, 50, Size::new(w, h)),
-            display: Rect::new(0, 0, 2560, 1600),
+            client: Size::new(w, h),
             dpi,
             caption_px: dip_to_px(CAPTION_HEIGHT_DIP, dpi),
             bottom_bar_px: 0,
@@ -935,10 +932,11 @@ mod tests {
             assert_eq!(l.content, Rect::new(0, caption, w, h));
             assert_eq!(
                 c.window.bounds,
-                Rect::from_size(100, 50 + caption, Size::new(w, h - caption))
+                Rect::from_size(0, 0, Size::new(w, h - caption))
             );
             assert_eq!(c.window.windowing_mode, WINDOWING_MODE_FREEFORM);
-            assert_eq!(c.window.max_bounds, Rect::new(0, 0, 2560, 1600));
+            // The window is the app's screen.
+            assert_eq!(c.window.max_bounds, c.window.bounds);
             // No decor insets: the app bounds are the bounds.
             assert_eq!(c.window.app_bounds, c.window.bounds);
         }
@@ -956,7 +954,7 @@ mod tests {
         // The app's window is between the caption and the bar.
         assert_eq!(
             l.config.window.bounds,
-            Rect::from_size(100, 98, Size::new(800, 504))
+            Rect::from_size(0, 0, Size::new(800, 504))
         );
         assert_eq!(l.content, Rect::new(0, 48, 800, 552));
         assert_eq!(l.config.screen_height_dp, 336);
@@ -1031,11 +1029,6 @@ mod tests {
         // window bounds change, sizes in dp do not.
         let c = compute(&metrics(1200, 900, 144), &spec, None, &t).config;
         assert_eq!(diff(&a, &c), CONFIG_DENSITY | CONFIG_WINDOW_CONFIGURATION);
-        // Only moved: window configuration only.
-        let mut m = metrics(800, 600, 96);
-        m.client = m.client.offset(30, 0);
-        let d = compute(&m, &spec, None, &t).config;
-        assert_eq!(diff(&a, &d), CONFIG_WINDOW_CONFIGURATION);
         assert_eq!(diff(&a, &a), 0);
     }
 
@@ -1075,14 +1068,14 @@ mod tests {
         );
         assert_eq!(l.config.orientation, ORIENTATION_PORTRAIT);
 
-        // Maximized: same configuration, content centered below the
-        // caption, bounds at the content.
+        // Maximized: the same configuration, content centered below the
+        // caption.
         let big = compute(&metrics(1920, 1040, 96), &spec, Some(fixed), &t);
         assert!(big.letterboxed);
         assert_eq!(big.scale, 1.0);
         assert_eq!(big.content, Rect::new(747, 158, 1172, 914));
-        assert_eq!(big.config.window.bounds, Rect::new(847, 208, 1272, 964));
-        assert_eq!(diff(&l.config, &big.config), CONFIG_WINDOW_CONFIGURATION);
+        assert_eq!(big.config.window.bounds, Rect::new(0, 0, 425, 756));
+        assert_eq!(diff(&l.config, &big.config), 0);
 
         // Moved to a 150% monitor of the same pixel size: the content keeps
         // its dp size (638x1134 px), which no longer fits below the 48 px

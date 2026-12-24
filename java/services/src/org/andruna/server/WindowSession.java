@@ -640,7 +640,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         if (r.insetsState != null) {
             InsetsState state = r.insetsState;
             state.set(new InsetsState(), true);
-            state.setDisplayFrame(display);
+            // Of a task window the app's screen is the window (ADR 0279).
+            state.setDisplayFrame(frame);
             // No sources: the task window's title bar and bottom bar are
             // outside the app's window, as a desktop program's frame is
             // (ADR 0163), so it has no caption bar, status bar or
@@ -987,7 +988,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         InsetsState insets = out != null ? out.insetsState : new InsetsState();
         synchronized (mLayout) {
-            mLayout.computeFrames(attrs, insets, displayRect(), task,
+            // The app's screen is its window (ADR 0279).
+            mLayout.computeFrames(attrs, insets, task, task,
                     android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM, requestedWidth,
                     requestedHeight, WindowInsets.Type.defaultVisible(), 1f, frames);
         }

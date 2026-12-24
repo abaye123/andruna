@@ -40,7 +40,7 @@ package parser knows.
   with its monitor's global configuration and the window's configuration
   as override configuration (`windowingMode` freeform, bounds, app and
   max bounds; the process gets the window's configuration too and the max
-  bounds are the window's, ADR 0279, proposed). Without an answer in 2 s it
+  bounds are the window's, ADR 0279). Without an answer in 2 s it
   launches with the display's.
 - **Changes** follow WindowManager's rules (`ConfigChanges`): the
   differences that count are `Configuration.diff` minus size changes

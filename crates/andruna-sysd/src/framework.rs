@@ -629,7 +629,8 @@ pub type RequestHandler = std::sync::Arc<dyn Fn(Request) + Send + Sync>;
 pub struct WindowInfo {
     /// The compositor's id of the main surface handed to the app.
     pub surface: u64,
-    /// The window's bounds in display pixels (left, top, width, height).
+    /// The window's bounds in pixels (left, top, width, height): at 0, 0,
+    /// the app's screen is its window (ADR 0279).
     pub left: i32,
     pub top: i32,
     pub width: i32,
@@ -1548,8 +1549,7 @@ pub fn task_config_line(run: &WindowRun, layout: &WindowLayout, changes: u32) ->
         c.font_scale,
         rect(&c.window.bounds),
         rect(&c.window.app_bounds),
-        // The maximum bounds: the window too, not the monitor (ADR 0279).
-        rect(&c.window.bounds),
+        rect(&c.window.max_bounds),
         c.window.windowing_mode,
     )
 }
@@ -3793,10 +3793,9 @@ mod tests {
     #[test]
     fn window_info_from_a_layout() {
         use andruna_compositor::config::{ActivitySpec, DeviceTraits, WindowMetrics, compute};
-        use andruna_compositor::geom::Rect;
+        use andruna_compositor::geom::Size;
         let m = WindowMetrics {
-            client: Rect::new(100, 50, 1700, 1050),
-            display: Rect::new(0, 0, 2880, 1800),
+            client: Size::new(1600, 1000),
             dpi: 144,
             caption_px: 48,
             bottom_bar_px: 0,
@@ -3808,8 +3807,8 @@ mod tests {
             w,
             WindowInfo {
                 surface: 9,
-                left: 100,
-                top: 98,
+                left: 0,
+                top: 0,
                 width: 1600,
                 height: 952,
                 density: 240,
@@ -3954,10 +3953,9 @@ mod tests {
             "task-display com.example.app com.example.app 42 2880 1800 144 120.00\n"
         );
         use andruna_compositor::config::{self, DeviceTraits, WindowMetrics};
-        use andruna_compositor::geom::{Rect, Size};
+        use andruna_compositor::geom::Size;
         let m = WindowMetrics {
-            client: Rect::from_size(100, 100, Size::new(1200, 900)),
-            display: Rect::new(0, 0, 2880, 1800),
+            client: Size::new(1200, 900),
             dpi: 144,
             caption_px: 48,
             bottom_bar_px: 0,
@@ -3983,9 +3981,9 @@ mod tests {
         // dp, landscape.
         assert_eq!(&w[4..8], ["800", "568", "568", "2"]);
         assert_eq!(w[16], "1");
-        // Bounds are the window's place on its monitor, as in freeform,
-        // below the title bar.
-        assert_eq!(w[17], "100,148,1300,1000");
+        // Bounds, app bounds and maximum bounds are the window below its
+        // title bar, at 0, 0 (ADR 0279).
+        assert_eq!(w[17..20], ["0,0,1200,852"; 3]);
         assert_eq!(w[20], "5");
     }
 

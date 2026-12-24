@@ -3,7 +3,8 @@
 //! (`tests/sizes-app`, `org.andruna.sizes`): where touches are, where
 //! dialogs, popups, drop-down lists and menus at the window's edge go, and
 //! which configuration the process has while its windows are resized, move
-//! to another monitor, open and close.
+//! to another monitor, open and close. The window is the app's screen: it
+//! starts at 0, 0 wherever Windows shows it.
 //!
 //! A second monitor or another scale cannot be made on one PC without
 //! changing the user's display settings: [`a_monitor_with_another_scale`]
@@ -271,44 +272,36 @@ impl T {
 }
 
 /// A tap at the same point of the window, after it opened, was moved and was
-/// resized: the view's own coordinates, those on the screen and the view's
-/// place there agree with each other and with the window.
+/// resized: the view's own coordinates and those on the screen are the same,
+/// and the view starts at the screen's corner. Moving the window tells the
+/// app nothing.
 fn touches(owner: &str) {
     let Some(t) = T::new("touches", owner) else {
         return;
     };
     let check = |when: &str| {
         let b = t.bounds(t.main);
-        let want = format!(
-            "main root at {} {} {} {}",
-            b.left,
-            b.top,
-            b.width(),
-            b.height()
-        );
-        t.after(0, &want);
+        assert_eq!((b.left, b.top), (0, 0), "{owner}, {when}");
+        t.after(0, &format!("main root at 0 0 {} {}", b.width(), b.height()));
         let at = (b.width() / 4, b.height() / 3);
         let from = t.now();
         t.tap(t.main, at);
         let got = numbers(&t.after(from, "main root touch "), "main root touch ");
-        let want = [
-            at.0,
-            at.1,
-            b.left + at.0,
-            b.top + at.1,
-            b.left,
-            b.top,
-            b.width(),
-            b.height(),
-        ];
+        let want = [at.0, at.1, at.0, at.1, 0, 0, b.width(), b.height()];
         assert_eq!(got, want, "{owner}, {when}: view, screen, the view's place");
         println!("touch {owner}, {when}: {got:?}");
     };
     check("opened");
-    t.change(t.main, |h| {
+    let from = t.now();
+    {
+        let _physical = win::PhysicalPixels::enter();
+        let h = t.hwnd(t.main);
         let r = win::window_rect(h);
         win::set_window_rect(h, r.offset(-60, 25));
-    });
+        assert_ne!(win::window_rect(h), r, "the window moved");
+    }
+    std::thread::sleep(QUIET);
+    assert_eq!(t.env.reports()[from..], [""; 0], "{owner}: it only moved");
     check("moved");
     t.resize(t.main, 90, -120);
     check("resized");
@@ -322,6 +315,21 @@ fn touches_in_a_window_of_sysd() {
 #[test]
 fn touches_in_a_window_of_the_app() {
     touches("app");
+}
+
+/// Libraries written for phones lay a view over an activity and hand each
+/// touch to the view whose place on the screen holds the touch's place in
+/// the window: it is found.
+#[test]
+fn a_touch_is_handed_on_by_its_place_in_the_window() {
+    let Some(t) = T::new("handed", "app") else {
+        return;
+    };
+    t.env.key(t.main, keycode::H);
+    t.after(0, "main covered");
+    let from = t.now();
+    t.tap(t.main, (120, 90));
+    assert_eq!(t.after(from, "main handed to "), "main handed to Reporter");
 }
 
 /// What opens over the activity at its right and bottom edge is inside the
@@ -482,8 +490,7 @@ fn a_monitor_with_another_scale() {
     let dpi = display.dpi * 2;
     let mut there = config::compute(
         &WindowMetrics {
-            client: Rect::from_size(40, 50, Size::new(b.width() * 2, b.height() * 2 - 100)),
-            display: Rect::new(0, 0, 3840, 2160),
+            client: Size::new(b.width() * 2, b.height() * 2 - 100),
             dpi,
             caption_px: 0,
             bottom_bar_px: 0,

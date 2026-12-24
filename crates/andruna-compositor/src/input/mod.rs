@@ -102,8 +102,14 @@ pub struct MotionSample {
     pub coords: Vec<PointerCoords>,
 }
 
+/// The raw offset of events in a task window: the app's window starts at
+/// the corner of its screen (`config::compute`, ADR 0279). A dialog's or a
+/// popup's events get its place in the task window added
+/// (`child_input::translated`).
+pub const TASK_WINDOW_ORIGIN: (f32, f32) = (0.0, 0.0);
+
 /// `android.view.MotionEvent`. Coordinates are in the window's pixels;
-/// `raw_offset` is added to get display coordinates (`getRawX`).
+/// `raw_offset` is added to get screen coordinates (`getRawX`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MotionEvent {
     pub device_id: i32,
