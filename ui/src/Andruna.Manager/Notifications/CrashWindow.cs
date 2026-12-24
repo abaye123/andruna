@@ -67,7 +67,7 @@ internal sealed class CrashWindow : Window
         }
 
         var scale = NativeWindow.GetScale(this);
-        NativeWindow.CenterOverForeground(this, (int)(560 * scale), (int)(300 * scale));
+        NativeWindow.CenterOverForeground(this, (int)(560 * scale), (int)((report.GoogleHint is null ? 300 : 440) * scale));
         if (AppWindow.Presenter is OverlappedPresenter p)
         {
             p.IsMaximizable = false;
@@ -147,11 +147,25 @@ internal sealed class CrashWindow : Window
         body.Children.Add(new TextBlock { Text = report.Explanation, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
         body.Children.Add(new TextBlock
         {
-            Text = Loc.Get("CrashHint"),
+            // A report cannot fix Google's own services: the hint takes its place.
+            Text = report.GoogleHint ?? Loc.Get("CrashHint"),
             TextWrapping = TextWrapping.Wrap,
-            Opacity = 0.75,
-            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"],
+            Opacity = report.GoogleHint is null ? 0.75 : 1,
+            Style = (Style)Application.Current.Resources[report.GoogleHint is null ? "CaptionTextBlockStyle" : "BodyTextBlockStyle"],
         });
+        if (report.GoogleHint is not null)
+        {
+            var google = new HyperlinkButton { Content = Loc.Get("GoogleOwnButton") };
+            google.Click += (_, _) =>
+            {
+                session?.Finish(DialogChoice.CrashClose);
+                App.Instance?.Show(new LaunchRequest("google"));
+                Close();
+            };
+            Pages.AutomationHelpers.SetId(google, "CrashGoogle");
+            body.Children.Add(google);
+        }
+
         Grid.SetRow(body, 1);
         root.Children.Add(body);
 

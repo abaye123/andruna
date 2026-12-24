@@ -62,7 +62,11 @@ public interface IToastPresenter
 /// started, which is not called a crash (ADR 0190). <paramref name="Details"/> is for a report.
 /// </summary>
 public sealed record CrashReport(
-    string Package, string Label, uint Pid, uint ExitCode, string Reason, DateTimeOffset Time, string Title, string Explanation, bool Closed = false, string Details = "");
+    string Package, string Label, uint Pid, uint ExitCode, string Reason, DateTimeOffset Time, string Title, string Explanation, bool Closed = false, string Details = "")
+{
+    /// <summary>What the user can do about it when Andruna knows (<see cref="ViewModels.GoogleServicesHint"/>), or null.</summary>
+    public string? GoogleHint { get; init; }
+}
 
 /// <summary>Shows the crash dialog.</summary>
 public interface ICrashPresenter

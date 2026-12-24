@@ -90,7 +90,10 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   A sysd without BeginInstall installs with InstallPackage: no steps, no
   Cancel. Refusals (bad
   signature, other signer, processor, Android version, downgrade) are
-  explained. The manager parses nothing itself (04-security.md).
+  explained. Google's own services (their package name, not signed by
+  microG) get a warning that they cannot work as an app, with a button to
+  the Google page; they can still be installed (`GoogleServicesHint`). The
+  manager parses nothing itself (04-security.md).
 - **Google** (M-4, docs/spec/07-google-services.md): the tier sysd reports
   (none, or microG after sign-in) with what it gives; Sign in
   (BeginGoogleSignIn: sysd opens Google's page), Cancel sign-in, Sign out

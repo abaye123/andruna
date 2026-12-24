@@ -126,6 +126,21 @@
   <data name="GoogleOtherServicesButton" xml:space="preserve">
     <value>פתיחת העמוד שלו</value>
   </data>
+  <data name="GoogleOwnTitle" xml:space="preserve">
+    <value>השירותים של &#x2066;Google&#x2069; עצמה לא יכולים לעבוד ב-&#x2066;Andruna&#x2069;</value>
+  </data>
+  <data name="GoogleOwnMessage" xml:space="preserve">
+    <value>בטלפון הם חלק מהמערכת, עם הרשאות ששום אפליקציה מותקנת לא מקבלת, ולכן כאן הם עלולים להיסגר מיד כשהם נפתחים. ב-&#x2066;Andruna&#x2069; פועלת במקומם &#x2066;microG&#x2069;, ואתם יכולים להפעיל או לכבות אותה בעמוד שירותי &#x2066;Google&#x2069;.</value>
+  </data>
+  <data name="GoogleOwnKeepsMicroGOut" xml:space="preserve">
+    <value>כל עוד הם מותקנים, &#x2066;microG&#x2069; לא יכולה לפעול. בלעדיהם, &#x2066;Andruna&#x2069; מתקינה את &#x2066;microG&#x2069; בעצמה.</value>
+  </data>
+  <data name="GoogleOwnMicroGInstalled" xml:space="preserve">
+    <value>&#x200F;&#x2066;microG&#x2069; כבר מותקנת, ולכן אי אפשר להתקין את הקובץ הזה במקומה.</value>
+  </data>
+  <data name="GoogleOwnButton" xml:space="preserve">
+    <value>פתיחת העמוד של שירותי &#x2066;Google&#x2069;</value>
+  </data>
   <data name="GoogleNotSupportedTitle" xml:space="preserve">
     <value>לא זמין בגרסה הזו</value>
   </data>

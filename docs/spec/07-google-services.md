@@ -69,6 +69,12 @@ is the one exception to "no automatic reports"
   work without the permissions of a system image: the Google page says so
   and leads to their page. Once they are uninstalled, sysd installs microG
   at once.
+- The management app says the same before and after such an install, with a
+  way to the Google page: in the install dialog, for a file named
+  `com.google.android.gms` or `com.google.android.gsf` that microG did not
+  sign, and in the window for an app that stopped, when the user installed
+  one of these. These are words only: the install goes on as for any app,
+  and applications see no difference.
 
 ## Tier 2: Google's own services
 

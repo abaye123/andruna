@@ -126,6 +126,21 @@
   <data name="GoogleOtherServicesButton" xml:space="preserve">
     <value>Open its page</value>
   </data>
+  <data name="GoogleOwnTitle" xml:space="preserve">
+    <value>Google's own services can't work in Andruna</value>
+  </data>
+  <data name="GoogleOwnMessage" xml:space="preserve">
+    <value>On a phone they are part of the system, with permissions that no installed app gets, so here they may close as soon as they start. microG stands in for them in Andruna, and you turn it on or off on the Google page.</value>
+  </data>
+  <data name="GoogleOwnKeepsMicroGOut" xml:space="preserve">
+    <value>While they are installed, microG can't run. Without them, Andruna installs microG itself.</value>
+  </data>
+  <data name="GoogleOwnMicroGInstalled" xml:space="preserve">
+    <value>microG is already installed, so this file can't be installed in its place.</value>
+  </data>
+  <data name="GoogleOwnButton" xml:space="preserve">
+    <value>Open the Google page</value>
+  </data>
   <data name="GoogleNotSupportedTitle" xml:space="preserve">
     <value>Not available in this version</value>
   </data>
