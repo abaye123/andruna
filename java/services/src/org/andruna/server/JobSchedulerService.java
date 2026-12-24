@@ -702,6 +702,10 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 synchronized (this) {
                     mStarting.remove(key);
                 }
+                if (!ok && mControl.stops().since(key.packageName, asked)) {
+                    dropDue(key);
+                    ok = true;
+                }
                 if (!ok) {
                     Slog.w(TAG, "the process " + key + " did not start for its jobs");
                     // Tried again at the next look, not at once.
@@ -716,6 +720,38 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             // As a delay: the jobs' times are elapsed realtime, the
             // Handler's uptime, and the two differ once the PC has slept.
             mHandler.postDelayed(mEvaluate, Math.max(next - now, 10));
+        }
+    }
+
+    /**
+     * The package of {@code key} was stopped while its process was to start
+     * for the jobs that are due: they end as those that run do
+     * ({@link #died}), and do not bring the app back in a moment.
+     */
+    private synchronized void dropDue(ProcessKey key) {
+        long now = SystemClock.elapsedRealtime();
+        boolean persisted = false;
+        for (Job j : new ArrayList<>(mJobs)) {
+            if (j.running == null && key.equals(processOf(j))
+                    && unmet(j, now).equals(List.of("process"))) {
+                j.work.clear();
+                persisted |= j.info.isPersisted();
+                endLocked(j, now);
+            }
+        }
+        if (persisted) {
+            persistLocked();
+        }
+    }
+
+    /** {@code j} is done: repeated (periodic) or removed. Locked. */
+    private void endLocked(Job j, long now) {
+        if (j.info.isPeriodic()) {
+            j.failures = 0;
+            j.earliest = now + j.info.getIntervalMillis() - j.info.getFlexMillis();
+            j.deadline = now + j.info.getIntervalMillis();
+        } else if (j.work.isEmpty()) {
+            mJobs.remove(j);
         }
     }
 
@@ -833,12 +869,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 long delay = j.info.getBackoffPolicy() == JobInfo.BACKOFF_POLICY_LINEAR
                         ? backoff * j.failures : backoff << Math.min(j.failures - 1, 20);
                 j.earliest = now + Math.min(delay, 5 * 60 * 60 * 1000L);
-            } else if (j.info.isPeriodic()) {
-                j.failures = 0;
-                j.earliest = now + j.info.getIntervalMillis() - j.info.getFlexMillis();
-                j.deadline = now + j.info.getIntervalMillis();
-            } else if (j.work.isEmpty()) {
-                mJobs.remove(j);
+            } else {
+                endLocked(j, now);
             }
             if (j.info.isPersisted()) {
                 persistLocked();
