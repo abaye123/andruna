@@ -7,8 +7,9 @@
 # ANDRUNA_AOSP_RUNTIME=ON (libart.cmake, art_elf.cmake, icu.cmake,
 # libcore_natives.cmake, dex2oat.cmake). The library split is Android's
 # where it matters at run time (one liblog, libbase, libnativehelper and
-# libsigchain in front of libc and libart); ART's own static libraries are
-# folded into libart.so.
+# libsigchain in front of libc and libart; libartpalette, libartbase,
+# libdexfile and libprofile beside libart, ADR 0281); ART's other static
+# libraries are folded into libart.so.
 
 set(_empty "${CMAKE_CURRENT_BINARY_DIR}/empty.c")
 file(WRITE "${_empty}" "")
@@ -59,13 +60,33 @@ target_link_libraries(sigchain_so PRIVATE unwindstack_so base_so log_so)
 # reporter's handler does.
 target_link_options(sigchain_so PRIVATE -Wl,-z,global)
 
-# libart.so: the runtime with the optimizing compiler, libartbase,
-# libdexfile, libprofile and the smaller libraries folded in.
+# ART's libraries beside libart.so, as in Android's ART APEX (ADR 0281). A
+# shared library is named before anything that links its archive too: the
+# linker then takes nothing from the archive.
+art_so(artpalette_so libartpalette.so libartpalette)
+target_link_libraries(artpalette_so PRIVATE base_so log_so)
+
+art_so(artbase_so libartbase.so libartbase libtinyxml2)
+target_link_libraries(artbase_so PRIVATE artpalette_so base_so log_so libziparchive libz)
+
+art_so(dexfile_so libdexfile.so libdexfile)
+target_link_libraries(dexfile_so PRIVATE
+  artbase_so artpalette_so base_so log_so libziparchive libz)
+
+art_so(profile_so libprofile.so libprofile)
+target_link_libraries(profile_so PRIVATE
+  dexfile_so artbase_so artpalette_so base_so log_so libziparchive libz)
+
+set(ART_SPLIT profile_so dexfile_so artbase_so artpalette_so)
+
+# libart.so: the runtime with the optimizing compiler, libelffile and the
+# smaller libraries folded in.
 art_so(art_so libart.so
-  libart_runtime libart_compiler libartbase libdexfile libprofile libelffile libartpalette
+  libart_runtime libart_compiler libelffile
   libnativebridge libnativeloader libcpu_features libprocinfo liblzma)
 target_link_libraries(art_so PRIVATE
-  libziparchive libtinyxml2 liblz4 libz libcutils libutils
+  ${ART_SPLIT}
+  libziparchive liblz4 libz libcutils libutils
   sigchain_so nativehelper_so base_so log_so unwindstack_so "${SYSLIB}/libdl_android.so")
 
 # dalvikvm (art/dalvikvm): finds libart.so through libnativehelper's
@@ -78,14 +99,14 @@ target_link_libraries(dalvikvm PRIVATE aosp_android art_defaults libnativehelper
 guest_executable(dalvikvm)
 
 # dex2oat (art/dex2oat), linked against libart.so (which holds the runtime,
-# the compiler, libprofile and libelffile) and libart-dex2oat. The archive
+# the compiler and libelffile), the libraries beside it and libart-dex2oat. The archive
 # is named by file, not as a target, so that its static dependencies
 # already in libart.so are not linked again.
 add_executable(dex2oat $<TARGET_OBJECTS:dex2oat_main>)
 add_dependencies(dex2oat dex2oat_main libart_dex2oat)
 target_link_libraries(dex2oat PRIVATE
   -Wl,--whole-archive "$<TARGET_FILE:libart_dex2oat>" -Wl,--no-whole-archive
-  art_so sigchain_so nativehelper_so base_so log_so)
+  art_so ${ART_SPLIT} sigchain_so nativehelper_so base_so log_so)
 guest_executable(dex2oat)
 
 # --- The JNI libraries ART loads at start-up (Runtime::InitNativeMethods) ----
@@ -123,7 +144,7 @@ target_link_libraries(javacore_so PRIVATE libziparchive libz
 target_link_options(javacore_so PRIVATE "-Wl,--version-script,${AOSP}/libcore/libjavacore.map")
 
 art_so(openjdkjvm_so libopenjdkjvm.so libopenjdkjvm)
-target_link_libraries(openjdkjvm_so PRIVATE art_so base_so log_so)
+target_link_libraries(openjdkjvm_so PRIVATE art_so ${ART_SPLIT} base_so log_so)
 
 art_so(openjdk_so libopenjdk.so libopenjdk)
 target_link_libraries(openjdk_so PRIVATE libfdlibm libz
@@ -174,6 +195,8 @@ add_custom_target(art_install ALL
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     $<TARGET_FILE:log_so> $<TARGET_FILE:base_so> $<TARGET_FILE:nativehelper_so>
     $<TARGET_FILE:sigchain_so> $<TARGET_FILE:art_so> $<TARGET_FILE:dalvikvm>
+    $<TARGET_FILE:artpalette_so> $<TARGET_FILE:artbase_so>
+    $<TARGET_FILE:dexfile_so> $<TARGET_FILE:profile_so>
     $<TARGET_FILE:dex2oat> $<TARGET_FILE:icuuc_so> $<TARGET_FILE:icui18n_so>
     $<TARGET_FILE:icu_so> $<TARGET_FILE:icu_jni_so> $<TARGET_FILE:expat_so>
     $<TARGET_FILE:androidio_so> $<TARGET_FILE:javacore_so>
@@ -181,7 +204,7 @@ add_custom_target(art_install ALL
     $<TARGET_FILE:crypto_so> $<TARGET_FILE:ssl_so> $<TARGET_FILE:javacrypto_so>
     $<TARGET_FILE:z_so> $<TARGET_FILE:stdcxx_so>
     "${ART_OUT}"
-  DEPENDS log_so base_so nativehelper_so sigchain_so art_so dalvikvm dex2oat
+  DEPENDS log_so base_so nativehelper_so sigchain_so art_so dalvikvm dex2oat ${ART_SPLIT}
     icuuc_so icui18n_so icu_so icu_jni_so expat_so androidio_so javacore_so
     openjdkjvm_so openjdk_so unwindstack_so crypto_so ssl_so javacrypto_so z_so stdcxx_so
   VERBATIM)

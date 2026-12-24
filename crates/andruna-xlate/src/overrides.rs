@@ -167,7 +167,16 @@ const CALLBACKS: &[(&str, u8)] = &[
 /// `memcpy`, `write` or `crc32` of a library's own code (one that decrypts
 /// or checks itself, report #132), a JNI `jlong`. An entry stub in place of
 /// such an address is other bytes.
-const ADDRESSES: &[&str] = &["libc.so", "libz.so", "libdl.so", "libm.so", "libart.so"];
+const ADDRESSES: &[&str] = &[
+    "libc.so",
+    "libz.so",
+    "libdl.so",
+    "libm.so",
+    "libart.so",
+    "libartbase.so",
+    "libdexfile.so",
+    "libprofile.so",
+];
 
 /// Where the libraries of [`ADDRESSES`] are, (start, end).
 static ADDRESS_RANGES: RwLock<Vec<(u64, u64)>> = RwLock::new(Vec::new());
