@@ -368,14 +368,19 @@ fn terminate(sig: i32) -> ! {
 /// action, unless the guest or (for a handler run from host code) the host
 /// is on it already, else below `sp`. Returns the lowest address of the
 /// alternate stack (0 for the other one) and the frame's; `None` without
-/// writable memory there.
+/// writable memory there, or when both are on the alternate stack: the host's
+/// frames start right below `sp` then (andruna-lx's `guest_on`) and grow on
+/// while the handler runs, so there is no place for its own.
 fn frame_address(a: &SigAction, sp: u64) -> Option<(u64, u64)> {
     let marker = 0u8;
     let host_sp = &marker as *const u8 as u64;
-    let alt = (a.flags & SA_ONSTACK != 0)
-        .then(registry::signal_host)
-        .flatten()
-        .and_then(|h| (h.alternate_stack)())
+    let alternate = registry::signal_host().and_then(|h| (h.alternate_stack)());
+    if alternate.is_some_and(|(lo, size)| [sp, host_sp].iter().all(|p| (lo..lo + size).contains(p)))
+    {
+        return None;
+    }
+    let alt = alternate
+        .filter(|_| a.flags & SA_ONSTACK != 0)
         .filter(|&(lo, size)| !(lo..lo + size).contains(&sp))
         .filter(|&(lo, size)| !(lo..lo + size).contains(&host_sp));
     let (stack, at) = match alt {

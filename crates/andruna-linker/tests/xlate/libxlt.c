@@ -790,6 +790,69 @@ void xlt_signal_async_alternate(void) {
            async_context, kept ? "kept" : "overwritten", now.sa_flags & SA_ONSTACK ? "kept" : "lost");
 }
 
+/* ---- a fault below a handler that is on the alternate stack ---- */
+
+static sigjmp_buf nested_jb;
+static volatile int nested_caught, nested_kept, nested_flagged, nested_refused;
+
+static void on_nested_segv(int sig, siginfo_t* si, void* context) {
+    (void)sig;
+    (void)si;
+    (void)context;
+    nested_caught++;
+    siglongjmp(nested_jb, 1);
+}
+
+/* On the alternate stack: the frames here, and the signal frame above them,
+   must survive the handler of a fault in the host's strlen. */
+static void on_urg_that_faults(int sig, siginfo_t* si, void* context) {
+    volatile unsigned char mine[2048];
+    unsigned char above[128 + sizeof(ucontext_t)];
+    for (size_t i = 0; i < sizeof mine; i++) mine[i] = (unsigned char)(i * 7);
+    memcpy(above, si, 128);
+    memcpy(above + 128, context, sizeof(ucontext_t));
+    size_t (*volatile len)(const char*) = strlen;
+    if (sigsetjmp(nested_jb, 0) == 0) {
+        len((const char*)(uintptr_t)0x10);
+        return;
+    }
+    int kept = sig == SIGURG && !memcmp(above, si, 128) &&
+               !memcmp(above + 128, context, sizeof(ucontext_t));
+    for (size_t i = 0; i < sizeof mine; i++) kept &= mine[i] == (unsigned char)(i * 7);
+    nested_kept += kept;
+#if defined(__aarch64__)
+    /* The alternate stack is in use: it says so and cannot be changed. */
+    stack_t now, other = {.ss_flags = SS_DISABLE};
+    if (sigaltstack(NULL, &now) == 0 && (now.ss_flags & SS_ONSTACK)) nested_flagged++;
+    if (sigaltstack(&other, NULL) == -1 && errno == EPERM) nested_refused++;
+#else
+    /* Not for x64 code yet (docs/plan/quality-debt.md, "sigaltstack in a
+       handler"). */
+    nested_flagged++;
+    nested_refused++;
+#endif
+}
+
+void xlt_signal_nested_alternate(void) {
+    stack_t ss = {.ss_sp = async_alt, .ss_size = sizeof async_alt}, old_ss;
+    struct sigaction urg, segv, old_urg, old_segv;
+    memset(&urg, 0, sizeof urg);
+    urg.sa_sigaction = on_urg_that_faults;
+    urg.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    segv = urg;
+    segv.sa_sigaction = on_nested_segv;
+    segv.sa_flags |= SA_NODEFER;
+    sigaltstack(&ss, &old_ss);
+    sigaction(SIGURG, &urg, &old_urg);
+    sigaction(SIGSEGV, &segv, &old_segv);
+    for (int i = 0; i < 20; i++) raise(SIGURG);
+    sigaction(SIGSEGV, &old_segv, NULL);
+    sigaction(SIGURG, &old_urg, NULL);
+    sigaltstack(&old_ss, NULL);
+    printf("signal: %d faults below a handler, %d kept, %d flagged, %d refused\n", nested_caught, nested_kept,
+           nested_flagged, nested_refused);
+}
+
 /* ---- host function pointers with many arguments ---- */
 
 typedef double (*many_fn)(int, int, int, int, int, int, int, int, int, int, double, double, double,

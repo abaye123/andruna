@@ -990,15 +990,21 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   asynchronous one, or a fault of x64 code the guest did not call) is a
   nested call: leaving it with `longjmp` keeps the x64 frames below it,
   which the translator says once per process, and what it changes in its
-  `ucontext` has no effect. An x64 handler with `SA_ONSTACK` for a fault
-  below an arm64 handler on the alternate stack starts at the top of that
-  stack again, over the arm64 handler's frames: lx looks at the host's
-  stack pointer only. Proper: a signature table
+  `ucontext` has no effect. When x64 code that an arm64 handler on the
+  alternate stack did not call itself faults below it, and an arm64 handler
+  takes that fault too, both kinds of frames would grow on the one stack:
+  the process ends by SIGSEGV with a report. Proper: a signature table
   for these functions, precise faults by default, x64 frames unwound on a
   `longjmp` out of a nested handler, asynchronous signals delivered in the
-  run loop when a system call of the guest's own returns, the guest's stack
-  pointer known to lx. (ADR 0118, p5-arm64-xlate,
+  run loop when a system call of the guest's own returns, a part of the
+  alternate stack set aside for such a nested arm64 handler. (ADR 0118, p5-arm64-xlate,
   crates/andruna-xlate/src/signal.rs)
+- **sigaltstack in a handler** - x64 code that calls `sigaltstack` in a
+  handler on the alternate stack is not told `SS_ONSTACK`, and may change or
+  disable that stack where Linux answers `EPERM`: the system call runs on the
+  thread's Windows stack, whose stack pointer lx compares. arm64 code gets
+  Linux's answers. Proper: the system call's entry hands lx the caller's
+  stack pointer. (crates/andruna-lx/src/ffi/syscall.rs `sys_sigaltstack`)
 - **arm64 code made at run time** - code the guest makes executable is
   tracked from its own `mmap`/`mprotect`/`munmap`/`mremap`/`madvise`
   (libc, `syscall()`, `svc`); memory x64 code releases for it (`free` of

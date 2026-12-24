@@ -49,7 +49,9 @@ describes.
   fault. Its signal frames now go to the alternate stack for `SA_ONSTACK`.
   Amended 2026-12-24: the handlers of signals sent to the thread too, with
   the registers of the interrupted call in their `ucontext`. The
-  translator's own x64 handler for them stays on the host's stack.
+  translator's own x64 handler for them stays on the host's stack. An x64
+  handler for a fault below an arm64 one on the alternate stack starts below
+  the arm64 code's stack pointer, which the translator tells lx.
 
 `PAGE_GUARD` and `SetThreadStackGuarantee` are documented. The TEB fields
 `DeallocationStack` and `GuaranteedStackBytes`, and what the kernel does with

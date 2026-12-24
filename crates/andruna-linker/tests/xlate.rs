@@ -13,7 +13,7 @@
 //! alternate signal stack, SIGSEGVs of a host function the
 //! library called, each left with `siglongjmp`, a signal sent to the thread
 //! while it runs on a stack of 1 KiB, handled on the alternate one with the
-//! registers of the call, host function pointers both ways with
+//! registers of the call, a fault below such a handler, host function pointers both ways with
 //! stack arguments, JNI_OnLoad, RegisterNatives and native methods called
 //! from x64.
 //!
@@ -225,6 +225,10 @@ fn arm64_library_matches_x86_64_build() {
         oa.contains(
             "signal: 2 of 2 on the alternate stack, 2 of 2 contexts, stack kept, flags kept"
         ),
+        "{oa}"
+    );
+    assert!(
+        oa.contains("signal: 20 faults below a handler, 20 kept, 20 flagged, 20 refused"),
         "{oa}"
     );
     assert!(oa.contains("signal: ill 4 code 1"), "{oa}");

@@ -190,7 +190,7 @@ int main(int argc, char** argv) {
     }
     static const char* plain[] = {"xlt_qsort", "xlt_printf", "xlt_varargs", "xlt_math", "xlt_neon",
                                   "xlt_threads", "xlt_stack_bounds", "xlt_setjmp", "xlt_files", "xlt_signal", "xlt_signal_ill",
-                                  "xlt_signal_async", "xlt_signal_async_alternate", "xlt_signal_host_fault", "xlt_stack_overflow", "xlt_ifunc", "xlt_dladdr", "xlt_log",
+                                  "xlt_signal_async", "xlt_signal_async_alternate", "xlt_signal_nested_alternate", "xlt_signal_host_fault", "xlt_stack_overflow", "xlt_ifunc", "xlt_dladdr", "xlt_log",
                                   "xlt_runtime_code", "xlt_lse", "xlt_cpuid", "xlt_raw_syscalls"};
     for (size_t i = 0; i < sizeof plain / sizeof plain[0]; i++) {
         void (*f)(void) = (void (*)(void))sym(h, plain[i]);
