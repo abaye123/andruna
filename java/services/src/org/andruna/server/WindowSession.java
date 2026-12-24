@@ -719,7 +719,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         if (w != null) {
             res |= WindowManagerGlobal.ADD_FLAG_APP_VISIBLE;
         }
-        if (WindowManagerService.inTouchMode()) {
+        if (WindowManagerService.TOUCH_MODE.in()) {
             res |= WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE;
         }
         return res;
@@ -1117,10 +1117,50 @@ public final class WindowSession extends UnsupportedIWindowSession
             s.title = attrs.getTitle();
             secureFlag(s, window.asBinder(), attrs);
         }
+        // The app moved or sized its dialog or popup, not both, and counts
+        // on the frame it worked out itself. The activity's window has its
+        // frame from the task window (resized).
+        TaskWindows.Window w = taskWindow(s);
+        if (w != null && s.child >= 0 && viewVisibility == View.VISIBLE) {
+            layoutAgain(s, w, attrs, requestedWidth, requestedHeight);
+        }
+    }
+
+    /** A shown child window's layout without the app waiting for it; what it was given. */
+    private WindowRelayoutResult layoutAgain(State s, TaskWindows.Window w,
+            WindowManager.LayoutParams attrs, int width, int height) {
+        WindowRelayoutResult r = new WindowRelayoutResult(
+                new android.window.ClientWindowFrames(),
+                new android.util.MergedConfiguration(), new InsetsState(), null);
+        fill(r, w);
+        SurfaceControl unused = new SurfaceControl();
+        try {
+            relayoutChild(s, w, attrs, width, height, View.VISIBLE, r, unused);
+        } finally {
+            unused.release();
+        }
+        return r;
+    }
+
+    /**
+     * The activities' windows fill the task window. They do not ask for a
+     * layout after a resize (ViewRootImpl works it out: the corner stays),
+     * and popups, drags and screen readers go by their frames.
+     */
+    private static void frameActivities(TaskWindows.Window w) {
+        synchronized (mStates) {
+            for (State s : mStates.values()) {
+                if (w.run.equals(s.run) && s.frame != null && s.child < 0
+                        && s.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) {
+                    s.frame = new Rect(w.left, w.top, w.left + w.width, w.top + w.height);
+                }
+            }
+        }
     }
 
     @Override
     public void resized(IBinder window, TaskWindows.Window w) {
+        frameActivities(w);
         WindowRelayoutResult r = new WindowRelayoutResult(new android.window.ClientWindowFrames(),
                 new android.util.MergedConfiguration(), new InsetsState(), null);
         fill(r, w);
@@ -1158,22 +1198,15 @@ public final class WindowSession extends UnsupportedIWindowSession
         // Parents first: a sub-window is laid out against its parent's frame.
         children.sort(java.util.Comparator.comparingInt(s -> s.z));
         for (State s : children) {
-            WindowRelayoutResult r = new WindowRelayoutResult(
-                    new android.window.ClientWindowFrames(),
-                    new android.util.MergedConfiguration(), new InsetsState(), null);
-            fill(r, w);
-            SurfaceControl unused = new SurfaceControl();
             try {
-                relayoutChild(s, w, s.attrs, s.requestedWidth, s.requestedHeight,
-                        View.VISIBLE, r, unused);
+                WindowRelayoutResult r = layoutAgain(s, w, s.attrs, s.requestedWidth,
+                        s.requestedHeight);
                 s.window.resized(r, true /* reportDraw */, false /* forceLayout */,
                         android.view.Display.DEFAULT_DISPLAY, false /* syncWithBuffers */,
                         false /* dragResizing */);
                 Slog.i(TAG, "resized child window " + s.title + " frame " + s.frame);
             } catch (RemoteException | RuntimeException e) {
                 Slog.w(TAG, "child window " + s.title + " not resized", e);
-            } finally {
-                unused.release();
             }
         }
     }

@@ -26,6 +26,8 @@ use andruna_compositor::config::{self, ActivitySpec, DeviceTraits, WindowLayout,
 use andruna_compositor::drive::{Gesture, Point};
 use andruna_compositor::geom::{Rect, Size};
 use andruna_compositor::sys::win::{self, Hwnd};
+use andruna_sysd::drag::Source;
+use andruna_sysd::drag::win::target_for_test;
 use andruna_sysd::processes::{ProcessKey, Run};
 use andruna_sysd::task_windows::WindowRun;
 use andruna_sysd::wm::{TaskChange, TaskDisplay};
@@ -34,8 +36,14 @@ use andruna_sysd::wm::{TaskChange, TaskDisplay};
 #[path = "common/apps.rs"]
 mod apps;
 mod common;
+#[path = "common/ole.rs"]
+mod ole;
 
 use apps::{Env, STEP};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SHOW_WINDOW_CMD, SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, ShowWindowAsync,
+};
 
 const APP: &str = "org.andruna.sizes";
 /// How long nothing more may change once all is as it should be.
@@ -179,6 +187,12 @@ impl T {
             std::thread::sleep(Duration::from_millis(10));
         }
         self.layout(window)
+    }
+
+    /// Shows the window in another way, without activating it.
+    fn show(&self, window: WindowId, how: SHOW_WINDOW_CMD) {
+        // SAFETY: a call on the app's window by handle.
+        let _ = unsafe { ShowWindowAsync(HWND(self.hwnd(window).0 as *mut _), how) };
     }
 
     /// Gives the window another client size, as the user's resize would.
@@ -442,6 +456,162 @@ fn popups_in_a_window_of_the_app() {
     popups("app");
 }
 
+/// Where `who` of the main window is since `from`, once it stays there.
+fn place(t: &T, from: usize, who: &str) -> Rect {
+    let at = format!("main {who} at ");
+    t.after(from, &at);
+    std::thread::sleep(Duration::from_millis(400));
+    let all = t.env.reports().split_off(from);
+    let v = numbers(all.iter().rfind(|l| l.starts_with(&at)).unwrap(), &at);
+    Rect::from_size(v[0], v[1], Size::new(v[2], v[3]))
+}
+
+/// A tap near the bottom right corner of `who`, which is at `r`, is its own.
+fn touched(t: &T, who: &str, r: Rect, when: &str) {
+    let p = (r.width() - 5, r.height() - 5);
+    let from = t.now();
+    t.tap(t.main, (r.left + p.0, r.top + p.1));
+    let touch = format!("main {who} touch ");
+    let got = numbers(&t.after(from, &touch), &touch);
+    assert_eq!(got[..2], [p.0, p.1], "{when}: {who}");
+}
+
+/// Popups along the bottom and the right edge are at the edges the window
+/// has now, and as long as they are, after a resize and a maximize; also a
+/// popup of a dialog that fills the window.
+fn edges(owner: &str) {
+    let Some(t) = T::new("edges", owner) else {
+        return;
+    };
+    let back = || {
+        let from = t.now();
+        t.env.key(t.main, keycode::BACK);
+        from
+    };
+    for when in ["opened", "resized", "maximized"] {
+        let from = t.now();
+        match when {
+            "resized" => {
+                let l = t.resize(t.main, 90, -120);
+                t.told(from, "main", &l);
+            }
+            "maximized" => {
+                let l = t.change(t.main, win::maximize);
+                t.told(from, "main", &l);
+            }
+            _ => {}
+        }
+        let when = format!("{owner}, {when}");
+        let b = t.bounds(t.main);
+        let from = t.now();
+        t.env.key(t.main, keycode::A);
+        let r = place(&t, from, "bottom");
+        assert_eq!(
+            (r.left, r.right, r.bottom),
+            (0, b.right, b.bottom),
+            "{when}: along the bottom {r:?} in {b:?}"
+        );
+        touched(&t, "bottom", r, &when);
+        t.after(back(), "main focus true");
+        let from = t.now();
+        t.env.key(t.main, keycode::R);
+        let r = place(&t, from, "right");
+        assert_eq!(
+            (r.top, r.right, r.bottom),
+            (0, b.right, b.bottom),
+            "{when}: along the right {r:?} in {b:?}"
+        );
+        touched(&t, "right", r, &when);
+        t.after(back(), "main focus true");
+    }
+    // A dialog that fills the window and is open while it changes.
+    let from = t.now();
+    t.env.key(t.main, keycode::E);
+    assert_eq!(place(&t, from, "full"), t.bounds(t.main), "{owner}");
+    let from = t.now();
+    t.change(t.main, win::restore);
+    let b = t.bounds(t.main);
+    assert_eq!(place(&t, from, "full"), b, "{owner}, restored");
+    let from = t.now();
+    t.env.key(t.main, keycode::A);
+    let r = place(&t, from, "inner");
+    assert_eq!(
+        (r.left, r.right, r.bottom),
+        (0, b.right, b.bottom),
+        "{owner}: the dialog's popup {r:?} in {b:?}"
+    );
+    touched(&t, "inner", r, owner);
+}
+
+#[test]
+fn popups_follow_the_edges_of_a_window_of_sysd() {
+    edges("sysd");
+}
+
+#[test]
+fn popups_follow_the_edges_of_a_window_of_the_app() {
+    edges("app");
+}
+
+/// A popup that moves and keeps its size gets its touches where it went.
+#[test]
+fn a_popup_that_moved_is_touched_there() {
+    for owner in ["sysd", "app"] {
+        let Some(t) = T::new("moved", owner) else {
+            return;
+        };
+        let from = t.now();
+        t.env.key(t.main, keycode::U);
+        t.after(from, "main moved at ");
+        std::thread::sleep(Duration::from_millis(600));
+        let r = place(&t, from, "moved");
+        assert!(r.left > 100 && r.top > 100, "it did not move: {r:?}");
+        touched(&t, "moved", r, owner);
+    }
+}
+
+/// What is dropped on the part of the window that a resize added reaches the
+/// view there.
+#[test]
+fn a_drop_reaches_the_part_a_resize_added() {
+    let Some(t) = T::new("dropped", "app") else {
+        return;
+    };
+    let from = t.now();
+    let l = t.resize(t.main, 150, 0);
+    t.told(from, "main", &l);
+    let b = l.config.window.bounds;
+    t.after(
+        from,
+        &format!("main root at 0 0 {} {}", b.width(), b.height()),
+    );
+    let targets = t.env.supervisor.windows().drop_targets();
+    let window = targets
+        .into_iter()
+        .find(|w| w.window.package == APP)
+        .expect("the window takes drags");
+    let source = Source {
+        app_container: false,
+        integrity: 0x2000,
+    };
+    let drags = t.env.supervisor.drags().clone();
+    let target = target_for_test(drags, &window.window, (100, 200), window.scale, source);
+    let d = ole::Dragged::new(target, ole::Data::text("word"));
+    let (x, y) = (b.width() - 20, b.height() / 3);
+    let at = |v: i32| (v as f32 * window.scale) as i32;
+    let at = (100 + at(x), 200 + at(y));
+    let from = t.now();
+    d.enter(at.0, at.1);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !d.over(at.0, at.1) {
+        assert!(Instant::now() < end, "no view takes it at {x},{y} of {b:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(d.drop(at.0, at.1));
+    t.env.supervisor.drags().end();
+    t.after(from, "main dropped");
+}
+
 /// The process, its system resources and the activity follow each resize,
 /// the process first; after many quick ones all have the last size.
 fn resizes(owner: &str) {
@@ -579,6 +749,33 @@ fn windows_of_different_sizes() {
     t.process_is(&of_window(&l), "the first one closed");
 }
 
+/// The app releases the instance of the activity its process follows
+/// (`Activity.releaseInstance`) while that one's window is minimized: the
+/// process has the size of the other window, until the released activity
+/// comes back.
+#[test]
+fn a_released_activity_is_not_followed() {
+    let Some(t) = T::new("released", "app") else {
+        return;
+    };
+    let other = t.open_other();
+    let l = t.resize(other, 160, -140);
+    t.process_is(&of_window(&l), "the last one was resized");
+    let from = t.now();
+    t.show(other, SW_SHOWMINNOACTIVE);
+    t.after(from, "other stopped");
+    t.env.focus(t.main);
+    t.env.key(t.main, keycode::L);
+    t.after(from, "main released true");
+    t.after(from, "other destroyed");
+    t.process_is(&of_window(&t.layout(t.main)), "the other one is released");
+
+    let from = t.now();
+    t.show(other, SW_SHOWNOACTIVATE);
+    t.after(from, "other created ");
+    t.process_is(&of_window(&t.layout(other)), "the other one is back");
+}
+
 /// Without a window a process has the monitor's configuration: one that
 /// never had one, one whose last window closed, and one that starts after
 /// that.
@@ -651,4 +848,65 @@ fn windows_start_in_touch_mode() {
     let b = t.bounds(other);
     t.tap(other, (b.width() - 6, b.height() - 6));
     t.after(from, "other dialog drawn in touch mode true");
+}
+
+/// The windows that are open follow the touch mode of the one the user is
+/// in: a dialog of a window that was opened in touch mode, and that the user
+/// touches after Tab in another one, is in touch mode too.
+#[test]
+fn open_windows_follow_the_touch_mode() {
+    let Some(t) = T::new("touch-mode-open", "app") else {
+        return;
+    };
+    let other = t.open_other();
+    // O was a key: a touch in each, so both are in touch mode.
+    for (window, name) in [(other, "other"), (t.main, "main")] {
+        t.env.focus(window);
+        t.tap(window, (100, 100));
+        t.after(0, &format!("{name} root touch "));
+        std::thread::sleep(QUIET);
+        let all = t.env.reports();
+        let start = format!("{name} root now in touch mode ");
+        let last = all.iter().rfind(|l| l.starts_with(&start));
+        assert_eq!(last, Some(&format!("{start}true")), "{all:?}");
+    }
+    let from = t.now();
+    t.env.key(t.main, keycode::TAB);
+    t.after(from, "main root now in touch mode false");
+    let b = t.bounds(other);
+    t.tap(other, (b.width() - 6, b.height() - 6));
+    t.after(from, "other dialog at ");
+    std::thread::sleep(QUIET);
+    let all = t.env.reports().split_off(from);
+    let last = |what: &str| {
+        let start = format!("{what} touch mode ");
+        all.iter()
+            .rev()
+            .find_map(|l| l.strip_prefix(&start).map(str::to_string))
+            .unwrap_or_else(|| panic!("no `{what}`: {all:?}"))
+    };
+    assert_eq!(last("other dialog drawn in"), "true", "{all:?}");
+    assert_eq!(last("other root now in"), "true", "{all:?}");
+    assert_eq!(last("main root now in"), "true", "{all:?}");
+}
+
+/// The window under a dialog follows what the user does in the dialog, in
+/// a window of sysd too.
+#[test]
+fn the_window_under_a_dialog_follows_the_touch_mode() {
+    for owner in ["sysd", "app"] {
+        let Some(t) = T::new("touch-mode-under", owner) else {
+            return;
+        };
+        let from = t.now();
+        // The key takes the window out of touch mode.
+        t.env.key(t.main, keycode::E);
+        t.after(from, "main full at ");
+        t.after(from, "main root now in touch mode false");
+        t.after(from, "main full drawn in touch mode false");
+        let from = t.now();
+        t.tap(t.main, (100, 100));
+        t.after(from, "main full touch ");
+        t.after(from, "main root now in touch mode true");
+    }
 }

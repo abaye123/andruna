@@ -518,6 +518,7 @@ impl WindowHost {
             }
             ToApp::ImeCommitted { id } => c.ime_committed(id)?,
             ToApp::EditorReady => c.editor_ready(w)?,
+            ToApp::TouchMode { on } => c.set_touch_mode(w, on)?,
             // What the app's views are, for UI Automation (ADR 0269).
             ToApp::Accessibility(b) => {
                 match andruna_ipc::accessibility::Update::decode(b.expose()) {

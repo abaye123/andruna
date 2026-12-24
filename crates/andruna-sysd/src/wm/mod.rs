@@ -312,6 +312,9 @@ pub enum TaskChange {
     Display(TaskDisplay),
     /// Windows shows the window in another way (or for the first time).
     State(TaskWindowState),
+    /// The background driver is about to give the window input (ADR 0164):
+    /// it is the one used last, as one the user goes to.
+    Input,
 }
 
 /// The monitor a task window is on.
@@ -884,6 +887,25 @@ impl WindowManager {
             let theirs = self.ime_apps().uids.get(&w) == Some(&uid);
             if theirs {
                 self.send(w, ToApp::EditorReady);
+            }
+        }
+    }
+
+    /// Whether windows are in touch mode now, for every open window: one
+    /// that opens learns it from the window service.
+    pub fn set_touch_mode(&self, on: bool) {
+        let windows: Vec<(WindowId, bool)> = self
+            .state()
+            .tasks
+            .iter()
+            .map(|(w, t)| (*w, t.owner == WindowOwner::App))
+            .collect();
+        let compositor = self.running();
+        for (w, app) in windows {
+            if app {
+                self.send(w, ToApp::TouchMode { on });
+            } else if let Some(c) = &compositor {
+                let _ = c.set_touch_mode(w, on);
             }
         }
     }
@@ -1540,6 +1562,12 @@ impl WindowManager {
         window: WindowId,
         g: &andruna_compositor::drive::Gesture,
     ) -> io::Result<()> {
+        if !matches!(g, andruna_compositor::drive::Gesture::Focus(false)) {
+            let run = self.state().tasks.get(&window).map(Task::run);
+            if let Some(run) = run {
+                self.task_changed(&run, TaskChange::Input);
+            }
+        }
         if self.brokered(window) {
             return self.app_drive(window, g);
         }
@@ -2536,7 +2564,7 @@ impl WindowManager {
                         match change {
                             TaskChange::Configuration { layout, .. } => t.layout = Some(layout),
                             TaskChange::Display(d) => t.display = Some(d),
-                            TaskChange::State(_) => {}
+                            TaskChange::State(_) | TaskChange::Input => {}
                         }
                     }
                     if matches!(change, TaskChange::Configuration { changes: 0, .. }) {

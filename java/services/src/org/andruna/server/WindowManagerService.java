@@ -24,8 +24,7 @@ import org.andruna.server.gen.UnsupportedIWindowManager;
  */
 public final class WindowManagerService extends UnsupportedIWindowManager {
     public static final String NAME = "window";
-    /** Touch mode; true at the start: Android's config_defaultInTouchMode. */
-    private static volatile boolean sInTouchMode = true;
+    static final TouchMode TOUCH_MODE = new TouchMode(Control::reply);
 
     private final Control.DisplaySpec mDisplay;
     private final Control mControl;
@@ -41,6 +40,23 @@ public final class WindowManagerService extends UnsupportedIWindowManager {
         mHello = hello;
         mDrags = drags;
         mCoverage = new Coverage(NAME, getClass(), IWindowManager.Stub.class);
+        control.addTaskListener(new Control.TaskListener() {
+            @Override
+            public void onTaskDisplay(ProcessRun run, Control.DisplaySpec d) {}
+
+            @Override
+            public void onTaskConfig(ProcessRun run, TaskConfig config) {}
+
+            @Override
+            public void onWindowState(ProcessRun run, Lifecycle.Window state) {
+                TOUCH_MODE.focus(run, state == Lifecycle.Window.FOCUSED);
+            }
+
+            @Override
+            public void onWindowInput(ProcessRun run) {
+                TOUCH_MODE.used(run);
+            }
+        });
     }
 
     public Coverage coverage() {
@@ -71,29 +87,22 @@ public final class WindowManagerService extends UnsupportedIWindowManager {
         return false;
     }
 
-    /** Whether new windows start in touch mode. */
-    static boolean inTouchMode() {
-        return sInTouchMode;
-    }
-
     /**
-     * A window left touch mode (Tab, an arrow key) or went back to it (a
-     * touch, a click). One state for every display, as Android has it
-     * without config_perDisplayFocusEnabled. Android takes it from the
-     * process of the focused window; here from any that has a task window,
-     * since the background driver uses windows without the focus. The open
-     * windows are not told: each changes with its own next input.
+     * A window left touch mode or went back to it ({@link TouchMode}): Android
+     * asks for the focused window's process, or MODIFY_TOUCH_MODE_STATE, which
+     * no app has.
      */
     @Override
     public void setInTouchMode(boolean inTouch, int displayId) {
-        if (TaskWindows.INSTANCE.of(Binder.getCallingPid()) != null) {
-            sInTouchMode = inTouch;
+        TaskWindows.Window w = TaskWindows.INSTANCE.of(Binder.getCallingPid());
+        if (w != null) {
+            TOUCH_MODE.set(w.run.key, inTouch);
         }
     }
 
     @Override
     public boolean isInTouchMode(int displayId) {
-        return sInTouchMode;
+        return TOUCH_MODE.in();
     }
 
     @Override
