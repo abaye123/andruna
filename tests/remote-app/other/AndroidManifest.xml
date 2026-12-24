@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.andruna.remoteother">
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="27" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <application android:label="Remote other" android:hasCode="true">
         <activity android:name=".MainActivity" android:exported="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar">
@@ -9,6 +11,8 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".WebPage" android:process=":web"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <!-- Takes three seconds to start. -->
         <provider android:name=".SlowProvider" android:process=":remote"
             android:authorities="org.andruna.remoteother.slow" android:exported="false" />

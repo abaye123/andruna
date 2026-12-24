@@ -4736,6 +4736,15 @@ impl Supervisor {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone(),
             package_job: self.package_jobs(),
+            needs_browser: {
+                let (me, name) = (Arc::downgrade(self), pkg.name.clone());
+                Arc::new(move || {
+                    me.upgrade().is_some_and(|s| {
+                        let hosts = s.processes().hosts_of(&name);
+                        hosts.iter().any(|h| !h.isolated)
+                    })
+                })
+            },
         };
         // Counted before the process exists, so its exit (which may come
         // at any time) is never counted first. The system server is not

@@ -5,6 +5,7 @@
 //!   supervisor's kill-on-close job, with UI limits, while
 //!   `window_owner = "app"`: [`crate::apps::start_host`] then starts it
 //!   through [`job::launch`].
+//! - [`browser`]: which of the job's processes are WebView2's.
 //! - [`watcher`]: sysd watches the top-level windows an app shows besides
 //!   its task window, takes `WS_EX_TOPMOST` from them and hides the ones
 //!   that cover a monitor.
@@ -18,6 +19,7 @@
 //!
 //! All `unsafe` code of the module is in `win`.
 
+pub mod browser;
 pub mod indicator;
 pub mod job;
 pub mod watcher;
