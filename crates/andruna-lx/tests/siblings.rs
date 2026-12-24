@@ -45,7 +45,7 @@ fn child() {
     signal::install_handler();
     process::set_program(
         std::path::Path::new("app_process64"),
-        &["org.example:remote".to_string()],
+        &[b"org.example:remote".to_vec()],
     );
     sibling::join(&scope).unwrap();
     // As the runtime does: the name is written over the arguments, after
