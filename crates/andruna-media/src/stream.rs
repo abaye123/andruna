@@ -16,7 +16,12 @@
 //! streams do. With no endpoint at all, when it is opened or later, an
 //! output consumes its frames in real time (a null sink) until one appears,
 //! so apps play on a PC without one and writers never hang.
+//!
+//! An output may play faster or slower, higher or lower (`set_rate`): the
+//! render thread then sends the app's frames through [`Tempo`], and the
+//! position stays the app's, which a [`Timeline`] maps from the endpoint's.
 
+use std::collections::VecDeque;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -28,6 +33,7 @@ use crate::errno;
 const RAMP_MS: f32 = 20.0;
 use crate::format::{self, Encoding};
 use crate::ring::Ring;
+use crate::tempo::{self, Tempo};
 use crate::wasapi::{self, Client, Event, Flow, Open};
 
 /// What a stream does.
@@ -126,6 +132,8 @@ struct Inner {
     /// asked for in `RAMP_MS`).
     gain: [f32; 2],
     gain_now: [f32; 2],
+    /// Speed and pitch.
+    rate: (f32, f32),
     disconnected: bool,
     info: Info,
 }
@@ -196,6 +204,7 @@ impl Stream {
                 demand: 0,
                 gain: [1.0, 1.0],
                 gain_now: [1.0, 1.0],
+                rate: NORMAL,
                 disconnected: false,
                 info: Info::default(),
             }),
@@ -315,6 +324,16 @@ impl Stream {
         }
     }
 
+    /// Output: plays from now on `speed` times as fast and `pitch` times as
+    /// high; `EINVAL` for what no output plays.
+    pub fn set_rate(&self, speed: f32, pitch: f32) -> i32 {
+        if self.sh.cfg.direction != Direction::Output || !tempo::is_valid(speed, pitch) {
+            return errno::EINVAL;
+        }
+        self.command(|i| i.rate = (speed, pitch));
+        0
+    }
+
     /// Sets how many frames the writer may queue (1 to the capacity);
     /// returns the value set.
     pub fn set_threshold(&self, frames: u32) -> u32 {
@@ -352,7 +371,10 @@ impl Stream {
     fn room(&self, i: &Inner) -> usize {
         if self.sh.cfg.low_latency && i.state == State::Started {
             let extra = i.threshold.saturating_sub(i.info.burst_frames as usize);
-            (i.demand + extra).saturating_sub(i.ring.frames())
+            // At a higher speed a period may ask for more than fits.
+            (i.demand + extra)
+                .min(i.ring.capacity())
+                .saturating_sub(i.ring.frames())
         } else {
             i.threshold.saturating_sub(i.ring.frames())
         }
@@ -520,6 +542,46 @@ type OpenEndpoint =
 
 /// The rate of an output that asks for the endpoint's and has none.
 const NULL_RATE: u32 = 48_000;
+
+/// The speed and pitch of a stream that plays as it is.
+const NORMAL: (f32, f32) = (1.0, 1.0);
+
+/// Which of the app's frames the endpoint has reached: for frames given to
+/// it, how far the app's had been played by their end.
+struct Timeline {
+    /// (the endpoint's frames, the app's frames), both growing.
+    marks: VecDeque<(u64, u64)>,
+}
+
+impl Timeline {
+    /// An endpoint at its start, `app` frames of the app played.
+    fn new(app: u64) -> Timeline {
+        Timeline {
+            marks: VecDeque::from([(0, app)]),
+        }
+    }
+
+    /// `frames` more were given to the endpoint and bring the app to `app`.
+    fn gave(&mut self, frames: u64, app: u64) {
+        let &(end, played) = self.marks.back().expect("it has a start");
+        self.marks.push_back((end + frames, app.max(played)));
+    }
+
+    /// The app's position when the endpoint is at `position`.
+    fn at(&mut self, position: u64) -> u64 {
+        while self.marks.len() > 1 && self.marks[1].0 <= position {
+            self.marks.pop_front();
+        }
+        let from = self.marks[0];
+        match self.marks.get(1) {
+            Some(to) => {
+                let part = u128::from(position.saturating_sub(from.0)) * u128::from(to.1 - from.1);
+                from.1 + (part / u128::from(to.0 - from.0)) as u64
+            }
+            None => from.1,
+        }
+    }
+}
 
 fn open_endpoint(
     e: &windows::Win32::Media::Audio::IMMDeviceEnumerator,
@@ -698,11 +760,14 @@ fn output(
     };
     let mut cur = first;
     let mut running = false;
-    // Frames of `read` before the current client's position 0.
-    let mut base = 0u64;
+    let mut line = Timeline::new(0);
+    // The sound at another speed or pitch, and what of it is due now.
+    let mut tempo = Tempo::new(cfg.channels as usize, cfg.rate);
+    let (mut changed, mut due) = (Vec::new(), Vec::new());
     let mut seen_gen = crate::devices::generation();
     let mut lost = false;
     let mut null_clock: Option<(Instant, u64)> = None;
+    let mut null_speed = 1.0;
     let mut retry = Instant::now();
     let mut watch = Watch::default();
     // The endpoint stands still: play into nothing for now.
@@ -746,7 +811,8 @@ fn output(
             }
             running = false;
             // What the old endpoint held counts as played.
-            base = i.read;
+            tempo.clear();
+            line = Timeline::new(i.read);
             i.position = i.read;
             if cfg.disconnect_on_change {
                 i.disconnected = true;
@@ -780,9 +846,14 @@ fn output(
                 }
                 let _ = ep.client.reset();
             }
-            base = i.read;
+            tempo.clear();
+            line = Timeline::new(i.read);
             i.position = i.read;
             null_clock = None;
+        }
+        let normal = i.rate == NORMAL && tempo.held() == 0;
+        if !normal {
+            tempo.set(i.rate.0, i.rate.1);
         }
         let want = matches!(i.state, State::Started | State::Stopping);
         // Low latency: the endpoint holds one period. When the ring lacks
@@ -798,6 +869,11 @@ fn output(
         {
             let c = &ep.client;
             let need = c.period_frames.saturating_sub(pad) as usize;
+            let need = if normal {
+                need
+            } else {
+                tempo.missing(need).min(i.ring.capacity())
+            };
             if need > 0 && i.ring.frames() < need {
                 i.demand = need;
                 sh.cv.notify_all();
@@ -830,7 +906,30 @@ fn output(
                 } else {
                     c.buffer_frames
                 };
-                let n = (target.saturating_sub(pad) as usize).min(i.ring.frames());
+                let free = target.saturating_sub(pad) as usize;
+                let cin = cfg.channels as usize;
+                let n = if normal {
+                    free.min(i.ring.frames())
+                } else {
+                    let missing = tempo.missing(free);
+                    let given = missing.min(i.ring.frames());
+                    let (a, b) = i.ring.peek(given);
+                    for part in [a, b] {
+                        let samples = part.len() / cfg.encoding.bytes();
+                        tempo.push((0..samples).map(|k| cfg.encoding.get(part, k)));
+                    }
+                    i.ring.consume(given);
+                    i.read += given as u64;
+                    // Nothing more comes, or not in time: what is held for
+                    // the sound after it is played out.
+                    let end =
+                        given < missing && (i.state == State::Stopping || pad < c.period_frames);
+                    changed.clear();
+                    let n = tempo.take(free, end, &mut changed);
+                    due.clear();
+                    due.extend(changed.iter().flat_map(|v| v.to_le_bytes()));
+                    n
+                };
                 if n > 0 {
                     let ch = usize::from(c.channels);
                     // A volume change ramps over RAMP_MS, as a mixer
@@ -841,29 +940,26 @@ fn output(
                         |now: f32, want: f32| now + (want - now).clamp(-max_step, max_step);
                     let g1 = [toward(g0[0], i.gain[0]), toward(g0[1], i.gain[1])];
                     i.gain_now = g1;
-                    let (a, b) = i.ring.peek(n);
-                    let fa = a.len() / sh.frame;
+                    let (encoding, (a, b)) = if normal {
+                        (cfg.encoding, i.ring.peek(n))
+                    } else {
+                        (Encoding::Float, (&due[..], &due[..0]))
+                    };
+                    let fa = a.len() / (encoding.bytes() * cin);
                     let at = |k: usize| {
                         let t = k as f32 / n as f32;
                         [g0[0] + (g1[0] - g0[0]) * t, g0[1] + (g1[1] - g0[1]) * t]
                     };
                     let mid = at(fa);
-                    let cin = cfg.channels as usize;
                     c.write(n as u32, |dst| {
-                        format::render(cfg.encoding, a, cin, &mut dst[..fa * ch], ch, fa, g0, mid);
-                        format::render(
-                            cfg.encoding,
-                            b,
-                            cin,
-                            &mut dst[fa * ch..],
-                            ch,
-                            n - fa,
-                            mid,
-                            g1,
-                        );
+                        format::render(encoding, a, cin, &mut dst[..fa * ch], ch, fa, g0, mid);
+                        format::render(encoding, b, cin, &mut dst[fa * ch..], ch, n - fa, mid, g1);
                     })?;
-                    i.ring.consume(n);
-                    i.read += n as u64;
+                    if normal {
+                        i.ring.consume(n);
+                        i.read += n as u64;
+                    }
+                    line.gave(n as u64, i.read - tempo.held());
                     i.starved = false;
                 } else if pad == 0
                     && running
@@ -878,7 +974,11 @@ fn output(
                     c.start()?;
                     running = true;
                 }
-                if i.state == State::Stopping && i.ring.frames() == 0 && c.padding()? == 0 {
+                if i.state == State::Stopping
+                    && i.ring.frames() == 0
+                    && tempo.held() == 0
+                    && c.padding()? == 0
+                {
                     c.stop()?;
                     running = false;
                     i.state = State::Stopped;
@@ -890,7 +990,7 @@ fn output(
             let (p, qpc) = c.position()?;
             let busy = running && c.padding()? > 0;
             stalled = watch.stalled(Instant::now(), busy, p);
-            let pos = (base + p).min(i.read);
+            let pos = line.at(p);
             if pos != i.position || i.position_ns == 0 || running {
                 i.position = pos;
                 i.position_ns = qpc_to_mono(qpc);
@@ -914,7 +1014,7 @@ fn output(
             let _ = ep.client.stop();
             running = false;
             // What it held counts as played, as for a lost endpoint.
-            base = i.read;
+            tempo.clear();
             i.position = i.read;
             null_clock = None;
             retry = Instant::now() + STALL_RETRY;
@@ -922,11 +1022,17 @@ fn output(
         if cur.is_none() {
             // A null sink: consume in real time. A low-latency writer
             // delivers what is asked for: a period at a time.
-            i.demand = i.info.burst_frames as usize;
+            let speed = f64::from(i.rate.0);
+            i.demand = (f64::from(i.info.burst_frames) * speed).ceil() as usize;
+            if speed != null_speed {
+                null_speed = speed;
+                null_clock = None;
+            }
             if want {
                 let (t0, r0) = *null_clock.get_or_insert((Instant::now(), i.read));
-                let due = r0 + (t0.elapsed().as_secs_f64() * f64::from(i.info.rate)) as u64;
-                let n = (due.saturating_sub(i.read) as usize).min(i.ring.frames());
+                let until =
+                    r0 + (t0.elapsed().as_secs_f64() * f64::from(i.info.rate) * speed) as u64;
+                let n = (until.saturating_sub(i.read) as usize).min(i.ring.frames());
                 i.ring.consume(n);
                 i.read += n as u64;
                 i.position = i.read;
@@ -1166,6 +1272,107 @@ mod tests {
             (Duration::from_millis(250)..Duration::from_millis(1500)).contains(&t),
             "{t:?}"
         );
+    }
+
+    #[test]
+    fn a_speed_takes_its_share_of_the_time_without_an_output() {
+        for low_latency in [false, true] {
+            let s = silent(48_000, low_latency);
+            if low_latency {
+                s.set_threshold(s.info().burst_frames);
+            }
+            assert_eq!(s.set_rate(2.0, 1.0), 0);
+            let t = plays(&s, 800);
+            assert!(
+                (Duration::from_millis(350)..Duration::from_millis(750)).contains(&t),
+                "low latency {low_latency}: {t:?}"
+            );
+        }
+        // From the middle on: 400 ms, and what is left of them doubled.
+        let s = silent(48_000, false);
+        s.start();
+        let t = Instant::now();
+        let second = vec![0; 4_800 * s.frame_bytes()];
+        for k in 0..8 {
+            if k == 4 {
+                assert_eq!(s.set_rate(0.5, 1.0), 0);
+            }
+            assert_eq!(s.write(&second, None), Ok(4_800));
+        }
+        s.stop();
+        while s.status().state != State::Stopped as i32 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(s.status().position, 38_400);
+        let t = t.elapsed();
+        assert!(
+            (Duration::from_millis(1_050)..Duration::from_millis(2_000)).contains(&t),
+            "{t:?}"
+        );
+        // What no output plays leaves it as it was.
+        for (speed, pitch) in [(0.0, 1.0), (-1.0, 1.0), (1.0, 0.0), (30.0, 1.0)] {
+            assert_eq!(s.set_rate(speed, pitch), errno::EINVAL);
+        }
+        assert_eq!(s.sh.lock().rate, (0.5, 1.0));
+    }
+
+    /// The app's frames for the endpoint's, across changes of the speed.
+    #[test]
+    fn the_position_is_in_the_apps_frames() {
+        let mut t = Timeline::new(1_000);
+        assert_eq!((t.at(0), t.at(500)), (1_000, 1_000));
+        // Twice as fast, then as it is, then half as fast.
+        t.gave(480, 1_960);
+        t.gave(480, 2_440);
+        t.gave(480, 2_680);
+        for (endpoint, app) in [
+            (0, 1_000),
+            (240, 1_480),
+            (480, 1_960),
+            (720, 2_200),
+            (960, 2_440),
+            (1_200, 2_560),
+            (1_440, 2_680),
+            (9_999, 2_680),
+        ] {
+            assert_eq!(t.at(endpoint), app, "at {endpoint}");
+        }
+        // It does not go back, whatever the speed code still holds.
+        t.gave(480, 2_600);
+        assert_eq!(t.at(1_900), 2_680);
+    }
+
+    /// On this PC's own output, with silence: the position runs at the
+    /// speed, across a change, and ends at the last frame.
+    #[test]
+    fn a_speed_on_the_real_output() {
+        let cfg = silent(48_000, false).sh.cfg;
+        let Ok(s) = Stream::open(cfg) else { return };
+        if s.info().device_id == 0 {
+            return;
+        }
+        assert_eq!(s.set_rate(2.0, 1.0), 0);
+        let t = plays(&s, 1_600);
+        assert!(
+            (Duration::from_millis(750)..Duration::from_millis(1_500)).contains(&t),
+            "{t:?}"
+        );
+        s.stop_now();
+        s.flush();
+        assert_eq!(s.set_rate(1.0, 1.5), 0);
+        s.start();
+        let from = s.status().position;
+        let part = vec![0; 24_000 * s.frame_bytes()];
+        s.write(&part, None).unwrap();
+        assert_eq!(s.set_rate(1.0, 1.0), 0);
+        s.write(&part, None).unwrap();
+        s.stop();
+        let t = Instant::now();
+        while s.status().state != State::Stopped as i32 {
+            assert!(t.elapsed() < Duration::from_secs(5), "{:?}", s.status());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(s.status().position - from, 48_000);
     }
 
     #[test]

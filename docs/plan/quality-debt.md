@@ -825,14 +825,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `BluetoothLEAdvertisementPublisher`, a watcher of connections for the
   broadcasts. (ADR 0135, ADR 0268)
 - **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
-  AudioTrack playback rate and parameters other than the track's own,
   volume shapers, aux effects, `AudioEffect` and `Visualizer` (no effect is
   listed and none can be made: aosp/guest/jni/audioeffect_none.cpp; first
   the equalizer and the loudness enhancer, which every device has), offload,
   direct and encoded formats, routing to a non-default device
   (`setPreferredDevice` is refused, streams follow the default output),
-  OpenSL ES markers and position updates, recorders, MIDI, 3D and effects;
-  ToneGenerator has the DTMF, supervisory and common proprietary tones only.
+  OpenSL ES markers and position updates, playback rates, recorders, MIDI,
+  3D and effects; ToneGenerator has the DTMF, supervisory and common
+  proprietary tones only.
   Proper: each as an app needs it. (ADR 0114)
 - **Video to a Surface is copied** - MediaCodec and MediaPlayer convert
   each NV12 picture to RGBA on the host and copy it into the window's

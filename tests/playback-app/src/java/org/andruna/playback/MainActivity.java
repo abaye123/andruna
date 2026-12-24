@@ -6,6 +6,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.media.MediaPlayer;
+import android.media.PlaybackParams;
 import android.media.SoundPool;
 import android.media.ToneGenerator;
 import android.os.Bundle;
@@ -41,7 +42,10 @@ public class MainActivity extends Activity {
                 output();
                 streaming();
                 fixed();
+                faster();
+                otherRate();
                 player();
+                fasterPlayer();
                 pool();
                 tone();
             } catch (Throwable e) {
@@ -106,6 +110,40 @@ public class MainActivity extends Activity {
         t.release();
     }
 
+    /** Four seconds at four times the speed. */
+    void faster() {
+        AudioTrack t = track(AudioTrack.MODE_STATIC, 8 * RATE);
+        t.write(new byte[8 * RATE], 0, 8 * RATE);
+        t.setPlaybackParams(new PlaybackParams().setSpeed(4f));
+        String refused = "no";
+        try {
+            t.setPlaybackParams(new PlaybackParams().setSpeed(0f));
+        } catch (IllegalArgumentException e) {
+            refused = "yes";
+        }
+        PlaybackParams now = t.getPlaybackParams();
+        long from = SystemClock.uptimeMillis();
+        t.play();
+        long ms = played(t, 4 * RATE, from);
+        report("speed " + now.getSpeed() + " pitch " + now.getPitch() + " refused " + refused
+                + " played " + t.getPlaybackHeadPosition() + " after " + ms);
+        t.release();
+    }
+
+    /** Four seconds as if they were of four times the rate. */
+    void otherRate() {
+        AudioTrack t = track(AudioTrack.MODE_STATIC, 8 * RATE);
+        t.write(new byte[8 * RATE], 0, 8 * RATE);
+        int before = t.getPlaybackRate();
+        int set = t.setPlaybackRate(4 * RATE);
+        long from = SystemClock.uptimeMillis();
+        t.play();
+        long ms = played(t, 4 * RATE, from);
+        report("rate " + before + " set " + set + " now " + t.getPlaybackRate() + " of "
+                + t.getSampleRate() + " played " + t.getPlaybackHeadPosition() + " after " + ms);
+        t.release();
+    }
+
     /** A silent WAV file. */
     File wav(int ms) throws IOException {
         int bytes = 2 * (RATE * ms / 1000);
@@ -130,6 +168,40 @@ public class MainActivity extends Activity {
         p.start();
         boolean done = completed.await(10, TimeUnit.SECONDS);
         report("player duration " + p.getDuration() + " completed " + done + " after "
+                + (SystemClock.uptimeMillis() - from));
+        p.release();
+    }
+
+    static String state(MediaPlayer p) {
+        return (p.isPlaying() ? "plays" : "waits") + " at " + p.getPlaybackParams().getSpeed();
+    }
+
+    /** Four seconds at four times the speed, which starts and pauses too. */
+    void fasterPlayer() throws Exception {
+        MediaPlayer p = new MediaPlayer();
+        String early = "no";
+        try {
+            p.setPlaybackParams(new PlaybackParams().setSpeed(4f));
+        } catch (IllegalStateException e) {
+            early = "yes";
+        }
+        p.setDataSource(wav(4000).getPath());
+        p.prepare();
+        CountDownLatch completed = new CountDownLatch(1);
+        p.setOnCompletionListener(mp -> completed.countDown());
+        // Another value than the speed does not start it.
+        p.setPlaybackParams(new PlaybackParams().setPitch(1.5f));
+        String states = state(p);
+        long from = SystemClock.uptimeMillis();
+        p.setPlaybackParams(new PlaybackParams().setSpeed(4f));
+        states += ", " + state(p);
+        p.setPlaybackParams(new PlaybackParams().setSpeed(0f));
+        states += ", " + state(p);
+        p.start();
+        states += ", " + state(p) + " pitch " + p.getPlaybackParams().getPitch();
+        report("params refused early " + early + ": " + states);
+        boolean done = completed.await(10, TimeUnit.SECONDS);
+        report("faster player duration " + p.getDuration() + " completed " + done + " after "
                 + (SystemClock.uptimeMillis() - from));
         p.release();
     }

@@ -64,6 +64,7 @@
 #include "andruna_audio.h"
 #include "andruna_jni.h"
 #include "native_held.h"
+#include "playback_params.h"
 
 namespace {
 
@@ -205,6 +206,10 @@ struct Track {
     std::atomic<bool> feeding{false};
     pthread_t feeder{};
     bool feederJoinable = false;
+
+    // The playback rate, at first the stream's, and the PlaybackParams.
+    uint32_t rate = 0;
+    andruna::PlaybackRate params;
 
     // Position base: getPlaybackHeadPosition is relative to it.
     uint64_t posBase = 0;
@@ -387,6 +392,7 @@ jint atSetup(JNIEnv* env, jobject thiz, jobject weakThis, jobject attributes, ji
         t->staticData.resize(size_t(bufferBytes > 0 ? bufferBytes : 0));
     }
     t->weakRef = env->NewGlobalRef(weakThis);
+    t->rate = t->info.sample_rate;
     jint actual = jint(t->info.sample_rate);
     env->SetIntArrayRegion(jRate, 0, 1, &actual);
     jint session = 0;
@@ -610,57 +616,47 @@ void atSetVolume(JNIEnv* env, jobject thiz, jfloat l, jfloat r) {
     if (t) andruna_audio_set_volume(t->h, l, r);
 }
 
+// The track's rate and its PlaybackParams, both on the host's stream: a rate
+// of its own plays the sound faster and higher. Under the track's lock.
+bool applyRate(Track* t, uint32_t rate, const andruna::PlaybackRate& r) {
+    const float own = float(rate) / float(t->info.sample_rate);
+    if (andruna_audio_set_rate(t->h, own * r.speed, own * r.pitch) != 0) return false;
+    t->rate = rate;
+    t->params = r;
+    return true;
+}
+
 jint atSetPlaybackRate(JNIEnv* env, jobject thiz, jint rate) {
     const auto t = need(env, thiz);
     if (!t) return ERROR;
-    // Only the track's own rate: the stream's rate is fixed when it opens.
-    return uint32_t(rate) == t->info.sample_rate ? SUCCESS : ERROR_INVALID_OPERATION;
+    if (rate <= 0) return ERROR_BAD_VALUE;
+    std::lock_guard<std::mutex> l(t->mu);
+    return applyRate(t, uint32_t(rate), t->params) ? SUCCESS : ERROR_BAD_VALUE;
 }
 
 jint atGetPlaybackRate(JNIEnv* env, jobject thiz) {
     const auto t = need(env, thiz);
-    return t ? jint(t->info.sample_rate) : ERROR;
+    if (!t) return ERROR;
+    std::lock_guard<std::mutex> l(t->mu);
+    return jint(t->rate);
 }
 
 void atSetPlaybackParams(JNIEnv* env, jobject thiz, jobject params) {
     const auto t = need(env, thiz);
     if (!t || !params) return;
-    jclass c = env->GetObjectClass(params);
-    jmethodID speed = env->GetMethodID(c, "getSpeed", "()F");
-    jmethodID pitch = env->GetMethodID(c, "getPitch", "()F");
-    if (!speed || !pitch) {
-        env->ExceptionClear();
-        return;
-    }
-    float s = env->CallFloatMethod(params, speed);
-    float p = env->CallFloatMethod(params, pitch);
-    if (env->ExceptionCheck()) {
-        // A value that was not set: the track's own.
-        env->ExceptionClear();
-        return;
-    }
-    if (fabsf(s - 1.0f) > 1e-6f || fabsf(p - 1.0f) > 1e-6f) {
-        jniThrowException(env, "java/lang/IllegalArgumentException",
-                          "only normal speed and pitch are supported");
+    std::lock_guard<std::mutex> l(t->mu);
+    andruna::PlaybackRate r = t->params;
+    if (!andruna::readPlaybackParams(env, params, &r)) return;
+    if (!applyRate(t, t->rate, r)) {
+        jniThrowException(env, "java/lang/IllegalArgumentException", "arguments out of range");
     }
 }
 
 jobject atGetPlaybackParams(JNIEnv* env, jobject thiz) {
     const auto t = need(env, thiz);
     if (!t) return nullptr;
-    jclass c = env->FindClass("android/media/PlaybackParams");
-    if (!c) return nullptr;
-    jmethodID ctor = env->GetMethodID(c, "<init>", "()V");
-    jmethodID setSpeed = env->GetMethodID(c, "setSpeed", "(F)Landroid/media/PlaybackParams;");
-    jmethodID setPitch = env->GetMethodID(c, "setPitch", "(F)Landroid/media/PlaybackParams;");
-    if (!ctor || !setSpeed || !setPitch) return nullptr;
-    jobject p = env->NewObject(c, ctor);
-    if (!p) return nullptr;
-    jobject r = env->CallObjectMethod(p, setSpeed, 1.0f);
-    if (r) env->DeleteLocalRef(r);
-    r = env->CallObjectMethod(p, setPitch, 1.0f);
-    if (r) env->DeleteLocalRef(r);
-    return p;
+    std::lock_guard<std::mutex> l(t->mu);
+    return andruna::newPlaybackParams(env, t->params);
 }
 
 jint atSetMarker(JNIEnv* env, jobject thiz, jint m) {

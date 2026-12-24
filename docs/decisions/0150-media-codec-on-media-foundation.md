@@ -80,3 +80,11 @@ without the player's lock, so the other calls return at once, and a
 `reset` or `release` does not wait for a slow source: what that prepare
 has opened is closed when the source answers. `setNextMediaPlayer` starts
 the other player at the end of the first.
+
+**Amended 2026-12-23:** MediaPlayer takes `PlaybackParams`. The sound plays
+at the speed and pitch in its output stream (ADR 0114), whose position the
+pictures follow; pictures alone follow the wall clock at the speed. As on
+Android a speed other than 0 starts a prepared player, 0 pauses it, the
+speed reads as 0 while nothing plays, `start` resumes at the speed there
+was, and `reset` returns to the normal one. Before a data source and after
+`stop` the calls throw IllegalStateException.

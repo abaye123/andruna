@@ -93,6 +93,7 @@ pub mod retriever;
 pub mod ring;
 pub mod stream;
 pub mod synth;
+pub mod tempo;
 pub mod vdec;
 mod wasapi;
 pub mod worker;
