@@ -162,7 +162,7 @@ public interface IDialogClient
 /// BUILTIN\Administrators, while sysd names the user SID as the owner, so an
 /// elevated manager would reject its own sysd.
 /// </remarks>
-public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClient, IPasswordClient, IAccountClient, IDisposable
+public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClient, IPasswordClient, IAccountClient, IBackupClient, IDisposable
 {
     private readonly string _pipeName;
     private readonly TimeSpan _connectTimeout;
@@ -398,6 +398,40 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
         return r.Value is SysdResponse.AccountsChanged ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
     }
 
+    public async Task<SysdResult<bool>> CheckBackupAsync(string package, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.CheckBackup(package), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.BackupPossible ? SysdResult<bool>.Ok(true) : Unexpected<bool>(r);
+    }
+
+    public Task<SysdResult<ulong>> SaveAppDataAsync(string package, string path, byte[] password, CancellationToken ct = default) =>
+        BeginBackupAsync(SysdRequest.SaveAppData(package, path, password), ct);
+
+    public Task<SysdResult<ulong>> RestoreAppDataAsync(string package, string path, byte[] password, CancellationToken ct = default) =>
+        BeginBackupAsync(SysdRequest.RestoreAppData(package, path, password), ct);
+
+    private async Task<SysdResult<ulong>> BeginBackupAsync(SysdRequest request, CancellationToken ct)
+    {
+        var r = await RequestAsync(request, ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.BackupBegun b ? SysdResult<ulong>.Ok(b.Job) : Unexpected<ulong>(r);
+    }
+
+    public async Task<SysdResult<SysdResponse>> WaitBackupAsync(ulong job, uint after, uint timeoutMs, CancellationToken ct = default)
+    {
+        // The answer may take the whole wait; the call timeout comes on top.
+        var r = await RequestAsync(SysdRequest.WaitBackup(job, after, timeoutMs), ct, TimeSpan.FromMilliseconds(timeoutMs) + _callTimeout)
+            .ConfigureAwait(false);
+        return r.Value is SysdResponse.BackupProgressed or SysdResponse.AppDataSaved or SysdResponse.AppDataRestored
+            ? r
+            : Unexpected<SysdResponse>(r);
+    }
+
+    public async Task<SysdResult<bool>> CancelBackupAsync(ulong job, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.CancelBackup(job), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.BackupCancelNoted c ? SysdResult<bool>.Ok(c.Cancelling) : Unexpected<bool>(r);
+    }
+
     public async Task<SysdResult<PasswordList>> ListPasswordsAsync(string locale, CancellationToken ct = default)
     {
         var r = await RequestAsync(SysdRequest.ListPasswords(locale), ct).ConfigureAwait(false);
@@ -607,7 +641,20 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
             byte[] payload;
             try
             {
-                await SysdWire.WriteFrameAsync(pipe, SysdWire.EncodeRequest(request, id), timeout.Token).ConfigureAwait(false);
+                var sent = SysdWire.EncodeRequest(request, id);
+                try
+                {
+                    await SysdWire.WriteFrameAsync(pipe, sent, timeout.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (request.Backup is not null)
+                    {
+                        // It has a password.
+                        System.Security.Cryptography.CryptographicOperations.ZeroMemory(sent);
+                    }
+                }
+
                 payload = await SysdWire.ReadFrameAsync(pipe, timeout.Token).ConfigureAwait(false);
             }
             catch (Exception e) when (e is IOException or ObjectDisposedException or SysdConnectionClosedException { BeforeFrame: true })

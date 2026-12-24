@@ -5,6 +5,7 @@
 
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -747,6 +748,108 @@ fn hooks_run_and_a_failing_hook_rolls_back() {
             .unwrap_or(0)
             == 0
     );
+}
+
+/// The data directory of the package is aside, as a restore that was cut off
+/// leaves it, until the hook puts it back; or the hook cannot.
+struct Aside {
+    data: PathBuf,
+    can: AtomicBool,
+    fail: AtomicBool,
+}
+
+impl InstallHooks for Aside {
+    fn before_change(&self, package: &str) -> Result<(), String> {
+        assert_eq!(package, "org.example.aside");
+        if !self.can.load(Ordering::SeqCst) {
+            return Err("cannot be ended now".into());
+        }
+        let aside = self.data.join("aside");
+        if aside.exists() {
+            std::fs::rename(aside, self.data.join(package)).unwrap();
+        }
+        Ok(())
+    }
+    fn installed(&self, _: &InstalledPackage<'_>) -> Result<(), String> {
+        match self.fail.load(Ordering::SeqCst) {
+            true => Err("no profile".into()),
+            false => Ok(()),
+        }
+    }
+}
+
+#[test]
+fn data_that_is_aside_comes_back_before_an_install_looks_at_it() {
+    let package = "org.example.aside";
+    // Where `with_hooks` puts it.
+    let data = std::env::temp_dir()
+        .join(format!("andruna-pkg-install-{}-aside", std::process::id()))
+        .join("root")
+        .join("data");
+    let hooks = Arc::new(Aside {
+        data: data.clone(),
+        can: AtomicBool::new(true),
+        fail: AtomicBool::new(false),
+    });
+    let env = Env::with_hooks("aside", hooks.clone());
+    assert_eq!(env.store.data_dir(package), data.join(package));
+    let v1 = env.apk("v1.apk", &ApkSpec::new(package), key());
+    let mut spec = ApkSpec::new(package);
+    spec.version_code = 2;
+    let v2 = env.apk("v2.apk", &spec, key());
+    env.store.install(std::slice::from_ref(&v1)).unwrap();
+    let mine = data.join(package).join("mine");
+    std::fs::write(&mine, b"mine").unwrap();
+    let put_aside = || std::fs::rename(data.join(package), data.join("aside")).unwrap();
+
+    // An update that fails keeps the data.
+    put_aside();
+    hooks.fail.store(true, Ordering::SeqCst);
+    env.store.install(std::slice::from_ref(&v2)).unwrap_err();
+    assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+    hooks.fail.store(false, Ordering::SeqCst);
+
+    // While it cannot come back nothing changes.
+    put_aside();
+    hooks.can.store(false, Ordering::SeqCst);
+    let app = files(&env.store.app_dir(package));
+    let refused = |r: andruna_pkg::Result<()>| {
+        assert_eq!(r.unwrap_err().code, Code::DataNotSettled);
+        assert_eq!(files(&env.store.app_dir(package)), app);
+        assert_eq!(env.store.get(package).unwrap().version_code, 1);
+        assert!(data.join("aside").join("mine").exists());
+        assert!(!data.join(package).exists());
+        assert!(
+            !env.store
+                .app_dir(package)
+                .with_file_name(".transaction.json")
+                .exists()
+        );
+    };
+    refused(env.store.install(std::slice::from_ref(&v2)).map(|_| ()));
+    refused(env.store.uninstall(package, false).map(|_| ()));
+    refused(env.store.uninstall(package, true).map(|_| ()));
+
+    // Then an update, and an uninstall that keeps the data, find it.
+    hooks.can.store(true, Ordering::SeqCst);
+    env.store.install(&[v2]).unwrap();
+    assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+    put_aside();
+    env.store.uninstall(package, true).unwrap();
+    assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+
+    // Kept data, and an install anew that fails.
+    put_aside();
+    hooks.fail.store(true, Ordering::SeqCst);
+    env.store.install(std::slice::from_ref(&v1)).unwrap_err();
+    assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+    hooks.fail.store(false, Ordering::SeqCst);
+
+    // An uninstall leaves none of it.
+    env.store.install(&[v1]).unwrap();
+    put_aside();
+    env.store.uninstall(package, false).unwrap();
+    assert!(!data.join("aside").exists() && !data.join(package).exists());
 }
 
 /// Fails every update, accepts first installs.
@@ -1501,4 +1604,32 @@ fn an_update_waits_for_a_held_apk_and_says_who_holds_it() {
         std::fs::read(app.join("base.apk")).unwrap(),
         std::fs::read(&v2).unwrap()
     );
+}
+
+#[test]
+fn a_held_package_is_not_changed_and_others_are() {
+    let env = Env::new("hold");
+    let a = env.apk("a.apk", &ApkSpec::new("org.example.held"), key());
+    let b = env.apk("b.apk", &ApkSpec::new("org.example.other"), key());
+    let install = |p: &PathBuf| env.store.install(std::slice::from_ref(p));
+    assert_eq!(
+        env.store.hold("org.example.held").err().unwrap().code,
+        Code::NotInstalled
+    );
+    install(&a).unwrap();
+    let hold = env.store.hold("org.example.held").unwrap();
+    assert_eq!(hold.record.package, "org.example.held");
+    assert!(env.store.is_changing("org.example.held"));
+    // Neither a second holder nor an update nor an uninstall.
+    let busy = |e: andruna_pkg::Error| assert_eq!(e.code, Code::Busy, "{e}");
+    busy(env.store.hold("org.example.held").err().unwrap());
+    busy(install(&a).unwrap_err());
+    busy(env.store.uninstall("org.example.held", false).unwrap_err());
+    assert!(env.store.remove_code("org.example.held").is_err());
+    install(&b).unwrap();
+    env.store.uninstall("org.example.other", false).unwrap();
+    drop(hold);
+    assert!(!env.store.is_changing("org.example.held"));
+    install(&a).unwrap();
+    env.store.uninstall("org.example.held", false).unwrap();
 }

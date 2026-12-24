@@ -35,6 +35,7 @@ use andruna_ipc::host::SignInStep;
 use andruna_ipc::proto::SignInOutcome;
 
 use super::{GoogleServices, SignInDriver};
+use crate::backup::{Held, NotNow};
 use crate::{info, warn};
 
 /// microG's sign-in activity.
@@ -201,6 +202,8 @@ pub struct Screen {
     pub minimized: Box<dyn Fn(u64) -> bool + Send + Sync>,
     /// Stops microG and waits for its process to end.
     pub stop: Box<dyn Fn() + Send + Sync>,
+    /// Keeps microG's data, with `profile`, from being saved or restored.
+    pub hold_data: HoldMicrog,
     /// The sign-in's WebView2 user data folder.
     pub profile: PathBuf,
     pub limits: Limits,
@@ -208,6 +211,9 @@ pub struct Screen {
 
 /// [`Screen::start`].
 pub type StartScreen = Box<dyn Fn() -> Result<Option<u64>, String> + Send + Sync>;
+
+/// [`Screen::hold_data`].
+pub type HoldMicrog = Box<dyn Fn() -> Result<Held, NotNow> + Send + Sync>;
 
 /// What a run's watcher hears.
 enum Event {
@@ -300,6 +306,14 @@ impl MicrogSignIn {
         let inner = self.0.clone();
         let _ = spawn("google-sign-in-left-over", move || {
             let _work = lock(&inner.work);
+            let _data = match (inner.screen.hold_data)() {
+                Ok(held) => held,
+                Err(n) => {
+                    // Tried again at sysd's next start.
+                    warn!("google_sign_in_profile_not_deleted", error = n.why);
+                    return;
+                }
+            };
             // A sign-in that started first emptied the profile itself.
             if lock(&inner.runs).last == 0 {
                 inner.delete_profile();
@@ -405,6 +419,8 @@ impl Inner {
 impl SignInDriver for MicrogSignIn {
     fn start(&self) -> Result<(), String> {
         let _work = lock(&self.0.work);
+        // Until the profile is deleted again.
+        let data = (self.0.screen.hold_data)().map_err(|n| n.why)?;
         let (tx, rx) = channel();
         let run = {
             let mut r = lock(&self.0.runs);
@@ -414,7 +430,10 @@ impl SignInDriver for MicrogSignIn {
         };
         let started = self.0.open().and_then(|window| {
             let inner = self.0.clone();
-            spawn("google-sign-in", move || inner.watch(run, window, &rx))?;
+            spawn("google-sign-in", move || {
+                let _data = data;
+                inner.watch(run, window, &rx);
+            })?;
             let inner = self.0.clone();
             spawn("google-sign-in-window", move || {
                 (inner.screen.wait_closed)(window);

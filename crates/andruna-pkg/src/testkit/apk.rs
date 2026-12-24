@@ -112,6 +112,20 @@ impl ServiceSpec {
     }
 }
 
+/// What `<application>` says about backups ([`crate::backup_rules`]).
+#[derive(Clone, Debug, Default)]
+pub struct BackupSpec {
+    /// `android:allowBackup`; none: no attribute.
+    pub allow: Option<bool>,
+    /// `android:fullBackupContent` as a boolean.
+    pub full_backup: Option<bool>,
+    /// The document of `android:fullBackupContent`.
+    pub full_backup_rules: Option<XmlElement>,
+    /// The document of `android:dataExtractionRules`.
+    pub extraction_rules: Option<XmlElement>,
+    pub restore_any_version: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct ApkSpec {
     pub package: String,
@@ -148,6 +162,7 @@ pub struct ApkSpec {
     pub required_split_types: Vec<String>,
     /// `<manifest android:splitTypes>`.
     pub split_types: Vec<String>,
+    pub backup: BackupSpec,
 }
 
 impl ApkSpec {
@@ -181,6 +196,7 @@ impl ApkSpec {
             splits_required_meta: false,
             required_split_types: Vec::new(),
             split_types: Vec::new(),
+            backup: BackupSpec::default(),
         }
     }
 
@@ -204,6 +220,7 @@ impl ApkSpec {
         icon: Option<u32>,
         certs: &[Option<u32>],
         services: &[u32],
+        backup: &[Option<u32>; 2],
     ) -> Vec<u8> {
         let mut m = XmlElement::new("manifest")
             .attr(XmlAttr::plain_str("package", &self.package))
@@ -293,6 +310,42 @@ impl ApkSpec {
             ));
         if let Some(l) = label {
             app = app.attr(XmlAttr::android_ref("label", attr::LABEL, l));
+        }
+        use crate::backup_rules::attr as backup_attr;
+        if let Some(v) = self.backup.allow {
+            app = app.attr(XmlAttr::android_bool(
+                "allowBackup",
+                backup_attr::ALLOW_BACKUP,
+                v,
+            ));
+        }
+        if self.backup.restore_any_version {
+            app = app.attr(XmlAttr::android_bool(
+                "restoreAnyVersion",
+                backup_attr::RESTORE_ANY_VERSION,
+                true,
+            ));
+        }
+        if let Some(v) = self.backup.full_backup {
+            app = app.attr(XmlAttr::android_bool(
+                "fullBackupContent",
+                backup_attr::FULL_BACKUP_CONTENT,
+                v,
+            ));
+        }
+        if let Some(id) = backup[0] {
+            app = app.attr(XmlAttr::android_ref(
+                "fullBackupContent",
+                backup_attr::FULL_BACKUP_CONTENT,
+                id,
+            ));
+        }
+        if let Some(id) = backup[1] {
+            app = app.attr(XmlAttr::android_ref(
+                "dataExtractionRules",
+                backup_attr::DATA_EXTRACTION_RULES,
+                id,
+            ));
         }
         if self.is_split_required {
             app = app.attr(XmlAttr::android_bool(
@@ -515,9 +568,20 @@ impl ApkSpec {
                 t.add("xml", &format!("service{i}"), &[("", Val::Str(path))])
             })
             .collect();
+        let mut rules = |name: &str, xml: &Option<XmlElement>| {
+            xml.as_ref().map(|x| {
+                let path = format!("res/xml/{name}.xml");
+                files.push(ZipEntry::deflated(&path, write_xml(x, false)));
+                t.add("xml", name, &[("", Val::Str(path))])
+            })
+        };
+        let backup = [
+            rules("backup_content", &self.backup.full_backup_rules),
+            rules("extraction_rules", &self.backup.extraction_rules),
+        ];
         let mut out = vec![ZipEntry::deflated(
             "AndroidManifest.xml",
-            self.manifest(label, icon, &certs, &services),
+            self.manifest(label, icon, &certs, &services, &backup),
         )];
         if let Some(dex) = &self.dex {
             out.push(ZipEntry::deflated("classes.dex", dex.clone()));
@@ -526,6 +590,7 @@ impl ApkSpec {
             || icon.is_some()
             || !services.is_empty()
             || certs.iter().any(Option::is_some)
+            || backup.iter().any(Option::is_some)
         {
             let arsc = ZipEntry::stored("resources.arsc", t.build()).align(4);
             out.push(if self.compress_resources {

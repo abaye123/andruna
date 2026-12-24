@@ -31,6 +31,7 @@ pub mod accounts;
 pub mod apk;
 pub mod arsc;
 pub mod axml;
+pub mod backup_rules;
 pub mod bundle;
 pub mod compile;
 pub mod db;
