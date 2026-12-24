@@ -5,8 +5,7 @@
 //! to the windows of that process only; it keeps none of either. It also
 //! tells the service whether a screen reader runs in Windows.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::info;
 use andruna_ipc::broker::{Notice, Secret};
@@ -20,34 +19,57 @@ use windows::core::{BOOL, w};
 /// Gets the notices for the system server.
 pub type Sink = Arc<dyn Fn(Notice) + Send + Sync>;
 
+/// Says whether a screen reader runs.
+type Check = Box<dyn Fn() -> bool + Send + Sync>;
+
 #[derive(Default)]
 pub struct Accessibility {
     sink: Mutex<Option<Sink>>,
-    /// What the sink was told last.
-    screen_reader: AtomicBool,
+    /// What the sink was told last; `None`: nothing yet. Held while it is
+    /// told, so the last thing told is the last thing seen.
+    screen_reader: Mutex<Option<bool>>,
+    /// In place of [`screen_reader_runs`], for tests.
+    check: Mutex<Option<Check>>,
 }
 
 impl Accessibility {
     /// Where the notices go; the first one says whether a screen reader
-    /// runs, when one does. `None`: the system server is gone.
+    /// runs. `None`: the system server is gone.
     pub fn set_sink(&self, sink: Option<Sink>) {
+        let new = sink.is_some();
         *self.sink.lock().unwrap_or_else(|e| e.into_inner()) = sink;
-        self.screen_reader.store(false, Ordering::SeqCst);
-        self.poll();
+        if new {
+            *self.last() = None;
+            self.poll();
+        }
+    }
+
+    /// Tests say here whether a screen reader runs: they may not tell
+    /// Windows so, which would change the user's other programs.
+    #[doc(hidden)]
+    pub fn set_check(&self, check: impl Fn() -> bool + Send + Sync + 'static) {
+        *self.check.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(check));
     }
 
     /// Looks whether a screen reader started or ended. Cheap: called with
     /// the look at the settings while windows are open.
     pub fn poll(&self) {
-        self.told(screen_reader_runs());
-    }
-
-    fn told(&self, on: bool) {
+        let mut last = self.last();
+        let on = match &*self.check.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(check) => check(),
+            None => screen_reader_runs(),
+        };
+        // Looked up under the lock: a new sink is told after this.
         let Some(sink) = self.sink() else { return };
-        if self.screen_reader.swap(on, Ordering::SeqCst) != on {
+        if *last != Some(on) {
             info!("screen_reader", on = on);
             sink(Notice::ScreenReader { on });
+            *last = Some(on);
         }
+    }
+
+    fn last(&self) -> MutexGuard<'_, Option<bool>> {
+        self.screen_reader.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn sink(&self) -> Option<Sink> {
@@ -120,13 +142,35 @@ mod tests {
                 }
             })
         };
-        a.told(true);
+        let poll = |on: bool| {
+            a.set_check(move || on);
+            a.poll();
+        };
+        poll(true);
         assert!(told.lock().unwrap().is_empty());
-        *a.sink.lock().unwrap() = Some(sink(&told));
-        for on in [false, true, true, false, false] {
-            a.told(on);
+        a.set_sink(Some(sink(&told)));
+        for on in [true, false, false, true, true, false] {
+            poll(on);
         }
-        assert_eq!(*told.lock().unwrap(), [true, false]);
+        assert_eq!(*told.lock().unwrap(), [true, false, true, false]);
+    }
+
+    /// Whatever the last one knew, a new system server is told.
+    #[test]
+    fn a_new_system_server_is_told_the_state() {
+        let a = Accessibility::default();
+        for _ in 0..2 {
+            let told: Arc<Mutex<Vec<Notice>>> = Arc::default();
+            let t = told.clone();
+            a.set_sink(Some(Arc::new(move |n| t.lock().unwrap().push(n))));
+            a.poll();
+            let told = told.lock().unwrap();
+            assert!(
+                matches!(told[..], [Notice::ScreenReader { .. }]),
+                "{told:?}"
+            );
+            a.set_sink(None);
+        }
     }
 
     #[test]

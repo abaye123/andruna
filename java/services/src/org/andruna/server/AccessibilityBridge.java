@@ -69,8 +69,11 @@ final class AccessibilityBridge {
     private static final int MAX_TOLD = 64;
     /** The most requests of one process that wait for it to register. */
     private static final int MAX_WAITING = 32;
-    /** How long a request waits for the app's windows to register. */
-    private static final long CONNECT_MS = 2_000;
+    /**
+     * How long a request waits for the app's windows to register: less than
+     * the 2 s its client waits, so the answer still finds it.
+     */
+    private static final long CONNECT_MS = 1_000;
     private static final long CONNECT_POLL_MS = 25;
     /** Changes of one node are told together, this long after the first. */
     private static final long EVENTS_MS = 80;
@@ -954,6 +957,10 @@ final class AccessibilityBridge {
         }
         int type = e.getEventType();
         synchronized (mLock) {
+            if (e.isAccessibilityDataSensitive() && !mScreenReader) {
+                // Of a view whose node is not told either (ask).
+                return;
+            }
             App a = null;
             Connection c = mConnections.get(e.getWindowId());
             if (c != null && c.uid == uid) {

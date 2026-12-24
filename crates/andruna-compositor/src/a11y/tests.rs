@@ -216,6 +216,77 @@ fn an_app_that_hangs_costs_one_wait() {
     assert_eq!(t.act((3, 2), Action::Click), Ok(true));
 }
 
+/// So does one that hangs inside a call which asks several things: the
+/// name of a node (its label's), and a step in the tree.
+#[test]
+fn an_app_that_hangs_costs_one_wait_inside_a_call() {
+    const PATIENCE: Duration = Duration::from_millis(300);
+    let named = Node {
+        labeled_by: 5,
+        ..n(4, 2, "", &[])
+    };
+    let name = |t: &Tree| assert_eq!(t.name((3, 4), &named), "");
+    let up = |t: &Tree| assert_eq!(t.parent((3, 4)), Err(Fault::Timeout));
+    let down = |t: &Tree| {
+        let _within = Within::new(PATIENCE);
+        assert_eq!(t.children((3, 4)), Err(Fault::Timeout));
+        assert_eq!(t.node((3, 5)), Err(Fault::Timeout));
+    };
+    type Call<'a> = (&'a str, &'a dyn Fn(&Tree));
+    let calls: [Call; 3] = [("name", &name), ("up", &up), ("down", &down)];
+    let mut waited = Vec::new();
+    for (what, call) in calls {
+        let a = app_with(
+            PATIENCE,
+            true,
+            Arc::new(|r| {
+                matches!(r, Request::Windows { .. })
+                    .then(|| answer(r))
+                    .flatten()
+            }),
+        );
+        let _events = a.tree.wake();
+        a.tree.windows().unwrap();
+        let from = Instant::now();
+        call(&a.tree);
+        assert!(from.elapsed() >= PATIENCE, "{what}: {:?}", from.elapsed());
+        let from = Instant::now();
+        for _ in 0..10 {
+            call(&a.tree);
+        }
+        if from.elapsed() >= PATIENCE {
+            waited.push((what, from.elapsed()));
+        }
+    }
+    assert!(waited.is_empty(), "{waited:?}");
+}
+
+/// A question that had little of its call's time left says nothing about
+/// the app.
+#[test]
+fn a_late_question_does_not_make_the_app_silent() {
+    let hangs = Arc::new(AtomicBool::new(true));
+    let h = hangs.clone();
+    let a = app_with(
+        Duration::from_millis(600),
+        true,
+        Arc::new(move |r| {
+            let of_app = !matches!(r, Request::Windows { .. });
+            (!of_app || !h.load(Ordering::SeqCst))
+                .then(|| answer(r))
+                .flatten()
+        }),
+    );
+    let _events = a.tree.wake();
+    a.tree.windows().unwrap();
+    {
+        let _within = Within::new(Duration::from_millis(100));
+        assert_eq!(a.tree.node((3, 4)), Err(Fault::Timeout));
+    }
+    hangs.store(false, Ordering::SeqCst);
+    assert!(a.tree.node((3, 5)).is_ok());
+}
+
 #[test]
 fn a_window_that_ends_ends_the_waits() {
     let a = app_with(Duration::from_secs(60), true, Arc::new(|_| None));

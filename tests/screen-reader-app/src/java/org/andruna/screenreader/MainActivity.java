@@ -82,6 +82,22 @@ public final class MainActivity extends Activity {
                 .setMessage("Really?").setPositiveButton("Yes", (d, w) -> say("yes")).show());
         button("Announce", () -> status.announceForAccessibility("Announced"));
 
+        // Told to assistive technology only: by the mark of the view above,
+        // and by the filter against touches through another window.
+        LinearLayout vault = add(new LinearLayout(this));
+        vault.setAccessibilityDataSensitive(View.ACCESSIBILITY_DATA_SENSITIVE_YES);
+        TextView marked = new TextView(this);
+        marked.setText("Marked");
+        vault.addView(marked);
+        TextView filtered = add(new TextView(this));
+        filtered.setText("Filtered");
+        filtered.setFilterTouchesWhenObscured(true);
+        button("Tell", () -> {
+            marked.announceForAccessibility("From marked");
+            filtered.announceForAccessibility("From filtered");
+            status.announceForAccessibility("From all");
+        });
+
         EditText name = add(new EditText(this));
         name.setHint("Your name");
         name.addTextChangedListener(new TextWatcher() {

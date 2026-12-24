@@ -13,6 +13,8 @@
 //! `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::UI::Accessibility::*;
@@ -416,6 +418,40 @@ fn a_listener_hears_what_changes() {
         "changed enabled false touch false services 0",
         Duration::from_secs(60),
     );
+}
+
+/// Views an app marks as sensitive, by themselves, by the view above or by
+/// their filter for touches, are told in nodes and in events only while a
+/// screen reader runs. Windows is not told that one does: sysd is.
+#[test]
+fn sensitive_views_are_for_a_screen_reader() {
+    let Some(r) = Reader::open("screen-reader-sensitive") else {
+        return;
+    };
+    let runs = Arc::new(AtomicBool::new(false));
+    let check = runs.clone();
+    let of_sysd = r.env.supervisor.windows().accessibility();
+    of_sysd.set_check(move || check.load(Ordering::SeqCst));
+    of_sysd.poll();
+    let heard = r.client.listen(&r.window);
+    r.find("Tell");
+    for on in [false, true, false] {
+        runs.store(on, Ordering::SeqCst);
+        of_sysd.poll();
+        for view in ["Marked", "Filtered"] {
+            until("the views told as they should be", || {
+                (r.client.try_find(&r.window, view).is_ok() == on).then_some(())
+            });
+        }
+        heard.clear();
+        invoke(&r.find("Tell")).expect("invoked");
+        heard.wait("said From all");
+        // They were announced before it, and events keep their order.
+        let all = heard.all();
+        for said in ["said From marked", "said From filtered"] {
+            assert_eq!(all.iter().any(|s| s == said), on, "{said}: {all:#?}");
+        }
+    }
 }
 
 /// A web page is read by its engine's own provider, below the window: the

@@ -34,7 +34,8 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use andruna_compositor::compositor::{SurfaceId, WindowId};
@@ -180,17 +181,26 @@ pub const LINK_QUEUE: usize = 64;
 /// An [`AppLink`] over the window channel's pipe to the app (frames of
 /// [`andruna_ipc::window::send`]). A thread of its own writes; sysd's
 /// callers only queue, so an app that stops reading cannot block them: a
-/// full queue is an error, and the link ends when it is dropped.
-pub struct QueuedLink(Mutex<mpsc::SyncSender<Vec<u8>>>);
+/// full queue is an error, and the link ends when it is dropped. Updates
+/// of the accessibility tree take half of the queue at most: one that is
+/// lost is asked for again, the window's other messages are not.
+pub struct QueuedLink {
+    tx: Mutex<mpsc::SyncSender<Vec<u8>>>,
+    /// Frames in the queue, or a little more.
+    queued: Arc<AtomicUsize>,
+}
 
 impl QueuedLink {
     /// Starts the writer thread for `w` (named after the app's `pid`).
     pub fn start<W: Write + Send + 'static>(mut w: W, pid: u32) -> io::Result<Self> {
         let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(LINK_QUEUE);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let taken = queued.clone();
         std::thread::Builder::new()
             .name(format!("window-out-{pid}"))
             .spawn(move || {
                 for frame in rx {
+                    taken.fetch_sub(1, Ordering::Relaxed);
                     if proto::send(&mut w, &frame)
                         .and_then(|()| w.flush())
                         .is_err()
@@ -199,20 +209,36 @@ impl QueuedLink {
                     }
                 }
             })?;
-        Ok(Self(Mutex::new(tx)))
+        Ok(Self {
+            tx: Mutex::new(tx),
+            queued,
+        })
     }
 }
 
 impl AppLink for QueuedLink {
     fn send(&self, m: &ToApp) -> io::Result<()> {
-        let tx = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        tx.try_send(m.encode()).map_err(|e| match e {
-            mpsc::TrySendError::Full(_) => io::Error::new(
+        let full = || {
+            io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "the app does not read its window channel",
-            ),
-            mpsc::TrySendError::Disconnected(_) => {
-                io::Error::new(io::ErrorKind::BrokenPipe, "the window channel is closed")
+            )
+        };
+        let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(m, ToApp::Accessibility(_))
+            && self.queued.load(Ordering::Relaxed) >= LINK_QUEUE / 2
+        {
+            return Err(full());
+        }
+        // Counted before the writer can take it.
+        self.queued.fetch_add(1, Ordering::Relaxed);
+        tx.try_send(m.encode()).map_err(|e| {
+            self.queued.fetch_sub(1, Ordering::Relaxed);
+            match e {
+                mpsc::TrySendError::Full(_) => full(),
+                mpsc::TrySendError::Disconnected(_) => {
+                    io::Error::new(io::ErrorKind::BrokenPipe, "the window channel is closed")
+                }
             }
         })
     }
@@ -1368,6 +1394,24 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("the link did not close");
+    }
+
+    /// An app that does not read loses updates of its accessibility tree,
+    /// not what its window is told.
+    #[test]
+    fn accessibility_updates_leave_room_for_the_rest() {
+        let (_r, w) = io::pipe().unwrap();
+        let link = QueuedLink::start(w, 1).unwrap();
+        // Larger than the pipe: the writer blocks in the first one.
+        let update = ToApp::Accessibility(andruna_ipc::broker::Secret::new(vec![0; 64 << 10]));
+        let refused = (0..LINK_QUEUE * 4)
+            .find_map(|_| link.send(&update).err())
+            .expect("the queue never filled");
+        assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+        for i in 0..LINK_QUEUE / 2 {
+            assert!(link.send(&ToApp::Focus).is_ok(), "{i}");
+        }
+        assert!(link.send(&update).is_err());
     }
 
     #[test]
