@@ -99,7 +99,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `/sys`) show only what is there. Proper: `am`, `pm`, `input`, `settings`
   and `cmd` as clients of the system server under the app's identity,
   `logcat` on the app's own log.
-  (aosp/guest/system_bin, ADR 0268)
+  (aosp/guest/system_bin, ADR 0276)
 
 - **The shell forks only to run a program** - mksh starts an external
   command with `vfork` and `execve` (patches/external/mksh), but

@@ -12,7 +12,7 @@
 #   andruna_app_process     AndroidRuntime::start() for one main class
 #   getprop                 the guest's /system/bin/getprop (ADR 0225)
 #   mksh                    the guest's /system/bin/sh (ADR 0226)
-#   toybox                  the other commands of /system/bin (ADR 0268)
+#   toybox                  the other commands of /system/bin (ADR 0276)
 #   libandroid.so           the NDK's libandroid (with the input natives;
 #                           ADR 0113)
 #   libframework-connectivity-jni.so
@@ -432,7 +432,7 @@ target_compile_definitions(mksh PRIVATE
   "MKSH_DEFAULT_PROFILEDIR=\"/system/etc\"" "MKSHRC_PATH=\"/system/etc/mkshrc\""
   "MKSH_DEFAULT_EXECSHELL=\"/system/bin/sh\"" "MKSH_DEFAULT_TMPDIR=\"/data/local\"")
 guest_executable(mksh)
-# toybox, Android's other commands (ADR 0268): the sources and options of
+# toybox, Android's other commands (ADR 0276): the sources and options of
 # external/toybox's Android.bp for a device, with Andruna's configuration
 # (system_bin/toybox/generated/config.h). It is one library, and the program
 # `toybox` has nothing but the library's main: build_guest.py installs a copy

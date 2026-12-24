@@ -1,7 +1,7 @@
 //! Child processes (ADR 0225): a guest program and a Java program start
 //! `/system/bin/getprop` and read its output, the Java program also
 //! through the shell (`/system/bin/sh`, ADR 0226), and toybox's commands
-//! (ADR 0268); a program replaces itself by another; and the honest failures
+//! (ADR 0276); a program replaces itself by another; and the honest failures
 //! (`fork`, a missing program, a file the app wrote) are what Linux
 //! reports.
 //!
@@ -266,7 +266,7 @@ fn runtime_exec_and_process_builder_run_getprop() {
     // The last program's status (getprop's usage error), and exit's.
     assert_eq!(line(&stdout, "shell-status "), "shell-status 1 7");
     assert_eq!(line(&stdout, "missing "), "missing ENOENT");
-    // toybox (ADR 0268).
+    // toybox (ADR 0276).
     for want in [
         "files [a|b|c|2 c|2:two|two|one] 0",
         "rename [e] 0",

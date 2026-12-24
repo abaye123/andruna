@@ -1,4 +1,4 @@
-// toybox's configuration for Andruna (ADR 0268): Android's own
+// toybox's configuration for Andruna (ADR 0276): Android's own
 // (android/device/generated/config.h of external/toybox), found through the
 // include path after this one, with what follows changed.
 //

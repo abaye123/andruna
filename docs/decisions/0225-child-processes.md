@@ -56,7 +56,7 @@ Windows process can do on one thread.
   for Andruna, which prints the properties bionic maps, and since
   [ADR 0226](0226-mksh-as-the-guest-shell.md) mksh as `sh` (the
   maintainer allowed its MirOS license) and since
-  [ADR 0268](0268-toybox-the-commands-of-system-bin.md) toybox's commands.
+  [ADR 0276](0276-toybox-the-commands-of-system-bin.md) toybox's commands.
 
 ## Amendment, 2026-12-24 (proposed): a program that becomes another one
 `env`, `nice`, `nohup` and `setsid` change something about themselves and

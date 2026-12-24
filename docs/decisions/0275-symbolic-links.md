@@ -1,4 +1,4 @@
-# 0267 - Symbolic links are made and followed by lx
+# 0275 - Symbolic links are made and followed by lx
 
 **Status:** proposed, 2026-12-24
 

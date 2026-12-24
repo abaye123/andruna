@@ -1,5 +1,5 @@
 // Runtime.exec and ProcessBuilder on Andruna (ADR 0225), the shell
-// (ADR 0226) and toybox's commands (ADR 0268), run by
+// (ADR 0226) and toybox's commands (ADR 0276), run by
 // tests/child_process.rs. Each result is one line on standard output.
 
 import java.io.ByteArrayOutputStream;

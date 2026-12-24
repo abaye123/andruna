@@ -410,7 +410,7 @@ FRAMEWORK_FILES = ("framework.jar", "framework-location.jar", "framework-telecom
                    "org.apache.http.legacy.jar")
 
 
-# SELinux's commands, which Andruna's toybox does not have (ADR 0268).
+# SELinux's commands, which Andruna's toybox does not have (ADR 0276).
 TOYBOX_LEFT_OUT = {"chcon", "getenforce", "load_policy", "restorecon", "runcon", "setenforce"}
 
 

@@ -220,7 +220,7 @@ purpose = "XML writer for ART's runtime metrics (libartbase)"
 name = "platform/external/toybox"
 path = "external/toybox"
 commit = "962f9d0777975da7dd508bbb8db9a09715b1f692"
-purpose = "toybox, the commands of the guest's /system/bin (0BSD; ADR 0268)"
+purpose = "toybox, the commands of the guest's /system/bin (0BSD; ADR 0276)"
 
 [[project]]
 name = "platform/external/vixl"
