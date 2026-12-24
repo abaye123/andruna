@@ -71,8 +71,8 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   the page says so. When sysd is not installed, not running or answers
   wrongly, the page says which and shows no apps. "Install APK" and drag
   and drop open the install dialog. Each app has a menu (its button with
-  three dots, a right click, a long press or the menu key): Open, and
-  Uninstall, which opens the app's page with its question.
+  three dots, a right click, a long press or the menu key): Open, Report
+  a problem, and Uninstall, which opens the app's page with its question.
 - **Install dialog** (P-10, P-12): sysd reads and verifies the file
   (InspectPackage); the dialog shows icon, label, version (new or update
   from which version), the signing certificate's SHA-256 and the requested

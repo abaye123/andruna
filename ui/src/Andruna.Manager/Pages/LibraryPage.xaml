@@ -88,8 +88,7 @@
                   Visibility="{x:Bind Vm.IsGridView, Mode=OneWay}"
                   IsItemClickEnabled="True" ContextRequested="OnPackageContextRequested"
                   SelectionMode="None"
-                  ItemClick="OnPackageClick"
-                  ContextRequested="OnPackageContextRequested">
+                  ItemClick="OnPackageClick">
             <GridView.ItemTemplate>
                 <DataTemplate x:DataType="vm:PackageTile">
                     <Border Style="{StaticResource CardStyle}" Width="200" Height="204" ToolTipService.ToolTip="{x:Bind PackageName}">
@@ -124,8 +123,7 @@
                   Visibility="{x:Bind Vm.IsListView, Mode=OneWay}"
                   IsItemClickEnabled="True" ContextRequested="OnPackageContextRequested"
                   SelectionMode="None"
-                  ItemClick="OnPackageClick"
-                  ContextRequested="OnPackageContextRequested">
+                  ItemClick="OnPackageClick">
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="vm:PackageTile">
                     <Grid ColumnSpacing="14" Padding="0,8" ToolTipService.ToolTip="{x:Bind PackageName}">

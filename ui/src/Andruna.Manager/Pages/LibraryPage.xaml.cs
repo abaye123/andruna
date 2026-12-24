@@ -111,11 +111,7 @@ public sealed partial class LibraryPage : Page
             return;
         }
 
-        var menu = new MenuFlyout();
-        menu.Items.Add(new MenuFlyoutItem { Text = Loc.Get("AppOpenButton"), Icon = new FontIcon { Glyph = "\uE8A7" }, Command = tile.OpenCommand });
-        var report = new MenuFlyoutItem { Text = Loc.Get("ReportProblemButton"), Icon = new FontIcon { Glyph = "\uEBE8" } };
-        report.Click += (_, _) => App.MainWindow?.Open(new LaunchRequest("report", tile.PackageName));
-        menu.Items.Add(report);
+        var menu = MenuFor(tile);
         if (e.TryGetPosition(sender, out var at))
         {
             menu.ShowAt(sender, new FlyoutShowOptions { Position = at });
@@ -139,40 +135,20 @@ public sealed partial class LibraryPage : Page
     private void OnMoreClick(object sender, RoutedEventArgs e)
     {
         var button = (FrameworkElement)sender;
-        if (TileOf(button) is { } tile)
+        if (button.DataContext is PackageTile tile)
         {
             MenuFor(tile).ShowAt(button);
         }
     }
 
-    // A right click or a long press (at the pointer), or the menu key (at the focused tile).
-    private void OnPackageContextRequested(UIElement sender, ContextRequestedEventArgs e)
-    {
-        if (e.OriginalSource is not FrameworkElement source || TileOf(source) is not { } tile)
-        {
-            return;
-        }
-
-        var at = new FlyoutShowOptions();
-        if (e.TryGetPosition(source, out var position))
-        {
-            at.Position = position;
-        }
-
-        MenuFor(tile).ShowAt(source, at);
-        e.Handled = true;
-    }
-
-    // The list's item containers have the tile as their content, what is in them as their data.
-    private static PackageTile? TileOf(FrameworkElement element) =>
-        element.DataContext as PackageTile ?? (element as ContentControl)?.Content as PackageTile;
-
     private static MenuFlyout MenuFor(PackageTile tile)
     {
         var open = new MenuFlyoutItem { Text = Loc.Get("AppOpenButton"), Icon = new FontIcon { Glyph = "\uE8A7" }, Command = tile.OpenCommand };
+        var report = new MenuFlyoutItem { Text = Loc.Get("ReportProblemButton"), Icon = new FontIcon { Glyph = "\uEBE8" } };
+        report.Click += (_, _) => App.MainWindow?.Open(new LaunchRequest("report", tile.PackageName));
         var uninstall = new MenuFlyoutItem { Text = Loc.Get("AppUninstallButton"), Icon = new FontIcon { Glyph = "\uE74D" } };
         // The app's page asks, as its own button does, and shows the result.
         uninstall.Click += (_, _) => App.MainWindow?.Open(new LaunchRequest("app", tile.PackageName) { AskUninstall = true });
-        return new MenuFlyout { Items = { open, uninstall } };
+        return new MenuFlyout { Items = { open, report, uninstall } };
     }
 }

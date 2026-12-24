@@ -22,7 +22,8 @@ does not answer, the pages say so instead of showing an empty list.
   music, says "Running in the background".
 - Choose an app to open its page.
 - **More actions** (the button with three dots, or a right click on the app)
-  opens a menu with **Open** and **Uninstall**.
+  opens a menu with **Open**, **Report a problem** and
+  **Uninstall**.
 
 ## App page
 
