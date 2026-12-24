@@ -276,10 +276,10 @@ set_target_properties(mediaparser_jni PROPERTIES OUTPUT_NAME "libmediaparser-jni
 guest_shared(mediaparser_jni libmediaparser-jni.so)
 target_link_options(mediaparser_jni PRIVATE -Wl,--no-undefined)
 
-# SoundPool's natives, and MediaPlayer's, MediaCodec's and MediaExtractor's,
-# on the host's decoders and output (ADR 0114, ADR 0150;
-# aosp/guest/jni/soundpool.cpp, media_*.cpp), and AudioEffect's and
-# Visualizer's without effects (audioeffect_none.cpp).
+# SoundPool's natives, and MediaPlayer's, MediaCodec's, MediaExtractor's and
+# MediaMetadataRetriever's, on the host's decoders and output (ADR 0114,
+# ADR 0150, ADR 0269; aosp/guest/jni/soundpool.cpp, media_*.cpp), and
+# AudioEffect's and Visualizer's without effects (audioeffect_none.cpp).
 foreach(t soundpool audioeffect_jni media_jni)
   if(t STREQUAL "soundpool")
     set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/soundpool.cpp")
@@ -290,6 +290,7 @@ foreach(t soundpool audioeffect_jni media_jni)
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_common.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_codec.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_extractor.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_retriever.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_descrambler.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_muxer.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/media/input_surface.cpp"

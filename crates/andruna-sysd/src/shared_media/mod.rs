@@ -34,7 +34,6 @@ use crate::info;
 use crate::user_folders::{Listing, SharedFolder};
 
 pub mod index;
-mod meta;
 mod win;
 
 pub use index::Index;

@@ -496,6 +496,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   CPU memory: `AImage_getHardwareBuffer` is unsupported, and so are usages
   that need a graphic buffer. No DRM or crypto. Proper: one
   codec core for both, images on graphic buffers. (ADR 0198)
+- **MediaMetadataRetriever's pictures** - every picture makes a decoder and
+  decodes from the sync sample before it, and one by index also reads the
+  times of all samples first, so an app that takes many in a row waits for
+  the same work again. Without a time, the first sync sample is taken, not
+  the one a file marks as its thumbnail (Android's extractors choose the
+  largest of the first ones). Pixels that are not square stay so, pictures of
+  10 bits come out as 8, and HEIF images, the capture frame rate, the
+  languages of subtitles and XMP are not given. Proper: keep the decoder and
+  the sample times between calls, and a reader for HEIF. (ADR 0269)
 - **Libraries loaded at a reserved address are copied** - Windows maps files
   at 64 KiB steps, so a library that android_dlopen_ext loads into a caller's
   reservation is mostly read into private memory instead of mapped, and its

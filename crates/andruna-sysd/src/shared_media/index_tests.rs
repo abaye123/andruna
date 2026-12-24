@@ -26,13 +26,29 @@ fn keys(items: &[MediaItem]) -> Vec<(String, String)> {
     v
 }
 
+/// A picture of 40x30 with this EXIF orientation, taken 2026-12-22 18:04:05
+/// at +02:00.
+fn jpeg_file(orientation: u8) -> Vec<u8> {
+    [
+        &b"\xFF\xD8\xFF\xE1\0\x67Exif\0\0MM\0\x2A\0\0\0\x08"[..],
+        b"\0\x02\x01\x12\0\x03\0\0\0\x01\0",
+        &[orientation],
+        b"\0\0\x87\x69\0\x04\0\0\0\x01\0\0\0\x26\0\0\0\0",
+        b"\0\x02\x90\x03\0\x02\0\0\0\x14\0\0\0\x44",
+        b"\x90\x11\0\x02\0\0\0\x07\0\0\0\x58\0\0\0\0",
+        b"2026:12:22 18:04:05\0+02:00\0",
+        b"\xFF\xC0\0\x0B\x08\0\x1E\0\x28\x01\x01\x11\0\xFF\xD9",
+    ]
+    .concat()
+}
+
 #[test]
 fn the_index_follows_the_files() {
     let w = World::new("index");
     w.put("Pictures", "Camera/.hidden/h.jpg", b"h");
     w.put("Pictures", "Notes/quiet/.nomedia", b"");
     w.put("Pictures", "Notes/quiet/q.jpg", b"q");
-    let picture = super::super::meta::tests::jpeg_file(40, 30, 6, true);
+    let picture = jpeg_file(6);
     w.put("Pictures", "Camera/real.jpg", &picture);
     let first = sync_all(&w, 0, 0);
     assert!(first.reset && first.removed.is_empty());
@@ -112,7 +128,7 @@ fn none_and_many() {
 #[test]
 fn what_is_kept_is_used_again() {
     let w = World::new("kept");
-    let picture = super::super::meta::tests::jpeg_file(40, 30, 1, true);
+    let picture = jpeg_file(1);
     w.put("Pictures", "Camera/real.jpg", &picture);
     let file = w.host.root.join("system/shared-media.json");
     let width = |w: &World| {
@@ -254,7 +270,7 @@ fn what_cannot_be_seen_is_not_gone() {
 fn what_was_not_read_is_kept() {
     use std::os::windows::fs::OpenOptionsExt;
     let w = World::new("unread");
-    let picture = super::super::meta::tests::jpeg_file(40, 30, 1, true);
+    let picture = jpeg_file(1);
     w.put("Pictures", "Camera/a.jpg", &picture);
     let key = ("Camera".to_string(), "Pictures/a.jpg".to_string());
     let path = w.host.path("Pictures", "Camera/a.jpg");

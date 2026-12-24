@@ -1,5 +1,5 @@
 //! The index over the apps' folders (ADR 0256): every file's name, size and
-//! date, and what media files say about themselves ([`super::meta`]).
+//! date, and what media files say about themselves ([`andruna_media::filemeta`]).
 //!
 //! A thread, started by the first question, walks the folders, compares
 //! them with what it knew, reads the media files that are new or changed,
@@ -15,9 +15,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 use andruna_ipc::media::{MediaInfo, MediaItem, MediaKind, Response};
+use andruna_media::filemeta::{self, Tag};
 use serde_json::{Value, json};
 
-use super::{Host, meta};
+use super::Host;
 use crate::documents::{DocError, mime, shared};
 use crate::user_folders::{Listing, SharedFolder};
 use crate::{info, state_file, warn};
@@ -620,8 +621,17 @@ fn file_info(key: &Key, places: &HashMap<(String, String), PathBuf>) -> Option<M
     };
     // As for an app: the app whose folder it is may have made links.
     let (f, _) = shared::open_checked(root, rest, how, &|_, _| Ok(())).ok()?;
-    let found = meta::read(&mut io::BufReader::with_capacity(4096, f));
-    let mut info = found.info;
+    let found = filemeta::read(&mut io::BufReader::with_capacity(4096, f));
+    let mut info = MediaInfo {
+        width: found.width,
+        height: found.height,
+        orientation: found.orientation,
+        duration_ms: found.duration_ms,
+        taken_ms: 0,
+        title: found.tags.get(Tag::Title).into(),
+        artist: found.tags.get(Tag::Artist).into(),
+        album: found.tags.get(Tag::Album).into(),
+    };
     if let Some(t) = found.taken {
         info.taken_ms = match t.offset {
             Some(m) => t.written_ms - i64::from(m) * 60_000,
