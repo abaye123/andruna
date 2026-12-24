@@ -151,6 +151,8 @@ pub fn parse_addr(addr: &[u8]) -> SysResult<Addr> {
     }
     let end = path.iter().position(|&b| b == 0).unwrap_or(path.len());
     let p = crate::fs::path::normalize(&crate::fs::getcwd(), &path[..end])?;
+    // A socket is known by the name its links lead to.
+    let p = crate::fs::links::follow(&p, true)?.unwrap_or(p);
     Ok(Addr::Name(Name::Path(p.to_bytes())))
 }
 
@@ -1445,6 +1447,36 @@ mod tests {
             Err(Errno::EPIPE)
         );
         for fd in [b, p, q] {
+            crate::fs::close(fd).unwrap();
+        }
+    }
+
+    /// A socket is found by every path that leads to it: programs put a
+    /// short link to the directory of a socket whose path is too long.
+    #[test]
+    fn a_socket_is_found_through_a_link() {
+        let d = crate::fs::tests::test_dir("socket-links");
+        crate::fs::symlinkat(b"socket-links", AT_FDCWD, b"/s").unwrap();
+        let address = |p: &str| {
+            let mut b = (AF_UNIX as u16).to_ne_bytes().to_vec();
+            b.extend_from_slice(p.as_bytes());
+            b.push(0);
+            parse_addr(&b).unwrap()
+        };
+        let s = socket(AF_UNIX, SOCK_DGRAM, 0).unwrap();
+        let c = socket(AF_UNIX, SOCK_DGRAM, 0).unwrap();
+        let to = sock(s);
+        to.downcast::<Socket>()
+            .unwrap()
+            .bind(address(&format!("{d}/a")))
+            .unwrap();
+        let f = sock(c);
+        f.downcast::<Socket>()
+            .unwrap()
+            .send(&f, b"ping", SendAnc::default(), Some(address("/s/a")), 0)
+            .unwrap();
+        assert_eq!(recv(s, 16, 0).unwrap().data, b"ping");
+        for fd in [s, c] {
             crate::fs::close(fd).unwrap();
         }
     }

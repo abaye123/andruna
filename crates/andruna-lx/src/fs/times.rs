@@ -124,6 +124,17 @@ pub fn utimensat(
         Some(p) => p,
     };
     let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
+    super::links::following(dirfd, path, !nofollow, |d, p| {
+        set_times(d, p, times, nofollow)
+    })
+}
+
+fn set_times(
+    dirfd: i32,
+    path: &[u8],
+    times: Option<[Timespec; 2]>,
+    nofollow: bool,
+) -> SysResult<()> {
     if proc_lookup(dirfd, path, nofollow)?.is_some() {
         return Err(Errno::EPERM);
     }
@@ -140,7 +151,7 @@ pub fn utimensat(
         e => e,
     })?;
     if r.linux.trailing_slash && !info.directory {
-        return Err(Errno::ENOTDIR);
+        return Err(super::links::no_directory(&info));
     }
     apply(h.raw(), times)
 }
