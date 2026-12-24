@@ -117,8 +117,8 @@ the ticket.
    `null` while `REPORT_FILES` or `LEDGER` is not bound; the app then does
    not offer the files.
 2. The report's `installation_files` is a list of up to 60 of
-   `{ "name", "size", "sha256", "parts" }`: `parts` holds the MD5 of every
-   5 MiB part. The answer then has
+   `{ "name", "size", "sha256", "md5" }`: `md5` is the MD5 of the MD5s
+   (16 bytes each) of the file's 5 MiB parts, as R2 computes it. The answer then has
    `"files": { "upload": "<ticket>", "error": null, "seconds": 86400 }`, or
    `upload: null` with `not_configured`, `too_large` (over 500 MiB in all),
    `too_many` (a daily limit), `storage_full` or `storage_failed`; the
@@ -127,13 +127,13 @@ the ticket.
 3. `GET /files?ticket=<ticket>`: for every file, `stored` (nothing to send)
    and the `parts` that are here. An upload that was cut goes on from this.
 4. `PUT /files/<file>/<part>?ticket=<ticket>`: the bytes of one part (files
-   count from 0, parts from 1), with its exact `Content-Length`. 422
-   `damaged` when R2's MD5 of what arrived is not the announced one.
+   count from 0, parts from 1), with its exact `Content-Length`.
    Sending a part again is harmless.
 5. `POST /files/finish?ticket=<ticket>` puts the parts together, writes the
    developer's list and adds "Installation files" to the issue or comment:
    names, sizes and SHA-256, no address. 409 `incomplete` with the state of
-   each file while something is missing; with `&partial=1` the rest is
+   each file while something is missing, or what arrived is not the
+   announced file, which then has to be sent again; with `&partial=1` the rest is
    given up. 409 `in_progress` while another finish runs. Repeating it gives
    the same answer.
 6. `DELETE /files?ticket=<ticket>` gives up: everything sent is deleted.
@@ -141,9 +141,9 @@ the ticket.
 A ticket works for 24 hours and for one report, and is over when the upload
 is finished. Without it nothing can be asked, also not whether a file is
 stored: a stored file is only skipped when a new report names the SHA-256
-and the MD5 of every part of it, which takes having the file.
+and the MD5 of it, which takes having the file.
 
-**What is stored.** `files/<sha256>-<hash of the part MD5s>` for each file,
+**What is stored.** `files/<sha256>-<md5>` for each file,
 and `issue/<number>/report.json` or `issue/<number>/comment-<id>.json` with
 the list. No endpoint reads them. They are deleted after 30 days by the
 bucket's lifecycle rule and, should that be missing, by the worker's daily

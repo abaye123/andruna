@@ -56,15 +56,12 @@ export function announcedFiles(input) {
       typeof f.name !== "string" || !NAME.test(f.name) || names.has(f.name) ||
       !Number.isSafeInteger(f.size) || f.size < 1 ||
       typeof f.sha256 !== "string" || !SHA256.test(f.sha256) ||
-      !Array.isArray(f.parts)
+      typeof f.md5 !== "string" || !MD5.test(f.md5)
     ) {
       return null;
     }
     names.add(f.name);
-    if (f.size <= MAX_FILES_BYTES && (f.parts.length !== partCount(f.size) || f.parts.some((p) => typeof p !== "string" || !MD5.test(p)))) {
-      return null;
-    }
-    files.push({ name: f.name, size: f.size, sha256: f.sha256, parts: f.parts });
+    files.push({ name: f.name, size: f.size, sha256: f.sha256, md5: f.md5 });
   }
   return files;
 }
@@ -76,13 +73,16 @@ export function tooLarge(files) {
 /**
  * Where a file is kept. The worker cannot afford to compute the SHA-256 of
  * a large file, so it only has the sender's word for it; what it does check
- * is the MD5 of every part, which R2 computes. Both are in the key, so a
- * file with a false SHA-256 is never taken for the real one.
+ * is the MD5 of the part MD5s, which R2 computes from what arrived. Both are
+ * in the key, so a file with a false SHA-256 is never taken for the real one.
  */
-export async function fileKey(file) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(file.parts.join("")));
-  const parts = Array.from(new Uint8Array(digest).slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
-  return `files/${file.sha256}-${parts}`;
+export function fileKey(file) {
+  return `files/${file.sha256}-${file.md5}`;
+}
+
+/** What R2 calls the content of a file put together from parts. */
+export function fileEtag(file) {
+  return `${file.md5}-${partCount(file.size)}`;
 }
 
 /** The list for the developer: which stored object is which file of the report. */

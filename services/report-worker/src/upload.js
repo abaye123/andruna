@@ -9,6 +9,7 @@ import {
   MAX_FILES_BYTES,
   PART_BYTES,
   REUSE_DAYS,
+  fileEtag,
   fileKey,
   filesMarker,
   filesText,
@@ -49,8 +50,8 @@ export async function filesTicket(env, files, issue, target, ip) {
   }
   try {
     const wanted = await Promise.all(files.map(async (f) => {
-      const key = await fileKey(f);
-      return { ...f, key, stored: await isStored(env.REPORT_FILES, key, f.size, REUSE_DAYS) };
+      const key = fileKey(f);
+      return { ...f, key, stored: await isStored(env.REPORT_FILES, key, f, REUSE_DAYS) };
     }));
     const ticket = randomId();
     const r = await ledger(env, "reserve", {
@@ -63,9 +64,9 @@ export async function filesTicket(env, files, issue, target, ip) {
   }
 }
 
-async function isStored(bucket, key, size, days) {
+async function isStored(bucket, key, file, days) {
   const found = await bucket.head(key);
-  return Boolean(found) && found.size === size && Date.now() - found.uploaded.getTime() < days * DAY * 1000;
+  return Boolean(found) && found.size === file.size && found.etag === fileEtag(file) && Date.now() - found.uploaded.getTime() < days * DAY * 1000;
 }
 
 /** Everything below `/files`. The key was checked. */
@@ -144,11 +145,7 @@ async function part(request, env, ctx, ticket, { index, part: n }) {
     console.error("file part", String(e));
     return answer(503, { error: "storage_failed" });
   }
-  // R2's etag of a part is the MD5 of what arrived.
-  if (sent.etag !== file.parts[n - 1]) {
-    return answer(422, { error: "damaged" });
-  }
-  const { kept } = await ledger(env, "part", { ticket, index, part: n, upload });
+  const { kept } = await ledger(env, "part", { ticket, index, part: n, upload, etag: sent.etag });
   return kept ? answer(200) : answer(404, { error: "unknown_ticket" });
 }
 
@@ -180,15 +177,7 @@ async function finish(env, ctx, ticket, partial) {
       if (Object.keys(f.received).length < count) {
         continue;
       }
-      try {
-        await bucket.resumeMultipartUpload(f.key, f.upload)
-          .complete(f.parts.map((etag, p) => ({ partNumber: p + 1, etag })));
-        f.stored = true;
-      } catch (e) {
-        // An earlier request whose answer was lost may have done it.
-        console.error("file complete", String(e));
-        f.stored = await isStored(bucket, f.key, f.size, FILE_DAYS);
-      }
+      f.stored = await complete(bucket, f, count);
       progress[f.stored ? "stored" : "damaged"].push(i);
     }
     const here = t.files.filter((f) => f.stored);
@@ -208,13 +197,32 @@ async function finish(env, ctx, ticket, partial) {
     const result = { issue: t.issue, url: t.url, files: t.files.map((f) => f.stored) };
     await ledger(env, "finished", { ticket, ...progress, result });
     ended = true;
-    await later(ctx, abort(env, t.files.filter((f) => f.upload && !f.stored)));
+    await later(ctx, abort(env, t.files.filter((f) => f.upload)));
     return answer(200, result);
   } finally {
     if (!ended) {
       await ledger(env, "finished", { ticket, ...progress });
     }
   }
+}
+
+/** Puts the parts of a file together; whether the announced file came out. */
+async function complete(bucket, f, count) {
+  // Another report, or an earlier try whose answer was lost, may have stored it.
+  if (await isStored(bucket, f.key, f, REUSE_DAYS)) {
+    return true;
+  }
+  try {
+    const made = await bucket.resumeMultipartUpload(f.key, f.upload)
+      .complete(Array.from({ length: count }, (_, p) => ({ partNumber: p + 1, etag: f.received[p + 1] })));
+    if (made.size === f.size && made.etag === fileEtag(f)) {
+      return true;
+    }
+    await bucket.delete(f.key);
+  } catch (e) {
+    console.error("file complete", String(e));
+  }
+  return false;
 }
 
 /** Adds the files to the issue or comment, once; whether they are there now. */

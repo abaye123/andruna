@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { MAX_FILES, MAX_FILES_BYTES, MIB, PART_BYTES, announcedFiles, fileKey, filesRoom, filesText, partCount, partSize } from "../src/files.js";
 import { MAX_ISSUE_BODY, MAX_LOG } from "../src/report.js";
 import worker from "../src/worker.js";
-import { fakeBucket, fakeCache, fakeGithub, fakeLedger, md5, sha256 } from "../testing/fakes.js";
+import { fakeBucket, fakeCache, fakeGithub, fakeLedger, composite, sha256 } from "../testing/fakes.js";
 
 const DAY = 24 * 3600 * 1000;
 let gh;
@@ -29,7 +29,7 @@ const problem = {
 function apk(name, size, seed = 1) {
   const bytes = Buffer.alloc(size, seed);
   const parts = Array.from({ length: partCount(size) }, (_, i) => bytes.subarray(i * PART_BYTES, (i + 1) * PART_BYTES));
-  return { bytes, parts, told: { name, size, sha256: sha256(bytes), parts: parts.map(md5) } };
+  return { bytes, parts, told: { name, size, sha256: sha256(bytes), md5: composite(parts) } };
 }
 
 async function call(method, path, body, headers = {}) {
@@ -68,7 +68,7 @@ test("announced files: absent, empty, and everything malformed", () => {
   assert.equal(read(Array.from({ length: MAX_FILES }, (_, i) => ({ ...f, name: `s${i}.apk` }))).length, MAX_FILES);
   const bad = [
     "x", [null], [{ ...f, name: "../base.apk" }], [{ ...f, name: "base.exe" }], [{ ...f, name: "a|b.apk" }], [{ ...f, size: 0 }], [{ ...f, size: 1.5 }], [{ ...f, size: "10" }],
-    [{ ...f, sha256: "ab" }], [{ ...f, parts: [] }], [{ ...f, parts: ["x"] }], [{ ...f, parts: undefined }], [f, f], Array.from({ length: MAX_FILES + 1 }, (_, i) => ({ ...f, name: `s${i}.apk` })),
+    [{ ...f, sha256: "ab" }], [{ ...f, md5: "ab" }], [{ ...f, md5: undefined }], [f, f], Array.from({ length: MAX_FILES + 1 }, (_, i) => ({ ...f, name: `s${i}.apk` })),
   ];
   for (const list of bad) {
     assert.equal(read(list), null, JSON.stringify(list)?.slice(0, 80));
@@ -148,27 +148,28 @@ test("a wrong ticket opens nothing, and says nothing of what is stored", async (
     }
   }
   assert.equal((await call("GET", "/files?ticket=x", undefined, { "X-Report-Key": "no" })).status, 401);
-  assert.equal((await call("GET", `/files/${(await fileKey(f.told)).slice(6)}`)).status, 400, "no address serves a file");
+  assert.equal((await call("GET", `/files/${fileKey(f.told).slice(6)}`)).status, 400, "no address serves a file");
 });
 
-test("a part must be the announced one: size, number and content", async () => {
+test("a part must have the announced size and number, and a file the announced content", async () => {
   const f = apk("base.apk", PART_BYTES + 5);
   const ticket = (await report([f])).json.files.upload;
   assert.equal((await put(ticket, 0, 1, f.parts[1])).json.error, "invalid_part");
   assert.equal((await put(ticket, 0, 3, f.parts[1])).json.error, "invalid_part");
   assert.equal((await put(ticket, 1, 1, f.parts[0])).json.error, "invalid_part");
   bucket.damage = (b) => Buffer.from(b).fill(9, 0, 1);
-  assert.deepEqual([(await put(ticket, 0, 1, f.parts[0])).json.error, (await state(ticket)).json.files[0].parts], ["damaged", []]);
+  await sendAll(ticket, [f]);
+  assert.deepEqual([(await finish(ticket)).json.files, kept(), (await state(ticket)).json.files[0].parts], [[false], [], []]);
   bucket.damage = (b) => b;
   await sendAll(ticket, [f]);
   assert.equal((await finish(ticket)).status, 200);
 });
 
 test("too large: the report is filed, no file is taken", async () => {
-  const f = { name: "base.apk", size: MAX_FILES_BYTES + 1, sha256: "ab".repeat(32), parts: [] };
+  const f = { name: "base.apk", size: MAX_FILES_BYTES + 1, sha256: "ab".repeat(32), md5: "ab".repeat(16) };
   const r = await report([f]);
   assert.deepEqual([r.status, r.json.files], [201, { upload: null, error: "too_large" }]);
-  const half = { ...f, size: 300 * MIB, parts: Array(60).fill("ab".repeat(16)) };
+  const half = { ...f, size: 300 * MIB };
   assert.equal((await report([half, { ...half, name: "b.apk" }])).json.files.error, "too_large");
 });
 
@@ -205,7 +206,7 @@ test("a stored file is not sent again, while it has time left", async () => {
   assert.equal(kept().length, 2);
 
   // 25 days old: it would be gone before the developer looks.
-  bucket.objects.get(await fileKey(f.told)).at -= 25 * DAY;
+  bucket.objects.get(fileKey(f.told)).at -= 25 * DAY;
   ip = "203.0.113.11";
   const three = await report([f]);
   assert.equal((await state(three.json.files.upload)).json.files[0].stored, false);

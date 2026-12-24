@@ -5,8 +5,10 @@ import { createHash } from "node:crypto";
 import { Ledger } from "../src/ledger.js";
 
 export const BOT = "andruna-bot";
-export const md5 = (bytes) => createHash("md5").update(bytes).digest("hex");
 export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+/** The MD5 of the parts' MD5s, as R2 names a file made of parts. */
+export const composite = (parts) => createHash("md5").update(Buffer.concat(parts.map((p) => createHash("md5").update(p).digest()))).digest("hex");
 
 /** A Durable Object namespace: one object a name, one request at a time, values copied as the storage does. */
 export function fakeLedger(env) {
@@ -48,7 +50,7 @@ export function fakeBucket() {
     completed: 0,
     async head(key) {
       const o = objects.get(key);
-      return o ? { key, size: o.bytes.length, uploaded: new Date(o.at) } : null;
+      return o ? { key, size: o.bytes.length, etag: o.etag, uploaded: new Date(o.at) } : null;
     },
     async put(key, value) {
       if (bucket.failing.has("put")) {
@@ -88,8 +90,10 @@ export function fakeBucket() {
           if (bucket.failing.has("part")) {
             throw new Error("part failed");
           }
-          known().parts.set(partNumber, bytes);
-          return { partNumber, etag: md5(bytes) };
+          // Opaque, as in the Workers runtime.
+          const etag = `part-${sha256(bytes).slice(0, 12)}`;
+          known().parts.set(partNumber, { bytes, etag });
+          return { partNumber, etag };
         },
         async complete(parts) {
           const u = known();
@@ -97,13 +101,15 @@ export function fakeBucket() {
             throw new Error("complete failed");
           }
           for (const p of parts) {
-            if (!u.parts.has(p.partNumber) || md5(u.parts.get(p.partNumber)) !== p.etag) {
+            if (u.parts.get(p.partNumber)?.etag !== p.etag) {
               throw new Error("InvalidPart");
             }
           }
-          objects.set(key, { bytes: Buffer.concat(parts.map((p) => u.parts.get(p.partNumber))), at: bucket.now() });
+          const sent = parts.map((p) => u.parts.get(p.partNumber).bytes);
+          objects.set(key, { bytes: Buffer.concat(sent), at: bucket.now(), etag: `${composite(sent)}-${sent.length}` });
           uploads.delete(uploadId);
           bucket.completed++;
+          return bucket.head(key);
         },
         async abort() {
           known();

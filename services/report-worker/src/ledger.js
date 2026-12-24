@@ -103,12 +103,12 @@ const OPERATIONS = {
     return { upload: t.files[index].upload };
   },
 
-  async part(storage, { now, ticket, index, part, upload }) {
+  async part(storage, { now, ticket, index, part, upload, etag }) {
     const t = await open(storage, ticket, now);
     if (!t || t.result || t.files[index].upload !== upload) {
       return { kept: false };
     }
-    t.files[index].received[part] = true;
+    t.files[index].received[part] = etag;
     await storage.put(`ticket/${ticket}`, t);
     return { kept: true };
   },
