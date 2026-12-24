@@ -615,7 +615,7 @@ gfn! {
             unsafe {
                 let f = host!(vkCreateImage(u64, *const VkImageCreateInfo, Alloc, *mut u64) -> i32);
                 let on = chain::find::<VkImageSwapchainCreateInfoKHR>((*info).p_next);
-                let Some(on) = on else { return f(dev, info, a, out) };
+                let Some(on) = on else { return crate::etc2::create_image(dev, &*info, a, out) };
                 let copy = chain::copy((*info).p_next, |n| {
                     if chain::cast::<VkImageSwapchainCreateInfoKHR>(n).is_some() {
                         Keep::No

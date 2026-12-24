@@ -2,9 +2,10 @@
 """Builds the guest side of andruna-vulkan as Android ELF (ADR 0013).
 
 Output:
-  out/vulkan/<arch>/guest/libvulkan.so
-      the stub library (guest/libvulkan.c), freestanding. It has its own
-      directory because an app sees it only on a PC with a usable driver.
+  out/gles/<arch>/guest/vulkan/libvulkan.so
+      the stub library (guest/libvulkan.c), freestanding, shipped with the
+      GLES libraries. It has its own directory because an app sees it only
+      on a PC with a usable driver.
   out/vulkan/<arch>/tests/vk_test, libvktest.so, vk_host
       tests/guest/vk_test.c, freestanding (no libc), as a program, as a
       library and as the program that loads the library
@@ -37,14 +38,14 @@ def main():
     ap.add_argument("--arch", default="x64", choices=TRIPLE)
     a = ap.parse_args()
     out = ROOT / "out" / "vulkan" / a.arch
-    for d in ("guest", "tests"):
-        (out / d).mkdir(parents=True, exist_ok=True)
+    gles = ROOT / "out" / "gles" / a.arch / "guest"
+    lib = gles / "vulkan" / "libvulkan.so"
+    for d in (lib.parent, out / "tests"):
+        d.mkdir(parents=True, exist_ok=True)
     base = [clang(), f"--target={TRIPLE[a.arch]}", "-fuse-ld=lld", "-Wl,--build-id=sha1", "-O2", "-g", "-fPIC",
             "-ffreestanding", "-fno-stack-protector", "-Wall", "-Werror", "-nostdlib"]
-    lib = out / "guest" / "libvulkan.so"
     run(base + ["-shared", "-Wl,-soname,libvulkan.so", "-Wl,-z,max-page-size=16384", CRATE / "guest" / "libvulkan.c",
                 "-o", lib])
-    gles = ROOT / "out" / "gles" / a.arch / "guest"
     if not (HEADERS / "include/vulkan/vulkan.h").is_file() or not (gles / "libandruna_window.so").is_file():
         print(f"vk_test skipped: no Vulkan headers at {HEADERS} or no {gles / 'libandruna_window.so'}")
         return 0

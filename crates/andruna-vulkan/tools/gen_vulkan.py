@@ -47,8 +47,13 @@ IMPLEMENTED = {
 # Structures with callbacks (or a loader entry point) that src/ translates.
 CALLBACKS = {"VkAllocationCallbacks", "VkDebugReportCallbackCreateInfoEXT", "VkDebugUtilsMessengerCreateInfoEXT",
              "VkDeviceDeviceMemoryReportCreateInfoEXT"}
-# Offered by no Android device, or meaningless to an app here.
-DENIED = {"VK_LUNARG_direct_driver_loading", "VK_KHR_portability_enumeration", "VK_EXT_layer_settings",
+# Offered by no Android device (the video and performance query extensions
+# must not be, CDD 7.1.4.2), or meaningless to an app here.
+DENIED = {"VK_KHR_performance_query", *(f"VK_KHR_video_{x}" for x in (
+              "queue", "decode_queue", "encode_queue", "decode_h264", "decode_h265", "decode_av1", "decode_vp9",
+              "encode_h264", "encode_h265", "encode_av1", "encode_intra_refresh", "encode_quantization_map",
+              "maintenance1", "maintenance2")),
+          "VK_LUNARG_direct_driver_loading", "VK_KHR_portability_enumeration", "VK_EXT_layer_settings",
           "VK_EXT_validation_features", "VK_EXT_validation_flags", "VK_EXT_validation_cache"}
 WINDOW_TYPES = {"VkSurfaceKHR", "VkSwapchainKHR", "VkDisplayKHR", "VkDisplayModeKHR"}
 WINDOW_STRUCTS = {"VkPresentInfoKHR", "VkSwapchainCreateInfoKHR", "VkSurfaceCapabilities2KHR",
@@ -65,11 +70,19 @@ VkExternalMemoryImageCreateInfo VkMemoryRequirements VkMemoryDedicatedAllocateIn
 VkImportMemoryWin32HandleInfoKHR VkMemoryWin32HandlePropertiesKHR VkMemoryAllocateInfo VkSemaphoreCreateInfo
 VkImportSemaphoreWin32HandleInfoKHR VkD3D12FenceSubmitInfoKHR VkSubmitInfo VkCommandPoolCreateInfo
 VkCommandBufferAllocateInfo VkCommandBufferBeginInfo VkImageMemoryBarrier VkPhysicalDeviceProperties
-VkPhysicalDeviceProperties2 VkPhysicalDeviceIDProperties VkQueueFamilyProperties
+VkPhysicalDeviceProperties2 VkPhysicalDeviceIDProperties VkPhysicalDeviceFeatures2
+VkPhysicalDeviceVariablePointersFeatures VkQueueFamilyProperties
 VkPhysicalDeviceExternalImageFormatInfo VkPhysicalDeviceImageFormatInfo2 VkExternalImageFormatProperties
 VkImageFormatProperties2 VkPhysicalDeviceExternalSemaphoreInfo VkExternalSemaphoreProperties
 VkPhysicalDeviceGroupProperties VkDebugUtilsObjectNameInfoEXT VkDebugUtilsObjectTagInfoEXT
-VkDebugMarkerObjectNameInfoEXT VkDebugMarkerObjectTagInfoEXT VkRect2D""".split()
+VkDebugMarkerObjectNameInfoEXT VkDebugMarkerObjectTagInfoEXT VkRect2D
+VkImageViewCreateInfo VkImageViewUsageCreateInfo VkBufferCreateInfo VkBufferUsageFlags2CreateInfo
+VkDeviceBufferMemoryRequirements VkDeviceImageMemoryRequirements VkBufferImageCopy VkBufferImageCopy2
+VkCopyBufferToImageInfo2 VkCopyImageToBufferInfo2 VkDescriptorSetLayoutBinding VkDescriptorSetLayoutCreateInfo
+VkPushConstantRange VkPipelineLayoutCreateInfo VkShaderModuleCreateInfo VkPipelineShaderStageCreateInfo
+VkComputePipelineCreateInfo VkDescriptorBufferInfo VkDescriptorImageInfo VkWriteDescriptorSet VkFormatProperties
+VkFormatProperties2 VkFormatProperties3 VkImageFormatProperties VkPhysicalDeviceSparseImageFormatInfo2
+VkMemoryBarrier VkQueueFamilyProperties2 VkBindDescriptorSetsInfo VkPushConstantsInfo""".split()
 
 BASE = {"void": (0, 1, "c_void"), "char": (1, 1, "c_char"), "float": (4, 4, "f32"), "double": (8, 8, "f64"),
         "int8_t": (1, 1, "i8"), "uint8_t": (1, 1, "u8"), "int16_t": (2, 2, "i16"), "uint16_t": (2, 2, "u16"),

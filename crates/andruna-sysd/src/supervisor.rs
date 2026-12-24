@@ -722,6 +722,7 @@ impl Supervisor {
                 Some(&self.layout.root.join("system")),
                 crate::camera_source::image_in_place(&self.layout.root.join("system")),
                 &*self.nfc_readers(),
+                &crate::vulkan::features(&self.config.exe),
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );

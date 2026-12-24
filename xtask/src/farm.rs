@@ -323,7 +323,7 @@ pub const STAGES: &[Stage] = &[
     // the Khronos headers of the tests come from ANGLE's sources.
     Stage {
         name: "gles",
-        about: "andruna-gles's guest stubs (libEGL.so, libGLESv1_CM.so, libGLESv2.so, libGLESv3.so, libandruna_window.so) and guest test programs",
+        about: "andruna-gles's guest stubs (libEGL.so, libGLESv1_CM.so, libGLESv2.so, libGLESv3.so, libandruna_window.so), andruna-vulkan's libvulkan.so and guest test programs",
         arch_independent: false,
         wave: 2,
         deps: &[Dep::Same("sysroot")],
@@ -335,9 +335,15 @@ pub const STAGES: &[Stage] = &[
             "crates/andruna-gles/tools/build_guest.py",
             // libandruna_webview.so (ADR 0116), built with the stubs.
             "crates/andruna-webview/guest",
+            // libvulkan.so (ADR 0265), in a directory of its own.
+            "crates/andruna-vulkan/guest",
+            "crates/andruna-vulkan/tools/build_guest.py",
         ],
-        recipe: 1,
-        outputs: &[Out::Elf("out/gles/{arch}/guest")],
+        recipe: 2,
+        outputs: &[
+            Out::Elf("out/gles/{arch}/guest"),
+            Out::File("out/gles/{arch}/guest/vulkan/libvulkan.so"),
+        ],
     },
     Stage {
         name: "hwui",
@@ -1282,10 +1288,16 @@ pub fn build(s: &Stage, arch: &str) -> Result<()> {
                 &[("ANDRUNA_AIDL", aidl.display().to_string())],
             )
         }
-        "gles" => run_py(
-            &["crates/andruna-gles/tools/build_guest.py", "--arch", arch],
-            &[],
-        ),
+        "gles" => {
+            run_py(
+                &["crates/andruna-gles/tools/build_guest.py", "--arch", arch],
+                &[],
+            )?;
+            run_py(
+                &["crates/andruna-vulkan/tools/build_guest.py", "--arch", arch],
+                &[],
+            )
+        }
         "hwui" => {
             run_py(
                 &["crates/andruna-gles/tools/build_guest.py", "--arch", arch],

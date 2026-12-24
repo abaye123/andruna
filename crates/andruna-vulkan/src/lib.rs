@@ -29,6 +29,7 @@ macro_rules! gfn {
 
 pub mod callbacks;
 pub mod chain;
+pub mod etc2;
 pub mod extensions;
 pub mod instance;
 pub mod loader;
@@ -106,6 +107,7 @@ fn intercepts() -> &'static HashMap<&'static str, usize> {
             .into_iter()
             .chain(callbacks::intercepts())
             .chain(surface::intercepts())
+            .chain(etc2::intercepts())
             .collect()
     })
 }

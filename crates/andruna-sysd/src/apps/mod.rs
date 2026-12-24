@@ -834,6 +834,9 @@ pub fn start_host(
     let caps = appcontainer::capabilities_for(&pkg.permissions);
     let mut env = appcontainer::container_environment(&temp);
     env.extend(ctx.config.environment.iter().cloned());
+    if !crate::vulkan::features(&ctx.config.exe).is_empty() {
+        env.push(crate::vulkan::ENV.into());
+    }
     env.push(format!(
         "{AUDIO_SESSION_NAME_ENV}={}",
         ctx.label.unwrap_or(&pkg.name)

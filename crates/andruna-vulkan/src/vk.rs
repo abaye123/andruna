@@ -65,7 +65,7 @@ pub struct VkDeviceCreateInfo {
     pub pp_enabled_layer_names: *const *const c_char,
     pub enabled_extension_count: u32,
     pub pp_enabled_extension_names: *const *const c_char,
-    pub p_enabled_features: *const c_void,
+    pub p_enabled_features: *const VkPhysicalDeviceFeatures,
 }
 
 impl Chained for VkDeviceCreateInfo {
@@ -631,6 +631,31 @@ impl Chained for VkPhysicalDeviceIDProperties {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceFeatures2 {
+    pub s_type: i32,
+    pub p_next: *mut c_void,
+    pub features: VkPhysicalDeviceFeatures,
+}
+
+impl Chained for VkPhysicalDeviceFeatures2 {
+    const TYPE: i32 = 1000059000;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceVariablePointersFeatures {
+    pub s_type: i32,
+    pub p_next: *mut c_void,
+    pub variable_pointers_storage_buffer: u32,
+    pub variable_pointers: u32,
+}
+
+impl Chained for VkPhysicalDeviceVariablePointersFeatures {
+    const TYPE: i32 = 1000120000;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkQueueFamilyProperties {
     pub queue_flags: u32,
     pub queue_count: u32,
@@ -799,6 +824,397 @@ pub struct VkRect2D {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkImageViewCreateInfo {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub flags: u32,
+    pub image: u64,
+    pub view_type: i32,
+    pub format: i32,
+    pub components: VkComponentMapping,
+    pub subresource_range: VkImageSubresourceRange,
+}
+
+impl Chained for VkImageViewCreateInfo {
+    const TYPE: i32 = 15;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkImageViewUsageCreateInfo {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub usage: u32,
+}
+
+impl Chained for VkImageViewUsageCreateInfo {
+    const TYPE: i32 = 1000117002;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkBufferCreateInfo {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub flags: u32,
+    pub size: u64,
+    pub usage: u32,
+    pub sharing_mode: i32,
+    pub queue_family_index_count: u32,
+    pub p_queue_family_indices: *const u32,
+}
+
+impl Chained for VkBufferCreateInfo {
+    const TYPE: i32 = 12;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkBufferUsageFlags2CreateInfo {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub usage: u64,
+}
+
+impl Chained for VkBufferUsageFlags2CreateInfo {
+    const TYPE: i32 = 1000470006;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkDeviceBufferMemoryRequirements {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub p_create_info: *const VkBufferCreateInfo,
+}
+
+impl Chained for VkDeviceBufferMemoryRequirements {
+    const TYPE: i32 = 1000413002;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkDeviceImageMemoryRequirements {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub p_create_info: *const VkImageCreateInfo,
+    pub plane_aspect: i32,
+}
+
+impl Chained for VkDeviceImageMemoryRequirements {
+    const TYPE: i32 = 1000413003;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkBufferImageCopy {
+    pub buffer_offset: u64,
+    pub buffer_row_length: u32,
+    pub buffer_image_height: u32,
+    pub image_subresource: VkImageSubresourceLayers,
+    pub image_offset: VkOffset3D,
+    pub image_extent: VkExtent3D,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkBufferImageCopy2 {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub buffer_offset: u64,
+    pub buffer_row_length: u32,
+    pub buffer_image_height: u32,
+    pub image_subresource: VkImageSubresourceLayers,
+    pub image_offset: VkOffset3D,
+    pub image_extent: VkExtent3D,
+}
+
+impl Chained for VkBufferImageCopy2 {
+    const TYPE: i32 = 1000337009;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkCopyBufferToImageInfo2 {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub src_buffer: u64,
+    pub dst_image: u64,
+    pub dst_image_layout: i32,
+    pub region_count: u32,
+    pub p_regions: *const VkBufferImageCopy2,
+}
+
+impl Chained for VkCopyBufferToImageInfo2 {
+    const TYPE: i32 = 1000337002;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkCopyImageToBufferInfo2 {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub src_image: u64,
+    pub src_image_layout: i32,
+    pub dst_buffer: u64,
+    pub region_count: u32,
+    pub p_regions: *const VkBufferImageCopy2,
+}
+
+impl Chained for VkCopyImageToBufferInfo2 {
+    const TYPE: i32 = 1000337003;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkDescriptorSetLayoutBinding {
+    pub binding: u32,
+    pub descriptor_type: i32,
+    pub descriptor_count: u32,
+    pub stage_flags: u32,
+    pub p_immutable_samplers: *const u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkDescriptorSetLayoutCreateInfo {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub flags: u32,
+    pub binding_count: u32,
+    pub p_bindings: *const VkDescriptorSetLayoutBinding,
+}
+
+impl Chained for VkDescriptorSetLayoutCreateInfo {
+    const TYPE: i32 = 32;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPushConstantRange {
+    pub stage_flags: u32,
+    pub offset: u32,
+    pub size: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPipelineLayoutCreateInfo {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub flags: u32,
+    pub set_layout_count: u32,
+    pub p_set_layouts: *const u64,
+    pub push_constant_range_count: u32,
+    pub p_push_constant_ranges: *const VkPushConstantRange,
+}
+
+impl Chained for VkPipelineLayoutCreateInfo {
+    const TYPE: i32 = 30;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkShaderModuleCreateInfo {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub flags: u32,
+    pub code_size: usize,
+    pub p_code: *const u32,
+}
+
+impl Chained for VkShaderModuleCreateInfo {
+    const TYPE: i32 = 16;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPipelineShaderStageCreateInfo {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub flags: u32,
+    pub stage: i32,
+    pub module: u64,
+    pub p_name: *const c_char,
+    pub p_specialization_info: *const c_void,
+}
+
+impl Chained for VkPipelineShaderStageCreateInfo {
+    const TYPE: i32 = 18;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkComputePipelineCreateInfo {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub flags: u32,
+    pub stage: VkPipelineShaderStageCreateInfo,
+    pub layout: u64,
+    pub base_pipeline_handle: u64,
+    pub base_pipeline_index: i32,
+}
+
+impl Chained for VkComputePipelineCreateInfo {
+    const TYPE: i32 = 29;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkDescriptorBufferInfo {
+    pub buffer: u64,
+    pub offset: u64,
+    pub range: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkDescriptorImageInfo {
+    pub sampler: u64,
+    pub image_view: u64,
+    pub image_layout: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkWriteDescriptorSet {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub dst_set: u64,
+    pub dst_binding: u32,
+    pub dst_array_element: u32,
+    pub descriptor_count: u32,
+    pub descriptor_type: i32,
+    pub p_image_info: *const VkDescriptorImageInfo,
+    pub p_buffer_info: *const VkDescriptorBufferInfo,
+    pub p_texel_buffer_view: *const u64,
+}
+
+impl Chained for VkWriteDescriptorSet {
+    const TYPE: i32 = 35;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkFormatProperties {
+    pub linear_tiling_features: u32,
+    pub optimal_tiling_features: u32,
+    pub buffer_features: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkFormatProperties2 {
+    pub s_type: i32,
+    pub p_next: *mut c_void,
+    pub format_properties: VkFormatProperties,
+}
+
+impl Chained for VkFormatProperties2 {
+    const TYPE: i32 = 1000059002;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkFormatProperties3 {
+    pub s_type: i32,
+    pub p_next: *mut c_void,
+    pub linear_tiling_features: u64,
+    pub optimal_tiling_features: u64,
+    pub buffer_features: u64,
+}
+
+impl Chained for VkFormatProperties3 {
+    const TYPE: i32 = 1000360000;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkImageFormatProperties {
+    pub max_extent: VkExtent3D,
+    pub max_mip_levels: u32,
+    pub max_array_layers: u32,
+    pub sample_counts: u32,
+    pub max_resource_size: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceSparseImageFormatInfo2 {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub format: i32,
+    pub ty: i32,
+    pub samples: i32,
+    pub usage: u32,
+    pub tiling: i32,
+}
+
+impl Chained for VkPhysicalDeviceSparseImageFormatInfo2 {
+    const TYPE: i32 = 1000059008;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkMemoryBarrier {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub src_access_mask: u32,
+    pub dst_access_mask: u32,
+}
+
+impl Chained for VkMemoryBarrier {
+    const TYPE: i32 = 46;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkQueueFamilyProperties2 {
+    pub s_type: i32,
+    pub p_next: *mut c_void,
+    pub queue_family_properties: VkQueueFamilyProperties,
+}
+
+impl Chained for VkQueueFamilyProperties2 {
+    const TYPE: i32 = 1000059005;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkBindDescriptorSetsInfo {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub stage_flags: u32,
+    pub layout: u64,
+    pub first_set: u32,
+    pub descriptor_set_count: u32,
+    pub p_descriptor_sets: *const u64,
+    pub dynamic_offset_count: u32,
+    pub p_dynamic_offsets: *const u32,
+}
+
+impl Chained for VkBindDescriptorSetsInfo {
+    const TYPE: i32 = 1000545003;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkPushConstantsInfo {
+    pub s_type: i32,
+    pub p_next: *const c_void,
+    pub layout: u64,
+    pub stage_flags: u32,
+    pub offset: u32,
+    pub size: u32,
+    pub p_values: *const c_void,
+}
+
+impl Chained for VkPushConstantsInfo {
+    const TYPE: i32 = 1000545004;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkExtent2D {
     pub width: u32,
     pub height: u32,
@@ -945,6 +1361,66 @@ pub struct VkPhysicalDeviceSparseProperties {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct VkPhysicalDeviceFeatures {
+    pub robust_buffer_access: u32,
+    pub full_draw_index_uint32: u32,
+    pub image_cube_array: u32,
+    pub independent_blend: u32,
+    pub geometry_shader: u32,
+    pub tessellation_shader: u32,
+    pub sample_rate_shading: u32,
+    pub dual_src_blend: u32,
+    pub logic_op: u32,
+    pub multi_draw_indirect: u32,
+    pub draw_indirect_first_instance: u32,
+    pub depth_clamp: u32,
+    pub depth_bias_clamp: u32,
+    pub fill_mode_non_solid: u32,
+    pub depth_bounds: u32,
+    pub wide_lines: u32,
+    pub large_points: u32,
+    pub alpha_to_one: u32,
+    pub multi_viewport: u32,
+    pub sampler_anisotropy: u32,
+    pub texture_compression_etc2: u32,
+    pub texture_compression_astc_ldr: u32,
+    pub texture_compression_bc: u32,
+    pub occlusion_query_precise: u32,
+    pub pipeline_statistics_query: u32,
+    pub vertex_pipeline_stores_and_atomics: u32,
+    pub fragment_stores_and_atomics: u32,
+    pub shader_tessellation_and_geometry_point_size: u32,
+    pub shader_image_gather_extended: u32,
+    pub shader_storage_image_extended_formats: u32,
+    pub shader_storage_image_multisample: u32,
+    pub shader_storage_image_read_without_format: u32,
+    pub shader_storage_image_write_without_format: u32,
+    pub shader_uniform_buffer_array_dynamic_indexing: u32,
+    pub shader_sampled_image_array_dynamic_indexing: u32,
+    pub shader_storage_buffer_array_dynamic_indexing: u32,
+    pub shader_storage_image_array_dynamic_indexing: u32,
+    pub shader_clip_distance: u32,
+    pub shader_cull_distance: u32,
+    pub shader_float64: u32,
+    pub shader_int64: u32,
+    pub shader_int16: u32,
+    pub shader_resource_residency: u32,
+    pub shader_resource_min_lod: u32,
+    pub sparse_binding: u32,
+    pub sparse_residency_buffer: u32,
+    pub sparse_residency_image2_d: u32,
+    pub sparse_residency_image3_d: u32,
+    pub sparse_residency2_samples: u32,
+    pub sparse_residency4_samples: u32,
+    pub sparse_residency8_samples: u32,
+    pub sparse_residency16_samples: u32,
+    pub sparse_residency_aliased: u32,
+    pub variable_multisample_rate: u32,
+    pub inherited_queries: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct VkExternalMemoryProperties {
     pub external_memory_features: u32,
     pub export_from_imported_handle_types: u32,
@@ -953,19 +1429,35 @@ pub struct VkExternalMemoryProperties {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct VkImageFormatProperties {
-    pub max_extent: VkExtent3D,
-    pub max_mip_levels: u32,
-    pub max_array_layers: u32,
-    pub sample_counts: u32,
-    pub max_resource_size: u64,
+pub struct VkOffset2D {
+    pub x: i32,
+    pub y: i32,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct VkOffset2D {
+pub struct VkComponentMapping {
+    pub r: i32,
+    pub g: i32,
+    pub b: i32,
+    pub a: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkImageSubresourceLayers {
+    pub aspect_mask: u32,
+    pub mip_level: u32,
+    pub base_array_layer: u32,
+    pub layer_count: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct VkOffset3D {
     pub x: i32,
     pub y: i32,
+    pub z: i32,
 }
 
 // The registry's layout on LP64, which Windows x64 and arm64 share.
@@ -1339,6 +1831,26 @@ const _: () = {
     assert!(offset_of!(VkPhysicalDeviceIDProperties, device_node_mask) == 56);
     assert!(offset_of!(VkPhysicalDeviceIDProperties, device_luid_valid) == 60);
     assert!(
+        size_of::<VkPhysicalDeviceFeatures2>() == 240
+            && align_of::<VkPhysicalDeviceFeatures2>() == 8
+    );
+    assert!(offset_of!(VkPhysicalDeviceFeatures2, s_type) == 0);
+    assert!(offset_of!(VkPhysicalDeviceFeatures2, p_next) == 8);
+    assert!(offset_of!(VkPhysicalDeviceFeatures2, features) == 16);
+    assert!(
+        size_of::<VkPhysicalDeviceVariablePointersFeatures>() == 24
+            && align_of::<VkPhysicalDeviceVariablePointersFeatures>() == 8
+    );
+    assert!(offset_of!(VkPhysicalDeviceVariablePointersFeatures, s_type) == 0);
+    assert!(offset_of!(VkPhysicalDeviceVariablePointersFeatures, p_next) == 8);
+    assert!(
+        offset_of!(
+            VkPhysicalDeviceVariablePointersFeatures,
+            variable_pointers_storage_buffer
+        ) == 16
+    );
+    assert!(offset_of!(VkPhysicalDeviceVariablePointersFeatures, variable_pointers) == 20);
+    assert!(
         size_of::<VkQueueFamilyProperties>() == 24 && align_of::<VkQueueFamilyProperties>() == 4
     );
     assert!(offset_of!(VkQueueFamilyProperties, queue_flags) == 0);
@@ -1449,6 +1961,235 @@ const _: () = {
     assert!(size_of::<VkRect2D>() == 16 && align_of::<VkRect2D>() == 4);
     assert!(offset_of!(VkRect2D, offset) == 0);
     assert!(offset_of!(VkRect2D, extent) == 8);
+    assert!(size_of::<VkImageViewCreateInfo>() == 80 && align_of::<VkImageViewCreateInfo>() == 8);
+    assert!(offset_of!(VkImageViewCreateInfo, s_type) == 0);
+    assert!(offset_of!(VkImageViewCreateInfo, p_next) == 8);
+    assert!(offset_of!(VkImageViewCreateInfo, flags) == 16);
+    assert!(offset_of!(VkImageViewCreateInfo, image) == 24);
+    assert!(offset_of!(VkImageViewCreateInfo, view_type) == 32);
+    assert!(offset_of!(VkImageViewCreateInfo, format) == 36);
+    assert!(offset_of!(VkImageViewCreateInfo, components) == 40);
+    assert!(offset_of!(VkImageViewCreateInfo, subresource_range) == 56);
+    assert!(
+        size_of::<VkImageViewUsageCreateInfo>() == 24
+            && align_of::<VkImageViewUsageCreateInfo>() == 8
+    );
+    assert!(offset_of!(VkImageViewUsageCreateInfo, s_type) == 0);
+    assert!(offset_of!(VkImageViewUsageCreateInfo, p_next) == 8);
+    assert!(offset_of!(VkImageViewUsageCreateInfo, usage) == 16);
+    assert!(size_of::<VkBufferCreateInfo>() == 56 && align_of::<VkBufferCreateInfo>() == 8);
+    assert!(offset_of!(VkBufferCreateInfo, s_type) == 0);
+    assert!(offset_of!(VkBufferCreateInfo, p_next) == 8);
+    assert!(offset_of!(VkBufferCreateInfo, flags) == 16);
+    assert!(offset_of!(VkBufferCreateInfo, size) == 24);
+    assert!(offset_of!(VkBufferCreateInfo, usage) == 32);
+    assert!(offset_of!(VkBufferCreateInfo, sharing_mode) == 36);
+    assert!(offset_of!(VkBufferCreateInfo, queue_family_index_count) == 40);
+    assert!(offset_of!(VkBufferCreateInfo, p_queue_family_indices) == 48);
+    assert!(
+        size_of::<VkBufferUsageFlags2CreateInfo>() == 24
+            && align_of::<VkBufferUsageFlags2CreateInfo>() == 8
+    );
+    assert!(offset_of!(VkBufferUsageFlags2CreateInfo, s_type) == 0);
+    assert!(offset_of!(VkBufferUsageFlags2CreateInfo, p_next) == 8);
+    assert!(offset_of!(VkBufferUsageFlags2CreateInfo, usage) == 16);
+    assert!(
+        size_of::<VkDeviceBufferMemoryRequirements>() == 24
+            && align_of::<VkDeviceBufferMemoryRequirements>() == 8
+    );
+    assert!(offset_of!(VkDeviceBufferMemoryRequirements, s_type) == 0);
+    assert!(offset_of!(VkDeviceBufferMemoryRequirements, p_next) == 8);
+    assert!(offset_of!(VkDeviceBufferMemoryRequirements, p_create_info) == 16);
+    assert!(
+        size_of::<VkDeviceImageMemoryRequirements>() == 32
+            && align_of::<VkDeviceImageMemoryRequirements>() == 8
+    );
+    assert!(offset_of!(VkDeviceImageMemoryRequirements, s_type) == 0);
+    assert!(offset_of!(VkDeviceImageMemoryRequirements, p_next) == 8);
+    assert!(offset_of!(VkDeviceImageMemoryRequirements, p_create_info) == 16);
+    assert!(offset_of!(VkDeviceImageMemoryRequirements, plane_aspect) == 24);
+    assert!(size_of::<VkBufferImageCopy>() == 56 && align_of::<VkBufferImageCopy>() == 8);
+    assert!(offset_of!(VkBufferImageCopy, buffer_offset) == 0);
+    assert!(offset_of!(VkBufferImageCopy, buffer_row_length) == 8);
+    assert!(offset_of!(VkBufferImageCopy, buffer_image_height) == 12);
+    assert!(offset_of!(VkBufferImageCopy, image_subresource) == 16);
+    assert!(offset_of!(VkBufferImageCopy, image_offset) == 32);
+    assert!(offset_of!(VkBufferImageCopy, image_extent) == 44);
+    assert!(size_of::<VkBufferImageCopy2>() == 72 && align_of::<VkBufferImageCopy2>() == 8);
+    assert!(offset_of!(VkBufferImageCopy2, s_type) == 0);
+    assert!(offset_of!(VkBufferImageCopy2, p_next) == 8);
+    assert!(offset_of!(VkBufferImageCopy2, buffer_offset) == 16);
+    assert!(offset_of!(VkBufferImageCopy2, buffer_row_length) == 24);
+    assert!(offset_of!(VkBufferImageCopy2, buffer_image_height) == 28);
+    assert!(offset_of!(VkBufferImageCopy2, image_subresource) == 32);
+    assert!(offset_of!(VkBufferImageCopy2, image_offset) == 48);
+    assert!(offset_of!(VkBufferImageCopy2, image_extent) == 60);
+    assert!(
+        size_of::<VkCopyBufferToImageInfo2>() == 48 && align_of::<VkCopyBufferToImageInfo2>() == 8
+    );
+    assert!(offset_of!(VkCopyBufferToImageInfo2, s_type) == 0);
+    assert!(offset_of!(VkCopyBufferToImageInfo2, p_next) == 8);
+    assert!(offset_of!(VkCopyBufferToImageInfo2, src_buffer) == 16);
+    assert!(offset_of!(VkCopyBufferToImageInfo2, dst_image) == 24);
+    assert!(offset_of!(VkCopyBufferToImageInfo2, dst_image_layout) == 32);
+    assert!(offset_of!(VkCopyBufferToImageInfo2, region_count) == 36);
+    assert!(offset_of!(VkCopyBufferToImageInfo2, p_regions) == 40);
+    assert!(
+        size_of::<VkCopyImageToBufferInfo2>() == 56 && align_of::<VkCopyImageToBufferInfo2>() == 8
+    );
+    assert!(offset_of!(VkCopyImageToBufferInfo2, s_type) == 0);
+    assert!(offset_of!(VkCopyImageToBufferInfo2, p_next) == 8);
+    assert!(offset_of!(VkCopyImageToBufferInfo2, src_image) == 16);
+    assert!(offset_of!(VkCopyImageToBufferInfo2, src_image_layout) == 24);
+    assert!(offset_of!(VkCopyImageToBufferInfo2, dst_buffer) == 32);
+    assert!(offset_of!(VkCopyImageToBufferInfo2, region_count) == 40);
+    assert!(offset_of!(VkCopyImageToBufferInfo2, p_regions) == 48);
+    assert!(
+        size_of::<VkDescriptorSetLayoutBinding>() == 24
+            && align_of::<VkDescriptorSetLayoutBinding>() == 8
+    );
+    assert!(offset_of!(VkDescriptorSetLayoutBinding, binding) == 0);
+    assert!(offset_of!(VkDescriptorSetLayoutBinding, descriptor_type) == 4);
+    assert!(offset_of!(VkDescriptorSetLayoutBinding, descriptor_count) == 8);
+    assert!(offset_of!(VkDescriptorSetLayoutBinding, stage_flags) == 12);
+    assert!(offset_of!(VkDescriptorSetLayoutBinding, p_immutable_samplers) == 16);
+    assert!(
+        size_of::<VkDescriptorSetLayoutCreateInfo>() == 32
+            && align_of::<VkDescriptorSetLayoutCreateInfo>() == 8
+    );
+    assert!(offset_of!(VkDescriptorSetLayoutCreateInfo, s_type) == 0);
+    assert!(offset_of!(VkDescriptorSetLayoutCreateInfo, p_next) == 8);
+    assert!(offset_of!(VkDescriptorSetLayoutCreateInfo, flags) == 16);
+    assert!(offset_of!(VkDescriptorSetLayoutCreateInfo, binding_count) == 20);
+    assert!(offset_of!(VkDescriptorSetLayoutCreateInfo, p_bindings) == 24);
+    assert!(size_of::<VkPushConstantRange>() == 12 && align_of::<VkPushConstantRange>() == 4);
+    assert!(offset_of!(VkPushConstantRange, stage_flags) == 0);
+    assert!(offset_of!(VkPushConstantRange, offset) == 4);
+    assert!(offset_of!(VkPushConstantRange, size) == 8);
+    assert!(
+        size_of::<VkPipelineLayoutCreateInfo>() == 48
+            && align_of::<VkPipelineLayoutCreateInfo>() == 8
+    );
+    assert!(offset_of!(VkPipelineLayoutCreateInfo, s_type) == 0);
+    assert!(offset_of!(VkPipelineLayoutCreateInfo, p_next) == 8);
+    assert!(offset_of!(VkPipelineLayoutCreateInfo, flags) == 16);
+    assert!(offset_of!(VkPipelineLayoutCreateInfo, set_layout_count) == 20);
+    assert!(offset_of!(VkPipelineLayoutCreateInfo, p_set_layouts) == 24);
+    assert!(offset_of!(VkPipelineLayoutCreateInfo, push_constant_range_count) == 32);
+    assert!(offset_of!(VkPipelineLayoutCreateInfo, p_push_constant_ranges) == 40);
+    assert!(
+        size_of::<VkShaderModuleCreateInfo>() == 40 && align_of::<VkShaderModuleCreateInfo>() == 8
+    );
+    assert!(offset_of!(VkShaderModuleCreateInfo, s_type) == 0);
+    assert!(offset_of!(VkShaderModuleCreateInfo, p_next) == 8);
+    assert!(offset_of!(VkShaderModuleCreateInfo, flags) == 16);
+    assert!(offset_of!(VkShaderModuleCreateInfo, code_size) == 24);
+    assert!(offset_of!(VkShaderModuleCreateInfo, p_code) == 32);
+    assert!(
+        size_of::<VkPipelineShaderStageCreateInfo>() == 48
+            && align_of::<VkPipelineShaderStageCreateInfo>() == 8
+    );
+    assert!(offset_of!(VkPipelineShaderStageCreateInfo, s_type) == 0);
+    assert!(offset_of!(VkPipelineShaderStageCreateInfo, p_next) == 8);
+    assert!(offset_of!(VkPipelineShaderStageCreateInfo, flags) == 16);
+    assert!(offset_of!(VkPipelineShaderStageCreateInfo, stage) == 20);
+    assert!(offset_of!(VkPipelineShaderStageCreateInfo, module) == 24);
+    assert!(offset_of!(VkPipelineShaderStageCreateInfo, p_name) == 32);
+    assert!(offset_of!(VkPipelineShaderStageCreateInfo, p_specialization_info) == 40);
+    assert!(
+        size_of::<VkComputePipelineCreateInfo>() == 96
+            && align_of::<VkComputePipelineCreateInfo>() == 8
+    );
+    assert!(offset_of!(VkComputePipelineCreateInfo, s_type) == 0);
+    assert!(offset_of!(VkComputePipelineCreateInfo, p_next) == 8);
+    assert!(offset_of!(VkComputePipelineCreateInfo, flags) == 16);
+    assert!(offset_of!(VkComputePipelineCreateInfo, stage) == 24);
+    assert!(offset_of!(VkComputePipelineCreateInfo, layout) == 72);
+    assert!(offset_of!(VkComputePipelineCreateInfo, base_pipeline_handle) == 80);
+    assert!(offset_of!(VkComputePipelineCreateInfo, base_pipeline_index) == 88);
+    assert!(size_of::<VkDescriptorBufferInfo>() == 24 && align_of::<VkDescriptorBufferInfo>() == 8);
+    assert!(offset_of!(VkDescriptorBufferInfo, buffer) == 0);
+    assert!(offset_of!(VkDescriptorBufferInfo, offset) == 8);
+    assert!(offset_of!(VkDescriptorBufferInfo, range) == 16);
+    assert!(size_of::<VkDescriptorImageInfo>() == 24 && align_of::<VkDescriptorImageInfo>() == 8);
+    assert!(offset_of!(VkDescriptorImageInfo, sampler) == 0);
+    assert!(offset_of!(VkDescriptorImageInfo, image_view) == 8);
+    assert!(offset_of!(VkDescriptorImageInfo, image_layout) == 16);
+    assert!(size_of::<VkWriteDescriptorSet>() == 64 && align_of::<VkWriteDescriptorSet>() == 8);
+    assert!(offset_of!(VkWriteDescriptorSet, s_type) == 0);
+    assert!(offset_of!(VkWriteDescriptorSet, p_next) == 8);
+    assert!(offset_of!(VkWriteDescriptorSet, dst_set) == 16);
+    assert!(offset_of!(VkWriteDescriptorSet, dst_binding) == 24);
+    assert!(offset_of!(VkWriteDescriptorSet, dst_array_element) == 28);
+    assert!(offset_of!(VkWriteDescriptorSet, descriptor_count) == 32);
+    assert!(offset_of!(VkWriteDescriptorSet, descriptor_type) == 36);
+    assert!(offset_of!(VkWriteDescriptorSet, p_image_info) == 40);
+    assert!(offset_of!(VkWriteDescriptorSet, p_buffer_info) == 48);
+    assert!(offset_of!(VkWriteDescriptorSet, p_texel_buffer_view) == 56);
+    assert!(size_of::<VkFormatProperties>() == 12 && align_of::<VkFormatProperties>() == 4);
+    assert!(offset_of!(VkFormatProperties, linear_tiling_features) == 0);
+    assert!(offset_of!(VkFormatProperties, optimal_tiling_features) == 4);
+    assert!(offset_of!(VkFormatProperties, buffer_features) == 8);
+    assert!(size_of::<VkFormatProperties2>() == 32 && align_of::<VkFormatProperties2>() == 8);
+    assert!(offset_of!(VkFormatProperties2, s_type) == 0);
+    assert!(offset_of!(VkFormatProperties2, p_next) == 8);
+    assert!(offset_of!(VkFormatProperties2, format_properties) == 16);
+    assert!(size_of::<VkFormatProperties3>() == 40 && align_of::<VkFormatProperties3>() == 8);
+    assert!(offset_of!(VkFormatProperties3, s_type) == 0);
+    assert!(offset_of!(VkFormatProperties3, p_next) == 8);
+    assert!(offset_of!(VkFormatProperties3, linear_tiling_features) == 16);
+    assert!(offset_of!(VkFormatProperties3, optimal_tiling_features) == 24);
+    assert!(offset_of!(VkFormatProperties3, buffer_features) == 32);
+    assert!(
+        size_of::<VkImageFormatProperties>() == 32 && align_of::<VkImageFormatProperties>() == 8
+    );
+    assert!(offset_of!(VkImageFormatProperties, max_extent) == 0);
+    assert!(offset_of!(VkImageFormatProperties, max_mip_levels) == 12);
+    assert!(offset_of!(VkImageFormatProperties, max_array_layers) == 16);
+    assert!(offset_of!(VkImageFormatProperties, sample_counts) == 20);
+    assert!(offset_of!(VkImageFormatProperties, max_resource_size) == 24);
+    assert!(
+        size_of::<VkPhysicalDeviceSparseImageFormatInfo2>() == 40
+            && align_of::<VkPhysicalDeviceSparseImageFormatInfo2>() == 8
+    );
+    assert!(offset_of!(VkPhysicalDeviceSparseImageFormatInfo2, s_type) == 0);
+    assert!(offset_of!(VkPhysicalDeviceSparseImageFormatInfo2, p_next) == 8);
+    assert!(offset_of!(VkPhysicalDeviceSparseImageFormatInfo2, format) == 16);
+    assert!(offset_of!(VkPhysicalDeviceSparseImageFormatInfo2, ty) == 20);
+    assert!(offset_of!(VkPhysicalDeviceSparseImageFormatInfo2, samples) == 24);
+    assert!(offset_of!(VkPhysicalDeviceSparseImageFormatInfo2, usage) == 28);
+    assert!(offset_of!(VkPhysicalDeviceSparseImageFormatInfo2, tiling) == 32);
+    assert!(size_of::<VkMemoryBarrier>() == 24 && align_of::<VkMemoryBarrier>() == 8);
+    assert!(offset_of!(VkMemoryBarrier, s_type) == 0);
+    assert!(offset_of!(VkMemoryBarrier, p_next) == 8);
+    assert!(offset_of!(VkMemoryBarrier, src_access_mask) == 16);
+    assert!(offset_of!(VkMemoryBarrier, dst_access_mask) == 20);
+    assert!(
+        size_of::<VkQueueFamilyProperties2>() == 40 && align_of::<VkQueueFamilyProperties2>() == 8
+    );
+    assert!(offset_of!(VkQueueFamilyProperties2, s_type) == 0);
+    assert!(offset_of!(VkQueueFamilyProperties2, p_next) == 8);
+    assert!(offset_of!(VkQueueFamilyProperties2, queue_family_properties) == 16);
+    assert!(
+        size_of::<VkBindDescriptorSetsInfo>() == 64 && align_of::<VkBindDescriptorSetsInfo>() == 8
+    );
+    assert!(offset_of!(VkBindDescriptorSetsInfo, s_type) == 0);
+    assert!(offset_of!(VkBindDescriptorSetsInfo, p_next) == 8);
+    assert!(offset_of!(VkBindDescriptorSetsInfo, stage_flags) == 16);
+    assert!(offset_of!(VkBindDescriptorSetsInfo, layout) == 24);
+    assert!(offset_of!(VkBindDescriptorSetsInfo, first_set) == 32);
+    assert!(offset_of!(VkBindDescriptorSetsInfo, descriptor_set_count) == 36);
+    assert!(offset_of!(VkBindDescriptorSetsInfo, p_descriptor_sets) == 40);
+    assert!(offset_of!(VkBindDescriptorSetsInfo, dynamic_offset_count) == 48);
+    assert!(offset_of!(VkBindDescriptorSetsInfo, p_dynamic_offsets) == 56);
+    assert!(size_of::<VkPushConstantsInfo>() == 48 && align_of::<VkPushConstantsInfo>() == 8);
+    assert!(offset_of!(VkPushConstantsInfo, s_type) == 0);
+    assert!(offset_of!(VkPushConstantsInfo, p_next) == 8);
+    assert!(offset_of!(VkPushConstantsInfo, layout) == 16);
+    assert!(offset_of!(VkPushConstantsInfo, stage_flags) == 24);
+    assert!(offset_of!(VkPushConstantsInfo, offset) == 28);
+    assert!(offset_of!(VkPushConstantsInfo, size) == 32);
+    assert!(offset_of!(VkPushConstantsInfo, p_values) == 40);
     assert!(size_of::<VkExtent2D>() == 8 && align_of::<VkExtent2D>() == 4);
     assert!(offset_of!(VkExtent2D, width) == 0);
     assert!(offset_of!(VkExtent2D, height) == 4);
@@ -1683,6 +2424,104 @@ const _: () = {
         ) == 16
     );
     assert!(
+        size_of::<VkPhysicalDeviceFeatures>() == 220 && align_of::<VkPhysicalDeviceFeatures>() == 4
+    );
+    assert!(offset_of!(VkPhysicalDeviceFeatures, robust_buffer_access) == 0);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, full_draw_index_uint32) == 4);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, image_cube_array) == 8);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, independent_blend) == 12);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, geometry_shader) == 16);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, tessellation_shader) == 20);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, sample_rate_shading) == 24);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, dual_src_blend) == 28);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, logic_op) == 32);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, multi_draw_indirect) == 36);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, draw_indirect_first_instance) == 40);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, depth_clamp) == 44);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, depth_bias_clamp) == 48);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, fill_mode_non_solid) == 52);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, depth_bounds) == 56);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, wide_lines) == 60);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, large_points) == 64);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, alpha_to_one) == 68);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, multi_viewport) == 72);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, sampler_anisotropy) == 76);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, texture_compression_etc2) == 80);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, texture_compression_astc_ldr) == 84);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, texture_compression_bc) == 88);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, occlusion_query_precise) == 92);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, pipeline_statistics_query) == 96);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, vertex_pipeline_stores_and_atomics) == 100);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, fragment_stores_and_atomics) == 104);
+    assert!(
+        offset_of!(
+            VkPhysicalDeviceFeatures,
+            shader_tessellation_and_geometry_point_size
+        ) == 108
+    );
+    assert!(offset_of!(VkPhysicalDeviceFeatures, shader_image_gather_extended) == 112);
+    assert!(
+        offset_of!(
+            VkPhysicalDeviceFeatures,
+            shader_storage_image_extended_formats
+        ) == 116
+    );
+    assert!(offset_of!(VkPhysicalDeviceFeatures, shader_storage_image_multisample) == 120);
+    assert!(
+        offset_of!(
+            VkPhysicalDeviceFeatures,
+            shader_storage_image_read_without_format
+        ) == 124
+    );
+    assert!(
+        offset_of!(
+            VkPhysicalDeviceFeatures,
+            shader_storage_image_write_without_format
+        ) == 128
+    );
+    assert!(
+        offset_of!(
+            VkPhysicalDeviceFeatures,
+            shader_uniform_buffer_array_dynamic_indexing
+        ) == 132
+    );
+    assert!(
+        offset_of!(
+            VkPhysicalDeviceFeatures,
+            shader_sampled_image_array_dynamic_indexing
+        ) == 136
+    );
+    assert!(
+        offset_of!(
+            VkPhysicalDeviceFeatures,
+            shader_storage_buffer_array_dynamic_indexing
+        ) == 140
+    );
+    assert!(
+        offset_of!(
+            VkPhysicalDeviceFeatures,
+            shader_storage_image_array_dynamic_indexing
+        ) == 144
+    );
+    assert!(offset_of!(VkPhysicalDeviceFeatures, shader_clip_distance) == 148);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, shader_cull_distance) == 152);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, shader_float64) == 156);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, shader_int64) == 160);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, shader_int16) == 164);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, shader_resource_residency) == 168);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, shader_resource_min_lod) == 172);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, sparse_binding) == 176);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, sparse_residency_buffer) == 180);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, sparse_residency_image2_d) == 184);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, sparse_residency_image3_d) == 188);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, sparse_residency2_samples) == 192);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, sparse_residency4_samples) == 196);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, sparse_residency8_samples) == 200);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, sparse_residency16_samples) == 204);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, sparse_residency_aliased) == 208);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, variable_multisample_rate) == 212);
+    assert!(offset_of!(VkPhysicalDeviceFeatures, inherited_queries) == 216);
+    assert!(
         size_of::<VkExternalMemoryProperties>() == 12
             && align_of::<VkExternalMemoryProperties>() == 4
     );
@@ -1694,17 +2533,25 @@ const _: () = {
         ) == 4
     );
     assert!(offset_of!(VkExternalMemoryProperties, compatible_handle_types) == 8);
-    assert!(
-        size_of::<VkImageFormatProperties>() == 32 && align_of::<VkImageFormatProperties>() == 8
-    );
-    assert!(offset_of!(VkImageFormatProperties, max_extent) == 0);
-    assert!(offset_of!(VkImageFormatProperties, max_mip_levels) == 12);
-    assert!(offset_of!(VkImageFormatProperties, max_array_layers) == 16);
-    assert!(offset_of!(VkImageFormatProperties, sample_counts) == 20);
-    assert!(offset_of!(VkImageFormatProperties, max_resource_size) == 24);
     assert!(size_of::<VkOffset2D>() == 8 && align_of::<VkOffset2D>() == 4);
     assert!(offset_of!(VkOffset2D, x) == 0);
     assert!(offset_of!(VkOffset2D, y) == 4);
+    assert!(size_of::<VkComponentMapping>() == 16 && align_of::<VkComponentMapping>() == 4);
+    assert!(offset_of!(VkComponentMapping, r) == 0);
+    assert!(offset_of!(VkComponentMapping, g) == 4);
+    assert!(offset_of!(VkComponentMapping, b) == 8);
+    assert!(offset_of!(VkComponentMapping, a) == 12);
+    assert!(
+        size_of::<VkImageSubresourceLayers>() == 16 && align_of::<VkImageSubresourceLayers>() == 4
+    );
+    assert!(offset_of!(VkImageSubresourceLayers, aspect_mask) == 0);
+    assert!(offset_of!(VkImageSubresourceLayers, mip_level) == 4);
+    assert!(offset_of!(VkImageSubresourceLayers, base_array_layer) == 8);
+    assert!(offset_of!(VkImageSubresourceLayers, layer_count) == 12);
+    assert!(size_of::<VkOffset3D>() == 12 && align_of::<VkOffset3D>() == 4);
+    assert!(offset_of!(VkOffset3D, x) == 0);
+    assert!(offset_of!(VkOffset3D, y) == 4);
+    assert!(offset_of!(VkOffset3D, z) == 8);
 };
 
 /// The size of every structure by its `VkStructureType`, sorted.

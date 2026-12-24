@@ -227,7 +227,6 @@ pub static OFFERED: &[(&str, bool)] = &[
     ("VK_KHR_maintenance9", true),
     ("VK_KHR_map_memory2", true),
     ("VK_KHR_multiview", true),
-    ("VK_KHR_performance_query", true),
     ("VK_KHR_pipeline_binary", true),
     ("VK_KHR_pipeline_executable_properties", true),
     ("VK_KHR_pipeline_library", true),
@@ -273,20 +272,6 @@ pub static OFFERED: &[(&str, bool)] = &[
     ("VK_KHR_uniform_buffer_standard_layout", true),
     ("VK_KHR_variable_pointers", true),
     ("VK_KHR_vertex_attribute_divisor", true),
-    ("VK_KHR_video_decode_av1", true),
-    ("VK_KHR_video_decode_h264", true),
-    ("VK_KHR_video_decode_h265", true),
-    ("VK_KHR_video_decode_queue", true),
-    ("VK_KHR_video_decode_vp9", true),
-    ("VK_KHR_video_encode_av1", true),
-    ("VK_KHR_video_encode_h264", true),
-    ("VK_KHR_video_encode_h265", true),
-    ("VK_KHR_video_encode_intra_refresh", true),
-    ("VK_KHR_video_encode_quantization_map", true),
-    ("VK_KHR_video_encode_queue", true),
-    ("VK_KHR_video_maintenance1", true),
-    ("VK_KHR_video_maintenance2", true),
-    ("VK_KHR_video_queue", true),
     ("VK_KHR_vulkan_memory_model", true),
     ("VK_KHR_workgroup_memory_explicit_layout", true),
     ("VK_KHR_zero_initialize_workgroup_memory", true),
@@ -385,7 +370,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
         "vkAcquirePerformanceConfigurationINTEL",
         &["VK_INTEL_performance_query"],
     ),
-    ("vkAcquireProfilingLockKHR", &["VK_KHR_performance_query"]),
     ("vkAntiLagUpdateAMD", &["VK_AMD_anti_lag"]),
     (
         "vkBindAccelerationStructureMemoryNV",
@@ -398,7 +382,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
     ),
     ("vkBindImageMemory2KHR", &["VK_KHR_bind_memory2"]),
     ("vkBindOpticalFlowSessionImageNV", &["VK_NV_optical_flow"]),
-    ("vkBindVideoSessionMemoryKHR", &["VK_KHR_video_queue"]),
     (
         "vkBuildAccelerationStructuresKHR",
         &["VK_KHR_acceleration_structure"],
@@ -418,7 +401,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
         "vkCmdBeginTransformFeedbackEXT",
         &["VK_EXT_transform_feedback"],
     ),
-    ("vkCmdBeginVideoCodingKHR", &["VK_KHR_video_queue"]),
     (
         "vkCmdBindDescriptorBufferEmbeddedSamplers2EXT",
         &["VK_KHR_maintenance6"],
@@ -471,7 +453,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
         "vkCmdBuildPartitionedAccelerationStructuresNV",
         &["VK_NV_partitioned_acceleration_structure"],
     ),
-    ("vkCmdControlVideoCodingKHR", &["VK_KHR_video_queue"]),
     (
         "vkCmdConvertCooperativeVectorMatrixNV",
         &["VK_NV_cooperative_vector"],
@@ -513,7 +494,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
     ("vkCmdDebugMarkerBeginEXT", &["VK_EXT_debug_marker"]),
     ("vkCmdDebugMarkerEndEXT", &["VK_EXT_debug_marker"]),
     ("vkCmdDebugMarkerInsertEXT", &["VK_EXT_debug_marker"]),
-    ("vkCmdDecodeVideoKHR", &["VK_KHR_video_decode_queue"]),
     ("vkCmdDecompressMemoryEXT", &["VK_EXT_memory_decompression"]),
     (
         "vkCmdDecompressMemoryIndirectCountEXT",
@@ -560,7 +540,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
     ("vkCmdDrawMeshTasksNV", &["VK_NV_mesh_shader"]),
     ("vkCmdDrawMultiEXT", &["VK_EXT_multi_draw"]),
     ("vkCmdDrawMultiIndexedEXT", &["VK_EXT_multi_draw"]),
-    ("vkCmdEncodeVideoKHR", &["VK_KHR_video_encode_queue"]),
     (
         "vkCmdEndConditionalRenderingEXT",
         &["VK_EXT_conditional_rendering"],
@@ -579,7 +558,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
         "vkCmdEndTransformFeedbackEXT",
         &["VK_EXT_transform_feedback"],
     ),
-    ("vkCmdEndVideoCodingKHR", &["VK_KHR_video_queue"]),
     (
         "vkCmdExecuteGeneratedCommandsEXT",
         &["VK_EXT_device_generated_commands"],
@@ -1005,8 +983,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
     ),
     ("vkCreateShadersEXT", &["VK_EXT_shader_object"]),
     ("vkCreateSwapchainKHR", &["VK_KHR_swapchain"]),
-    ("vkCreateVideoSessionKHR", &["VK_KHR_video_queue"]),
-    ("vkCreateVideoSessionParametersKHR", &["VK_KHR_video_queue"]),
     ("vkDebugMarkerSetObjectNameEXT", &["VK_EXT_debug_marker"]),
     ("vkDebugMarkerSetObjectTagEXT", &["VK_EXT_debug_marker"]),
     ("vkDebugReportMessageEXT", &["VK_EXT_debug_report"]),
@@ -1062,11 +1038,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
     ("vkDestroyShaderEXT", &["VK_EXT_shader_object"]),
     ("vkDestroySurfaceKHR", &["VK_KHR_surface"]),
     ("vkDestroySwapchainKHR", &["VK_KHR_swapchain"]),
-    ("vkDestroyVideoSessionKHR", &["VK_KHR_video_queue"]),
-    (
-        "vkDestroyVideoSessionParametersKHR",
-        &["VK_KHR_video_queue"],
-    ),
     (
         "vkEnumeratePhysicalDeviceGroupsKHR",
         &["VK_KHR_device_group_creation"],
@@ -1074,10 +1045,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
     (
         "vkEnumeratePhysicalDeviceQueueFamilyPerformanceCountersByRegionARM",
         &["VK_ARM_performance_counters_by_region"],
-    ),
-    (
-        "vkEnumeratePhysicalDeviceQueueFamilyPerformanceQueryCountersKHR",
-        &["VK_KHR_performance_query"],
     ),
     (
         "vkGetAccelerationStructureBuildSizesKHR",
@@ -1221,10 +1188,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
     (
         "vkGetDynamicRenderingTilePropertiesQCOM",
         &["VK_QCOM_tile_properties"],
-    ),
-    (
-        "vkGetEncodedVideoSessionParametersKHR",
-        &["VK_KHR_video_encode_queue"],
     ),
     (
         "vkGetExternalComputeQueueDataNV",
@@ -1375,10 +1338,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
         &["VK_ARM_data_graph"],
     ),
     (
-        "vkGetPhysicalDeviceQueueFamilyPerformanceQueryPassesKHR",
-        &["VK_KHR_performance_query"],
-    ),
-    (
         "vkGetPhysicalDeviceQueueFamilyProperties2KHR",
         &["VK_KHR_get_physical_device_properties2"],
     ),
@@ -1411,18 +1370,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
     (
         "vkGetPhysicalDeviceToolPropertiesEXT",
         &["VK_EXT_tooling_info"],
-    ),
-    (
-        "vkGetPhysicalDeviceVideoCapabilitiesKHR",
-        &["VK_KHR_video_queue"],
-    ),
-    (
-        "vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR",
-        &["VK_KHR_video_encode_queue"],
-    ),
-    (
-        "vkGetPhysicalDeviceVideoFormatPropertiesKHR",
-        &["VK_KHR_video_queue"],
     ),
     ("vkGetPipelineBinaryDataKHR", &["VK_KHR_pipeline_binary"]),
     (
@@ -1496,10 +1443,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
         &["VK_EXT_shader_module_identifier"],
     ),
     ("vkGetSwapchainImagesKHR", &["VK_KHR_swapchain"]),
-    (
-        "vkGetVideoSessionMemoryRequirementsKHR",
-        &["VK_KHR_video_queue"],
-    ),
     ("vkImportFenceFdKHR", &["VK_KHR_external_fence_fd"]),
     ("vkImportSemaphoreFdKHR", &["VK_KHR_external_semaphore_fd"]),
     (
@@ -1524,7 +1467,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
         "vkReleasePerformanceConfigurationINTEL",
         &["VK_INTEL_performance_query"],
     ),
-    ("vkReleaseProfilingLockKHR", &["VK_KHR_performance_query"]),
     ("vkResetQueryPoolEXT", &["VK_EXT_host_query_reset"]),
     ("vkSetDebugUtilsObjectNameEXT", &["VK_EXT_debug_utils"]),
     ("vkSetDebugUtilsObjectTagEXT", &["VK_EXT_debug_utils"]),
@@ -1554,7 +1496,6 @@ pub static COMMAND_EXTENSIONS: &[(&str, &[&str])] = &[
         "vkUpdateIndirectExecutionSetShaderEXT",
         &["VK_EXT_device_generated_commands"],
     ),
-    ("vkUpdateVideoSessionParametersKHR", &["VK_KHR_video_queue"]),
     ("vkWaitSemaphoresKHR", &["VK_KHR_timeline_semaphore"]),
     (
         "vkWriteAccelerationStructuresPropertiesKHR",
@@ -1610,6 +1551,7 @@ pub static REFUSED: &[(&str, &str)] = &[
     ("VK_KHR_external_memory_win32", "platform win32"),
     ("VK_KHR_external_semaphore_win32", "platform win32"),
     ("VK_KHR_get_display_properties2", "window structures"),
+    ("VK_KHR_performance_query", "denied"),
     ("VK_KHR_portability_enumeration", "denied"),
     ("VK_KHR_portability_subset", "platform provisional"),
     ("VK_KHR_present_id", "window structures"),
@@ -1619,6 +1561,20 @@ pub static REFUSED: &[(&str, &str)] = &[
     ("VK_KHR_shared_presentable_image", "window structures"),
     ("VK_KHR_surface_maintenance1", "window structures"),
     ("VK_KHR_swapchain_maintenance1", "window structures"),
+    ("VK_KHR_video_decode_av1", "denied"),
+    ("VK_KHR_video_decode_h264", "denied"),
+    ("VK_KHR_video_decode_h265", "denied"),
+    ("VK_KHR_video_decode_queue", "denied"),
+    ("VK_KHR_video_decode_vp9", "denied"),
+    ("VK_KHR_video_encode_av1", "denied"),
+    ("VK_KHR_video_encode_h264", "denied"),
+    ("VK_KHR_video_encode_h265", "denied"),
+    ("VK_KHR_video_encode_intra_refresh", "denied"),
+    ("VK_KHR_video_encode_quantization_map", "denied"),
+    ("VK_KHR_video_encode_queue", "denied"),
+    ("VK_KHR_video_maintenance1", "denied"),
+    ("VK_KHR_video_maintenance2", "denied"),
+    ("VK_KHR_video_queue", "denied"),
     ("VK_KHR_wayland_surface", "platform wayland"),
     ("VK_KHR_win32_keyed_mutex", "platform win32"),
     ("VK_KHR_win32_surface", "platform win32"),

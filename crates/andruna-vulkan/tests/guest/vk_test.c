@@ -4,6 +4,12 @@
 //
 //   vk_test               every check, windows never shown
 //   vk_test show <frames> draws in a visible window, resized half way
+//   vk_test window        draws in the task window Andruna gives, with a new
+//                         swapchain for each new size, until it is closed
+//
+//   vk_test etc2          copies random blocks into images of the ten ETC2 and
+//                         EAC formats and keeps the texels they give, which
+//                         vk_host writes to its standard output
 //
 // Every frame is drawn with a pipeline: red above, blue below, and a green
 // square in the middle. Before presenting, the program reads three pixels
@@ -21,19 +27,30 @@
 #ifdef VK_HOST
 void *dlopen(const char *name, int flags);
 void *dlsym(void *lib, const char *name);
+long write(int fd, const void *p, size_t n);
 int main(int argc, char **argv) {
   void *lib = argc > 1 ? dlopen(argv[1], 2) : 0;
   int (*run)(int, char **) = lib ? (int (*)(int, char **))dlsym(lib, "main") : 0;
-  return run ? run(argc - 1, argv + 1) : 250;
+  int r = run ? run(argc - 1, argv + 1) : 250;
+  const char *p = lib ? dlsym(lib, "texels") : 0;
+  size_t *n = lib ? dlsym(lib, "texel_bytes") : 0;
+  while (r == 0 && p && n && *n) {
+    long w = write(1, p, *n);
+    if (w <= 0) return 251;
+    p += w, *n -= (size_t)w;
+  }
+  return r;
 }
 #else
 
 #define VK_USE_PLATFORM_ANDROID_KHR
 #include <vulkan/vulkan.h>
 #include "shaders.h"
+#include "state.h"
 
 struct ANativeWindow *andruna_window_create(int w, int h, const char *title);
 void andruna_window_destroy(struct ANativeWindow *w);
+int andruna_window_is_open(struct ANativeWindow *w);
 int andruna_window_resize(struct ANativeWindow *w, int width, int height);
 
 void *memset(void *d, int c, size_t n) {
@@ -422,7 +439,207 @@ static int show(int n) {
   return 0;
 }
 
+static int window(void) {
+  RUN(make_instance(0, &g_inst));
+  static struct Gpu g;
+  static struct Swap w[2];
+  RUN(make_device(&g, g_inst, 1));
+  struct ANativeWindow *win = andruna_window_create(480, 320, "vk_test");
+  CHECK(win);
+  VkSurfaceKHR s;
+  OK(make_surface(win, &s));
+  int at = 0;
+  RUN(make_swap(&g, s, VK_PRESENT_MODE_FIFO_KHR, VK_FORMAT_R8G8B8A8_UNORM, 0, &w[0]));
+  while (andruna_window_is_open(win)) {
+    int e = frames(&g, &w[at], 1);
+    if (e && !andruna_window_is_open(win)) break;
+    RUN(e);
+    VkSurfaceCapabilitiesKHR c;
+    OK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g.pd, s, &c));
+    if (c.currentExtent.width == w[at].size.width && c.currentExtent.height == w[at].size.height) continue;
+    RUN(make_swap(&g, s, VK_PRESENT_MODE_FIFO_KHR, VK_FORMAT_R8G8B8A8_UNORM, w[at].sc, &w[!at]));
+    end_swap(&g, &w[at]);
+    at = !at;
+  }
+  end_swap(&g, &w[at]);
+  end_device(&g);
+  vkDestroySurfaceKHR(g_inst, s, 0);
+  vkDestroyInstance(g_inst, 0);
+  andruna_window_destroy(win);
+  return 0;
+}
+
+// ---- ETC2 ----
+enum { W = 44, H = 28, LAYERS = 3, TEXELS = (W * H + W / 2 * (H / 2)) * LAYERS };
+__attribute__((visibility("default"))) uint32_t texels[10 * TEXELS];
+__attribute__((visibility("default"))) size_t texel_bytes;
+
+static int image(struct Gpu *g, VkFormat f, uint32_t mips, VkImageUsageFlags u, VkImage *im, VkDeviceMemory *m) {
+  VkImageCreateInfo ci = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, 0, 0, VK_IMAGE_TYPE_2D, f, {W, H, 1}, mips, LAYERS,
+                          VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, u};
+  VkImageFormatProperties p;
+  OK(vkGetPhysicalDeviceImageFormatProperties(g->pd, f, ci.imageType, ci.tiling, u, 0, &p));
+  CHECK(p.maxExtent.width >= 4096 && p.maxArrayLayers >= 256 && p.sampleCounts & 1);
+  OK(vkCreateImage(g->dev, &ci, 0, im));
+  VkMemoryRequirements r;
+  vkGetImageMemoryRequirements(g->dev, *im, &r);
+  uint32_t t = 0;
+  while (!(r.memoryTypeBits >> t & 1)) t++;
+  VkMemoryAllocateInfo ai = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, 0, r.size, t};
+  OK(vkAllocateMemory(g->dev, &ai, 0, m));
+  OK(vkBindImageMemory(g->dev, *im, *m, 0));
+  return 0;
+}
+
+static void change(VkCommandBuffer cb, VkImage im, VkImageLayout from, VkImageLayout to) {
+  VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                            VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, from, to, VK_QUEUE_FAMILY_IGNORED,
+                            VK_QUEUE_FAMILY_IGNORED, im, {VK_IMAGE_ASPECT_COLOR_BIT, 0, VK_REMAINING_MIP_LEVELS, 0, LAYERS}};
+  vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, 0, 0, 0, 1, &b);
+}
+
+static int etc2(void) {
+  RUN(make_instance(0, &g_inst));
+  static struct Gpu g;
+  RUN(make_device(&g, g_inst, 0));
+  VkPhysicalDeviceFeatures pf;
+  vkGetPhysicalDeviceFeatures(g.pd, &pf);
+  CHECK(pf.textureCompressionETC2);
+  // A device with the feature turned on, as an app makes it.
+  end_device(&g);
+  float prio = 1;
+  VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, g.family, 1, &prio};
+  VkPhysicalDeviceFeatures on = {0};
+  on.textureCompressionETC2 = 1;
+  VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, 0, 0, 1, &qi, 0, 0, 0, 0, &on};
+  OK(vkCreateDevice(g.pd, &di, 0, &g.dev));
+  vkGetDeviceQueue(g.dev, g.family, 0, &g.q);
+  VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0, 0, g.family};
+  OK(vkCreateCommandPool(g.dev, &pi, 0, &g.pool));
+
+  enum { BLOCKS = 32 << 10 };
+  VkBuffer src, dst, out;
+  VkDeviceMemory sm, dm, om;
+  uint32_t *s, *d, *o;
+  RUN(buffer(&g, BLOCKS, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, &src, &sm, (void **)&s));
+  RUN(buffer(&g, TEXELS * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &dst, &dm, (void **)&d));
+  RUN(buffer(&g, 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, &out, &om, (void **)&o));
+  uint32_t x = 2463534242u;
+  for (int i = 0; i < BLOCKS / 4; i++) x ^= x << 13, x ^= x >> 17, x ^= x << 5, s[i] = x;
+
+  // The app's own compute state.
+  VkShaderModule sh;
+  VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, 0, 0, sizeof kState, kState};
+  OK(vkCreateShaderModule(g.dev, &mi, 0, &sh));
+  VkDescriptorSetLayoutBinding lb = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT};
+  VkDescriptorSetLayoutCreateInfo sli = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, 0, 0, 1, &lb};
+  VkDescriptorSetLayout sl;
+  OK(vkCreateDescriptorSetLayout(g.dev, &sli, 0, &sl));
+  VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 4};
+  VkPipelineLayoutCreateInfo li = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, 0, 0, 1, &sl, 1, &pr};
+  VkPipelineLayout layout;
+  OK(vkCreatePipelineLayout(g.dev, &li, 0, &layout));
+  VkComputePipelineCreateInfo cp = {VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, 0, 0,
+      {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, 0, 0, VK_SHADER_STAGE_COMPUTE_BIT, sh, "main"}, layout};
+  VkPipeline pipe;
+  OK(vkCreateComputePipelines(g.dev, 0, 1, &cp, 0, &pipe));
+  VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1};
+  VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, 0, 0, 1, 1, &ps};
+  VkDescriptorPool dp;
+  OK(vkCreateDescriptorPool(g.dev, &dpi, 0, &dp));
+  VkDescriptorSetAllocateInfo dai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, 0, dp, 1, &sl};
+  VkDescriptorSet set;
+  OK(vkAllocateDescriptorSets(g.dev, &dai, &set));
+  VkDescriptorBufferInfo dbi = {out, 0, VK_WHOLE_SIZE};
+  VkWriteDescriptorSet wds = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, 0, set, 0, 0, 1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 0, &dbi};
+  vkUpdateDescriptorSets(g.dev, 1, &wds, 0, 0);
+
+  for (uint32_t k = 0; k < 10; k++) {
+    VkFormat f = VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK + k;
+    VkFormat to = k < 6 ? (k & 1 ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM)
+                        : (k & 1 ? VK_FORMAT_R16G16_SNORM : VK_FORMAT_R16G16_UNORM);
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(g.pd, f, &fp);
+    VkFormatFeatureFlags must = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_BLIT_SRC_BIT |
+                                VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    CHECK((fp.optimalTilingFeatures & must) == must);
+    VkImage im, plain;
+    VkDeviceMemory imem, pmem;
+    RUN(image(&g, f, 2, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &im, &imem));
+    RUN(image(&g, to, 2, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &plain, &pmem));
+    VkImageViewCreateInfo vi = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, 0, 0, im, VK_IMAGE_VIEW_TYPE_2D_ARRAY, f,
+                                {0}, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 2, 0, LAYERS}};
+    VkImageView view;
+    OK(vkCreateImageView(g.dev, &vi, 0, &view));
+
+    VkCommandBuffer cb;
+    VkCommandBufferAllocateInfo ai = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, g.pool, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+    OK(vkAllocateCommandBuffers(g.dev, &ai, &cb));
+    VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    OK(vkBeginCommandBuffer(cb, &bi));
+    vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+    vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, 0);
+    uint32_t value = 1000 + k;
+    vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &value);
+    change(cb, im, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    change(cb, plain, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    // Both levels of all layers, one with rows longer than the image.
+    VkBufferImageCopy r[2] = {{0, 48, 32, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, LAYERS}, {0}, {W, H, 1}},
+                              {8208, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, LAYERS}, {0}, {W / 2, H / 2, 1}}};
+    vkCmdCopyBufferToImage(cb, src, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 2, r);
+    // Then a part of one layer, over the first copy.
+    VkBufferImageCopy part = {20000, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 1}, {8, 4, 0}, {W - 8, H - 8, 1}};
+    change(cb, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vkCmdCopyBufferToImage(cb, src, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &part);
+    vkCmdDispatch(cb, 1, 1, 1);
+    change(cb, im, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    VkBufferImageCopy back[2];
+    for (uint32_t m = 0; m < 2; m++) {
+      VkImageSubresourceLayers l = {VK_IMAGE_ASPECT_COLOR_BIT, m, 0, LAYERS};
+      VkOffset3D end = {W >> m, H >> m, 1};
+      VkImageBlit b = {l, {{0}, end}, l, {{0}, end}};
+      vkCmdBlitImage(cb, im, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, plain, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &b, VK_FILTER_NEAREST);
+      back[m] = (VkBufferImageCopy){m * W * H * LAYERS * 4, 0, 0, l, {0}, {W >> m, H >> m, 1}};
+    }
+    change(cb, plain, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    vkCmdCopyImageToBuffer(cb, plain, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dst, 2, back);
+    VkMemoryBarrier mb = {VK_STRUCTURE_TYPE_MEMORY_BARRIER, 0, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, 0, 0, 0);
+    OK(vkEndCommandBuffer(cb));
+    *o = 0;
+    VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 0, 0, 0, 1, &cb};
+    OK(vkQueueSubmit(g.q, 1, &si, 0));
+    OK(vkQueueWaitIdle(g.q));
+    CHECK(*o == value);
+    memcpy(texels + k * TEXELS, d, TEXELS * 4);
+    vkFreeCommandBuffers(g.dev, g.pool, 1, &cb);
+    vkDestroyImageView(g.dev, view, 0);
+    vkDestroyImage(g.dev, im, 0);
+    vkDestroyImage(g.dev, plain, 0);
+    vkFreeMemory(g.dev, imem, 0);
+    vkFreeMemory(g.dev, pmem, 0);
+  }
+  vkDestroyDescriptorPool(g.dev, dp, 0);
+  vkDestroyPipeline(g.dev, pipe, 0);
+  vkDestroyPipelineLayout(g.dev, layout, 0);
+  vkDestroyDescriptorSetLayout(g.dev, sl, 0);
+  vkDestroyShaderModule(g.dev, sh, 0);
+  vkDestroyBuffer(g.dev, src, 0);
+  vkDestroyBuffer(g.dev, dst, 0);
+  vkDestroyBuffer(g.dev, out, 0);
+  vkFreeMemory(g.dev, sm, 0);
+  vkFreeMemory(g.dev, dm, 0);
+  vkFreeMemory(g.dev, om, 0);
+  vkDestroyCommandPool(g.dev, g.pool, 0);
+  vkDestroyDevice(g.dev, 0);
+  vkDestroyInstance(g_inst, 0);
+  texel_bytes = sizeof texels;
+  return 0;
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && same(argv[1], "window")) return window();
+  if (argc > 1 && same(argv[1], "etc2")) return etc2();
   if (argc > 2 && same(argv[1], "show")) {
     int n = 0;
     for (const char *p = argv[2]; *p; p++) n = n * 10 + *p - '0';

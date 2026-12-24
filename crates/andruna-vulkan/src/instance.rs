@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 
 use crate::callbacks::{self, Hooks};
+use crate::etc2;
 use crate::extensions::{COMMAND_EXTENSIONS, OFFERED};
 use crate::present::Gpu;
 use crate::thunk::{self, Alloc, Level, host};
@@ -16,6 +17,9 @@ use crate::{guard, result, write_list};
 pub const ANDROID_SURFACE: &str = "VK_KHR_android_surface";
 pub const SURFACE: &str = "VK_KHR_surface";
 pub const SWAPCHAIN: &str = "VK_KHR_swapchain";
+/// The regions of a present that changed: a hint, which this crate's
+/// swapchains take and do not need. Android asks for the extension.
+const INCREMENTAL_PRESENT: &str = "VK_KHR_incremental_present";
 /// What this crate's swapchains need of the driver beyond core 1.1.
 const NEEDED: [&str; 3] = [
     SWAPCHAIN,
@@ -429,6 +433,11 @@ fn unusable(pd: u64) -> Option<&'static str> {
     if !crate::present::shares(pd) {
         return Some("cannot import Direct3D textures and fences");
     }
+    if etc2::decoded(pd)
+        && !(etc2::can_decode(pd) && have.iter().any(|h| name_of(h) == etc2::PUSH_DESCRIPTOR))
+    {
+        return Some("no ETC2 textures and no way to decode them");
+    }
     None
 }
 
@@ -517,7 +526,8 @@ gfn! {
             }
             match driver_extensions(pd) {
                 Ok(mut v) => {
-                    v.retain(|e| offered(name_of(e), true));
+                    v.retain(|e| offered(name_of(e), true) && name_of(e) != INCREMENTAL_PRESENT);
+                    v.push(properties(INCREMENTAL_PRESENT, 2));
                     // SAFETY: the guest's count and array (API contract).
                     unsafe { write_list(&v, n, p) }
                 }
@@ -533,9 +543,38 @@ gfn! {
 pub struct Best {
     pub name: String,
     pub api_version: u32,
-    /// `VkPhysicalDeviceFeatures::textureCompressionETC2`, which Android's
-    /// hardware level 0 asks for.
+    /// The driver has `textureCompressionETC2`, which Android's hardware
+    /// level 0 asks for; without it this crate decodes the formats.
     pub etc2: bool,
+    /// The features of Android's hardware level 1.
+    pub level1: bool,
+    /// Variable pointers and 16 storage buffers a stage: Android's compute
+    /// level 0.
+    pub compute: bool,
+}
+
+/// `android.hardware.vulkan.version` this library stands for: 1.0.3, the
+/// first Android had. 1.1 and up also promise
+/// `VK_ANDROID_external_memory_android_hardware_buffer` and `SYNC_FD`
+/// handles, which it does not have; the version of the API itself, which
+/// apps ask the device for, is the driver's.
+const FEATURE_VERSION: u32 = 1 << 22 | 3;
+
+/// The features `PackageManager` declares for the PC's Vulkan, with their
+/// versions; none without a usable device.
+pub fn features() -> Vec<(&'static str, u32)> {
+    best_device().map_or(vec![], |b| features_of(&b))
+}
+
+fn features_of(b: &Best) -> Vec<(&'static str, u32)> {
+    let mut v = vec![
+        ("android.hardware.vulkan.version", FEATURE_VERSION),
+        ("android.hardware.vulkan.level", u32::from(b.level1)),
+    ];
+    if b.compute {
+        v.push(("android.hardware.vulkan.compute", 0));
+    }
+    v
 }
 
 /// The PC's first usable device; `None` when an app gets no Vulkan.
@@ -571,6 +610,9 @@ pub fn best_device() -> Option<Best> {
                     .into_owned(),
                 api_version: p.api_version,
                 etc2: features[ETC2] != 0,
+                level1: LEVEL_1.iter().all(|&i| features[i] != 0 || i == ETC2),
+                compute: p.limits.max_per_stage_descriptor_storage_buffers >= 16
+                    && variable_pointers(pd),
             }
         });
         // SAFETY: the instance made above, with nothing left on it.
@@ -579,6 +621,25 @@ pub fn best_device() -> Option<Best> {
         best
     })
     .clone()
+}
+
+/// The indices in `VkPhysicalDeviceFeatures` of what Android's hardware
+/// level 1 asks for: fullDrawIndexUint32, imageCubeArray, independentBlend,
+/// geometryShader, tessellationShader, sampleRateShading,
+/// textureCompressionETC2, textureCompressionASTC_LDR,
+/// fragmentStoresAndAtomics, shaderImageGatherExtended and the dynamic
+/// indexing of uniform buffer and sampled image arrays.
+const LEVEL_1: [usize; 12] = [1, 2, 3, 4, 5, 6, 20, 21, 26, 28, 33, 34];
+
+fn variable_pointers(pd: u64) -> bool {
+    let mut v: VkPhysicalDeviceVariablePointersFeatures = crate::present::new();
+    let mut f: VkPhysicalDeviceFeatures2 = crate::present::new();
+    f.p_next = (&raw mut v).cast();
+    // SAFETY: the loader's function with a valid chain.
+    unsafe {
+        host!(vkGetPhysicalDeviceFeatures2(u64, *mut VkPhysicalDeviceFeatures2))(pd, &mut f);
+    }
+    v.variable_pointers != 0
 }
 
 /// The index of `textureCompressionETC2` in `VkPhysicalDeviceFeatures`.
@@ -653,13 +714,18 @@ unsafe fn make_device(pd: u64, info: &VkDeviceCreateInfo, alloc: Alloc, out: *mu
         Ok(v) => v,
         Err(e) => return e,
     };
-    if !wanted
-        .iter()
-        .all(|w| offered(w, true) && have.iter().any(|h| name_of(h) == w))
-    {
+    if !wanted.iter().all(|w| {
+        w == INCREMENTAL_PRESENT || offered(w, true) && have.iter().any(|h| name_of(h) == w)
+    }) {
         return result::EXTENSION_NOT_PRESENT;
     }
     let mut host_names = wanted.clone();
+    // Structures of ours are the driver's only where it has the extension.
+    host_names.retain(|w| have.iter().any(|h| name_of(h) == w));
+    let decoded = etc2::decoded(pd);
+    if decoded && !wanted.iter().any(|w| w == etc2::PUSH_DESCRIPTOR) {
+        host_names.push(etc2::PUSH_DESCRIPTOR.into());
+    }
     let mut queues = asked.to_vec();
     let presents = wanted.iter().any(|w| w == SWAPCHAIN);
     let mut own = None;
@@ -709,8 +775,16 @@ unsafe fn make_device(pd: u64, info: &VkDeviceCreateInfo, alloc: Alloc, out: *mu
     let n = Names::new(&host_names);
     let mut hooks = Hooks::new();
     // SAFETY: the guest's chain (API contract).
-    let chain = unsafe { callbacks::translated(info.p_next, &mut hooks) };
+    let mut chain = unsafe { callbacks::translated(info.p_next, &mut hooks) };
     let mut i = *info;
+    let features;
+    if decoded {
+        // SAFETY: the guest's features (API contract).
+        features = unsafe { etc2::device_features(&mut chain, i.p_enabled_features.cast()) };
+        if let Some(f) = &features {
+            i.p_enabled_features = f.as_ptr().cast();
+        }
+    }
     i.p_next = chain.head();
     i.enabled_layer_count = 0;
     i.enabled_extension_count = n.pointers.len() as u32;
@@ -734,6 +808,14 @@ unsafe fn make_device(pd: u64, info: &VkDeviceCreateInfo, alloc: Alloc, out: *mu
     }
     // SAFETY: the loader wrote the new handle.
     let handle = unsafe { *out };
+    if decoded {
+        let r = etc2::device_starts(handle);
+        if r != result::SUCCESS {
+            // SAFETY: the loader's function on the new device.
+            unsafe { host!(vkDestroyDevice(u64, Alloc))(handle, alloc) };
+            return r;
+        }
+    }
     let shared = presents && own.is_none();
     let (family, index) = own.unwrap_or((queues.first().map_or(0, |q| q.queue_family_index), 0));
     let mut signal = 0u64;
@@ -768,6 +850,7 @@ gfn! {
             }
             if let Some(d) = device(h) {
                 crate::surface::device_ends(&d);
+                etc2::device_ends(&d);
             }
             write(&QUEUES, |m| m.retain(|_, q| q.device.handle != h));
             let d = write(&DEVICES, |m| m.remove(&h));

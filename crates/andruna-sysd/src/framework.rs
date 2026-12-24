@@ -1585,6 +1585,7 @@ impl SystemServer {
             None,
             false,
             &*andruna_nfc::system_readers(),
+            &[],
         )
     }
 
@@ -1592,13 +1593,15 @@ impl SystemServer {
     /// cameras focus (ADR 0253); `image_camera`: the user allows an image in place
     /// of a camera (ADR 0175), so the camera features are declared even
     /// without a PC camera; `nfc`: the card readers, one of which declares
-    /// NFC (ADR 0230).
+    /// NFC (ADR 0230); `vulkan`: the features of the graphics driver
+    /// (ADR 0265).
     pub fn with_image_camera(
         control: File,
         on_missing: crate::apps::MissingSink,
         system: Option<&std::path::Path>,
         image_camera: bool,
         nfc: &dyn andruna_nfc::pcsc::Readers,
+        vulkan: &[String],
     ) -> io::Result<Self> {
         let s = Self {
             control: Mutex::new(Some(Control::start(control)?)),
@@ -1633,8 +1636,11 @@ impl SystemServer {
         crate::info!("bluetooth", state = bluetooth_line(bt.as_ref()).trim_end());
         s.send(&bluetooth_line(bt.as_ref()))?;
         let hw = crate::features::detect_with(system, image_camera, nfc);
-        crate::info!("features", list = crate::features::line(&hw).trim_end());
-        s.send(&crate::features::line(&hw))?;
+        crate::info!(
+            "features",
+            list = crate::features::line(&hw, vulkan).trim_end()
+        );
+        s.send(&crate::features::line(&hw, vulkan))?;
         Ok(s)
     }
 

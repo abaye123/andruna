@@ -20,6 +20,10 @@ fn main() {
     if args.len() == 2 && args[0] == "--child" {
         std::process::exit(andruna_app::child::run(&args[1]));
     }
+    if args.len() == 1 && args[0] == "--vulkan-probe" {
+        andruna_app::vulkan_probe();
+        return;
+    }
     if args.first().is_some_and(|a| a == "--window-host") {
         let check = match &args[1..] {
             [] => false,

@@ -29,6 +29,14 @@ impl Chain {
     pub fn head(&self) -> *const c_void {
         self.head
     }
+
+    /// The copied `T`, to be changed.
+    pub fn find_mut<T: Chained>(&mut self) -> Option<&mut T> {
+        self.nodes
+            .iter_mut()
+            // SAFETY: the copies are whole chain structures of this chain.
+            .find_map(|n| unsafe { cast_mut::<T>(n.as_mut_ptr().cast()) })
+    }
 }
 
 fn size_of_type(ty: i32) -> Option<usize> {
