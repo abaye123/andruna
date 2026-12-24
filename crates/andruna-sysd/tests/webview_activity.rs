@@ -483,8 +483,10 @@ fn a_webview_shows_an_asset_page_with_script_callbacks_and_an_interface() {
     // The asset page: started, styled from an asset, its script's console
     // message and interface call (on the JavaBridge thread), its title.
     assert_eq!(r.wait("started ", t), "file:///android_asset/index.html");
+    // The call is on a thread of its own: it can be reported before the
+    // page's start is, and the page is loaded again later.
     assert_eq!(
-        r.wait("js-call greet ", t),
+        r.wait_any("js-call greet ", t),
         "WebView 2 on JavaBridge",
         "the interface method runs on the JavaBridge thread"
     );
