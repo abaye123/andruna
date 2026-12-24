@@ -57,7 +57,8 @@
 //!    [`FromApp::SurfaceAdded`], [`ToApp::StartDrag`] with
 //!    [`FromApp::DragStarted`].
 //! 6. Any time: sysd says which main channel has the focus
-//!    ([`ToApp::FocusInputChannel`]). After a child's channel exists: sysd sends
+//!    ([`ToApp::FocusInputChannel`]) and that an editor of the app started
+//!    ([`ToApp::EditorReady`]). After a child's channel exists: sysd sends
 //!    [`ToApp::BindChildInput`], [`ToApp::UnplaceChildInput`] and
 //!    [`ToApp::RemoveChildInput`] for it. Any time after a further
 //!    window's surface exists (a dialog, a popup; ADR 0108): sysd sends
@@ -172,6 +173,7 @@ mod kind {
     pub const ACCESSIBILITY: u16 = 0x0225;
     pub const SET_ICON: u16 = 0x0226;
     pub const FOCUS_INPUT_CHANNEL: u16 = 0x0227;
+    pub const EDITOR_READY: u16 = 0x0228;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -558,6 +560,9 @@ pub enum ToApp {
     FocusInputChannel {
         id: Option<u32>,
     },
+    /// An editor of the app's uid started its input connection. After the
+    /// focus moved, text waits for this.
+    EditorReady,
     /// Create an InputChannel for a further window of the app (ADR 0108);
     /// answered by [`FromApp::ChildInput`].
     ChildInput {
@@ -1231,6 +1236,7 @@ impl ToApp {
                 w.0
             }
             Self::Close => W::new(kind::CLOSE).0,
+            Self::EditorReady => W::new(kind::EDITOR_READY).0,
             Self::ImeCommitted { id } => {
                 let mut w = W::new(kind::IME_COMMITTED);
                 w.u32(*id);
@@ -1440,6 +1446,7 @@ impl ToApp {
             kind::INPUT_IDLE => Self::InputIdle { id: r.u32()? },
             kind::CAPTURE_MINIMIZED => Self::CaptureMinimized { id: r.u32()? },
             kind::CLOSE => Self::Close,
+            kind::EDITOR_READY => Self::EditorReady,
             kind::IME_COMMITTED => Self::ImeCommitted { id: r.u32()? },
             kind::ACTIVITY => Self::Activity(read_activity(&mut r)?),
             kind::INPUT_CHANNEL => Self::InputChannel { id: r.u32()? },

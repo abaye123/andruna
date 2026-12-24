@@ -44,9 +44,21 @@ over its control channel (ADR 0051) and receives handles as
     finish has the focus and gets the keys, once it has resumed and its
     window was laid out (`InputFocus`, `@andruna input-focus <run>
     <token>`). While there is none (`-`) the compositor keeps what the user
-    types for the next one, for 5 seconds, as Android's dispatcher does. The
-    release of a key goes to the window that got the press, canceled when
-    that one lost the focus;
+    types for the next one; when the oldest of it has waited 5 seconds, all
+    of it is dropped. A window that loses the focus to another one of the
+    app is told that the keys down in it are up, canceled; the rest of such
+    a key goes to nobody;
+  - text goes to the editor that has the input connection, which the app
+    starts only after it hears of the focus. So text typed since the focus
+    moved, also to or from a dialog, waits until andruna_inputd reports an
+    editor of the app (`EditorReady`), for a second; for a window without
+    one it is dropped. A composition begun before the focus moved is
+    finished in the editor that shows it. The report names only the app: a
+    connection that the old window starts after it lost the focus counts as
+    the new one's (quality-debt.md);
+  - this holds for the activities of a task window. A dialog of a covered
+    activity keeps the keys, and keys pressed before the task window has its
+    first InputChannel are lost (quality-debt.md);
   - `relayout` returns the frame (frame and parent frame = the bounds,
     display frame = the display), an `InsetsState` with the caption bar
     source over the top `caption` pixels, the configuration the activity

@@ -915,6 +915,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   only keys and the focus follow the activity in front. Proper: hit testing
   over the activities' windows that show, as Android's dispatcher.
   (`crates/andruna-compositor/src/compositor.rs` `deliver_main`, ADR 0086)
+- **Editors are told apart by their app only** - andruna_inputd's report of
+  a new input connection (kind 0x43) names the uid. An input connection that
+  the window which lost the focus starts late counts as the new window's, and
+  text that waited goes to it; the time for that is the few milliseconds of a
+  start already under way. Proper: the report carries the window's token, and
+  sysd compares it with the window that has the focus.
+  (`aosp/guest/input/inputd/inputd.cpp` `sendEditor`,
+  `crates/andruna-sysd/src/wm/mod.rs` `editor_started`, ADR 0086)
+- **A covered activity's dialog keeps the keys** - the topmost focusable
+  further window of the task gets the keys, whichever activity it is of, so a
+  dialog that stays open under a new activity takes what is typed for that
+  one. Proper: further windows carry their activity, and only those of the
+  one that has the focus count. (`crates/andruna-compositor/src/compositor.rs`
+  `refocus`, `crates/andruna-compositor/src/child_input.rs` `key_target`)
+- **Keys before the first InputChannel** - keys pressed in a task window that
+  has no InputChannel yet (the app is starting) are dropped. Proper: they
+  wait like those between two activities. (`compositor.rs`
+  `new_input_channel`, `KeysTo::Newest`)
 - **WindowId focus observers** - `View.getWindowId` gives the window's
   identity and its focus now; `WindowId.FocusObserver` is accepted and not
   called. Proper: the task window's and its dialogs' focus changes from
