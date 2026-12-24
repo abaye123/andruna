@@ -4,9 +4,8 @@
 //! and when it changes: [`crate::network`] follows it with the network, so
 //! an adapter that is plugged in or removed is noticed.
 //!
-//! An adapter that is present but not connected may have its radio on or
-//! off; Andruna does not read the radio state, and the service reports it
-//! as unknown rather than guessing.
+//! Whether the radio of an adapter that is not connected is on is not here:
+//! the service asks `andruna-wifi` (ADR 0267).
 
 use std::net::Ipv4Addr;
 

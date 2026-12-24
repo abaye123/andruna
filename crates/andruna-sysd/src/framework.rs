@@ -2501,6 +2501,7 @@ impl SystemServer {
             }
             Change::Networks(networks) => self.send(&crate::network::line(networks)),
             Change::Others(networks) => self.send(&crate::network::others_line(networks)),
+            Change::App(app) => self.send(&crate::network::app_line(app)),
             Change::Settled(_) => Ok(()),
         }
     }

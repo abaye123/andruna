@@ -719,6 +719,12 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 null);
     }
 
+    /** As {@link #sendSystemBroadcast}; who registers later gets it too. */
+    void sendStickySystemBroadcast(Intent intent) {
+        mBroadcasts.addSticky(intent);
+        sendSystemBroadcast(intent);
+    }
+
     public void sendSystemBroadcast(Intent intent) {
         mBroadcasts.send(intent, null, null, 0, null, null, null, false,
                 android.os.Process.SYSTEM_UID, "android");

@@ -521,17 +521,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   per-network sockets in andruna-lx (`IP_UNICAST_IF`), then every connected
   adapter as a network.
   (crates/andruna-sysd/src/network, ConnectivityService)
-- **Wi-Fi changes are not announced** - WifiManager's answers follow the
-  adapter (ADR 0124), but `WIFI_STATE_CHANGED_ACTION`,
-  `NETWORK_STATE_CHANGED_ACTION` and `WifiStateChangedListener` are never
-  sent, so an app that waits for one instead of asking sees no change; an
-  adapter that is not connected reports an unknown state because its radio
-  is not read; and `android.hardware.wifi` keeps its value from the system
-  server's start (the features cache of app processes is written once).
-  Proper: the radio's state and `WlanRegisterNotification` in sysd, then
-  the sticky broadcasts and listeners from it; the feature needs a system
-  server restart, as a reboot on Android. (crates/andruna-sysd/src/wifi.rs,
-  WifiService)
+- **Wi-Fi gaps** (ADR 0267) - `WifiStateChangedListener`, the local-only
+  connection failure and suggestion status listeners are never told; an
+  app's own `registerNetworkCallback` does not hear the network joined for
+  it, only its request does; preferred channels of a specifier are not
+  used; suggestions are forgotten when the system server ends, and Android's
+  priorities among them are not followed; no enterprise, Passpoint or WEP
+  networks; Windows' own list of known networks keeps a joined network's
+  name; and `android.hardware.wifi` keeps its value from the system server's
+  start (the features cache of app processes is written once). Proper:
+  the listeners from sysd's events, the app's network in NetworkCallbacks as
+  one more network of that package, suggestions in the system server's
+  data; the feature needs a system server restart, as a reboot on Android.
+  (WifiService, WifiNetworks, ConnectivityService)
 - **Network service discovery is limited by Windows' DNS-SD API**
   (ADR 0212) - advertising a subtype, a custom host name or addresses, a
   public key or a binary attribute value fails with

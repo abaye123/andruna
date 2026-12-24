@@ -44,3 +44,5 @@ chooser_camera = Camera
 chooser_files = Files
 # A document an app prints (ADR 0242).
 print_failed = The document was not printed.
+# An app that wants a Wi-Fi network (ADR 0267).
+wifi_no_windows_location = This app cannot see Wi-Fi networks: location is off for desktop apps in Windows' settings (Privacy & security, Location).

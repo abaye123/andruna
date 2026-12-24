@@ -104,6 +104,7 @@ pub mod uninstall;
 pub mod uri;
 pub mod user_folders;
 pub mod wifi;
+pub mod wifi_join;
 pub mod winrt;
 pub mod wm;
 
@@ -225,6 +226,12 @@ pub enum Mode {
     ReconcileProfiles {
         root: Option<PathBuf>,
     },
+    /// Waits for the end of standard input (sysd's end), then puts the PC
+    /// back on its own Wi-Fi network if sysd did not ([`wifi_join`], ADR
+    /// 0267).
+    SettleWifi {
+        root: Option<PathBuf>,
+    },
     /// Ends this user's processes whose executable is in the folder (the
     /// installer's and uninstaller's step; [`uninstall::stop_processes_in`]).
     StopFolder(PathBuf),
@@ -263,6 +270,7 @@ usage: andruna-sysd [--instance <name>] [--root <dir>] [--idle-timeout-ms <n>] [
        andruna-sysd --remove-keystore-keys
        andruna-sysd --remove-profiles [--root <dir>]
        andruna-sysd --reconcile-profiles [--root <dir>]
+       andruna-sysd --settle-wifi [--root <dir>]
        andruna-sysd --stop-folder <install dir>
        andruna-sysd --remove-registrations <install dir>";
 
@@ -326,7 +334,9 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
                 activity = Some(a);
             }
             "--prepare-runtime" => prepare_runtime = true,
-            "--remove-profiles" | "--reconcile-profiles" => profiles = Some(a.as_str()),
+            "--remove-profiles" | "--reconcile-profiles" | "--settle-wifi" => {
+                profiles = Some(a.as_str());
+            }
             "--remove-keystore-keys" => {
                 if args.len() != 1 {
                     return Err("--remove-keystore-keys takes no other argument".into());
@@ -356,10 +366,10 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
         if host.is_some() || prepare_runtime {
             return Err(format!("{p} takes only --root"));
         }
-        return Ok(if p == "--remove-profiles" {
-            Mode::RemoveProfiles { root }
-        } else {
-            Mode::ReconcileProfiles { root }
+        return Ok(match p {
+            "--remove-profiles" => Mode::RemoveProfiles { root },
+            "--settle-wifi" => Mode::SettleWifi { root },
+            _ => Mode::ReconcileProfiles { root },
         });
     }
     if prepare_runtime {
@@ -417,6 +427,10 @@ pub fn main_with_args(args: &[String]) -> i32 {
         Ok(Mode::RemoveKeystoreKeys) => remove_keystore_keys(),
         Ok(Mode::RemoveProfiles { root }) => profiles_command(root, true),
         Ok(Mode::ReconcileProfiles { root }) => profiles_command(root, false),
+        Ok(Mode::SettleWifi { root }) => match layout(root) {
+            Ok(l) => wifi_join::watch(&l.root),
+            Err(_) => EXIT_STARTUP_FAILED,
+        },
         Ok(Mode::StopFolder(dir)) => stop_folder(&dir),
         Ok(Mode::RemoveRegistrations(dir)) => remove_registrations(&dir),
         Ok(Mode::Server(cfg)) => run_server(cfg),
@@ -429,7 +443,14 @@ pub fn main_with_args(args: &[String]) -> i32 {
 fn stop_folder(dir: &std::path::Path) -> i32 {
     use std::io::Write;
     let mut out = std::io::stdout();
-    match uninstall::stop_processes_in(dir) {
+    let stopped = uninstall::stop_processes_in(dir);
+    // The watcher of a joined Wi-Fi network was one of them (ADR 0267).
+    if let Ok(l) = layout(None)
+        && let Err(e) = wifi_join::settle(&l.root)
+    {
+        let _ = writeln!(out, "Wi-Fi not put back: {e}");
+    }
+    match stopped {
         Ok(r) => {
             for (pid, image) in &r.stopped {
                 let _ = writeln!(out, "stopped: {pid} {}", image.display());
@@ -1211,6 +1232,7 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
         (_, Err(missing)) => info!("framework_unavailable", reason = missing),
     }
     startup.done();
+    supervisor.recover_wifi();
     // Only the product has Windows start it: a development or test root is
     // not what a task would find again.
     let timer: Box<dyn alarms::Timer> = if cfg.root.is_none() && cfg.instance == DEFAULT_INSTANCE {

@@ -465,6 +465,33 @@
   <data name="ChooserCancel" xml:space="preserve">
     <value>ביטול</value>
   </data>
+  <data name="WifiJoinWindowTitle" xml:space="preserve">
+    <value>התחברות לרשת ⁦Wi-Fi⁩</value>
+  </data>
+  <data name="WifiJoinHeadingOne" xml:space="preserve">
+    <value>לחבר את המחשב לרשת ⁨{1}⁩ עבור ⁨{0}⁩?</value>
+  </data>
+  <data name="WifiJoinHeadingMany" xml:space="preserve">
+    <value>האפליקציה ⁨{0}⁩ רוצה להשתמש ברשת ⁦Wi-Fi⁩. לאיזו רשת להתחבר?</value>
+  </data>
+  <data name="WifiJoinLeaves" xml:space="preserve">
+    <value>המחשב יתנתק מרשת ה-⁦Wi-Fi⁩ שהוא מחובר אליה עכשיו, ובינתיים לא יהיה דרכה אינטרנט. הוא יחזור אליה כשהאפליקציה תסיים או תיסגר.</value>
+  </data>
+  <data name="WifiJoinStays" xml:space="preserve">
+    <value>המחשב לא מחובר עכשיו לרשת ⁦Wi-Fi⁩. הוא יתנתק מהרשת הזאת כשהאפליקציה תסיים או תיסגר.</value>
+  </data>
+  <data name="WifiJoinSecured" xml:space="preserve">
+    <value>מאובטחת</value>
+  </data>
+  <data name="WifiJoinOpen" xml:space="preserve">
+    <value>פתוחה: אחרים בסביבה יכולים לראות את מה שנשלח</value>
+  </data>
+  <data name="WifiJoinNotHeard" xml:space="preserve">
+    <value>לא נקלטת כרגע</value>
+  </data>
+  <data name="WifiJoinHiddenName" xml:space="preserve">
+    <value>רשת מוסתרת</value>
+  </data>
   <data name="AppSectionDefaults" xml:space="preserve">
     <value>פתיחה כברירת מחדל</value>
   </data>
