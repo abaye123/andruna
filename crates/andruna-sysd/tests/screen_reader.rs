@@ -88,6 +88,40 @@ impl Reader {
         let b = self.find(button);
         self.does(what, || invoke(&b).expect("invoked"));
     }
+
+    /// Waits until the app is told that nobody listens: 30 seconds after
+    /// the last look, seen within 5 more. Another program of the PC that
+    /// follows the focus looks too, each time the window gets the focus
+    /// back, so the time counts from the last of these.
+    fn hears_nobody(&self) {
+        let start = Instant::now();
+        let (mut last, mut seen) = (start, 0);
+        loop {
+            let reports = self.env.reports();
+            let changed = reports.iter().rfind(|l| l.starts_with("changed"));
+            if changed.is_some_and(|l| l == "changed enabled false touch false services 0") {
+                return;
+            }
+            let lines = self.env.log_lines();
+            let focused = lines
+                .iter()
+                .filter(|l| l.contains("event=task_window_state") && l.contains("state=focused"))
+                .count();
+            if focused != seen {
+                (last, seen) = (Instant::now(), focused);
+            }
+            assert!(
+                last.elapsed() < Duration::from_secs(60),
+                "still on {:?} after the focus came last; reports: {reports:?}",
+                last.elapsed()
+            );
+            assert!(
+                start.elapsed() < Duration::from_secs(300),
+                "the window never kept or lost the focus for long enough"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 /// Holds the first thread of a process, on which the app's runtime starts:
@@ -549,14 +583,8 @@ fn a_listener_hears_what_changes() {
     let all = heard.all();
     assert!(!all.iter().any(|s| s.contains("secret")), "{all:#?}");
 
-    // Counted before: the app can hear of it before the call returns.
-    let from = r.env.reports().len();
     r.client.stop_listening();
-    r.env.wait_for(
-        from,
-        "changed enabled false touch false services 0",
-        Duration::from_secs(60),
-    );
+    r.hears_nobody();
 }
 
 /// Views an app marks as sensitive, by themselves, by the view above or by
