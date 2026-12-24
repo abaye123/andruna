@@ -127,8 +127,7 @@ impl Siblings {
             s.comm[..s.comm_len as usize].copy_from_slice(&comm[..s.comm_len as usize]);
             s.cmdline_len = cmdline.len() as u32;
             s.cmdline[..cmdline.len()].copy_from_slice(&cmdline);
-            s.args = crate::process::arg_area()
-                .map_or([0; 3], |a| [a.start, a.arg_end, a.env_end]);
+            s.args = crate::process::arg_area().map_or([0; 3], |a| [a.start, a.arg_end, a.env_end]);
             Ok(())
         })?
     }
