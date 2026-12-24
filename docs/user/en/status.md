@@ -169,7 +169,7 @@ discovery: ADR 0212. Updates: ADR 0193. -->
 | Location: gaps | No "Allow all the time": apps get positions only as Android's "while using the app". No address lookup (geocoder), geofences or satellite details. | Later |
 | Contacts: gaps | Apps cannot add, change or delete contacts. Contact groups and your own profile are empty. | Later |
 | Other permissions | The microphone, the camera, location, nearby devices, contacts, all files access, drawing over other apps and changing system settings are asked for, and can be taken back on the app's page; other permissions are granted when the app is installed. | Later |
-| Native code: gaps | Apps that need Vulkan, or the NDK's camera or neural network libraries, do not load their native code. Translated 64-bit ARM code on x64 is several times slower than native code in compute-heavy work (about 4 to 6 times in our measurements); app start is not noticeably slower. | Phase 5 |
+| Native code: gaps | Apps that need the NDK's camera or neural network libraries do not load their native code. Vulkan works where the graphics driver is suitable; it was tried on Intel graphics only. Translated 64-bit ARM code on x64 is several times slower than native code in compute-heavy work (about 4 to 6 times in our measurements); app start is not noticeably slower. | Phase 5 |
 | Alarms while the PC sleeps | An alarm wakes a sleeping PC only when you turn that on in the settings; it is off by default. Otherwise one that came due while the PC slept, was off or you were signed out goes off when you use the PC again. | Later |
 | Graphics processor choice | The app page shows "Not available yet". | Later |
 | Reinstalling over kept data | If you uninstall Andruna, keep your apps, and install Andruna again, the apps' Start menu entries are not recreated. | Later |
@@ -184,7 +184,7 @@ discovery: ADR 0212. Updates: ADR 0193. -->
 "Consequences"). Bluetooth:
 ADR 0135 "Not yet". Location: ADR 0136 "Consequences" (not done: precise
 switch, geocoder, geofences, GNSS status). Permissions: ADR 0134, 0135, 0136 (revoking comes later). Native gaps: native-libraries.md "Not
-done"; ADR 0121 (Vulkan designed, not built); translation speed: ADR 0118
+done"; ADR 0265 (Vulkan); translation speed: ADR 0118
 amendment (merge 650747d: compute 5.5x to 3.8x native),
 native-libraries.md (first frames within the run-to-run spread). Alarms: ADR 0105, 0234. GPU choice:
 ui/README.md "App page". Updates: ADR

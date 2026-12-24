@@ -18,6 +18,13 @@
 //! 128x128 PNG asset decoded by `AImageDecoder`: the test checks the four
 //! quadrants' colors there and the transaction's completion callback.
 //!
+//! `native-graphics-vk.apk` draws the same picture with Vulkan, loaded as an
+//! engine does, where the system reports it (ADR 0265), and through the CPU
+//! where it does not; both are the picture only when the features and the
+//! library agree. With `ANDRUNA_REQUIRE_VULKAN=1` it must be Vulkan. It is
+//! started again after the user turned Vulkan off, and on again, while the
+//! system server runs.
+//!
 //! Needs what crates/andruna-sysd/tests/native_app.rs needs; skipped
 //! without it unless `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 
@@ -253,7 +260,23 @@ fn run(bench: bool) {
         drop(sm);
         return;
     }
-    for mode in ["cpu", "egl", "sc"] {
+    let settings = root.join("system").join("graphics-settings.txt");
+    let mut read = 0;
+    for (mode, vulkan) in [
+        ("cpu", ""),
+        ("egl", ""),
+        ("sc", ""),
+        ("vk", ""),
+        ("vk", "no"),
+        ("vk", "yes"),
+    ] {
+        if !vulkan.is_empty() {
+            std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+            std::fs::write(&settings, format!("vulkan={vulkan}\n")).unwrap();
+            supervisor
+                .stop("org.andruna.nativegraphics.vk")
+                .expect("stop");
+        }
         let package = format!("org.andruna.nativegraphics.{mode}");
         let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(r"..\..\tests\native-graphics")
@@ -306,8 +329,27 @@ fn run(bench: bool) {
                 root.join("sysd.log").display()
             );
         }
+        if mode == "vk" {
+            let log = std::fs::read_to_string(root.join("sysd.log")).unwrap_or_default();
+            // This start's part of the log.
+            let new = log.get(read..).unwrap_or_default();
+            read = log.len();
+            for l in new.lines().filter(|l| l.contains("vulkan: ")) {
+                eprintln!("{l}");
+            }
+            let with = new.contains("first frame from AChoreographer: vulkan");
+            assert!(
+                if vulkan == "no" {
+                    !with && new.contains("vulkan: level 0, version 1.0.3 0")
+                } else {
+                    with || std::env::var_os("ANDRUNA_REQUIRE_VULKAN").is_none()
+                },
+                "vulkan={vulkan:?}: drawn with Vulkan: {with} (log {})",
+                root.join("sysd.log").display()
+            );
+        }
         println!(
-            "native graphics {mode}: start to the stretched frame with the bitmap check on screen {:.1} ms",
+            "native graphics {mode} {vulkan}: start to the stretched frame with the bitmap check on screen {:.1} ms",
             t.elapsed().as_secs_f64() * 1000.0
         );
     }

@@ -3199,6 +3199,10 @@ mod imp {
             .join("guest");
         if gles.join("libEGL.so").is_file() {
             sync_files(&gles, &dst.join("gles"), "so")?;
+            // libvulkan.so has its own directory (ADR 0265).
+            if gles.join("vulkan").is_dir() {
+                sync_files(&gles.join("vulkan"), &dst.join("gles").join("vulkan"), "so")?;
+            }
         }
         // ANGLE's DLLs in `angle` beside andruna-app (ADR 0048), for apps
         // that draw into their windows (the angle stage's out/angle/<arch>/bin).

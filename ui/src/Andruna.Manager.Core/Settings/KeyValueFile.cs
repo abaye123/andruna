@@ -4,19 +4,24 @@ namespace Andruna.Manager.Core.Settings;
 internal static class KeyValueFile
 {
     /// <summary>The last line of <paramref name="key"/> decides; only <c>yes</c> is on.</summary>
-    public static bool IsYes(string text, string key)
+    public static bool IsYes(string text, string key) => Last(text, key) == "yes";
+
+    /// <summary>As <see cref="IsYes"/>, for a choice that is on by default: only <c>no</c> is off.</summary>
+    public static bool IsNo(string text, string key) => Last(text, key) == "no";
+
+    private static string? Last(string text, string key)
     {
-        var on = false;
+        string? value = null;
         foreach (var line in text.Split('\n'))
         {
             var kv = line.Split('=', 2);
             if (kv.Length == 2 && kv[0].Trim() == key)
             {
-                on = kv[1].Trim() == "yes";
+                value = kv[1].Trim();
             }
         }
 
-        return on;
+        return value;
     }
 
     /// <summary>Saves the choice, keeping lines this version does not know.</summary>
