@@ -48,6 +48,7 @@ services = [
     "ca_store_app",
     "camera_app",
     "camera2_app",
+    "class_natives",
     "clipboard_files",
     "contacts_app",
     "download_app",
