@@ -1,11 +1,13 @@
 // Child processes from a native program (ADR 0225), run by
 // tests/child_process.rs: posix_spawn of /system/bin/getprop with its
-// output on a pipe, vfork and execve of a missing program and of a file
-// the app wrote, fork's honest failure, and wait's errors. Each result is
-// one line on standard output.
+// output on a pipe, programs that become another one (execve without
+// vfork), vfork and execve of a missing program and of a file the app
+// wrote, fork's honest failure, and wait's errors. Each result is one line
+// on standard output.
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +43,60 @@ static const char* status_text(pid_t got, pid_t want, int st, char* buf, size_t 
     snprintf(buf, cap, "status-%#x", st);
   }
   return buf;
+}
+
+// Starts `argv` with its output on the pipe `*out`.
+static pid_t start(char** argv, int* out) {
+  int p[2];
+  if (pipe2(p, O_CLOEXEC) != 0) return -1;
+  posix_spawn_file_actions_t fa;
+  posix_spawn_file_actions_init(&fa);
+  posix_spawn_file_actions_adddup2(&fa, p[1], 1);
+  pid_t pid = -1;
+  int rc = posix_spawnp(&pid, argv[0], &fa, NULL, argv, environ);
+  posix_spawn_file_actions_destroy(&fa);
+  close(p[1]);
+  *out = p[0];
+  return rc == 0 ? pid : -1;
+}
+
+// `env` changes its environment and becomes the program it is given.
+static void in_place(void) {
+  char text[64];
+  char out[256];
+  int fd, st = 0;
+  char* print[] = {(char*)"env", (char*)"SPAWN=here", (char*)"env", (char*)"-u", (char*)"PATH",
+                   (char*)"/system/bin/printenv", (char*)"SPAWN", (char*)"PATH", NULL};
+  pid_t pid = start(print, &fd);
+  read_all(fd, out, sizeof(out) - 1);
+  close(fd);
+  pid_t w = waitpid(pid, &st, 0);
+  printf("in-place [%s] %s\n", out, status_text(w, pid, st, text, sizeof(text)));
+
+  // The program writes, closes its output and stays: the reader sees the
+  // end although two processes are left.
+  char* closes[] = {(char*)"env", (char*)"sh", (char*)"-c",
+                    (char*)"echo up; exec >&- 2>&-; sleep 60", NULL};
+  pid = start(closes, &fd);
+  int n = read_all(fd, out, sizeof(out) - 1);
+  close(fd);
+  w = waitpid(pid, &st, WNOHANG);
+  printf("closed-output [%.*s] %s\n", n, out, w == 0 ? "running" : "ended");
+
+  // A signal to the pid ends the program, not only the process that became
+  // it: nothing holds the output any more.
+  kill(pid, SIGTERM);
+  w = waitpid(pid, &st, 0);
+  printf("closed-output-killed %s\n", status_text(w, pid, st, text, sizeof(text)));
+  char* stays[] = {(char*)"env", (char*)"sh", (char*)"-c", (char*)"echo up; sleep 60; echo late", NULL};
+  pid = start(stays, &fd);
+  char up[4] = "";
+  read(fd, up, 3);
+  kill(pid, SIGTERM);
+  w = waitpid(pid, &st, 0);
+  read_all(fd, out, sizeof(out) - 1);
+  close(fd);
+  printf("killed [%.2s|%s] %s\n", up, out, status_text(w, pid, st, text, sizeof(text)));
 }
 
 int main(void) {
@@ -79,6 +135,8 @@ int main(void) {
   __system_property_get("ro.build.version.sdk", mine);
   printf("spawn [%s] %s\n", out, status_text(w, pid, st, text, sizeof(text)));
   printf("parent [%s]\n", mine);
+
+  in_place();
 
   // vfork and execve of a program that does not exist: the child exits.
   pid_t v = vfork();

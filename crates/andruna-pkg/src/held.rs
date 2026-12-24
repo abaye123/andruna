@@ -24,6 +24,8 @@ use windows::Win32::Storage::FileSystem::{
 
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+/// Windows does not follow the reparse point.
+const ERROR_CANT_ACCESS_FILE: i32 = 1920;
 const DELETE: u32 = 0x0001_0000;
 const GENERIC_WRITE: u32 = 0x4000_0000;
 
@@ -63,6 +65,10 @@ impl HeldDir {
             Ok(m) if m.is_dir() => {}
             Ok(_) => return Ok(None),
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            // A link as lx makes them (ADR 0275) is in its place or above.
+            Err(e) if e.raw_os_error() == Some(ERROR_CANT_ACCESS_FILE) => {
+                return Err(io::Error::new(io::ErrorKind::PermissionDenied, LeadsOut));
+            }
             Err(e) => return Err(e),
         }
         let own = data.parent().ok_or(io::ErrorKind::InvalidInput)?;

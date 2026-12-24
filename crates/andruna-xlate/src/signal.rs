@@ -15,6 +15,14 @@
 //!   `SA_ONSTACK`, so it also runs when the fault is the end of the arm64
 //!   stack (ADR 0232). When there is no stack for its frame, the process
 //!   ends by SIGSEGV, as on Linux.
+//! - A signal sent to the thread (`tgkill`, `raise`, a timer) arrives while
+//!   guest code waits for a host function or a system call. Its handler
+//!   runs as a nested call, on the alternate stack for `SA_ONSTACK` as
+//!   above, with the guest registers of that call in its `ucontext`:
+//!   a garbage collector finds there what only registers hold, and Go's
+//!   runtime ends the process when such a handler is on another stack than
+//!   it asked for. The host's own part ([`relay`]) stays on the host's
+//!   stack, so that the guest has the alternate one for itself.
 //! - `brk` and undefined instructions become SIGTRAP and SIGILL the same way,
 //!   and a misaligned emulated atomic (ADR 0216) SIGBUS with `BUS_ADRALN`.
 //! - A fault inside a host function that guest code called (x64 `memcpy`
@@ -43,6 +51,7 @@ use crate::{intrinsics, registry};
 pub const SIGILL: i32 = 4;
 pub const SIGTRAP: i32 = 5;
 pub const SIGBUS: i32 = 7;
+const SIGFPE: i32 = 8;
 pub const SIGSEGV: i32 = 11;
 const SA_SIGINFO: u32 = 4;
 const SA_ONSTACK: u32 = 0x0800_0000;
@@ -115,6 +124,11 @@ pub(crate) fn sigaction_impl(sig: i32, act: u64, oact: u64) -> i32 {
             let mut h = a;
             h.handler = relay as usize as u64;
             h.flags |= SA_SIGINFO;
+            if !raised_by_faults(sig) {
+                // The alternate stack is for the guest's handler. Only a
+                // fault can come where the host's stack has no room left.
+                h.flags &= !SA_ONSTACK;
+            }
             let r = host_call3(
                 host,
                 sig as u64,
@@ -174,19 +188,24 @@ extern "sysv64" fn relay(sig: i32, info: *const u8, uc: *mut u8) {
 
 /// The signal of a fault in a host function that guest code called, to
 /// be delivered at the call once the function's frames are given up.
+#[derive(Clone, Copy)]
 pub(crate) struct Abandoned {
     sig: i32,
     si: [u8; 128],
     action: SigAction,
 }
 
+/// Whether a fault of an instruction raises signal `sig`.
+fn raised_by_faults(sig: i32) -> bool {
+    matches!(sig, SIGSEGV | SIGBUS | SIGILL | SIGFPE | SIGTRAP)
+}
+
 /// Whether siginfo `si` of signal `sig` is a fault of the interrupted
 /// instruction (sent by the kernel with a positive `si_code`), not a
 /// signal sent with `kill`, `tgkill` or `sigqueue`.
 fn is_fault(sig: i32, si: &[u8; 128]) -> bool {
-    const SIGFPE: i32 = 8;
     let code = i32::from_ne_bytes([si[8], si[9], si[10], si[11]]);
-    matches!(sig, SIGSEGV | SIGBUS | SIGILL | SIGFPE | SIGTRAP) && code > 0
+    raised_by_faults(sig) && code > 0
 }
 
 /// For a fault inside a host function that guest code called on this
@@ -224,7 +243,7 @@ unsafe fn abandon_host_call(
              is given up and the guest handler runs at it"
         );
     }
-    cpu.abandoned = Some(Abandoned {
+    cpu::set_abandoned(Abandoned {
         sig,
         si: *si,
         action: *a,
@@ -239,14 +258,20 @@ pub(crate) fn deliver_abandoned(cpu: &mut Cpu, a: Abandoned, state: XlState) {
 }
 
 /// Runs the guest handler `a` for an asynchronous signal (from the host):
-/// a nested call, without an interrupted guest context.
+/// a nested call. The guest code that waits for the host is not resumed
+/// from the handler's `ucontext`: changes there have no effect.
 fn deliver_nested(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128]) {
+    let state = cpu.waiting_state();
+    let Some((stack, sp)) = frame_address(a, state.sp) else {
+        no_stack(cpu, sig, &state, "sent to the thread");
+    };
     reset_if_oneshot(sig, a);
-    let sp = (cpu.free_sp().saturating_sub(256 + FRAME as u64)) & !15;
     let mut frame = vec![0u8; FRAME];
     frame[..128].copy_from_slice(si);
-    // SAFETY: the area below the current guest stack pointer belongs to the
-    // guest stack (AAPCS64 code keeps nothing there).
+    write_mcontext(&mut frame[128..], &state, 0);
+    // SAFETY: writable memory (checked by `frame_address`) at the top of the
+    // unused alternate stack or below the current guest stack pointer, where
+    // AAPCS64 code keeps nothing.
     unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), sp as *mut u8, FRAME) };
     let mut x = [0u64; 8];
     x[0] = sig as u64;
@@ -254,13 +279,25 @@ fn deliver_nested(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128]) {
     x[2] = sp + 128;
     // The handler's stack starts below the frame. A longjmp out of it is
     // noticed by the longjmp override (`left_nested_handler`).
-    let outer = core::mem::replace(&mut cpu.nested_signal_sp, sp);
+    let outer = cpu.nested_handler.replace((stack, sp));
     let _ = cpu.call_below(a.handler, &x, &[[0; 2]; 8], &[], Some(sp));
-    cpu.nested_signal_sp = outer;
+    cpu.nested_handler = outer;
+}
+
+/// Ends the process: signal `sig` has a handler and no stack to run it on.
+fn no_stack(cpu: &Cpu, sig: i32, state: &XlState, at: &str) -> ! {
+    report(
+        state,
+        &format!(
+            "SIGSEGV: no stack for the handler of signal {sig} ({at}){}",
+            cpu.overflow_note(state.sp)
+        ),
+    );
+    terminate(SIGSEGV)
 }
 
 /// Called by the longjmp override with the guest stack pointer it goes
-/// to: a jump above the frame of a handler run as a nested call
+/// to: a jump out of the stack of a handler run as a nested call
 /// ([`deliver_nested`]) leaves that handler without returning, so the
 /// host frames below it stay on the thread's stack and the guest code
 /// goes on inside the nested call. Not supported (docs/plan/quality-debt.md,
@@ -269,8 +306,9 @@ fn deliver_nested(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128]) {
 pub(crate) fn left_nested_handler(cpu: &Cpu, target_sp: u64) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static TOLD: AtomicBool = AtomicBool::new(false);
-    if cpu.nested_signal_sp != 0
-        && target_sp > cpu.nested_signal_sp
+    if cpu
+        .nested_handler
+        .is_some_and(|(stack, sp)| !(stack..=sp).contains(&target_sp))
         && !TOLD.swap(true, Ordering::Relaxed)
     {
         eprintln!(
@@ -296,16 +334,8 @@ fn deliver_in_loop(cpu: &mut Cpu, sig: i32, a: &SigAction, si: &[u8; 128], state
             describe(a.handler)
         );
     }
-    let Some(sp) = frame_address(a, state.sp) else {
-        report(
-            &state,
-            &format!(
-                "SIGSEGV: no stack for the handler of signal {sig} (address {:#x}){}",
-                fault_addr(si),
-                cpu.overflow_note(state.sp)
-            ),
-        );
-        terminate(SIGSEGV);
+    let Some((_, sp)) = frame_address(a, state.sp) else {
+        no_stack(cpu, sig, &state, &format!("address {:#x}", fault_addr(si)));
     };
     reset_if_oneshot(sig, a);
     let mut frame = vec![0u8; FRAME];
@@ -336,32 +366,39 @@ fn terminate(sig: i32) -> ! {
 /// Where the frame of a signal goes that interrupts guest code with the
 /// stack pointer `sp`: the top of the alternate stack for an `SA_ONSTACK`
 /// action, unless the guest or (for a handler run from host code) the host
-/// is on it already, else below `sp`. `None` without writable memory there.
-fn frame_address(a: &SigAction, sp: u64) -> Option<u64> {
+/// is on it already, else below `sp`. Returns the lowest address of the
+/// alternate stack (0 for the other one) and the frame's; `None` without
+/// writable memory there, or when both are on the alternate stack: the host's
+/// frames start right below `sp` then (andruna-lx's `guest_on`) and grow on
+/// while the handler runs, so there is no place for its own.
+fn frame_address(a: &SigAction, sp: u64) -> Option<(u64, u64)> {
     let marker = 0u8;
     let host_sp = &marker as *const u8 as u64;
-    let alt = (a.flags & SA_ONSTACK != 0)
-        .then(registry::signal_host)
-        .flatten()
-        .and_then(|h| (h.alternate_stack)())
+    let alternate = registry::signal_host().and_then(|h| (h.alternate_stack)());
+    if alternate.is_some_and(|(lo, size)| [sp, host_sp].iter().all(|p| (lo..lo + size).contains(p)))
+    {
+        return None;
+    }
+    let alt = alternate
+        .filter(|_| a.flags & SA_ONSTACK != 0)
         .filter(|&(lo, size)| !(lo..lo + size).contains(&sp))
         .filter(|&(lo, size)| !(lo..lo + size).contains(&host_sp));
-    let at = match alt {
+    let (stack, at) = match alt {
         Some((lo, size)) => {
             let at = (lo + size).checked_sub(FRAME as u64)? & !15;
             if at < lo {
                 return None;
             }
-            at
+            (lo, at)
         }
-        None => sp.checked_sub(256 + FRAME as u64)? & !15,
+        None => (0, sp.checked_sub(256 + FRAME as u64)? & !15),
     };
     // A frame spans at most three pages.
     (at..at + FRAME as u64)
         .step_by(4096)
         .chain([at + FRAME as u64 - 1])
         .all(is_writable)
-        .then_some(at)
+        .then_some((stack, at))
 }
 
 /// Whether the page at `addr` takes writes, or will on its first touch (lx

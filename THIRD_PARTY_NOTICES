@@ -84,6 +84,9 @@ the runtime".
   license, and the Unicode data terms for the character width table in
   src/expr.c - NOTICE. MirOS is allowed for mksh only (ADR 0226). Built
   with Andruna's patch in patches/external/mksh
+- toybox (libtoybox.so and the other commands of the guest's /system/bin,
+  in the installer's art\system-bin folder) - platform/external/toybox -
+  0BSD - LICENSE
 - fdlibm (in libopenjdk) - platform/external/fdlibm - permissive notice -
   NOTICE
 - fmtlib - platform/external/fmtlib - MIT - LICENSE
@@ -268,7 +271,10 @@ they ship.
 - libmediandk.so (ADR 0198): the media formats and codec descriptions of the
   NDK (media/ndk), libmedia's codec capabilities and
   libstagefright_foundation - platform/frameworks/av - Apache-2.0 - file
-  headers; libsync.so - platform/system/core libsync - Apache-2.0 - NOTICE
+  headers; libcamera2ndk.so: the NDK's camera headers (camera/ndk) -
+  platform/frameworks/av - Apache-2.0 - NOTICE, and libcamera_metadata as
+  listed above; libsync.so - platform/system/core libsync - Apache-2.0 -
+  NOTICE
 - RenderScript (ADR 0222): libRS.so, libRS_internal.so, libRSDriver.so,
   libRSCpuRef.so and libRSCacheDir.so - platform/frameworks/rs -
   Apache-2.0 - file headers (rsg-generator, a build tool, generates part of
@@ -7285,6 +7291,23 @@ mksh (platform/external/mksh, NOTICE)
   shall not be used in advertising or otherwise to promote the sale,
   use or other dealings in these Data Files or Software without prior
   written authorization of the copyright holder.
+
+========================================================================
+toybox (platform/external/toybox, LICENSE)
+========================================================================
+
+  Copyright (C) 2006, 2019 by Rob Landley <rob@landley.net>
+
+  Permission to use, copy, modify, and/or distribute this software for any
+  purpose with or without fee is hereby granted.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+  WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+  MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+  WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+  ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+  OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ========================================================================
 Expat (platform/external/expat, COPYING)

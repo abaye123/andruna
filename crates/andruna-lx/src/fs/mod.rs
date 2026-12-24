@@ -4,10 +4,8 @@
 //!
 //! - Permission bits are not stored; `stat` reports fixed modes (see
 //!   [`file::stat_from_info`]) and the `mode` argument of `open` is ignored.
-//! - Symbolic links are not resolved by lx yet. Windows follows its own
-//!   symbolic links on open; `O_NOFOLLOW` and `AT_SYMLINK_NOFOLLOW` detect
-//!   them (`ELOOP`, `S_IFLNK`).
-//! - `..` is resolved lexically ([`path::normalize`]).
+//! - `..` is resolved lexically, behind a symbolic link only by where the
+//!   link leads ([`links`]): `missing/..` is no error.
 //! - `*at` calls relative to a directory descriptor use the directory's
 //!   path at open time; a directory renamed while open is not followed.
 //! - `O_DIRECT` is accepted and ignored (I/O stays buffered).
@@ -18,6 +16,7 @@ pub mod data;
 pub mod dev;
 pub mod fifo;
 pub mod file;
+pub(crate) mod links;
 pub mod locks;
 pub mod modes;
 pub mod mount;
@@ -33,6 +32,7 @@ pub mod transfer;
 pub mod xattr;
 
 pub use fifo::mknodat;
+pub use links::{on_shared_storage, readlinkat, symlinkat};
 pub use modes::{fchmod, fchmodat, fchown, fchownat, umask};
 pub use names::*;
 pub use statfs::{fstatfs, statfs};
@@ -77,13 +77,20 @@ pub fn set_cwd(dir: &str) -> SysResult<()> {
 /// `chdir`: the directory must exist (`ENOENT`) and be a directory
 /// (`ENOTDIR`).
 pub fn chdir(path: &[u8]) -> SysResult<()> {
+    let dir = directory(path)?;
+    *util::write(&CWD) = dir;
+    Ok(())
+}
+
+/// The absolute path of the directory that `path` leads to, as `getcwd`
+/// gives it after a `chdir` there: without the links on the way.
+pub(crate) fn directory(path: &[u8]) -> SysResult<Vec<u8>> {
     let st = fstatat(AT_FDCWD, path, 0)?;
     if st.mode & crate::linux::stat::S_IFMT != crate::linux::stat::S_IFDIR {
         return Err(Errno::ENOTDIR);
     }
-    let p = normalize(&cwd(), path)?;
-    *util::write(&CWD) = p.to_bytes();
-    Ok(())
+    let p = linux_at(AT_FDCWD, path)?;
+    Ok(links::follow(&p, true)?.unwrap_or(p).to_bytes())
 }
 
 /// The working directory, an absolute Linux path.
@@ -120,7 +127,7 @@ fn linux_at(dirfd: i32, path: &[u8]) -> SysResult<LinuxPath> {
         let f = FDS.get(dirfd)?;
         f.ops().dir_path().ok_or(Errno::ENOTDIR)?.to_vec()
     };
-    normalize(&base, path)
+    links::normalize_through(&base, path)
 }
 
 fn resolve_at(dirfd: i32, path: &[u8]) -> SysResult<Resolved> {
@@ -357,6 +364,12 @@ fn open_handle(
 
 /// `openat`. Returns the new descriptor.
 pub fn openat(dirfd: i32, path: &[u8], flags: u32, mode: u32) -> SysResult<i32> {
+    links::following(dirfd, path, flags & O_NOFOLLOW == 0, |d, p| {
+        open_at(d, p, flags, mode)
+    })
+}
+
+fn open_at(dirfd: i32, path: &[u8], flags: u32, mode: u32) -> SysResult<i32> {
     if flags & __O_TMPFILE != 0 {
         return open_tmpfile(dirfd, path, flags, mode);
     }
@@ -444,7 +457,10 @@ pub fn openat(dirfd: i32, path: &[u8], flags: u32, mode: u32) -> SysResult<i32> 
         }
         Box::new(Directory::new(h, r.linux.to_bytes()))
     } else {
-        if flags & O_DIRECTORY != 0 || r.linux.trailing_slash {
+        if r.linux.trailing_slash {
+            return Err(links::no_directory(&info));
+        }
+        if flags & O_DIRECTORY != 0 {
             return Err(Errno::ENOTDIR);
         }
         if fifo::is_fifo(&info) && !path_only {
@@ -509,6 +525,13 @@ pub fn fstatat(dirfd: i32, path: &[u8], flags: u32) -> SysResult<StatData> {
     if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | AT_NO_AUTOMOUNT) != 0 {
         return Err(Errno::EINVAL);
     }
+    links::following(dirfd, path, flags & AT_SYMLINK_NOFOLLOW == 0, |d, p| {
+        stat_at(d, p, flags)
+    })
+}
+
+/// [`fstatat`], which ends with `ELOOP` at a link of lx's.
+fn stat_at(dirfd: i32, path: &[u8], flags: u32) -> SysResult<StatData> {
     if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
         if dirfd == AT_FDCWD {
             return fstatat(AT_FDCWD, b".", flags & !AT_EMPTY_PATH);
@@ -523,7 +546,8 @@ pub fn fstatat(dirfd: i32, path: &[u8], flags: u32) -> SysResult<StatData> {
         return Ok(proc::stat(&node));
     }
     if let Ok(linux) = linux_at(dirfd, path)
-        && let Some(st) = dev::registered_stat(&linux)
+        && let Some(st) =
+            dev::registered_stat(&linux).or_else(|| crate::socket::registered_stat(&linux))
     {
         return Ok(st);
     }
@@ -544,14 +568,14 @@ pub fn fstatat(dirfd: i32, path: &[u8], flags: u32) -> SysResult<StatData> {
     };
     // FILE_READ_EA shows the stored mode; a file that grants only its
     // attributes is still reported, with the derived mode.
-    let (_h, info) = match open(FILE_READ_ATTRIBUTES.0 | FILE_READ_EA.0) {
+    let (h, info) = match open(FILE_READ_ATTRIBUTES.0 | FILE_READ_EA.0) {
         Err(e) if e == Errno::EACCES => open(FILE_READ_ATTRIBUTES.0)?,
         r => r?,
     };
     if r.linux.trailing_slash && !info.directory {
-        return Err(Errno::ENOTDIR);
+        return Err(links::no_directory(&info));
     }
-    let mut st = stat_from_info(&info);
+    let mut st = file::stat_of(&h, &info)?;
     // The installation records no modes; Android's programs are 0755
     // (a shell looks for the execute bits before it runs one).
     if info.mode.is_none()
@@ -578,7 +602,11 @@ pub(crate) struct WatchTarget {
 /// Resolves `path` for an inotify watch (following a final symbolic link
 /// when `follow`).
 pub(crate) fn watch_target(path: &[u8], follow: bool) -> SysResult<WatchTarget> {
-    let r = resolve_at(AT_FDCWD, path)?;
+    links::following(AT_FDCWD, path, follow, |d, p| watched(d, p, follow))
+}
+
+fn watched(dirfd: i32, path: &[u8], follow: bool) -> SysResult<WatchTarget> {
+    let r = resolve_at(dirfd, path)?;
     let (_h, info) = open_handle(
         &r,
         FILE_READ_ATTRIBUTES.0,
@@ -1085,68 +1113,6 @@ pub(crate) mod tests {
         );
         assert_eq!(faccessat(AT_FDCWD, b"/none", F_OK, 0), Err(Errno::ENOENT));
         assert_eq!(faccessat(AT_FDCWD, e.as_bytes(), 8, 0), Err(Errno::EINVAL));
-    }
-
-    #[test]
-    fn symbolic_links() {
-        let d = test_dir("links");
-        let target = format!("{d}/t.txt");
-        close(open(&target, O_CREAT | O_WRONLY).unwrap()).unwrap();
-        let link = format!("{d}/l");
-        match symlinkat(b"t.txt", AT_FDCWD, link.as_bytes()) {
-            Err(Errno::EPERM) => {
-                // Windows refuses links without developer mode or the
-                // privilege: lx reports EPERM, as Linux does on file systems
-                // without links. Nothing else to check here.
-                eprintln!("symbolic links are not available to this user");
-                return;
-            }
-            r => assert_eq!(r, Ok(())),
-        }
-        assert_eq!(
-            readlinkat(AT_FDCWD, link.as_bytes(), 100),
-            Ok(b"t.txt".to_vec())
-        );
-        assert_eq!(readlinkat(AT_FDCWD, link.as_bytes(), 2), Ok(b"t.".to_vec()));
-        assert_eq!(
-            readlinkat(AT_FDCWD, target.as_bytes(), 100),
-            Err(Errno::EINVAL)
-        );
-        assert_eq!(
-            symlinkat(b"t.txt", AT_FDCWD, link.as_bytes()),
-            Err(Errno::EEXIST)
-        );
-        let st = fstatat(AT_FDCWD, link.as_bytes(), AT_SYMLINK_NOFOLLOW).unwrap();
-        assert_eq!(st.mode & S_IFMT, crate::linux::stat::S_IFLNK);
-        // Opening follows the link (Windows resolves it).
-        let fd = open(&link, O_WRONLY).unwrap();
-        write_all(fd, b"via link");
-        close(fd).unwrap();
-        assert_eq!(fstatat(AT_FDCWD, target.as_bytes(), 0).unwrap().size, 8);
-        // Absolute targets round-trip through the mount table.
-        let abs = format!("{d}/abs");
-        symlinkat(target.as_bytes(), AT_FDCWD, abs.as_bytes()).unwrap();
-        assert_eq!(
-            readlinkat(AT_FDCWD, abs.as_bytes(), 200),
-            Ok(target.as_bytes().to_vec())
-        );
-        // Relative targets with directories.
-        let rel = format!("{d}/rel");
-        symlinkat(b"../links/t.txt", AT_FDCWD, rel.as_bytes()).unwrap();
-        assert_eq!(
-            readlinkat(AT_FDCWD, rel.as_bytes(), 200),
-            Ok(b"../links/t.txt".to_vec())
-        );
-        // unlink removes the link, not the target.
-        unlinkat(AT_FDCWD, link.as_bytes(), 0).unwrap();
-        assert!(fstatat(AT_FDCWD, target.as_bytes(), 0).is_ok());
-        // A dangling link can be created and read.
-        let dangling = format!("{d}/dangling");
-        symlinkat(b"missing", AT_FDCWD, dangling.as_bytes()).unwrap();
-        assert_eq!(
-            readlinkat(AT_FDCWD, dangling.as_bytes(), 100),
-            Ok(b"missing".to_vec())
-        );
     }
 
     /// Windows I/O does not fault in reserved pages: reads into and writes

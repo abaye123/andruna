@@ -55,6 +55,7 @@ Ninja.
 
 import argparse
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -409,11 +410,26 @@ FRAMEWORK_FILES = ("framework.jar", "framework-location.jar", "framework-telecom
                    "org.apache.http.legacy.jar")
 
 
+# SELinux's commands, which Andruna's toybox does not have (ADR 0276).
+TOYBOX_LEFT_OUT = {"chcon", "getenforce", "load_policy", "restorecon", "runcon", "setenforce"}
+
+
+def toybox_names(bp):
+    """The names under which Android installs toybox in /system/bin: the
+    list of links in its Android.bp."""
+    m = re.search(r"^toybox_symlinks = \[\n(.*?)^\]", bp, re.M | re.S)
+    names = re.findall(r'"([^"]+)"', m.group(1)) if m else []
+    if not names:
+        raise SystemExit("external/toybox/Android.bp has no list toybox_symlinks")
+    return [n for n in names if n not in TOYBOX_LEFT_OUT]
+
+
 def step_framework(arch, out):
     """The framework's natives built so far, staged into the ART root:
     lib64 (the .so files), bin (andruna_app_process), system-bin (getprop,
-    mounted as the guest's /system/bin) and framework (the jars and
-    framework-res.apk, mounted as the guest's /system/framework)."""
+    the shell and toybox's commands, mounted as the guest's /system/bin) and
+    framework (the jars and framework-res.apk, mounted as the guest's
+    /system/framework)."""
     root = out / "art-root"
     system = out / "system-root"
     if CHECK_DIR and not (system / "lib64" / "libbinder.so").exists():
@@ -443,6 +459,12 @@ def step_framework(arch, out):
     if (b / "out-system-bin").is_dir():
         for f in (b / "out-system-bin").iterdir():
             shutil.copy2(f, sysbin / f.name)
+        # Links on Android. Each is a copy of a program of a few KiB here.
+        bp = (AOSP / "external/toybox/Android.bp").read_text(encoding="utf-8")
+        for name in toybox_names(bp):
+            if (b / "out-system-bin" / name).exists():
+                raise SystemExit(f"toybox's {name} would replace Andruna's own program in system-bin")
+            shutil.copy2(sysbin / "toybox", sysbin / name)
     fw = Path(os.environ.get("ANDRUNA_FRAMEWORK_OUT", ROOT / "out" / "framework"))
     (root / "framework").mkdir(parents=True, exist_ok=True)
     # A boot image extension compiled from earlier jars no longer matches

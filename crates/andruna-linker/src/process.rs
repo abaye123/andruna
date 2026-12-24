@@ -159,12 +159,12 @@ fn hwcaps() -> (u64, u64) {
 
 /// Writes the initial stack block below `top`; returns it and the new
 /// top (below the block).
-fn build_block(top: u64, args: &[String], env: &[String], hwcap: (u64, u64)) -> Startup {
+fn build_block(top: u64, args: &[Vec<u8>], env: &[Vec<u8>], hwcap: (u64, u64)) -> Startup {
     let mut strings: Vec<u8> = Vec::new();
     let mut offs = Vec::new();
     for s in args.iter().chain(env.iter()) {
         offs.push(strings.len() as u64);
-        strings.extend_from_slice(s.as_bytes());
+        strings.extend_from_slice(s);
         strings.push(0);
     }
     let args_len: u64 = args.iter().map(|a| a.len() as u64 + 1).sum();
@@ -248,8 +248,9 @@ fn build_block(top: u64, args: &[String], env: &[String], hwcap: (u64, u64)) -> 
 pub struct Program {
     pub config: Config,
     pub exe: String,
-    pub args: Vec<String>,
-    pub env: Vec<String>,
+    /// Any bytes, as on Linux.
+    pub args: Vec<Vec<u8>>,
+    pub env: Vec<Vec<u8>>,
 }
 
 struct MainCtx {
@@ -394,7 +395,7 @@ mod tests {
         let st = GuestStack::new(1 << 16).unwrap();
         let s = build_block(
             st.top(),
-            &["prog".into(), "a".into()],
+            &["prog".into(), b"\xf4ar".to_vec()],
             &["X=1".into()],
             (5, 0),
         );
@@ -404,6 +405,8 @@ mod tests {
             assert_eq!(*w, 2);
             let a0 = core::ffi::CStr::from_ptr(*w.add(1) as *const core::ffi::c_char);
             assert_eq!(a0.to_str().unwrap(), "prog");
+            let a1 = core::ffi::CStr::from_ptr(*w.add(2) as *const core::ffi::c_char);
+            assert_eq!(a1.to_bytes(), b"\xf4ar");
             assert_eq!(*w.add(3), 0);
             let e0 = core::ffi::CStr::from_ptr(*w.add(4) as *const core::ffi::c_char);
             assert_eq!(e0.to_str().unwrap(), "X=1");

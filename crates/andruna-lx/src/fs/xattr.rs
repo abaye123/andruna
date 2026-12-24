@@ -82,17 +82,23 @@ fn name_of(name: &[u8]) -> SysResult<Name<'_>> {
 fn open_target(t: Target, access: u32) -> SysResult<Option<(OwnedHandle, bool)>> {
     let (h, info) = match t {
         Target::Path { path, follow } => {
-            if proc_lookup(AT_FDCWD, path, !follow)?.is_some() {
+            let found = super::links::following(AT_FDCWD, path, follow, |d, p| {
+                if proc_lookup(d, p, !follow)?.is_some() {
+                    return Ok(None);
+                }
+                open_handle(
+                    &resolve_at(d, p)?,
+                    FILE_READ_ATTRIBUTES.0 | access,
+                    OPEN_EXISTING,
+                    FILE_FLAGS_AND_ATTRIBUTES(0),
+                    !follow,
+                )
+                .map(Some)
+            })?;
+            let Some(found) = found else {
                 return Ok(None);
-            }
-            let r = resolve_at(AT_FDCWD, path)?;
-            open_handle(
-                &r,
-                FILE_READ_ATTRIBUTES.0 | access,
-                OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(0),
-                !follow,
-            )?
+            };
+            found
         }
         Target::Fd(fd) => {
             let f = FDS.get(fd)?;

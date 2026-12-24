@@ -31,8 +31,10 @@
 //! # Deviations from Linux
 //!
 //! - `fork` (and clone without `CLONE_VM`) is `ENOSYS`.
-//! - `execve` outside a `vfork` child is `ENOSYS`: this process cannot be
-//!   replaced.
+//! - `execve` outside a `vfork` child runs the program in a new process
+//!   too, and this one stays in its place until it ends ([`replace`]): the
+//!   program sees another pid than its parent. In an app's process, and
+//!   with other threads running, it is `ENOSYS`.
 //! - The pid a `vfork` child sees for itself before `execve` is not the
 //!   pid its parent gets (the program's process does not exist yet).
 //! - Only descriptors of files, directories, devices, standard streams and
@@ -48,6 +50,7 @@
 mod adopt;
 pub mod exec;
 mod pump;
+mod replace;
 mod spawn;
 pub mod start;
 pub mod status;
@@ -59,6 +62,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use crate::errno::{Errno, SysResult};
+use crate::ffi::path_arg;
 use crate::linux::info::{Rusage, Timeval};
 use crate::linux::signal::{SA_NOCLDWAIT, SIG_IGN, SIGCHLD, SIGCONT, SigInfo};
 use crate::linux::syscall_nr::Sysno;
@@ -279,8 +283,9 @@ pub(crate) unsafe fn syscall(sysno: Sysno, a: [i64; 6]) -> Option<SysResult<i64>
             Sysno::Getpgrp => Ok(i64::from(crate::process::pgid())),
             Sysno::Setsid => crate::process::setsid().map(i64::from),
             Sysno::Getsid => getsid(int(0)).map(i64::from),
-            // This process cannot be replaced by another program.
-            Sysno::Execve | Sysno::Execveat => Err(Errno::ENOSYS),
+            Sysno::Execve => path_arg(a[0] as *const core::ffi::c_char)
+                .and_then(|p| replace::execve(p, ptr(1), ptr(2))),
+            Sysno::Execveat => Err(Errno::ENOSYS),
             Sysno::Fchdir => fchdir(int(0)).map(|()| 0),
             Sysno::CloseRange => crate::fd::FDS
                 .close_range(a[0] as u32, a[1] as u32, a[2] as u32)

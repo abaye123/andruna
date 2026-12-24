@@ -50,13 +50,35 @@ Windows process can do on one thread.
 - **`fork`** stays `ENOSYS`, an honest failure. bionic's `posix_spawn`
   always uses `vfork` (patch 0008); `clone(CLONE_VM | CLONE_VFORK, fn)`
   is `vfork` followed by `fn` in the child. `execve` outside a `vfork`
-  child is `ENOSYS`: the process cannot be replaced.
+  child is `ENOSYS`: the process cannot be replaced (amended below).
 - **`/system/bin`** is mounted read-only from the ART root's
   `system-bin`, built by the framework stage. It has `getprop`, written
   for Andruna, which prints the properties bionic maps, and since
   [ADR 0226](0226-mksh-as-the-guest-shell.md) mksh as `sh` (the
-  maintainer allowed its MirOS license). toybox is not there yet: it is
-  0BSD and can come from the farm in a later change.
+  maintainer allowed its MirOS license) and since
+  [ADR 0276](0276-toybox-the-commands-of-system-bin.md) toybox's commands.
+
+## Amendment, 2026-12-24 (proposed): a program that becomes another one
+`env`, `nice`, `nohup` and `setsid` change something about themselves and
+then call `execve` without `vfork`. A Windows process cannot become another
+program, but its parent sees little of it: the pid, when it ends, and how.
+- **`execve` of a program's own process** starts the new program in a
+  process of its own, by the same way as a child's. The caller stays in
+  its place and runs none of its code any more: it closes its descriptors,
+  so that whoever reads the program's output sees its end in time, waits,
+  and ends with the same status. The new program is in a job that ends with
+  the caller, so to end the one ends both; what the program itself left
+  running goes on, as on Linux.
+- **An app's own process** still gets `ENOSYS`: its windows and services
+  belong to it. So does a program with more than one thread, whose other
+  threads Linux would end first.
+- **What differs:** the program has another pid than its caller had, and a
+  stop or a signal that a handler should see does not reach it.
+- **Arguments and environment are bytes** from the start record to the
+  program's stack; they were turned into text on the way, which changes
+  those that are not UTF-8.
+- **`/proc/self/exe`** can be executed, as can the other links of `/proc`
+  that lead to a file.
 
 ## Consequences
 - `Runtime.exec`, `ProcessBuilder` and `posix_spawn` of the programs that

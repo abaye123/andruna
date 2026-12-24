@@ -863,6 +863,70 @@ mod tests {
         }
     }
 
+    /// The links apps make through lx (ADR 0275), which Windows does not
+    /// follow and reports with an error of its own.
+    #[test]
+    fn a_link_of_lx_is_deleted_and_never_followed() {
+        use andruna_lx::fs::{mount, symlinkat};
+        use andruna_lx::linux::fcntl::AT_FDCWD;
+        let t = Tree::new("lx-links");
+        mount::mount("/lx-links", &t.0).unwrap();
+        let link = |at: &Path, to: &str| {
+            let at = at.strip_prefix(&t.0).unwrap().to_str().unwrap();
+            let at = format!("/lx-links/{}", at.replace('\\', "/"));
+            symlinkat(to.as_bytes(), AT_FDCWD, at.as_bytes()).unwrap();
+        };
+        let c = t.cache();
+        link(&c.join("dir"), "/lx-links/other");
+        link(&c.join("sub/file"), "/lx-links/other/keep.txt");
+        link(&c.join("none"), "missing");
+        let r = empty_dir(&t.data(), &c);
+        assert_eq!((r.failed, r.first_error), (0, None));
+        assert_eq!(fs::read_dir(&c).unwrap().count(), 0);
+        t.others_are_there();
+        // A backup counts one, saves the file beside it and goes on.
+        struct Saved(Vec<String>);
+        impl andruna_backup::walk::Visitor for Saved {
+            fn dir(&mut self, _: &andruna_backup::archive::Entry) -> andruna_backup::Result<()> {
+                Ok(())
+            }
+            fn file(
+                &mut self,
+                e: &andruna_backup::archive::Entry,
+                _: u64,
+                _: &mut fs::File,
+            ) -> andruna_backup::Result<()> {
+                self.0.push(e.path.join("/"));
+                Ok(())
+            }
+        }
+        let files = c.with_file_name("files");
+        fs::create_dir(&files).unwrap();
+        fs::write(files.join("own"), b"own").unwrap();
+        link(&files.join("current"), "/lx-links/other");
+        let choice = andruna_backup::walk::Choice {
+            package: "a.b",
+            rules: &andruna_pkg::backup_rules::Rules::default(),
+        };
+        let mut saved = Saved(Vec::new());
+        let none = &andruna_backup::NoObserver;
+        let w = andruna_backup::walk::walk(&t.data(), choice, &mut saved, none).unwrap();
+        assert_eq!((w.skipped, saved.0), (1, vec!["files/own".to_string()]));
+        // In the place of the directory, and of the one above it.
+        for at in [c.clone(), c.parent().unwrap().to_path_buf()] {
+            fs::remove_dir_all(&at).unwrap();
+            link(&at, "/lx-links/other/a.b");
+            let r = empty_dir(&t.data(), &c);
+            assert_eq!((r.freed, r.failed), (0, 1), "{at:?}: {r:?}");
+            let e = HeldDir::open(&t.data(), &c).err().unwrap();
+            assert!(andruna_pkg::held::leads_out(&e), "{e}");
+            assert!(HeldDir::create(&t.data(), &c).is_err());
+            t.others_are_there();
+            fs::remove_file(&at).unwrap();
+            fs::create_dir_all(&c).unwrap();
+        }
+    }
+
     #[test]
     fn a_directory_being_emptied_cannot_be_replaced() {
         let t = Tree::new("held");

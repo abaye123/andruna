@@ -217,10 +217,10 @@ benchmark), not in these starts.
 
 ## Not done
 
-- Public libraries not shipped: libcamera2ndk,
-  libneuralnetworks, libOpenMAXAL, libRS (an app that needs one fails
-  to load with "library not found"). libjnigraphics came with ADR 0121,
-  libmediandk, libsync and libamidi with ADR 0198, libvulkan with ADR 0265.
+- Public libraries not shipped: libneuralnetworks, libOpenMAXAL, libRS (an
+  app that needs one fails to load with "library not found").
+  libjnigraphics came with ADR 0121, libmediandk, libsync, libamidi and
+  libcamera2ndk with ADR 0198, libvulkan with ADR 0265.
 - libandroid: AFont, AActivityManager and APermissionManager are
   absent (AStorageManager, AObb, AThermal, APerformanceHint and
   ASharedMemory came with ADR 0198); the NDK sensor manager has no sensors. AChoreographer,

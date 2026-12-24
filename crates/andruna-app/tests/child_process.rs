@@ -1,11 +1,12 @@
 //! Child processes (ADR 0225): a guest program and a Java program start
 //! `/system/bin/getprop` and read its output, the Java program also
-//! through the shell (`/system/bin/sh`, ADR 0226), and the honest failures
+//! through the shell (`/system/bin/sh`, ADR 0226), and toybox's commands
+//! (ADR 0276); a program replaces itself by another; and the honest failures
 //! (`fork`, a missing program, a file the app wrote) are what Linux
 //! reports.
 //!
 //! Inputs: the ART root with the framework stage's `system-bin/getprop`
-//! and `system-bin/sh`
+//! and `system-bin/sh` and its toybox
 //! (`ANDRUNA_ART_ROOT`, default `out/guest/<arch>/art-root`; `cargo xtask
 //! fetch-guest --stage framework`), the sysroot (`out/guest/<arch>/sysroot`)
 //! and llvm-mingw (`ANDRUNA_LLVM_MINGW`, default `C:\tools\llvm-mingw`) for
@@ -123,6 +124,7 @@ fn native_program_spawns_getprop_and_fails_honestly() {
     let lib = sysroot.join("usr/lib");
     let Some(()) = need(&[
         root.join("system-bin/getprop"),
+        root.join("system-bin/toybox"),
         lib.join("libc.so"),
         lib.join("crtbegin_dynamic.o"),
         llvm.join("bin/clang.exe"),
@@ -155,6 +157,21 @@ fn native_program_spawns_getprop_and_fails_honestly() {
     assert_eq!(line(&stdout, "fork "), "fork ENOSYS");
     let spawn = line(&stdout, "spawn ");
     assert!(spawn.ends_with(" exit-0"), "{spawn}");
+    // A program that becomes another one, twice (ADR 0225, amendment).
+    assert_eq!(
+        line(&stdout, "in-place "),
+        "in-place [here] exit-1",
+        "PATH is not in the environment any more"
+    );
+    assert_eq!(
+        line(&stdout, "closed-output "),
+        "closed-output [up] running"
+    );
+    assert_eq!(
+        line(&stdout, "closed-output-killed "),
+        "closed-output-killed signal-15"
+    );
+    assert_eq!(line(&stdout, "killed "), "killed [up|] signal-15");
     // The child reads the parent's properties.
     let parent = value(line(&stdout, "parent "));
     assert!(!parent.is_empty());
@@ -179,6 +196,7 @@ fn runtime_exec_and_process_builder_run_getprop() {
         root.join("lib64/libart.so"),
         root.join("system-bin/getprop"),
         root.join("system-bin/sh"),
+        root.join("system-bin/toybox"),
         boot.clone(),
         core.clone(),
         d8.clone(),
@@ -248,5 +266,23 @@ fn runtime_exec_and_process_builder_run_getprop() {
     // The last program's status (getprop's usage error), and exit's.
     assert_eq!(line(&stdout, "shell-status "), "shell-status 1 7");
     assert_eq!(line(&stdout, "missing "), "missing ENOENT");
+    // toybox (ADR 0276).
+    for want in [
+        "files [a|b|c|2 c|2:two|two|one] 0",
+        "rename [e] 0",
+        "xargs [got x y] 0",
+        "find [one] 0",
+        "env [value] 0",
+        "nice [in] 9",
+        "env-missing [env: exec no-such-program: No such file or directory] 127",
+        "tar [] 0",
+        "untar [a|b] 0",
+        "md5sum [900150983cd24fb0d6963f7d28e17f72  -] 0",
+        "kept [there|uid=] 3",
+        "installed true []",
+    ] {
+        let name = want.split(' ').next().unwrap();
+        assert_eq!(line(&stdout, &format!("{name} ")), want);
+    }
     assert!(stdout.lines().any(|l| l == "exec done"));
 }

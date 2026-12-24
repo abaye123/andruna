@@ -1,7 +1,7 @@
-//! The NDK's symbol lists: every function AOSP's `libmediandk.map.txt` names
-//! is exported by the libmediandk.so Andruna ships (ADR 0198), so that an
-//! app linked against the NDK's stub of any API level up to the pinned one
-//! finds what it needs. And RenderScript's libraries (ADR 0222) export
+//! The NDK's symbol lists: every function AOSP's `libmediandk.map.txt` and
+//! `libcamera2ndk.map.txt` name is exported by the libraries Andruna ships
+//! (ADR 0198), so that an app linked against the NDK's stub of any API level
+//! up to the pinned one finds what it needs. And RenderScript's libraries (ADR 0222) export
 //! what libRS.map and libRS's dispatch table name (also needs
 //! frameworks/rs in third_party/aosp, `cargo xtask fetch`).
 //!
@@ -119,28 +119,43 @@ fn needed(so: &[u8]) -> Vec<String> {
         .collect()
 }
 
-#[test]
-fn libmediandk_exports_the_ndk_symbol_list() {
+/// Asserts that the shipped `<lib>.so` exports the more than `at_least`
+/// names of its symbol list in frameworks/av's `dir`.
+fn exports_its_symbol_list(lib: &str, dir: &str, at_least: usize) {
     let arch = if cfg!(target_arch = "x86_64") {
         "x64"
     } else {
         "arm64"
     };
-    let map = out().join("framework/deps/frameworks/av/media/ndk/libmediandk.map.txt");
-    let so = out().join(format!("guest/{arch}/art-root/lib64/libmediandk.so"));
+    let map = out().join(format!("framework/deps/frameworks/av/{dir}/{lib}.map.txt"));
+    let so = out().join(format!("guest/{arch}/art-root/lib64/{lib}.so"));
     let (Some(map), Some(so)) = (read(&map), read(&so)) else {
         return;
     };
     let want = wanted(&String::from_utf8(map).expect("UTF-8"));
-    assert!(want.len() > 300, "only {} names in the list", want.len());
+    assert!(
+        want.len() > at_least,
+        "{lib}: only {} names in the list",
+        want.len()
+    );
     let have = exported(&so);
     let missing: Vec<&String> = want.difference(&have).collect();
     assert!(
         missing.is_empty(),
-        "{} of {} symbols missing: {missing:?}",
+        "{lib}: {} of {} symbols missing: {missing:?}",
         missing.len(),
         want.len()
     );
+}
+
+#[test]
+fn libmediandk_exports_the_ndk_symbol_list() {
+    exports_its_symbol_list("libmediandk", "media/ndk", 300);
+}
+
+#[test]
+fn libcamera2ndk_exports_the_ndk_symbol_list() {
+    exports_its_symbol_list("libcamera2ndk", "camera/ndk", 70);
 }
 
 /// The names `loadSymbols` looks up with `dlsym(handle, "<name>")` in

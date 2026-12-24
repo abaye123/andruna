@@ -51,6 +51,20 @@ libRS, libvulkan and parts of libandroid.
   (ADR 0121: apps fall back to GLES). They stay "library not found".
   Amended 2026-12-18: libRS is built since ADR 0222 (RenderScript on the
   CPU reference driver, without a script compiler).
+  Amended 2026-12-24: libcamera2ndk is built, as follows.
+- **libcamera2ndk lists no camera.** Andruna's cameras have hardware level
+  LEGACY (ADR 0156), and `NdkCameraManager.h` says that the list may be
+  shorter than CameraManager's because the NDK "does not support some legacy
+  camera hardware". An app that has a camera path in Java or none at all
+  then starts and takes it, where the missing library kept it from starting.
+  So the manager works, its callbacks are never called, and what needs a
+  camera (characteristics by id, devices, requests, sessions) refuses its
+  argument. What an app makes without one works: outputs, targets and
+  `ACameraMetadata_fromCameraMetadata`, on a copy of the Java object's
+  buffer, with the stream lists filtered as AOSP's code does (no input
+  streams, BLOB as `AIMAGE_FORMAT_JPEG`). The source is Andruna's
+  (`aosp/guest/media/camera2ndk.cpp`), against AOSP's headers and symbol
+  list; AOSP's needs the camera service.
 
 ## Consequences
 - An app that links to libmediandk starts, and decodes with the PC's decoders.
@@ -63,4 +77,5 @@ libRS, libvulkan and parts of libandroid.
   AImageReader, audio in callback mode from a custom data source, codec
   information, the refusals, a library by descriptor and offset and into a
   reserved address), extracted, mapped from the APK, from an ABI split and as
-  arm64 code; `crates/andruna-linker/tests/guest` for the flags on bionic.
+  arm64 code; `crates/andruna-linker/tests/guest` for the flags on bionic;
+  `tests/camera-ndk-app` for libcamera2ndk beside CameraManager.
