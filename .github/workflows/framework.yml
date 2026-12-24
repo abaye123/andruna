@@ -16,6 +16,7 @@
 #   sysd draws its Activity into its task window; the screenshot is checked
 #   against tests/window-activity/reference (docs/plan/phase3/window-surfaces.md);
 #   real keys reach activities without an editor (tests/window_keys.rs).
+# guest-tests-build: the programs and tests of the next two, built once.
 # guest-tests: x64 on WARP: every other test of andruna-sysd that needs the
 #   guest, in the shards of crates/andruna-sysd/tests/guest-tests.toml
 #   (tests/guest_tests.py; ci.yml checks that none is missing there).
@@ -28,6 +29,12 @@ on:
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
+    inputs:
+      tests:
+        description: >
+          Only these guest tests, by name with commas between them (for a small
+          fix; before a merge all of them run).
+        default: ''
 
 permissions:
   contents: read
@@ -55,6 +62,7 @@ jobs:
 
   test:
     name: framework tests (${{ matrix.arch }})
+    if: ${{ !inputs.tests }}
     needs: farm
     strategy:
       fail-fast: false
@@ -91,16 +99,18 @@ jobs:
           }
           rustup show active-toolchain
 
-      - name: Cache cargo
+      # The sources of the dependencies only. `target` would be gigabytes:
+      # restoring and saving it took longer than it saved, and it pushed
+      # every other cache out of the repository's quota.
+      - name: Cache crates
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: framework-cargo-${{ matrix.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: framework-cargo-${{ matrix.arch }}-
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
 
       - name: Cache llvm-mingw
         uses: actions/cache@v4
@@ -208,9 +218,70 @@ jobs:
             out/framework/tests-${{ matrix.arch }}.txt
             out/framework/choreographer-${{ matrix.arch }}.txt
 
+  # The programs of the window and guest test jobs, built once while the
+  # farm works: building needs no guest. Paths are the same on every runner,
+  # so the tests find andruna-sysd and their files where they were built.
+  guest-tests-build:
+    name: guest tests, build (x64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TARGET: x86_64-pc-windows-gnullvm
+    steps:
+      - uses: actions/checkout@v4
+
+      # The sources of the dependencies only. `target` would be gigabytes:
+      # restoring and saving it took longer than it saved, and it pushed
+      # every other cache out of the repository's quota.
+      - name: Cache crates
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
+
+      - name: Cache llvm-mingw
+        uses: actions/cache@v4
+        with:
+          path: C:\tools\llvm-mingw
+          key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+
+      - name: llvm-mingw
+        run: cargo xtask toolchain
+
+      - name: arm64 translator JIT
+        uses: ./.github/actions/xlate-jit
+
+      - name: Programs
+        run: |
+          cargo build -p andruna-app -p andruna-linker -p andruna-launch --release --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw "the programs were not built" }
+
+      - name: Tests
+        run: |
+          python tests/guest_tests.py build --release --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw "the guest tests were not built" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-tests-built
+          path: |
+            out/guest-tests-bin
+            target/${{ env.TARGET }}/release/*.exe
+            target/debug/xtask.exe
+          if-no-files-found: error
+          retention-days: 3
+
   window:
     name: window activity (x64, WARP)
-    needs: farm
+    if: ${{ !inputs.tests }}
+    needs: [farm, guest-tests-build]
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -218,34 +289,30 @@ jobs:
         shell: pwsh
     env:
       ANDRUNA_GLES_DEVICE: warp
+      TARGET: x86_64-pc-windows-gnullvm
     steps:
       - uses: actions/checkout@v4
 
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: window-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: window-cargo-
+      - uses: actions/download-artifact@v4
+        with: { name: guest-tests-built, path: . }
 
       - uses: ./.github/actions/guest-x64
+        with:
+          target: ${{ env.TARGET }}
+          prebuilt: 'true'
 
       - name: Window activity
         timeout-minutes: 30
         run: |
           New-Item -ItemType Directory -Force out/window-activity | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_APP_EXE = "$PWD\target\$env:TARGET\release\andruna-app.exe"
           $env:ANDRUNA_REQUIRE_GUEST = "1"
           $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
           $env:ANDRUNA_WINDOW_OWNER = "app"
-          cargo test -p andruna-sysd --release --test window_activity -- --nocapture *>&1 |
+          python tests/guest_tests.py one --test window_activity -- --nocapture *>&1 |
             ForEach-Object { "$_" } | Tee-Object out/window-activity/test.txt
           $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log, window.png -ErrorAction SilentlyContinue |
+          Get-ChildItem target/$env:TARGET/tmp -Recurse -Include sysd.log, window.png -ErrorAction SilentlyContinue |
             Copy-Item -Destination out/window-activity
           "``````text" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           Get-Content out/window-activity/test.txt | Select-String '^test |test result|window activity:|reference|panicked' |
@@ -258,14 +325,14 @@ jobs:
         timeout-minutes: 15
         run: |
           New-Item -ItemType Directory -Force out/window-activity/sysd | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_APP_EXE = "$PWD\target\$env:TARGET\release\andruna-app.exe"
           $env:ANDRUNA_REQUIRE_GUEST = "1"
           $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
           $env:ANDRUNA_WINDOW_OWNER = "sysd"
-          cargo test -p andruna-sysd --release --test window_activity -- --nocapture *>&1 |
+          python tests/guest_tests.py one --test window_activity -- --nocapture *>&1 |
             ForEach-Object { "$_" } | Tee-Object out/window-activity/sysd/test.txt
           $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log, *.png -ErrorAction SilentlyContinue |
+          Get-ChildItem target/$env:TARGET/tmp -Recurse -Include sysd.log, *.png -ErrorAction SilentlyContinue |
             Where-Object FullName -like "*sysd-window-*" | Copy-Item -Destination out/window-activity/sysd
           if ($code -ne 0) { throw "window activity test on the sysd window failed" }
 
@@ -273,14 +340,14 @@ jobs:
         timeout-minutes: 30
         run: |
           New-Item -ItemType Directory -Force out/webview-activity | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_APP_EXE = "$PWD\target\$env:TARGET\release\andruna-app.exe"
           $env:ANDRUNA_REQUIRE_GUEST = "1"
           $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
           $env:ANDRUNA_WINDOW_OWNER = "app"
-          cargo test -p andruna-sysd --release --test webview_activity -- --nocapture *>&1 |
+          python tests/guest_tests.py one --test webview_activity -- --nocapture *>&1 |
             ForEach-Object { "$_" } | Tee-Object out/webview-activity/test.txt
           $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log, *.png -ErrorAction SilentlyContinue |
+          Get-ChildItem target/$env:TARGET/tmp -Recurse -Include sysd.log, *.png -ErrorAction SilentlyContinue |
             Where-Object FullName -like "*webview*" | Copy-Item -Destination out/webview-activity
           if ($code -ne 0) { throw "webview activity test failed" }
 
@@ -289,14 +356,14 @@ jobs:
         timeout-minutes: 30
         run: |
           New-Item -ItemType Directory -Force out/webview-activity/sysd | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_APP_EXE = "$PWD\target\$env:TARGET\release\andruna-app.exe"
           $env:ANDRUNA_REQUIRE_GUEST = "1"
           $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
           $env:ANDRUNA_WINDOW_OWNER = "sysd"
-          cargo test -p andruna-sysd --release --test webview_activity -- --nocapture *>&1 |
+          python tests/guest_tests.py one --test webview_activity -- --nocapture *>&1 |
             ForEach-Object { "$_" } | Tee-Object out/webview-activity/sysd/test.txt
           $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log, *.png -ErrorAction SilentlyContinue |
+          Get-ChildItem target/$env:TARGET/tmp -Recurse -Include sysd.log, *.png -ErrorAction SilentlyContinue |
             Where-Object FullName -like "*webview*" | Copy-Item -Destination out/webview-activity/sysd
           if ($code -ne 0) { throw "webview activity test on the sysd window failed" }
 
@@ -306,14 +373,14 @@ jobs:
         timeout-minutes: 30
         run: |
           New-Item -ItemType Directory -Force out/window-keys | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_APP_EXE = "$PWD\target\$env:TARGET\release\andruna-app.exe"
           $env:ANDRUNA_REQUIRE_GUEST = "1"
           $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
           $env:ANDRUNA_TEST_DESKTOP_INPUT = "1"
-          cargo test -p andruna-sysd --release --test window_keys -- --nocapture *>&1 |
+          python tests/guest_tests.py one --test window_keys -- --nocapture *>&1 |
             ForEach-Object { "$_" } | Tee-Object out/window-keys/test.txt
           $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+          Get-ChildItem target/$env:TARGET/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
             Where-Object FullName -like "*sysd-keys*" | Copy-Item -Destination out/window-keys
           if ($code -ne 0) { throw "window keys test failed" }
 
@@ -323,14 +390,14 @@ jobs:
         timeout-minutes: 25
         run: |
           New-Item -ItemType Directory -Force out/passwords | Out-Null
-          $env:ANDRUNA_APP_EXE = "$PWD\target\release\andruna-app.exe"
+          $env:ANDRUNA_APP_EXE = "$PWD\target\$env:TARGET\release\andruna-app.exe"
           $env:ANDRUNA_REQUIRE_GUEST = "1"
           $env:ANDRUNA_REQUIRE_FRAMEWORK = "1"
           $env:ANDRUNA_TEST_DESKTOP_INPUT = "1"
-          cargo test -p andruna-sysd --release --test passwords -- --nocapture *>&1 |
+          python tests/guest_tests.py one --test passwords -- --nocapture *>&1 |
             ForEach-Object { "$_" } | Tee-Object out/passwords/test.txt
           $code = $LASTEXITCODE
-          Get-ChildItem target/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
+          Get-ChildItem target/$env:TARGET/tmp -Recurse -Include sysd.log -ErrorAction SilentlyContinue |
             Where-Object FullName -like "*sysd-passwords*" | Copy-Item -Destination out/passwords
           if ($code -ne 0) { throw "saved passwords test failed" }
 
@@ -358,6 +425,55 @@ jobs:
           name: passwords-x64
           path: out/passwords
 
+  # /dev/binder's own test: its program is one C file, built here against the
+  # farm's sysroot.
+  binder:
+    name: binder (x64)
+    if: ${{ !inputs.tests }}
+    needs: farm
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      TARGET: x86_64-pc-windows-gnullvm
+    steps:
+      - uses: actions/checkout@v4
+
+      # The sources of the dependencies only. `target` would be gigabytes:
+      # restoring and saving it took longer than it saved, and it pushed
+      # every other cache out of the repository's quota.
+      - name: Cache crates
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
+
+      - name: arm64 translator JIT
+        uses: ./.github/actions/xlate-jit
+
+      - uses: ./.github/actions/guest-x64
+        with:
+          target: ${{ env.TARGET }}
+
+      - uses: actions/download-artifact@v4
+        with: { name: guest-sysroot-x64, path: . }
+
+      - name: Guest programs on /dev/binder
+        timeout-minutes: 15
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { python -m pip install ninja }
+          python aosp/tools/build_guest.py --arch x64 binder-tests
+          if ($LASTEXITCODE -ne 0) { throw "the binder test program was not built" }
+          $env:ANDRUNA_REQUIRE_GUEST = "1"
+          cargo test -p andruna-binder-device --release --target $env:TARGET --test guest -- --nocapture
+          if ($LASTEXITCODE -ne 0) { throw "the binder guest test failed" }
+
   # The tests of andruna-sysd that need the guest and have no step of their
   # own above: which, and in which shard, is in
   # crates/andruna-sysd/tests/guest-tests.toml. They run the target that
@@ -365,11 +481,11 @@ jobs:
   # shows no notification of theirs.
   guest-tests:
     name: guest tests (x64, ${{ matrix.shard }})
-    needs: farm
+    needs: [farm, guest-tests-build]
     strategy:
       fail-fast: false
       matrix:
-        shard: [apps, services]
+        shard: ${{ fromJSON(inputs.tests && format('["{0}"]', inputs.tests) || '["a","b","c","d","e"]') }}
     runs-on: windows-latest
     timeout-minutes: 90
     defaults:
@@ -381,59 +497,24 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # The x64 test job's, which builds the same target; saving another one
-      # takes three minutes.
-      - name: Cached cargo
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: framework-cargo-x64-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: framework-cargo-x64-
-
-      - name: arm64 translator JIT
-        uses: ./.github/actions/xlate-jit
+      - uses: actions/download-artifact@v4
+        with: { name: guest-tests-built, path: . }
 
       - uses: ./.github/actions/guest-x64
         with:
           target: ${{ env.TARGET }}
-
-      # /dev/binder's own test: its program is one C file, built here against
-      # the farm's sysroot.
-      - uses: actions/download-artifact@v4
-        if: matrix.shard == 'services'
-        with: { name: guest-sysroot-x64, path: . }
-
-      - name: Guest programs on /dev/binder
-        if: matrix.shard == 'services'
-        timeout-minutes: 15
-        run: |
-          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { python -m pip install ninja }
-          python aosp/tools/build_guest.py --arch x64 binder-tests
-          if ($LASTEXITCODE -ne 0) { throw "the binder test program was not built" }
-          $env:ANDRUNA_REQUIRE_GUEST = "1"
-          cargo test -p andruna-binder-device --release --target $env:TARGET --test guest -- --nocapture
-          if ($LASTEXITCODE -ne 0) { throw "the binder guest test failed" }
-
-      - name: andruna-launch
-        run: |
-          cargo build -p andruna-launch --release --target $env:TARGET
-          if ($LASTEXITCODE -ne 0) { throw "andruna-launch was not built" }
+          prebuilt: 'true'
 
       - name: microG
-        if: matrix.shard == 'apps'
         run: |
-          cargo xtask fetch-microg
-          if ($LASTEXITCODE -ne 0) { throw "cargo xtask fetch-microg failed" }
+          ./target/debug/xtask.exe fetch-microg
+          if ($LASTEXITCODE -ne 0) { throw "xtask fetch-microg failed" }
 
       - name: Guest tests
         timeout-minutes: 60
         run: |
           $env:ANDRUNA_APP_EXE = "$PWD\target\$env:TARGET\release\andruna-app.exe"
-          python tests/guest_tests.py run ${{ matrix.shard }} --release --target $env:TARGET
+          python tests/guest_tests.py run ${{ matrix.shard }} --built
           if ($LASTEXITCODE -ne 0) { throw "guest tests failed" }
 
       - uses: actions/upload-artifact@v4

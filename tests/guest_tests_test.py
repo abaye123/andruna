@@ -1,5 +1,6 @@
 """Tests of tests/guest_tests.py. usage: python tests/guest_tests_test.py"""
 
+import json
 import sys
 import unittest
 
@@ -46,6 +47,23 @@ class Problems(unittest.TestCase):
 
     def test_an_allowed_skip_says_which_and_why(self):
         self.one("without the line", lists={**LISTS, "may_skip": {"listed": {"line": "no x"}}})
+
+
+class Built(unittest.TestCase):
+    def test_a_step_that_runs_a_built_test(self):
+        self.assertEqual(g.steps("  python tests/guest_tests.py one --test own -- --nocapture |"), ["own"])
+        self.assertEqual(g.steps("  python tests/guest_tests.py run a --built"), [])
+        self.assertEqual(g.steps("  cargo test -p andruna-app --test other"), [])
+
+    def test_the_programs_of_a_build(self):
+        def line(name, kind, exe, reason="compiler-artifact"):
+            return json.dumps({"reason": reason, "executable": exe,
+                               "target": {"name": name, "kind": [kind]}})
+        self.assertEqual(g.executables(""), {})
+        self.assertEqual(g.executables("\n".join([
+            "   Compiling x", line("sysd", "bin", "sysd.exe"), line("lib", "lib", None),
+            line("a", "test", "a-1.exe"), line("b", "test", "b-2.exe"),
+            '{"reason":"build-finished","success":true}'])), {"a": "a-1.exe", "b": "b-2.exe"})
 
 
 class Verdict(unittest.TestCase):
