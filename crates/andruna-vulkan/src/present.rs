@@ -16,12 +16,19 @@
 //! `copied` is signalled by Direct3D alone. Nothing is exported from
 //! Vulkan.
 //!
+//! A device that is lost after it took a present never signals `rendered`.
+//! Direct3D ends the wait itself when its own device is lost with it (then
+//! every fence reads `u64::MAX`); when only Vulkan's is, nothing promises
+//! that, so an acquire that waits long asks both devices, and
+//! [`Images::unblock`] ends the wait.
+//!
 //! Every Vulkan device has its own Direct3D device on the same adapter:
 //! waiting for a game's frame in the context the app's user interface is
 //! drawn with would hold that up.
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use andruna_gles::window::WindowTarget;
@@ -74,6 +81,23 @@ const ACCESS_MEMORY_WRITE: u32 = 0x10000;
 /// How long a wait for Direct3D may take before this crate goes on without
 /// it (a window that is not composed), as the EGL side does.
 const PATIENCE: Duration = Duration::from_secs(1);
+
+/// `ANDRUNA_VULKAN_LOSE=<n>` (tests): the device of the process's `n`th
+/// present never carries out its submission, and says that it is lost only
+/// [`FOUND_AFTER`] later, as while Windows still waits for a hung adapter.
+pub fn loses_device() -> bool {
+    static AT: OnceLock<u32> = OnceLock::new();
+    static PRESENTS: AtomicU32 = AtomicU32::new(0);
+    let at = *AT.get_or_init(|| {
+        std::env::var("ANDRUNA_VULKAN_LOSE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    });
+    at != 0 && PRESENTS.fetch_add(1, Ordering::Relaxed) + 1 == at
+}
+
+pub const FOUND_AFTER: Duration = Duration::from_millis(1500);
 
 /// A structure of the API with its type set and the rest zero.
 pub fn new<T: Chained>() -> T {
@@ -186,15 +210,24 @@ impl Gpu {
     pub fn of(d: &Device) -> Result<Arc<Gpu>, i32> {
         let mut g = lock(&d.gpu);
         if let Some(g) = &*g {
+            if g.removed() {
+                return Err(d.note(result::DEVICE_LOST));
+            }
             return Ok(g.clone());
         }
+        let n = Gpu::new(d)?;
+        *g = Some(n.clone());
+        Ok(n)
+    }
+
+    fn new(d: &Device) -> Result<Arc<Gpu>, i32> {
         let luid = describe(d.physical).1.device_luid;
         let luid = LUID {
             LowPart: u32::from_ne_bytes([luid[0], luid[1], luid[2], luid[3]]),
             HighPart: i32::from_ne_bytes([luid[4], luid[5], luid[6], luid[7]]),
         };
         // SAFETY: COM calls with valid arguments.
-        let n = unsafe {
+        unsafe {
             (|| {
                 let f: IDXGIFactory4 = CreateDXGIFactory1()?;
                 let a: IDXGIAdapter1 = f.EnumAdapterByLuid(luid)?;
@@ -218,9 +251,33 @@ impl Gpu {
                 }))
             })()
         }
-        .map_err(failed("Direct3D device"))?;
-        *g = Some(n.clone());
-        Ok(n)
+        .map_err(failed("Direct3D device"))
+    }
+
+    /// Whether Windows took the Direct3D device away (a reset adapter, an
+    /// updated driver).
+    fn removed(&self) -> bool {
+        // SAFETY: a COM call on a live device.
+        unsafe { self.device.GetDeviceRemovedReason() }.is_err()
+    }
+
+    /// Signals `fence` of another device with `value`.
+    fn signal(&self, fence: &ID3D11Fence, value: u64) -> windows::core::Result<()> {
+        let mut opened: Option<ID3D11Fence> = None;
+        // SAFETY: COM calls with valid arguments; the handle is a new one
+        // that this function owns; the context is used under its lock.
+        unsafe {
+            let h = fence.CreateSharedHandle(None, 0x1000_0000, PCWSTR::null())?;
+            let h = OwnedHandle::from_raw_handle(h.0);
+            self.device
+                .OpenSharedFence(HANDLE(h.as_raw_handle()), &mut opened)?;
+            let c = lock(&self.context);
+            if let Some(f) = &opened {
+                c.Signal(f, value)?;
+            }
+            c.Flush();
+        }
+        Ok(())
     }
 
     /// Lets go of what the context still holds of released objects.
@@ -433,7 +490,11 @@ impl Chain {
         };
         r.map_err(|e| {
             crate::log(format_args!("present: {e}"));
-            result::SURFACE_LOST
+            if self.gpu.removed() {
+                result::DEVICE_LOST
+            } else {
+                result::SURFACE_LOST
+            }
         })
     }
 }
@@ -459,6 +520,9 @@ struct State {
     /// `copied` from which on each is free.
     free: std::collections::VecDeque<(u32, u64)>,
     copies: u64,
+    /// Since when acquires wait in vain, or when one last asked whether
+    /// the device is lost.
+    waiting: Option<Instant>,
     /// Release barriers by queue family: the pool and one per image.
     barriers: Vec<(u32, u64, Vec<u64>)>,
 }
@@ -514,6 +578,7 @@ impl Images {
                 acquired: vec![false; count as usize],
                 free: (0..count).map(|i| (i, 0)).collect(),
                 copies: 0,
+                waiting: None,
                 barriers: Vec::new(),
             }),
             fifo,
@@ -553,13 +618,16 @@ impl Images {
         };
         let held = st.acquired.iter().filter(|a| **a).count() as u32;
         if self.fifo && !chain.pace(held, left()) {
+            self.still_there(&mut st, chain, start)?;
             return Err(late);
         }
         while !reach(&self.copied, ready, left().min(PATIENCE)) {
+            self.still_there(&mut st, chain, start)?;
             if left().is_zero() {
                 return Err(late);
             }
         }
+        st.waiting = None;
         let mut info: VkSubmitInfo = new();
         if semaphore != 0 {
             info.signal_semaphore_count = 1;
@@ -569,6 +637,48 @@ impl Images {
         st.free.pop_front();
         st.acquired[index as usize] = true;
         Ok(index)
+    }
+
+    /// After a wait of an acquire that began at `start` was in vain: an
+    /// error if the device is lost. The devices are asked once per
+    /// [`PATIENCE`], also when an app polls with short timeouts.
+    fn still_there(&self, st: &mut State, chain: &Chain, start: Instant) -> Result<(), i32> {
+        if st.waiting.get_or_insert(start).elapsed() < PATIENCE {
+            return Ok(());
+        }
+        st.waiting = Some(Instant::now());
+        if chain.gpu.removed() {
+            self.device.note(result::DEVICE_LOST);
+        }
+        if !self.device.is_lost() {
+            return Ok(());
+        }
+        crate::log(format_args!("the device is lost"));
+        self.unblock(&st.values);
+        Err(result::DEVICE_LOST)
+    }
+
+    /// Gives every `rendered` the value its lost device owes, so that
+    /// Direct3D's context goes on and lets go of the window's surface.
+    fn unblock(&self, values: &[u64]) {
+        let owed: Vec<_> = self
+            .images
+            .iter()
+            .zip(values)
+            .filter(|(im, v)| !reach(&im.rendered, **v, Duration::ZERO))
+            .collect();
+        if owed.is_empty() {
+            return;
+        }
+        // A device of its own: the context that waits cannot signal.
+        let Ok(gpu) = Gpu::new(&self.device) else {
+            return;
+        };
+        for (im, v) in owed {
+            if let Err(e) = gpu.signal(&im.rendered, *v) {
+                crate::log(format_args!("ending a wait for a lost device: {e}"));
+            }
+        }
     }
 
     /// The command buffer that ends the app's use of image `index` on a
@@ -695,11 +805,17 @@ impl Images {
                 acquired: Vec::new(),
                 free: Default::default(),
                 copies: 0,
+                waiting: None,
                 barriers: Vec::new(),
             },
         );
+        if self.device.known_lost() {
+            self.unblock(&st.values);
+        }
         for (im, v) in self.images.iter().zip(&st.values) {
-            reach(&im.rendered, *v, PATIENCE);
+            if !reach(&im.rendered, *v, PATIENCE) && self.device.is_lost() {
+                self.unblock(&st.values);
+            }
         }
         reach(&self.copied, st.copies, PATIENCE);
         let dev = self.device.handle;

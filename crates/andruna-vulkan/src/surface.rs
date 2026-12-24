@@ -575,11 +575,23 @@ unsafe fn present(q: u64, info: &VkPresentInfoKHR) -> i32 {
     submit.p_command_buffers = buffers.as_ptr();
     submit.signal_semaphore_count = semaphores.len() as u32;
     submit.p_signal_semaphores = semaphores.as_ptr();
+    let lose = present::loses_device();
+    if lose {
+        // As when the device is lost after it took the submission.
+        submit.signal_semaphore_count = 0;
+        submit.p_next = std::ptr::null();
+    }
     // SAFETY: the loader's function with valid arrays, on the guest's
     // queue, which the guest does not use meanwhile (API contract).
-    let r = with_queue(q, || unsafe {
+    let submitted = with_queue(q, || unsafe {
         host!(vkQueueSubmit(u64, u32, *const VkSubmitInfo, u64) -> i32)(q, 1, &submit, 0)
     });
+    if lose {
+        queue.device.lose();
+    }
+    // An image is shown, which makes Direct3D wait for its `rendered`,
+    // only when the submission that signals it was accepted.
+    let r = queue.device.note(submitted);
     for ((s, index), one) in items.iter().zip(&mut results) {
         if *one == result::SUCCESS {
             *one = match (r, s) {

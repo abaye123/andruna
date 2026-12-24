@@ -7,6 +7,10 @@
 //   vk_test window        draws in the task window Andruna gives, with a new
 //                         swapchain for each new size, until it is closed
 //
+//   vk_test lost [poll]   the device is lost with a present
+//                         (ANDRUNA_VULKAN_LOSE): the acquire that waits
+//                         for ever, or polls, says so, and the window takes
+//                         a new device
 //   vk_test etc2          copies random blocks into images of the ten ETC2 and
 //                         EAC formats and keeps the texels they give, which
 //                         vk_host writes to its standard output
@@ -363,8 +367,12 @@ static void read_pixels(struct Gpu *g, struct Swap *w, VkCommandBuffer cb, uint3
 
 // Acquires, draws and submits; the caller presents. The acquired image's
 // last frame must still be in it.
+static uint64_t patience = 2000 * MS;
+static VkResult acquire;
 static int draw(struct Gpu *g, struct Swap *w, uint32_t *index) {
-  OK(vkAcquireNextImageKHR(g->dev, w->sc, 2000 * MS, w->acquired, w->got, index));
+  do acquire = vkAcquireNextImageKHR(g->dev, w->sc, patience, w->acquired, w->got, index);
+  while (acquire == VK_TIMEOUT && patience < 100 * MS);
+  OK(acquire);
   uint32_t i = *index;
   CHECK(i < w->n);
   OK(vkWaitForFences(g->dev, 1, &w->got, VK_TRUE, 2000 * MS));
@@ -462,6 +470,33 @@ static int window(void) {
     at = !at;
   }
   end_swap(&g, &w[at]);
+  end_device(&g);
+  vkDestroySurfaceKHR(g_inst, s, 0);
+  vkDestroyInstance(g_inst, 0);
+  andruna_window_destroy(win);
+  return 0;
+}
+
+static int lost(int poll) {
+  RUN(make_instance(0, &g_inst));
+  static struct Gpu g;
+  static struct Swap w;
+  struct ANativeWindow *win = andruna_window_create(320, 200, 0);
+  CHECK(win);
+  VkSurfaceKHR s;
+  OK(make_surface(win, &s));
+  RUN(make_device(&g, g_inst, 1));
+  RUN(make_swap(&g, s, VK_PRESENT_MODE_FIFO_KHR, VK_FORMAT_R8G8B8A8_UNORM, 0, &w));
+  patience = poll ? 10 * MS : UINT64_MAX;
+  int n = 0;
+  while (n < 40 && frames(&g, &w, 1) == 0) n++;
+  CHECK(n >= 5 && n < 40 && acquire == VK_ERROR_DEVICE_LOST);
+  end_swap(&g, &w);
+  end_device(&g);
+  RUN(make_device(&g, g_inst, 1));
+  RUN(make_swap(&g, s, VK_PRESENT_MODE_FIFO_KHR, VK_FORMAT_R8G8B8A8_UNORM, 0, &w));
+  RUN(frames(&g, &w, 20));
+  end_swap(&g, &w);
   end_device(&g);
   vkDestroySurfaceKHR(g_inst, s, 0);
   vkDestroyInstance(g_inst, 0);
@@ -640,6 +675,7 @@ static int etc2(void) {
 int main(int argc, char **argv) {
   if (argc > 1 && same(argv[1], "window")) return window();
   if (argc > 1 && same(argv[1], "etc2")) return etc2();
+  if (argc > 1 && same(argv[1], "lost")) return lost(argc > 2);
   if (argc > 2 && same(argv[1], "show")) {
     int n = 0;
     for (const char *p = argv[2]; *p; p++) n = n * 10 + *p - '0';

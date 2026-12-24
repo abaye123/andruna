@@ -18,6 +18,7 @@ the guest's `libvulkan.so` and the host functions behind it.
 | --- | --- |
 | `ANDRUNA_VULKAN=1` | Set by sysd for app processes on a PC with usable Vulkan |
 | `ANDRUNA_VULKAN_TRACE=1` | Instances, devices, swapchains and decoded copies on stderr |
+| `ANDRUNA_VULKAN_LOSE=<n>` | The device is lost with the process's `n`th present (tests) |
 | `ANDRUNA_VULKAN_ETC2=decode` | Decode ETC2 also where the driver has it (tests) |
 
 ## Building and testing

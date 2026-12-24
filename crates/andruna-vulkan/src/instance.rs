@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
+use std::time::Instant;
 
 use crate::callbacks::{self, Hooks};
 use crate::etc2;
@@ -64,6 +65,10 @@ pub struct Device {
     shared: bool,
     /// The Direct3D side, made with the first swapchain.
     pub gpu: Mutex<Option<Arc<Gpu>>>,
+    /// The device was found lost; it never comes back.
+    lost: AtomicBool,
+    /// Since when a test has it lost ([`Device::lose`]).
+    forced: OnceLock<Instant>,
     _hooks: Hooks,
 }
 
@@ -74,12 +79,44 @@ impl Device {
 
     /// Submits work without wait operations on the signalling queue.
     pub fn signal(&self, info: &VkSubmitInfo, fence: u64) -> i32 {
+        if self.known_lost() {
+            return result::DEVICE_LOST;
+        }
+        if let Some(t) = self.forced.get()
+            && t.elapsed() >= crate::present::FOUND_AFTER
+        {
+            return self.note(result::DEVICE_LOST);
+        }
         let q = lock(&self.signal);
         // SAFETY: the loader's function on a live queue nobody else uses
         // while the lock is held.
-        unsafe {
+        let r = unsafe {
             host!(vkQueueSubmit(u64, u32, *const VkSubmitInfo, u64) -> i32)(*q, 1, info, fence)
+        };
+        self.note(r)
+    }
+
+    /// Remembers `r` if it says that the device is lost.
+    pub fn note(&self, r: i32) -> i32 {
+        if r == result::DEVICE_LOST {
+            self.lost.store(true, Ordering::Release);
         }
+        r
+    }
+
+    /// The device counts as lost ([`crate::present::loses_device`]).
+    pub fn lose(&self) {
+        let _ = self.forced.set(Instant::now());
+    }
+
+    pub fn known_lost(&self) -> bool {
+        self.lost.load(Ordering::Acquire)
+    }
+
+    /// Asks the driver, with an empty submission, whether the device is
+    /// lost.
+    pub fn is_lost(&self) -> bool {
+        self.signal(&crate::present::new(), 0) == result::DEVICE_LOST
     }
 
     /// Held while the app's own queues are used, if one of them is ours too.
@@ -836,6 +873,8 @@ unsafe fn make_device(pd: u64, info: &VkDeviceCreateInfo, alloc: Alloc, out: *mu
         signal: Mutex::new(signal),
         shared,
         gpu: Mutex::new(None),
+        lost: AtomicBool::new(false),
+        forced: OnceLock::new(),
         _hooks: hooks,
     });
     write(&DEVICES, |m| m.insert(handle, d));

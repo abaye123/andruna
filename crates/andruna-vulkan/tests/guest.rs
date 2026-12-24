@@ -193,3 +193,25 @@ fn decoded_etc2_is_what_hardware_gives() {
         assert!(worst <= if k < 6 { 0 } else { 1 }, "format {}", 147 + k);
     }
 }
+
+/// A device lost after it took a present: Direct3D waits for a frame that
+/// never comes. An acquire without a timeout, and one that polls, end with
+/// `VK_ERROR_DEVICE_LOST`, and a new device draws into the same window.
+#[test]
+fn a_lost_device_ends_the_acquire_and_frees_the_window() {
+    if !usable() {
+        return;
+    }
+    for args in [&["lost"][..], &["lost", "poll"]] {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let start = std::time::Instant::now();
+        let Some((code, log, _)) = run_with("vk_test", &args, &[("ANDRUNA_VULKAN_LOSE", "6")])
+        else {
+            return;
+        };
+        assert_eq!(code, Some(0), "vk_test {args:?}: {log}");
+        assert_eq!(log.matches("the device is lost").count(), 1, "{log}");
+        eprintln!("{args:?}: {:?}", start.elapsed());
+        assert!(start.elapsed().as_secs() < 8, "{:?}", start.elapsed());
+    }
+}
