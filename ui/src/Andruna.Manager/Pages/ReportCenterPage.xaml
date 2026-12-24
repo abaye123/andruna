@@ -29,22 +29,22 @@
             </Grid>
             <TextBlock Text="{l:Str Key=ReportCenterDescription}" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
 
+            <!-- The filters stand under the search, so both fit in a narrow window. -->
+            <AutoSuggestBox x:Name="SearchBox" QueryIcon="Find" PlaceholderText="{l:Str Key=ReportCenterSearch}" QuerySubmitted="OnSearch"
+                            TextChanged="OnSearchTextChanged" AutomationProperties.Name="{l:Str Key=ReportCenterSearch}"
+                            AutomationProperties.AutomationId="ReportsSearch" />
             <Grid ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" MaxWidth="200" />
+                    <ColumnDefinition Width="*" MaxWidth="200" />
                 </Grid.ColumnDefinitions>
-                <AutoSuggestBox x:Name="SearchBox" QueryIcon="Find" PlaceholderText="{l:Str Key=ReportCenterSearch}" QuerySubmitted="OnSearch"
-                                TextChanged="OnSearchTextChanged" AutomationProperties.Name="{l:Str Key=ReportCenterSearch}"
-                                AutomationProperties.AutomationId="ReportsSearch" />
-                <ComboBox x:Name="Which" Grid.Column="1" SelectionChanged="OnFilterChanged" MinWidth="140"
+                <ComboBox x:Name="Which" SelectionChanged="OnFilterChanged" HorizontalAlignment="Stretch"
                           AutomationProperties.Name="{l:Str Key=ReportCenterWhich}" AutomationProperties.AutomationId="ReportsWhich">
                     <ComboBoxItem Content="{l:Str Key=ReportCenterAll}" />
                     <ComboBoxItem Content="{l:Str Key=ReportCenterMine}" />
                     <ComboBoxItem Content="{l:Str Key=ReportCenterFollowed}" />
                 </ComboBox>
-                <ComboBox x:Name="State" Grid.Column="2" SelectionChanged="OnFilterChanged" MinWidth="140"
+                <ComboBox x:Name="State" Grid.Column="1" SelectionChanged="OnFilterChanged" HorizontalAlignment="Stretch"
                           AutomationProperties.Name="{l:Str Key=ReportCenterState}" AutomationProperties.AutomationId="ReportsState">
                     <ComboBoxItem Content="{l:Str Key=ReportCenterStateOpen}" />
                     <ComboBoxItem Content="{l:Str Key=ReportCenterStateClosed}" />
@@ -54,6 +54,7 @@
 
             <InfoBar IsOpen="{x:Bind local:Ui.HasText(Vm.ProblemText), Mode=OneWay}" IsClosable="False" Severity="Warning"
                      Title="{l:Str Key=ReportCenterProblemTitle}" Message="{x:Bind Vm.ProblemText, Mode=OneWay}"
+                     Visibility="{x:Bind local:Ui.NotEmpty(Vm.ProblemText), Mode=OneWay}"
                      AutomationProperties.AutomationId="ReportsProblem">
                 <InfoBar.ActionButton>
                     <Button Click="OnRefreshClick" Content="{l:Str Key=ReportCenterRetry}" />

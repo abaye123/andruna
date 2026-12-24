@@ -37,7 +37,8 @@
             </StackPanel>
 
             <InfoBar IsOpen="{x:Bind local:Ui.HasText(Vm.ProblemText), Mode=OneWay}" IsClosable="False" Severity="Warning"
-                     Title="{l:Str Key=ReportCenterProblemTitle}" Message="{x:Bind Vm.ProblemText, Mode=OneWay}">
+                     Title="{l:Str Key=ReportCenterProblemTitle}" Message="{x:Bind Vm.ProblemText, Mode=OneWay}"
+                     Visibility="{x:Bind local:Ui.NotEmpty(Vm.ProblemText), Mode=OneWay}">
                 <InfoBar.ActionButton>
                     <Button Click="OnRefreshClick" Content="{l:Str Key=ReportCenterRetry}" />
                 </InfoBar.ActionButton>
@@ -55,10 +56,10 @@
             <Border Style="{StaticResource CardStyle}" Visibility="{x:Bind local:Ui.Visible(Vm.ShowsReply), Mode=OneWay}">
                 <StackPanel Spacing="12">
                     <InfoBar IsOpen="{x:Bind Vm.HasReplied, Mode=OneWay}" IsClosable="False" Severity="Success" Title="{l:Str Key=ReportCenterReplySent}"
-                             AutomationProperties.AutomationId="ReplySent" />
+                             Visibility="{x:Bind local:Ui.Visible(Vm.HasReplied), Mode=OneWay}" AutomationProperties.AutomationId="ReplySent" />
                     <InfoBar IsOpen="{x:Bind local:Ui.HasText(Vm.ReplyProblemText), Mode=OneWay}" IsClosable="False" Severity="Error"
                              Title="{l:Str Key=ReportCenterReplyFailed}" Message="{x:Bind Vm.ReplyProblemText, Mode=OneWay}"
-                             AutomationProperties.AutomationId="ReplyProblem" />
+                             Visibility="{x:Bind local:Ui.NotEmpty(Vm.ReplyProblemText), Mode=OneWay}" AutomationProperties.AutomationId="ReplyProblem" />
                     <TextBox x:Name="ReplyBox" Header="{l:Str Key=ReportCenterReplyHeader}" AcceptsReturn="True" TextWrapping="Wrap" Height="110"
                              ScrollViewer.VerticalScrollBarVisibility="Auto" IsEnabled="{x:Bind Not(Vm.IsSending), Mode=OneWay}"
                              Text="{x:Bind Vm.Reply, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.AutomationId="ReplyText" />

@@ -53,9 +53,8 @@ internal static class MarkdownView
             case MdKind.Quote:
                 return new Border
                 {
-                    BorderThickness = new Thickness(3, 0, 0, 0),
-                    BorderBrush = (Brush)Application.Current.Resources["ControlStrongStrokeColorDefaultBrush"],
-                    Padding = new Thickness(12, 2, 0, 2),
+                    // A style, so the bar follows the window's theme.
+                    Style = (Style)Application.Current.Resources["QuoteStyle"],
                     Child = WithPictures(block.Text, open),
                 };
             case MdKind.ListItem:
@@ -147,19 +146,58 @@ internal static class MarkdownView
         var pictures = inlines.Where(i => i.IsPicture).ToList();
         if (pictures.Count == 0)
         {
-            return Text(inlines, open, style);
+            return Lines(inlines, open, style);
         }
 
         var panel = new StackPanel { Spacing = 8 };
         var rest = inlines.Where(i => !i.IsPicture).ToList();
         if (rest.Any(i => i.Text.Trim().Length > 0))
         {
-            panel.Children.Add(Text(rest, open, style));
+            panel.Children.Add(Lines(rest, open, style));
         }
 
         foreach (var p in pictures)
         {
             panel.Children.Add(Picture(p));
+        }
+
+        return panel;
+    }
+
+    /// <summary>
+    /// One text block for each line: Hebrew and English lines of one paragraph
+    /// each need their own direction, and a text block has only one.
+    /// </summary>
+    private static UIElement Lines(IReadOnlyList<MdInline> inlines, Func<Uri, Task> open, string? style)
+    {
+        var lines = new List<List<MdInline>> { new() };
+        foreach (var i in inlines)
+        {
+            var parts = i.Text.Split('\n');
+            for (var p = 0; p < parts.Length; p++)
+            {
+                if (p > 0)
+                {
+                    lines.Add(new());
+                }
+
+                if (parts[p].Length > 0)
+                {
+                    lines[^1].Add(i with { Text = parts[p] });
+                }
+            }
+        }
+
+        // A very long paragraph stays one element.
+        if (lines.Count is 1 or > 100)
+        {
+            return Text(inlines, open, style);
+        }
+
+        var panel = new StackPanel();
+        foreach (var line in lines)
+        {
+            panel.Children.Add(Text(line, open, style));
         }
 
         return panel;

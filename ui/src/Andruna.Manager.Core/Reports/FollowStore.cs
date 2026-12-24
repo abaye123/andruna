@@ -137,7 +137,7 @@ public sealed class FollowStore
         // The first report on an issue keeps its proof: it may have opened it.
         Secret = i.Secret ?? secret,
         Comment = i.Secret is null ? comment : i.Comment,
-        Comments = Math.Max(i.Comments, comments ?? 0),
+        Comments = comments ?? i.Comments,
         SeenComments = comments ?? i.SeenComments,
         SeenOpen = true,
         Open = true,

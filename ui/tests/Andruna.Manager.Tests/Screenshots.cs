@@ -393,7 +393,7 @@ public class Screenshots
         worker.Answer = r => r.Path.Split('?')[0] switch
         {
             "/issues" => (200, $$"""{"ok":true,"issues":[{{Row(42, titles[0], 2)}}},{{Row(41, titles[1], 1)}}},{{Row(39, titles[2], 0)}}}],"page":1,"more":true}"""),
-            "/issues/42" => (200, $$"""{"ok":true,"issue":{{Row(42, titles[0], 2)}},"url":"https://github.com/abaye123/andruna/issues/42","locked":false,"can_reply":true,"author":"user","name":null,"body":{{JsonSerializer.Serialize(body)}} }}"""),
+            "/issues/42" => (200, """{"ok":true,"issue":""" + Row(42, titles[0], 2) + ""","url":"https://github.com/abaye123/andruna/issues/42","locked":false,"can_reply":true,"author":"user","name":null,"body":""" + JsonSerializer.Serialize(body) + "}}"),
             "/issues/42/comments" => (200, $$"""{"ok":true,"comments":[{"id":1,"created":"2026-12-21T10:00:00Z","author":"user","name":null,"reporter":true,"body":{{JsonSerializer.Serialize(hebrew ? "זה קורה רק בפתקים ארוכים." : "It happens only with long notes.")}}},{"id":2,"created":"2026-12-23T18:30:00Z","author":"developer","name":"abaye123","reporter":false,"body":{{JsonSerializer.Serialize((hebrew ? "תודה! זה **תוקן**, והתיקון יהיה בגרסה הבאה. פרטים: " : "Thank you! This is **fixed** and will be in the next version. Details: ") + "https://github.com/abaye123/andruna/releases ![picture](https://img.example.org/after.png)")}}}],"page":1,"more":false}"""),
             _ => null,
         };

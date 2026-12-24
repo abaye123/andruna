@@ -2580,10 +2580,10 @@
     <value>closed</value>
   </data>
   <data name="ReportCenterMeta" xml:space="preserve">
-    <value>&#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;, &#x2068;{2}&#x2069;</value>
+    <value>Number &#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;, &#x2068;{2}&#x2069;</value>
   </data>
   <data name="ReportCenterMetaUpdated" xml:space="preserve">
-    <value>&#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;, &#x2068;{2}&#x2069;, last change &#x2068;{3}&#x2069;</value>
+    <value>Number &#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;, &#x2068;{2}&#x2069;, last change &#x2068;{3}&#x2069;</value>
   </data>
   <data name="ReportCenterNoReplies" xml:space="preserve">
     <value>no replies</value>
