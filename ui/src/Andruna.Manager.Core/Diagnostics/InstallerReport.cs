@@ -40,7 +40,7 @@ public sealed record InstallerReportPayload(
     /// <summary>The signals the worker knows, in its order.</summary>
     public static readonly IReadOnlyList<string> KnownSignals = ["store_intent", "text", "exit"];
 
-    public string ToJson() => JsonSerializer.Serialize(this);
+    public string ToJson() => JsonSerializer.Serialize(this, WireJson.Options);
 
     /// <summary>
     /// The payload for a change. <paramref name="signals"/> are kept only

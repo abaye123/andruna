@@ -71,13 +71,27 @@ export function tooLarge(files) {
 }
 
 /**
- * Where a file is kept. The worker cannot afford to compute the SHA-256 of
- * a large file, so it only has the sender's word for it; what it does check
- * is the MD5 of the part MD5s, which R2 computes from what arrived. Both are
- * in the key, so a file with a false SHA-256 is never taken for the real one.
+ * Where a file of an upload is kept: under the upload's own random name, so
+ * that nothing one upload does can touch what another one stored.
  */
-export function fileKey(file) {
-  return `files/${file.sha256}-${file.md5}`;
+export function fileKey(mark, index) {
+  return `files/${mark}/${index}`;
+}
+
+/**
+ * What a stored file is found by when it is announced again. The worker
+ * cannot afford to compute the SHA-256 of a large file, so it only has the
+ * sender's word for it; what it does check is the size and the MD5 of the
+ * part MD5s, which R2 computes from what arrived. All are in the name, so a
+ * file with a false SHA-256 is never taken for the real one.
+ */
+export function contentName(file) {
+  return `${file.sha256}-${file.md5}-${file.size}`;
+}
+
+/** How many parts an upload may send in all: each one several times, for bad connections, and not for ever. */
+export function maxPuts(files) {
+  return 40 + 4 * files.reduce((sum, f) => sum + partCount(f.size), 0);
 }
 
 /** What R2 calls the content of a file put together from parts. */

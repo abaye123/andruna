@@ -2684,6 +2684,9 @@
   <data name="ReportFilesCancelled" xml:space="preserve">
     <value>You stopped the installation files. What had arrived of them is deleted.</value>
   </data>
+  <data name="ReportFilesStopped" xml:space="preserve">
+    <value>You stopped the installation files. The service did not confirm that what had arrived of them is deleted; anything left is deleted within 31 days at most.</value>
+  </data>
   <data name="ReportFilesCheck" xml:space="preserve">
     <value>Include the app's installation files (&#x2068;{0}&#x2069;)</value>
   </data>
