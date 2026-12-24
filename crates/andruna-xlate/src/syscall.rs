@@ -22,6 +22,7 @@ use crate::intrinsics::ret;
 use crate::memory;
 use crate::overrides::{convert_stat, flags_to_guest, flags_to_host};
 use crate::signal::{self, SigAction};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 const EFAULT: i64 = 14;
 const EINVAL: i64 = 22;
@@ -265,8 +266,41 @@ fn host_raw(h: u64, args: &[u64; 6]) -> i64 {
     if r == -1 { -errno() } else { r }
 }
 
+/// Which system call numbers this process was refused already.
+struct Refused([AtomicU64; 8]);
+
+impl Refused {
+    const fn new() -> Refused {
+        Refused([const { AtomicU64::new(0) }; 8])
+    }
+
+    /// True the first time `nr` comes. Numbers beyond the table (Linux has
+    /// none there) share its last one.
+    fn first(&self, nr: u64) -> bool {
+        let nr = nr.min(self.0.len() as u64 * 64 - 1);
+        let bit = 1 << (nr % 64);
+        self.0[(nr / 64) as usize].fetch_or(bit, Relaxed) & bit == 0
+    }
+}
+
+static REFUSED: Refused = Refused::new();
+
 /// Guest system call `nr` (arm64 numbering) with `args`: the raw result.
-fn run(nr: u64, mut args: [u64; 6]) -> i64 {
+/// A call Andruna does not provide is logged once per number: an app that
+/// goes on without looking at the result fails later, somewhere else.
+fn run(nr: u64, args: [u64; 6]) -> i64 {
+    let r = provided(nr, args);
+    if r == -ENOSYS && REFUSED.first(nr) {
+        eprintln!(
+            "[andruna-xlate] system call {nr} (arm64) is not provided: {:#x} {:#x} {:#x} {:#x}",
+            args[0], args[1], args[2], args[3]
+        );
+    }
+    r
+}
+
+/// [`run`] without the log.
+fn provided(nr: u64, mut args: [u64; 6]) -> i64 {
     match nr {
         nr::RT_SIGACTION => return rt_sigaction(&args),
         nr::FSTAT => return with_stat(nr, args, 1),
@@ -485,6 +519,18 @@ pub fn raw_svc(cpu: &mut Cpu, imm: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_call_is_new_once_per_number() {
+        let r = Refused::new();
+        assert!(r.first(220));
+        assert!(!r.first(220));
+        assert!(r.first(117), "another number in the same word or not");
+        assert!(r.first(0) && r.first(63) && r.first(64));
+        assert!(!r.first(64));
+        assert!(r.first(u64::MAX), "no such number");
+        assert!(!r.first(100_000));
+    }
 
     #[test]
     fn table_is_sorted_and_maps() {
