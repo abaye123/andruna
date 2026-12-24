@@ -60,11 +60,7 @@ public final class MainActivity extends Activity {
         mList = new LinearLayout(this);
         mList.setOrientation(LinearLayout.VERTICAL);
         ScrollView scroll = new ScrollView(this);
-        scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> {
-            if (oy == 0) {
-                say("scrolled");
-            }
-        });
+        scroll.setOnScrollChangeListener((v, x, y, ox, oy) -> say("scrolled " + y));
         scroll.addView(mList);
 
         TextView title = add(new TextView(this));
