@@ -2855,6 +2855,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             // The app reports only the destruction of one that finishes; a
             // launch of the new instance comes after this one's end.
             r.life.destroyed();
+            // The process follows an activity that is there; this one again
+            // when its next instance is launched.
+            r.launch = 0;
+            follow(r.process, r.pid, r.app);
             return true;
         }
     }
