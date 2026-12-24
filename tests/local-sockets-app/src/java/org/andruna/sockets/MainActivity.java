@@ -13,6 +13,7 @@ import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.system.Os;
+import android.util.Log;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileDescriptor;
@@ -40,7 +41,7 @@ public class MainActivity extends Activity {
     }
 
     private static void say(String line) {
-        System.out.println("sockets: " + line);
+        Log.w("LocalSockets", "sockets: " + line);
     }
 
     @Override
@@ -102,7 +103,9 @@ public class MainActivity extends Activity {
             @Override
             public void onServiceDisconnected(ComponentName name) {}
         };
-        bindService(new Intent(this, PeerService.class), connection, Context.BIND_AUTO_CREATE);
+        // Not the activity's: that one is finished.
+        Context app = getApplicationContext();
+        app.bindService(new Intent(this, PeerService.class), connection, Context.BIND_AUTO_CREATE);
         if (!bound.await(90, TimeUnit.SECONDS)) {
             throw new Exception("the service did not start");
         }
@@ -141,7 +144,7 @@ public class MainActivity extends Activity {
 
         // The other process ends, and its names with it. Nothing asks for
         // the service any more, so it does not come back.
-        unbindService(connection);
+        app.unbindService(connection);
         say("dies " + talk(address(JAVA), "die", null));
         say("after " + talk(address(JAVA), "x", null));
         say("path after " + talk(path, "x", null));

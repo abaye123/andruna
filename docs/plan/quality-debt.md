@@ -1699,6 +1699,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`WSADuplicateSocket`), directories by handle, eventfds on a shared section,
   and socket ends over a channel of their own.
   (crates/andruna-lx/src/passed.rs)
+- **A descriptor sent to a socket that closes just then** (ADR 0272) - its
+  handle stays open in that process until it ends, when the message came after
+  the last look into the pipe. Proper: the receiver fetches a handle from the
+  sender when it takes the message. (crates/andruna-lx/src/socket/channel.rs)
 - **Threads of named local sockets** (ADR 0272) - each name has a thread that
   waits at its door, and each connection one per side. Proper: one completion
   port per process. (crates/andruna-lx/src/socket/names.rs, channel.rs)

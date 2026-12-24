@@ -551,6 +551,26 @@ mod tests {
         });
     }
 
+    /// Senders that are gone take nothing from the process's connections,
+    /// also while nobody else comes to the socket.
+    #[test]
+    fn a_dead_sender_gives_its_place_back() {
+        let scope = scope_of("dead");
+        let s = serve(&scope, &key(0), SOCK_DGRAM, 0).unwrap();
+        let all: Vec<SeqPacket> = (0..5)
+            .map(|_| raw(&scope, &key(0), SOCK_DGRAM).unwrap())
+            .collect();
+        let used = || {
+            let q: Vec<QueueRef> = lock(&s.inner.senders).clone();
+            q.iter()
+                .filter(|q| lock(q).remote.as_ref().unwrap().0.counted())
+                .count()
+        };
+        assert_eq!(used(), 5);
+        drop(all);
+        until("the places", || used() == 0);
+    }
+
     /// Frames no lx sends: the connection ends, with what was good before.
     #[test]
     fn a_peer_that_breaks_the_rules_is_cut_off() {
@@ -607,6 +627,22 @@ mod tests {
         let n = (0..100).take_while(|_| send().is_ok()).count();
         assert_eq!(n, WINDOW / (10_000 + wire::overhead(0)));
         assert_eq!(send(), Err(Errno::EAGAIN));
+        // Waiting for room with a descriptor ends when nobody reads there.
+        let [r, w] = crate::pipe::pipe2(0).unwrap();
+        let anc = || SendAnc {
+            fds: vec![FDS.get(r).unwrap()],
+        };
+        let limit = [2i64.to_ne_bytes(), 0i64.to_ne_bytes()].concat();
+        c.setsockopt(SOL_SOCKET, SO_SNDTIMEO, &limit).unwrap();
+        std::thread::scope(|t| {
+            let t = t.spawn(|| c.send(&f, &[0; 10_000], anc(), None, MSG_NOSIGNAL));
+            std::thread::sleep(Duration::from_millis(50));
+            p.send(&Frame::Deaf.encode(), Send::NonBlock).unwrap();
+            assert_eq!(t.join().unwrap(), Err(Errno::EPIPE));
+        });
+        for fd in [r, w] {
+            crate::fs::close(fd).unwrap();
+        }
         // Many ends and none: who takes them is not kept.
         for _ in 0..1000 {
             let _ = p.send(&Frame::Deaf.encode(), Send::NonBlock);

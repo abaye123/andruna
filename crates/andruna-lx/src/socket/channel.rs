@@ -24,6 +24,7 @@ use super::{Msg, Name, Queue, QueueRef, WINDOW, new_queue};
 use crate::errno::{Errno, SysResult};
 use crate::fd::OpenFile;
 use crate::linux::fcntl::{O_NONBLOCK, SEEK_CUR, SEEK_SET};
+use crate::sys::child::Process;
 use crate::util::lock;
 use crate::{passed, waitq};
 
@@ -83,7 +84,9 @@ pub(super) struct Channel {
     /// The socket here was closed.
     closing: AtomicBool,
     over: AtomicBool,
-    _permit: Permit,
+    /// Given back when the connection is over, also while its socket or a
+    /// list still has it.
+    permit: Mutex<Option<Permit>>,
 }
 
 /// The sending side of a connection in the queue that stands for the other
@@ -114,21 +117,26 @@ impl Drop for Held {
 
 /// Descriptors that are open in the other process and not sent yet.
 pub(super) struct Sending {
-    pid: u32,
+    process: Process,
     pub(super) fds: Vec<Fd>,
 }
 
 impl Sending {
-    /// Opens `files` in the process `pid`. `EOPNOTSUPP` when one of them is
-    /// of a kind that cannot be passed.
-    pub(super) fn new(pid: u32, files: &[Arc<OpenFile>]) -> SysResult<Sending> {
+    /// Opens `files` in the process on the other side of `c`. `EOPNOTSUPP`
+    /// when one of them is of a kind that cannot be passed.
+    pub(super) fn new(c: &Channel, files: &[Arc<OpenFile>]) -> SysResult<Sending> {
+        let process = crate::sys::sibling::for_handles(c.pid)?;
+        // Still connected, so the id is not another process's by now.
+        if c.pipe().is_none_or(|p| p.has_message().is_err()) {
+            return Err(Errno::EPIPE);
+        }
         let mut s = Sending {
-            pid,
+            process,
             fds: Vec::with_capacity(files.len()),
         };
         for f in files {
             let e = passed::export(f).ok_or(Errno::EOPNOTSUPP)?;
-            let handle = crate::sys::sibling::duplicate_into(pid, e.handle)?;
+            let handle = s.process.duplicate_in(e.handle)?;
             s.fds.push(Fd {
                 kind: e.kind as u8,
                 handle,
@@ -143,7 +151,7 @@ impl Sending {
 impl Drop for Sending {
     fn drop(&mut self) {
         for f in &self.fds {
-            crate::sys::sibling::close_in(self.pid, f.handle);
+            self.process.close_in(f.handle);
         }
     }
 }
@@ -190,7 +198,7 @@ impl Channel {
             credit: Mutex::default(),
             closing: AtomicBool::new(false),
             over: AtomicBool::new(false),
-            _permit: permit,
+            permit: Mutex::new(Some(permit)),
         });
         lock(&tx).remote = Some(Remote(c.clone()));
         {
@@ -198,6 +206,7 @@ impl Channel {
             q.sources.retain(|s| s.strong_count() > 0);
             q.sources.push(Arc::downgrade(&c));
         }
+        let failed = c.clone();
         std::thread::Builder::new()
             .name("lx-local-rd".into())
             .stack_size(256 * 1024)
@@ -211,12 +220,22 @@ impl Channel {
                     }
                 }
             })
-            .map_err(|_| Errno::ENOMEM)?;
+            .map_err(|_| {
+                // Never began: its end is not the end of `rx`.
+                failed.over.store(true, Ordering::SeqCst);
+                lock(&failed.pipe).take();
+                Errno::ENOMEM
+            })?;
         Ok(tx)
     }
 
     pub(super) fn pid(&self) -> u32 {
         self.pid
+    }
+
+    #[cfg(test)]
+    pub(super) fn counted(&self) -> bool {
+        lock(&self.permit).is_some()
     }
 
     fn pipe(&self) -> Option<Arc<SeqPacket>> {
@@ -225,9 +244,16 @@ impl Channel {
 
     /// Writes a message to the pipe, whole; the caller holds the lock of the
     /// queue that stands for the other side, which keeps messages apart.
-    /// False when the other side is gone.
-    pub(super) fn send(&self, head: Vec<u8>, data: &[u8]) -> bool {
-        wire::frames(head, data, |f| self.say(f))
+    /// `sending` has the descriptors in `head`, which are the other side's
+    /// with the first frame. False when that side is gone.
+    pub(super) fn send(&self, head: Vec<u8>, data: &[u8], sending: &mut Option<Sending>) -> bool {
+        wire::frames(head, data, |f| {
+            let ok = self.say(f);
+            if ok && let Some(s) = sending {
+                s.fds.clear();
+            }
+            ok
+        })
     }
 
     pub(super) fn fin(&self) {
@@ -414,6 +440,7 @@ impl Channel {
         if let Some(p) = lock(&self.pipe).take() {
             p.shutdown();
         }
+        lock(&self.permit).take();
         waitq::notify();
     }
 

@@ -8,6 +8,7 @@ import android.net.LocalSocketAddress;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Process;
+import android.util.Log;
 import java.io.File;
 import java.io.FileDescriptor;
 import java.io.FileInputStream;
@@ -32,7 +33,7 @@ public class PeerService extends Service {
                 }
             }
         } catch (Exception e) {
-            System.out.println("sockets: failed in the service: " + e);
+            Log.w("LocalSockets", "sockets: failed in the service: " + e);
         }
     }
 
@@ -68,7 +69,7 @@ public class PeerService extends Service {
                     s.close();
                 }
             } catch (Exception e) {
-                System.out.println("sockets: failed in the peer: " + e);
+                Log.w("LocalSockets", "sockets: failed in the peer: " + e);
             }
         });
         t.setDaemon(true);

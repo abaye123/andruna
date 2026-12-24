@@ -110,7 +110,8 @@ reader saw the end of the data).
 ## Consequences
 - A process that did not have named sockets pays nothing. A name has a
   thread, a connection has one on each side.
-- A round trip between two processes takes about ROUNDTRIP in a debug build.
+- A round trip between two processes takes 70 to 100 microseconds in a debug build
+  (`local_sockets.rs` prints it).
 - The rest of what stage 7 was to bring, sockets without a name that Binder
   passes, stays as it is in [quality-debt.md](../plan/quality-debt.md).
 - Tests: `crates/andruna-lx/src/socket/` (names, races, limits, bad guests

@@ -169,17 +169,10 @@ pub fn resume(pid: u32) -> SysResult<()> {
     super::child::Process::open(pid, PROCESS_SUSPEND_RESUME)?.resume()
 }
 
-/// Opens the handle `h` of this process in the sibling `pid` too: its value
-/// there. `EPERM` when Windows refuses.
-pub fn duplicate_into(pid: u32, h: HANDLE) -> SysResult<u64> {
-    super::child::Process::open(pid, PROCESS_DUP_HANDLE)?.duplicate_in(h)
-}
-
-/// Closes the handle `v` that [`duplicate_into`] opened in `pid`.
-pub fn close_in(pid: u32, v: u64) {
-    if let Ok(p) = super::child::Process::open(pid, PROCESS_DUP_HANDLE) {
-        p.close_in(v);
-    }
+/// The sibling `pid`, to open and close handles in it. `EPERM` when Windows
+/// refuses.
+pub fn for_handles(pid: u32) -> SysResult<super::child::Process> {
+    super::child::Process::open(pid, PROCESS_DUP_HANDLE)
 }
 
 /// The memory of another process, to read.

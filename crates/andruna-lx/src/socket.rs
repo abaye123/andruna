@@ -904,24 +904,38 @@ impl Socket {
             return Ok(t.rx.clone());
         }
         let known = {
-            let mut all = lock(&self.inner.routes);
-            let at = all.iter().position(|(k, _)| *k == key);
-            at.map(|i| all.remove(i).1)
+            let all = lock(&self.inner.routes);
+            all.iter().find(|(k, _)| *k == key).map(|(_, q)| q.clone())
         };
         // The socket may be closed, and its name another's now.
         let live = known.filter(|q| {
             refresh(q);
             !lock(q).closed
         });
-        let q = match live {
+        let mut q = match live {
             Some(q) => q,
             None => self.call(&key, &new_queue(), nonblock)?,
         };
-        let old = {
+        // Dropped after the lock.
+        let mut old = Vec::new();
+        {
             let mut all = lock(&self.inner.routes);
+            if let Some(i) = all.iter().position(|(k, _)| *k == key) {
+                let (_, there) = all.remove(i);
+                // Another thread may have called too: one connection keeps
+                // the datagrams of both in order.
+                let good = !lock(&there).closed;
+                old.push(if good {
+                    std::mem::replace(&mut q, there)
+                } else {
+                    there
+                });
+            }
             all.push((key, q.clone()));
-            (all.len() > MAX_ROUTES).then(|| all.remove(0))
-        };
+            if all.len() > MAX_ROUTES {
+                old.push(all.remove(0).1);
+            }
+        }
         drop(old);
         Ok(q)
     }
@@ -1109,7 +1123,13 @@ impl Socket {
                     // Not for a call that fails for want of room.
                     waitq::wait_until(deadline, || {
                         let q = lock(&rx);
-                        if q.closed || fits_now(&q, ty, data.len()) {
+                        if q.closed {
+                            return Err(gone);
+                        }
+                        if q.deaf {
+                            return Err(Errno::EPIPE);
+                        }
+                        if fits_now(&q, ty, data.len()) {
                             return Ok(Some(()));
                         }
                         if nonblock(file, flags) {
@@ -1121,7 +1141,7 @@ impl Socket {
                         Errno::ETIMEDOUT => Errno::EAGAIN,
                         e => e,
                     })?;
-                    match Sending::new(c.pid(), files) {
+                    match Sending::new(c, files) {
                         Ok(s) => sending = Some(s),
                         Err(e) => {
                             // Its process may just have ended.
@@ -1158,15 +1178,11 @@ impl Socket {
                     } else {
                         left
                     };
-                    if !c.send(head, &data[done..done + n]) {
+                    if !c.send(head, &data[done..done + n], &mut sending) {
                         q.closed = true;
                         return Err(gone);
                     }
                     q.bytes += n + over;
-                    // They are the other process's now.
-                    if let Some(s) = &mut sending {
-                        s.fds.clear();
-                    }
                     fds = None;
                     return Ok(Some(n));
                 }
