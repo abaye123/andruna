@@ -7,6 +7,9 @@
 name: quick
 
 on:
+  # git push origin HEAD:quick/<name>
+  push:
+    branches: ['quick/**']
   workflow_dispatch:
     inputs:
       tests:
