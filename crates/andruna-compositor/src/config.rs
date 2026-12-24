@@ -72,6 +72,11 @@ pub const TABLET_DP: Size = Size::new(800, 1280);
 /// a preset that does not fit is scaled down uniformly to this.
 pub const FIT_WORK_AREA_FRACTION: f32 = 0.95;
 
+/// The narrowest a preset is scaled to on its short side, in dp: the width
+/// of a common small phone (ADR 0264). Android's own lower limit for a
+/// phone is 320 dp, and many apps' layouts do not hold below 360.
+pub const NARROWEST_PRESET_DP: i32 = 360;
+
 /// The size a new window opens at (ADR 0109): a phone or tablet in either
 /// orientation (content size in dp plus the caption), or `Large`, 3/4 of
 /// the monitor's work area. An app that requests an orientation gets the
@@ -489,8 +494,67 @@ pub fn fixed_content_dp(
 /// resizable app gets the preset's size in the orientation it requests
 /// for its window, plus the caption above it; `Large` is 3/4 of the work area (a portrait window
 /// at 16:9 for an app that requests portrait). A window larger than the
-/// work area is scaled down to fit; none is smaller than the minimum.
+/// work area is scaled down to fit, a preset's short side to no less than
+/// [`NARROWEST_PRESET_DP`] where the work area has room (ADR 0264); none is
+/// smaller than the minimum.
 pub fn initial_client_size(
+    spec: &ActivitySpec,
+    fixed_dp: Option<Size>,
+    work_area: Size,
+    dpi: u32,
+    preset: SizePreset,
+) -> Size {
+    let mut size = uniform_client_size(spec, fixed_dp, work_area, dpi, preset);
+    // The content of a non-resizable app is scaled with its window: its
+    // size in dp does not change, only its window's shape would.
+    if (spec.resizeable || fixed_dp.is_none())
+        && let Some(d) = preset.oriented_dp(spec.orientation)
+    {
+        let narrowest = dp_to_px(NARROWEST_PRESET_DP, density_dpi(dpi));
+        let room = |px: i32| (px as f32 * FIT_WORK_AREA_FRACTION).round() as i32;
+        if d.width < d.height {
+            size.width = size.width.max(narrowest.min(room(work_area.width)));
+        } else {
+            let caption = dip_to_px(CAPTION_HEIGHT_DIP, dpi);
+            size.height = size
+                .height
+                .max((narrowest + caption).min(room(work_area.height)));
+        }
+    }
+    size
+}
+
+/// `p`, a saved placement, or the same place with the size a new window has
+/// now when `p` has the size one was given before ADR 0264, below
+/// [`NARROWEST_PRESET_DP`]: a window that was only moved kept that size.
+/// `bar` is the bottom bar's height, which the client area includes.
+pub fn widen_saved(
+    p: Placement,
+    spec: &ActivitySpec,
+    work_area: Size,
+    dpi: u32,
+    preset: SizePreset,
+    bar: i32,
+) -> Placement {
+    if !spec.resizeable {
+        return p;
+    }
+    let old = uniform_client_size(spec, None, work_area, dpi, preset);
+    let new = initial_client_size(spec, None, work_area, dpi, preset);
+    let same = |px: i32, dip: i32| (px_to_dip(px, dpi) - dip).abs() <= 1;
+    if old == new || !same(old.width, p.width_dip) || !same(old.height + bar, p.height_dip) {
+        return p;
+    }
+    Placement {
+        width_dip: px_to_dip(new.width, dpi),
+        height_dip: px_to_dip(new.height + bar, dpi),
+        ..p
+    }
+}
+
+/// [`initial_client_size`] with a preset scaled by the same factor on both
+/// sides, however narrow it gets.
+fn uniform_client_size(
     spec: &ActivitySpec,
     fixed_dp: Option<Size>,
     work_area: Size,
@@ -1105,6 +1169,89 @@ mod tests {
     }
 
     const WORK_1080P: Size = Size::new(1920, 1032);
+
+    /// Reports 132 and 145: on a 1080p laptop at 150% the phone was scaled
+    /// to 265 dp, narrower than any phone, and apps' layouts broke.
+    #[test]
+    fn a_phone_window_on_a_small_screen_stays_as_wide_as_a_phone() {
+        let spec = ActivitySpec::default();
+        let phone = SizePreset::PhonePortrait;
+        // (work area, dpi, content in dp).
+        let cases = [
+            // 1920x1080 at 150% and 125%, 1366x768 at 100%.
+            (Size::new(1920, 1008), 144, Size::new(360, 607)),
+            (Size::new(1920, 1020), 120, Size::new(360, 743)),
+            (Size::new(1366, 720), 96, Size::new(360, 652)),
+            // Room for the whole phone.
+            (WORK_1080P, 96, Size::new(412, 915)),
+        ];
+        for (work, dpi, want) in cases {
+            let s = initial_client_size(&spec, None, work, dpi, phone);
+            let d = density_dpi(dpi);
+            let caption = dip_to_px(CAPTION_HEIGHT_DIP, dpi);
+            let dp = Size::new(px_to_dp(s.width, d), px_to_dp(s.height - caption, d));
+            assert_eq!(dp, want, "{work:?} at {dpi}");
+            assert!(s.width <= work.width && s.height <= work.height);
+        }
+        // Landscape on a narrow, tall monitor: the height is the short side.
+        let land = SizePreset::PhoneLandscape;
+        let s = initial_client_size(&spec, None, Size::new(600, 1000), 96, land);
+        assert_eq!(s, Size::new(570, 360 + 32));
+        // No wider than the monitor has room for.
+        let s = initial_client_size(&spec, None, Size::new(300, 500), 96, phone);
+        assert_eq!(s.width, 285);
+        // A non-resizable app's window keeps the shape of its content.
+        let fixed = ActivitySpec {
+            resizeable: false,
+            ..Default::default()
+        };
+        let work = Size::new(1920, 1008);
+        let f = fixed_content_dp(&fixed, work, 144, phone);
+        let s = initial_client_size(&fixed, Some(f), work, 144, phone);
+        assert!(s.width < dip_to_px(NARROWEST_PRESET_DP, 144), "{s:?}");
+    }
+
+    #[test]
+    fn a_saved_window_of_the_old_narrow_size_is_widened_and_no_other() {
+        let spec = ActivitySpec::default();
+        let work = Size::new(1920, 1008);
+        let phone = SizePreset::PhonePortrait;
+        let widen = |p: Placement, bar: i32| widen_saved(p, &spec, work, 144, phone, bar);
+        // As reported: 265 x 640 (rounded from the scaled window).
+        let old = uniform_client_size(&spec, None, work, 144, phone);
+        let p = Placement {
+            left: 750,
+            top: 18,
+            width_dip: px_to_dip(old.width, 144),
+            height_dip: px_to_dip(old.height, 144),
+        };
+        assert!(p.width_dip < 300, "{p:?}");
+        let w = widen(p, 0);
+        assert_eq!((w.left, w.top, w.width_dip), (750, 18, 360));
+        assert_eq!(w.height_dip, p.height_dip);
+        // With a bottom bar, which the saved height includes.
+        let barred = Placement {
+            height_dip: px_to_dip(old.height + 72, 144),
+            ..p
+        };
+        assert_eq!(widen(barred, 72).width_dip, 360);
+        // A size the user chose stays, however narrow.
+        for (dw, dh) in [(-20, 0), (0, -40), (30, 30)] {
+            let own = Placement {
+                width_dip: p.width_dip + dw,
+                height_dip: p.height_dip + dh,
+                ..p
+            };
+            assert_eq!(widen(own, 0), own);
+        }
+        // Nothing changes where the phone always fitted.
+        let full = Placement {
+            width_dip: 412,
+            height_dip: 947,
+            ..p
+        };
+        assert_eq!(widen_saved(full, &spec, WORK_1080P, 96, phone, 0), full);
+    }
 
     #[test]
     fn presets_size_a_new_resizable_window() {

@@ -2267,6 +2267,32 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   can only be removed. Proper: a rectangle moved and sized with the arrow
   keys. (ui/src/Andruna.Manager/Pages/PictureEditor.cs)
 
+## Backup of an app's data (ADR 0263)
+
+- **A sparse file is saved at its full length** - a file with holes takes its
+  whole length in the backup and on the disk after a restore. Proper: save
+  the allocated ranges (`FSCTL_QUERY_ALLOCATED_RANGES`).
+  (crates/andruna-backup/src/walk.rs)
+- **Each restored file is flushed by itself** - many small files take longer
+  than they have to. Proper: flush the volume's files in parallel.
+  (crates/andruna-backup/src/restore.rs)
+- **Not kept** - times of directories, and extended attributes that an app
+  set itself. Proper: entries of their own in the file.
+  (crates/andruna-backup/src/archive.rs)
+- **Short names** - a saved name such as `ABCDEF~1` can meet the short name
+  Windows gave to another file of the same directory; the restore then says
+  that the file is damaged. Proper: restore the long names first.
+  (crates/andruna-backup/src/restore.rs)
+- **exFAT is not tested** - a volume of it needs an administrator to mount.
+  A test refuses the rename of the open file as such a file system may; the
+  backup is then renamed by its name. (crates/andruna-backup/src/tests.rs)
+- **A full drive is tested with a writer that says so** - not with a small
+  volume, which needs an administrator to mount.
+  (crates/andruna-backup/src/tests.rs)
+- **An app's own `BackupAgent` is not run** - its files are saved as they
+  are. Proper: run the agent in the app's process, as Android does.
+  (crates/andruna-sysd/src/backup.rs)
+
 ## Several processes per app (ADR 0262)
 
 - **An asker without a process id** - a oneway Binder call carries none, and
@@ -2285,3 +2311,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Results of ordered broadcasts go to the main process** of the sender, not
   to the one that sent it. Right while there is no other.
   (java/services Broadcasts.java `done`)
+
+## Google services
+
+- **Kept data of another build** - when the user uninstalls Google's own
+  services and keeps their data, microG is installed over that data, as at
+  every start of sysd. Android refuses an install over kept data of another
+  signer. Proper: the store remembers the signer of kept data, and microG
+  starts with a directory of its own. (crates/andruna-pkg store.rs,
+  crates/andruna-sysd microg.rs)

@@ -15,9 +15,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use andruna_keystore::cng::{Hash, Hasher};
 use andruna_keystore::params::error;
 use andruna_keystore::wire::{self, Request, Response};
-use andruna_keystore::{BackendInfo, Choice, Keystore, OpenError};
+use andruna_keystore::{BackendInfo, Choice, KeyRef, Keystore, OpenError};
 
 use crate::{Layout, info, protection, warn};
 
@@ -166,15 +167,62 @@ impl KeystoreService {
         response.encode()
     }
 
-    /// Removes the package's keys (it was uninstalled without keeping its
-    /// data).
-    pub fn forget_package(self: &Arc<Self>, package: &str) {
+    /// A digest for each of the package's keys, over what tells it from a key
+    /// made in its place: an app's backup lists them, so that a restore can
+    /// say which are not on this PC (ADR 0263). Nothing of the key itself is
+    /// in it.
+    pub fn fingerprints(
+        self: &Arc<Self>,
+        package: &str,
+        wait: Duration,
+    ) -> Result<Vec<String>, String> {
+        if self.was_never_made() {
+            return Ok(Vec::new());
+        }
+        let ks = self.get(wait)?;
+        let mut out = Vec::new();
+        let mut last: Option<String> = None;
+        loop {
+            let batch = ks
+                .list(package, last.as_deref())
+                .map_err(|e| e.to_string())?;
+            let Some(end) = batch.last().cloned() else {
+                return Ok(out);
+            };
+            for alias in batch {
+                let m = ks
+                    .get(package, &KeyRef::Alias(alias))
+                    .map_err(|e| e.to_string())?;
+                let mut h = Hasher::new(Hash::Sha256).map_err(|e| e.to_string())?;
+                for part in [
+                    &m.id.to_le_bytes()[..],
+                    &m.modified_ms.to_le_bytes()[..],
+                    m.alias.as_bytes(),
+                ] {
+                    h.update(part).map_err(|e| e.to_string())?;
+                }
+                let digest = h.finish().map_err(|e| e.to_string())?;
+                out.push(digest.iter().map(|b| format!("{b:02x}")).collect());
+            }
+            last = Some(end);
+        }
+    }
+
+    /// Whether this root has no keystore, and none is being opened: asking
+    /// for keys must not make one.
+    fn was_never_made(&self) -> bool {
         let never_made = !keystore_dir(&self.layout).join("keystore.meta").exists();
         let not_open = matches!(
             *self.state.lock().unwrap_or_else(|e| e.into_inner()),
             State::NotStarted
         );
-        if never_made && not_open {
+        never_made && not_open
+    }
+
+    /// Removes the package's keys (it was uninstalled without keeping its
+    /// data).
+    pub fn forget_package(self: &Arc<Self>, package: &str) {
+        if self.was_never_made() {
             // No keystore, so no keys; do not make one to clear nothing.
             return;
         }

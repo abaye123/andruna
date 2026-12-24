@@ -285,6 +285,39 @@ public sealed class AppPageViewModel : ObservableObject
         }
     }
 
+    /// <summary>Saving the app's data to a file, or restoring it (ADR 0263).</summary>
+    public BackupViewModel Backup(bool restore) => new(PackageName, Title, _service, _strings, restore);
+
+    /// <summary>
+    /// While <paramref name="work"/> saves or restores the app's data, the
+    /// buttons that change it are off; then the page shows what it ended with
+    /// (null: the user cancelled).
+    /// </summary>
+    public async Task BackUpAsync(Func<Task<UserMessage?>> work)
+    {
+        if (!CanClearData)
+        {
+            return;
+        }
+
+        _clearing = true;
+        OnPropertyChanged(nameof(CanClearData));
+        try
+        {
+            if (await work() is { } end)
+            {
+                Notice = end;
+            }
+
+            DataSizeText = PackageList.FormatSize(await Task.Run(() => AndrunaPaths.DirectorySize(_services.Paths.DataDir(PackageName))));
+        }
+        finally
+        {
+            _clearing = false;
+            OnPropertyChanged(nameof(CanClearData));
+        }
+    }
+
     /// <summary>
     /// The sign-ins saved for the app (ADR 0208), which the uninstall dialog
     /// offers to delete; none when sysd does not answer.

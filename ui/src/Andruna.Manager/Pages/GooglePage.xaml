@@ -19,6 +19,14 @@
             <InfoBar Margin="0,16,0,0" IsOpen="{x:Bind Vm.HasNotice, Mode=OneWay}" Severity="Informational" IsClosable="False"
                      Message="{x:Bind Vm.Notice, Mode=OneWay}" />
 
+            <!-- Google's own services installed as an app: microG stays out until they are removed. -->
+            <InfoBar Margin="0,16,0,0" IsOpen="{x:Bind Vm.HasOtherServices, Mode=OneWay}" Severity="Warning" IsClosable="False"
+                     Title="{l:Str Key=GoogleOtherServicesTitle}" Message="{l:Str Key=GoogleOtherServicesMessage}">
+                <InfoBar.ActionButton>
+                    <Button Content="{l:Str Key=GoogleOtherServicesButton}" Click="OnOtherServicesClick" />
+                </InfoBar.ActionButton>
+            </InfoBar>
+
             <!-- The tier: the user's choice, as sysd reports it; microG unless the user turned it off (ADR 0182). -->
             <TextBlock Text="{l:Str Key=GoogleCurrentHeader}" Style="{StaticResource SectionHeaderStyle}" />
             <Border Style="{StaticResource CardStyle}">

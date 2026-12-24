@@ -495,6 +495,15 @@ impl Context {
                     Err((code, message)) => Response::error(code, message),
                 }
             }
+            Request::Backup(r) => {
+                if !self.manages_passwords(peer_pid) {
+                    return Response::error(
+                        ErrorCode::NotPermitted,
+                        "this process does not save or restore an app's data",
+                    );
+                }
+                crate::backup::handle(self, r, peer_pid.unwrap_or(0))
+            }
             Request::Accounts(r) => {
                 if !self.manages_passwords(peer_pid) {
                     return Response::error(
@@ -742,7 +751,7 @@ impl Context {
     pub fn serve(&self, conn: &mut Connection) -> bool {
         let mut passive = false;
         loop {
-            let payload = match conn.read_frame() {
+            let mut payload = match conn.read_frame() {
                 Ok(Some(p)) => p,
                 Ok(None) => return passive,
                 Err(e) => {
@@ -757,6 +766,12 @@ impl Context {
             let id = proto::decode_header(&payload).map(|h| h.id).unwrap_or(0);
             let (resp, keep_open) = match Request::decode(&payload) {
                 Ok((_, req)) => {
+                    if matches!(req, Request::Backup(_)) {
+                        // It can have a password; the request zeroes its own
+                        // copy.
+                        payload.fill(0);
+                        std::hint::black_box(&payload);
+                    }
                     // The event stream and the dialog host's connections do
                     // not keep sysd running (the background manager).
                     if !passive

@@ -25,7 +25,7 @@ public class GoogleViewModelTests
             _commands = sysd.Client();
             _watchClient = sysd.Client();
             Launcher = launcher ?? new RecordingLauncher();
-            Vm = new GoogleViewModel(_commands, _watchClient, new KeyStrings(), Launcher);
+            Vm = new GoogleViewModel(_commands, _watchClient, new KeyStrings(), Launcher, packages: _commands);
             _watch = Vm.WatchAsync(_stop.Token);
         }
 
@@ -57,6 +57,27 @@ public class GoogleViewModelTests
             Assert.True(DateTime.UtcNow < deadline, $"timed out waiting for: {what}");
             await Task.Delay(20);
         }
+    }
+
+    private static PackageInfo Info(string package) => new(package, package, 1, "1", "", "", [], 0, 0, "");
+
+    [Theory]
+    [InlineData(null, "org.example.app")]
+    [InlineData("com.google.android.gms", "org.example.app", "com.android.vending", "com.google.android.gms")]
+    [InlineData("com.android.vending", "com.android.vending")]
+    public async Task AnotherCopyOfGooglesServices_IsNamed(string? expected, params string[] installed)
+    {
+        using var google = new FakeGoogleAccount();
+        await using var sysd = new FakeSysd((id, req) => google.Answer(id, req)
+            ?? (req.Kind == SysdWire.Kind.ListPackageInfo
+                ? TestWire.Encode(new SysdResponse.PackageInfos(installed.Select(Info).ToList()), id)
+                : FakeSysd.Answer(id, req, [])));
+        await using var page = new Page(sysd, google);
+
+        await Until(() => page.Vm.IsLoaded, "the first state");
+
+        Assert.Equal(expected, page.Vm.OtherServicesPackage);
+        Assert.Equal(expected is not null, page.Vm.HasOtherServices);
     }
 
     [Fact]

@@ -302,6 +302,33 @@ pub fn install_at_start(store: &Store, exe_dir: &Path, running: &dyn Fn(&str) ->
     changed
 }
 
+/// After the user removed `package`: another build of one of microG's
+/// packages (such as Google's own services) kept microG out while it was
+/// there, so microG is installed now and not only at sysd's next start.
+/// Off the caller's path; `None` when `package` is no package of microG's.
+pub fn install_after_removal(
+    store: &std::sync::Arc<Store>,
+    supervisor: &std::sync::Arc<crate::supervisor::Supervisor>,
+    package: &str,
+) -> Option<std::thread::JoinHandle<()>> {
+    if ![GMS, VENDING].contains(&package) {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?.to_path_buf();
+    let store = store.clone();
+    let sup = supervisor.clone();
+    std::thread::Builder::new()
+        .name("microg-install".into())
+        .spawn(move || {
+            let running = |p: &str| sup.is_running(p);
+            if install_at_start(&store, &exe_dir, &running) {
+                sup.announce_microg();
+            }
+        })
+        .ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

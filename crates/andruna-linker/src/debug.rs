@@ -443,6 +443,7 @@ unsafe fn crash_report(info: *mut EXCEPTION_POINTERS) -> bool {
         write_overflow(&mut e, ctx);
         write_frames(&mut e, &stack::walk(stack::Regs::of(ctx)));
         write_memory(&mut e);
+        write_fault_context(&mut e, rec, ctx);
         true
     } else if fatal && tracing() {
         // A fault in host code (ANDRUNA_TRACE): the guest frames above it
@@ -814,6 +815,31 @@ fn host_fault_report(
     }
     write_frames(&mut e, &stack::walk(regs));
     write_memory(&mut e);
+    write_fault_context(&mut e, rec, ctx);
+}
+
+/// What tells a wrong argument from a wrong address space (issue 132: a
+/// `memmove` that ran into unmapped memory, twice, with nothing to say
+/// whose length it was): the translated code that called the function that
+/// faulted, the memory around the address, the code and the registers.
+fn write_fault_context(
+    e: &mut impl std::io::Write,
+    rec: &windows::Win32::System::Diagnostics::Debug::EXCEPTION_RECORD,
+    ctx: &windows::Win32::System::Diagnostics::Debug::CONTEXT,
+) {
+    for l in andruna_xlate::host_call_lines() {
+        let _ = writeln!(e, "[andruna-linker]   arm64: {l}");
+    }
+    if rec.ExceptionCode.0 as u32 == 0xC000_0005 && rec.NumberParameters >= 2 {
+        for l in andruna_lx::mem::around(rec.ExceptionInformation[1]) {
+            let _ = writeln!(e, "[andruna-linker]   {l}");
+        }
+    }
+    write_code_and_registers(
+        e,
+        stack::Regs::of(ctx).pc,
+        &andruna_lx::signal::registers_of(ctx),
+    );
 }
 
 /// Whether `addr` is near a sign-extended NTSTATUS error of the system's
@@ -927,13 +953,17 @@ fn write_fault_where(e: &mut impl std::io::Write, f: &andruna_lx::signal::FaultN
 /// The code at the faulting instruction and the registers of the fault
 /// [`write_fault_where`] named.
 fn write_fault_detail(e: &mut impl std::io::Write, f: &andruna_lx::signal::FaultNote) {
-    if let Some(b) = andruna_lx::signal::code_at(f.pc) {
+    write_code_and_registers(e, f.pc, &f.regs);
+}
+
+fn write_code_and_registers(e: &mut impl std::io::Write, pc: u64, regs: &[u64]) {
+    if let Some(b) = andruna_lx::signal::code_at(pc) {
         let hex: Vec<String> = b.iter().map(|x| format!("{x:02x}")).collect();
         let _ = writeln!(e, "[andruna-linker]   fault code: {}", hex.join(" "));
     }
     for (names, values) in andruna_lx::signal::FAULT_REGISTERS
         .chunks(4)
-        .zip(f.regs.chunks(4))
+        .zip(regs.chunks(4))
     {
         let line: Vec<String> = names
             .iter()

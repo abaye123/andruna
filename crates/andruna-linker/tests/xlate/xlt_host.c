@@ -184,6 +184,10 @@ int main(int argc, char** argv) {
         ((void (*)(void))sym(h, "xlt_fault_unhandled"))();
         return 0;
     }
+    if (argc > 2 && !strcmp(argv[2], "host-fault")) {
+        ((void (*)(void))sym(h, "xlt_host_fault_unhandled"))();
+        return 0;
+    }
     static const char* plain[] = {"xlt_qsort", "xlt_printf", "xlt_varargs", "xlt_math", "xlt_neon",
                                   "xlt_threads", "xlt_stack_bounds", "xlt_setjmp", "xlt_files", "xlt_signal", "xlt_signal_ill",
                                   "xlt_signal_async", "xlt_signal_host_fault", "xlt_stack_overflow", "xlt_ifunc", "xlt_dladdr", "xlt_log",
