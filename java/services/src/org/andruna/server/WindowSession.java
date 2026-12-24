@@ -631,7 +631,9 @@ public final class WindowSession extends UnsupportedIWindowSession
                 : new Rect(w.left, w.top, w.left + w.width, w.top + w.height);
         if (r.frames != null) {
             r.frames.frame.set(frame);
-            r.frames.displayFrame.set(display);
+            // The part of the display the window may use, as computeFrames
+            // has it for a window in a task: popups are placed inside it.
+            r.frames.displayFrame.set(frame);
             r.frames.parentFrame.set(frame);
             r.frames.compatScale = 1f;
         }
