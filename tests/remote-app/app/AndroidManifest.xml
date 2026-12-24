@@ -18,6 +18,13 @@
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <activity android:name=".TopActivity"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <!-- They end the main process and start it anew. -->
+        <activity android:name=".RestartPage" android:process=":restart"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name=".RestartService" android:process=":restart" />
+        <!-- Ends its process while it is created. -->
+        <activity android:name=".EndingPage"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
         <!-- A process of its own, private to the package. -->
         <service android:name=".RemoteService" android:process=":remote" />
         <service android:name=".RemoteJob" android:process=":remote"
