@@ -1,5 +1,5 @@
 /*
- * One process of an app at a time uses its WebView data (ADR 0262).
+ * One process of an app at a time uses a WebView data directory (ADR 0262).
  */
 package org.andruna.webkit;
 
@@ -22,9 +22,8 @@ import java.nio.channels.FileLock;
  * process of the app gets Android's exception, or only a message in the log
  * when the app targets an API below 28, as on Android.
  *
- * <p>Every process of an app has the same browser profile here, whatever
- * {@code WebView.setDataDirectorySuffix} says, so the lock is one for all
- * suffixes (docs/plan/quality-debt.md).
+ * <p>Each suffix ({@code WebView.setDataDirectorySuffix}) has a directory, a
+ * lock and a browser profile of its own.
  */
 final class DataDirLock {
     private static final String FILE = "webview_data.lock";
@@ -37,11 +36,12 @@ final class DataDirLock {
 
     private DataDirLock() {}
 
-    static synchronized void take() {
+    static synchronized void take(String suffix) {
         if (sLock != null) return;
         Application app = ActivityThread.currentApplication();
         if (app == null) return;
-        File path = new File(app.getDir("webview", Context.MODE_PRIVATE), FILE);
+        File path = new File(app.getDir(suffix != null ? "webview_" + suffix : "webview",
+                Context.MODE_PRIVATE), FILE);
         RandomAccessFile file = null;
         try {
             file = new RandomAccessFile(path, "rw");

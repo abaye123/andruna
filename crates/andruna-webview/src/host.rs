@@ -8,7 +8,7 @@
 //! the task window and share its input queue).
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -60,6 +60,9 @@ pub struct Config {
     /// WebView2's user data folder: the app's own data directory
     /// (`app_webview`), so each package has its own profile.
     pub user_data: PathBuf,
+    /// Whether a data directory suffix (`WebView.setDataDirectorySuffix`)
+    /// gives the process a folder beside `user_data`.
+    pub suffixes: bool,
     /// Where host windows go until [`set_parent`] changes it.
     pub parent: Parent,
     pub proxy: Proxy,
@@ -194,6 +197,56 @@ pub(crate) fn config() -> Option<&'static Config> {
     CONFIG.get()
 }
 
+static SUFFIX: OnceLock<String> = OnceLock::new();
+
+/// The app gave this process a data directory of its own
+/// (`WebView.setDataDirectorySuffix`), said before the first view.
+pub(crate) fn set_suffix(suffix: &str) {
+    let _ = SUFFIX.set(suffix.to_string());
+}
+
+/// The user data folder of this process.
+pub(crate) fn user_data(config: &Config) -> PathBuf {
+    match SUFFIX.get() {
+        Some(s) if config.suffixes => suffixed(&config.user_data, s),
+        _ => config.user_data.clone(),
+    }
+}
+
+/// The longest encoded suffix, in characters: the browser makes files deep
+/// inside the folder, and not all of it takes long paths.
+const MAX_SUFFIX: usize = 48;
+
+/// The folder beside `base` for `suffix`: `<base>_<suffix>`, with each byte
+/// Windows would refuse, drop or not tell from another written as `%XX`,
+/// so that two suffixes never share a folder. A long one is hashed.
+fn suffixed(base: &Path, suffix: &str) -> PathBuf {
+    let mut name = String::new();
+    for b in suffix.bytes() {
+        match b {
+            b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' => name.push(b as char),
+            _ => name.push_str(&format!("%{b:02X}")),
+        }
+    }
+    if name.ends_with('.') {
+        // Windows drops it there.
+        name.pop();
+        name.push_str("%2E");
+    }
+    if name.len() > MAX_SUFFIX {
+        // FNV-1a; no encoded suffix has `%~`.
+        let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+        for b in suffix.bytes() {
+            hash = (hash ^ u128::from(b)).wrapping_mul(0x0000000001000000000000000000013b);
+        }
+        name = format!("%~{hash:032x}");
+    }
+    let mut folder = base.as_os_str().to_os_string();
+    folder.push("_");
+    folder.push(name);
+    folder.into()
+}
+
 pub(crate) struct Shared {
     commands: Mutex<VecDeque<(Command, Vec<u8>)>>,
     events: Mutex<VecDeque<Value>>,
@@ -280,5 +333,27 @@ impl Host {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_suffix_has_a_folder_of_its_own() {
+        let name = |s: &str| {
+            let p = suffixed(Path::new(r"C:\d\webview2"), s);
+            p.file_name().unwrap().to_str().unwrap().to_string()
+        };
+        assert_eq!(name("page"), "webview2_page");
+        assert_eq!(name("org.a:web"), "webview2_org.a%3Aweb");
+        // Windows would take these for one.
+        assert_ne!(name("a").to_lowercase(), name("A").to_lowercase());
+        assert_ne!(name("a."), "webview2_a.");
+        assert_ne!(name("a%2E"), name("a."));
+        let long = "x".repeat(300);
+        assert_eq!(name(&long).len(), "webview2_%~".len() + 32);
+        assert_ne!(name(&long), name(&"x".repeat(301)));
     }
 }

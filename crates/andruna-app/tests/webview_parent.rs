@@ -87,6 +87,7 @@ fn a_webview_is_created_as_a_child_of_the_window_the_app_owns() {
     std::fs::create_dir_all(&root).unwrap();
     assert!(configure(Config {
         user_data: root.join("app_webview"),
+        suffixes: true,
         parent: Parent::Window(task),
         proxy: Default::default(),
     }));

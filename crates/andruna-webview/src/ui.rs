@@ -563,7 +563,7 @@ fn drain() {
 /// Runs one command (or queues it until what it needs exists).
 fn command(c: Command, data: Vec<u8>) {
     match c {
-        Command::Version => {}
+        Command::Version | Command::Profile { .. } => {}
         Command::Reclip => {
             let views: Vec<(HWND, Option<ICoreWebView2Controller>, Bounds)> = with_ui(|ui| {
                 ui.views
@@ -720,7 +720,7 @@ fn ensure_environment() {
     let arguments = browser_arguments(crate::host::local_network(), cfg.proxy);
     // SAFETY: setter of the options object made above.
     unsafe { options.set_additional_browser_arguments(arguments) };
-    let folder = hs(&cfg.user_data.display().to_string());
+    let folder = hs(&crate::host::user_data(cfg).display().to_string());
     let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(|hr, env| {
         match (hr, env) {
             (Ok(()), Some(e)) => environment_ready(Some(e), String::new()),

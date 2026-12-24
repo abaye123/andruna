@@ -155,6 +155,7 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
     std::fs::create_dir_all(&root).unwrap();
     assert!(configure(Config {
         user_data: root.join("app_webview"),
+        suffixes: true,
         parent: Parent::None,
         proxy: Default::default(),
     }));

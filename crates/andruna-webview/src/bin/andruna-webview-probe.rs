@@ -157,6 +157,7 @@ fn main() {
     }
     configure(Config {
         user_data: args[1].clone().into(),
+        suffixes: true,
         parent,
         proxy: Default::default(),
     });

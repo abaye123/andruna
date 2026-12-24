@@ -30,6 +30,7 @@ import java.util.List;
  */
 public final class Provider implements WebViewFactoryProvider {
     private static volatile String sUserAgent;
+    private static volatile WebViewDelegate sDelegate;
     static volatile boolean sDebugging;
 
     private final WebViewDelegate mDelegate;
@@ -45,7 +46,14 @@ public final class Provider implements WebViewFactoryProvider {
 
     /** What {@code WebViewFactory} calls (the provider's static factory). */
     public static Provider create(WebViewDelegate delegate) {
+        sDelegate = delegate;
         return new Provider(delegate);
+    }
+
+    /** What the app gave {@code WebView.setDataDirectorySuffix}, or null. */
+    static String dataDirectorySuffix() {
+        WebViewDelegate d = sDelegate;
+        return d != null ? d.getDataDirectorySuffix() : null;
     }
 
     WebViewDelegate delegate() {

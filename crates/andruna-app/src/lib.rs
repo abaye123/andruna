@@ -1022,6 +1022,8 @@ pub(crate) fn withdraw_webviews() {
 pub fn configure_webview(data_dir: &Path, profile: &str, proxy: andruna_webview::Proxy) {
     andruna_webview::configure(andruna_webview::Config {
         user_data: data_dir.join(profile),
+        // sysd deletes the sign-in's, which stays in one place.
+        suffixes: profile == andruna_ipc::host::WEBVIEW_PROFILE,
         parent: current_webview_parent(),
         proxy,
     });

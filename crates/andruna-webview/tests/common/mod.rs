@@ -118,6 +118,7 @@ impl View {
         std::fs::create_dir_all(&root).unwrap();
         assert!(configure(Config {
             user_data: root.join("app_webview"),
+            suffixes: true,
             parent: Parent::None,
             proxy: Default::default(),
         }));

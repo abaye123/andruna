@@ -424,6 +424,7 @@ fn requests_are_offered_to_the_app_and_its_responses_served() {
     std::fs::create_dir_all(&root).unwrap();
     assert!(configure(Config {
         user_data: root.join("app_webview"),
+        suffixes: true,
         parent: Parent::None,
         proxy: Default::default(),
     }));

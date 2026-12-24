@@ -268,6 +268,7 @@ fn pages_are_darkened_as_the_apps_theme_and_settings_say() {
     std::fs::create_dir_all(&root).unwrap();
     assert!(configure(Config {
         user_data: root.join("app_webview"),
+        suffixes: true,
         parent: Parent::None,
         proxy: Default::default(),
     }));

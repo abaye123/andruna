@@ -180,6 +180,10 @@ impl Default for Settings {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Command {
+    /// The data directory suffix of this process, before its first view.
+    Profile {
+        suffix: String,
+    },
     /// A new view. `language` is the app's locale (BCP 47), used for the
     /// environment when this is the first view.
     #[serde(rename_all = "camelCase")]
