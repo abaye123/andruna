@@ -411,8 +411,9 @@ fn a_listener_hears_what_changes() {
     let all = heard.all();
     assert!(!all.iter().any(|s| s.contains("secret")), "{all:#?}");
 
-    r.client.stop_listening();
+    // Counted before: the app can hear of it before the call returns.
     let from = r.env.reports().len();
+    r.client.stop_listening();
     r.env.wait_for(
         from,
         "changed enabled false touch false services 0",
