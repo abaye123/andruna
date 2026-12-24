@@ -15,6 +15,13 @@ struct PlaybackRate {
     jint stretch = 0;   // AUDIO_STRETCH_MODE_DEFAULT
 };
 
+// Whether an output plays it: the limits of andruna_audio_set_rate, also for
+// a player that has no output yet or none at all. False for NaN.
+inline bool isPlayable(const PlaybackRate& r) {
+    const float length = r.speed / r.pitch;
+    return r.pitch >= 1.0f / 256 && r.pitch <= 256.0f && length >= 0.01f && length <= 20.0f;
+}
+
 struct PlaybackParamsClass {
     jclass cls = nullptr;  // global
     jmethodID init = nullptr;

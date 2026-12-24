@@ -1097,7 +1097,7 @@ void setPlaybackParams(JNIEnv* env, jobject thiz, jobject params) {
     const bool go = r.speed != 0.0f;
     // A start resumes at the speed there was.
     if (!go) r.speed = p->params.speed;
-    if (!(r.speed > 0.0f) || !(r.pitch > 0.0f) ||
+    if (!andruna::isPlayable(r) ||
         (p->out && andruna_audio_set_rate(p->out, r.speed, r.pitch) != 0)) {
         jniThrowException(env, "java/lang/IllegalArgumentException", nullptr);
         return;
