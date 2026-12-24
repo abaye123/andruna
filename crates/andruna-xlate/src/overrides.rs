@@ -174,6 +174,7 @@ const ADDRESSES: &[&str] = &[
     "libm.so",
     "libart.so",
     "libartbase.so",
+    "libartpalette.so",
     "libdexfile.so",
     "libprofile.so",
 ];
