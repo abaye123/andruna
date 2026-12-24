@@ -637,6 +637,17 @@ fn lx_modes_child() {
         "futimens file",
         andruna_lx::fs::utimensat(rfd, None, None, 0),
     );
+    // A symbolic link, which a container may make without a privilege.
+    let link = b"/data/user/0/pkg/link";
+    report(
+        "symlink",
+        andruna_lx::fs::symlinkat(b"shared_prefs", AT_FDCWD, link),
+    );
+    let by_link = b"/data/user/0/pkg/link/p.xml";
+    report(
+        "through the link",
+        andruna_lx::fs::fstatat(AT_FDCWD, by_link, 0).map(|_| ()),
+    );
     for (what, p) in [("prefs", &prefs[..]), ("file", &file[..])] {
         match andruna_lx::fs::fstatat(AT_FDCWD, p, 0) {
             Ok(st) => println!("lx-probe mode after {what}: {:o}", st.mode),
@@ -702,9 +713,16 @@ fn lx_modes_inside_the_container() {
         "lx-probe fchmod prefs: Ok(())",
         "lx-probe fchmod file: Ok(())",
         "lx-probe futimens file: Ok(())",
+        "lx-probe symlink: Ok(())",
+        "lx-probe through the link: Ok(())",
         "lx-probe mode after prefs: 40750",
         "lx-probe mode after file: 100660",
     ] {
         assert!(out.contains(line), "missing `{line}` in:\n{out}");
     }
+    // What clears an app's data removes the link with it.
+    let dir = root.join(r"data\user\0\pkg");
+    let cleared = andruna_sysd::pkg::empty_dir(&dir, &dir);
+    assert_eq!((cleared.failed, cleared.first_error), (0, None));
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }

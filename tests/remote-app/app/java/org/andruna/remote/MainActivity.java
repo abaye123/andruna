@@ -193,6 +193,11 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_S:
                 startService(to(RemoteService.class, "first"));
                 return true;
+            case KeyEvent.KEYCODE_H:
+                App.report("starts the other's service " + startService(new Intent()
+                        .setClassName("org.andruna.remoteother",
+                                "org.andruna.remoteother.OtherService")));
+                return true;
             case KeyEvent.KEYCODE_B:
                 App.report("bind " + bindService(to(RemoteService.class, "bind"), mConnection,
                         Context.BIND_AUTO_CREATE));

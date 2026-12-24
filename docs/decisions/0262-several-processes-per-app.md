@@ -32,7 +32,8 @@ name of the process everywhere, in sysd and in the system server.
   uses it, and a permission for "only this time" ends with the last one.
 - **What a process asked for ends with that process**: its dialogs, password
   offers, bindings, provider clients and address grants.
-- **The control protocol is version 3**: lines about a process carry
+- **The control protocol is version 3** (since then 5, see "A stop is
+  final"): lines about a process carry
   `<package> <process> <pid>`. sysd checks that the name is one of the
   package's, and drops what is about a run that is over. The broker channel is
   version 2: a call names the process that made it. Another version is
@@ -135,6 +136,31 @@ name of the process everywhere, in sysd and in the system server.
 - **To its app** it is another user id, so it is not among the app's running
   processes; for the limits and for being idle it counts as the app's.
 
+## A stop is final
+
+A stop of an app (by the user, or for its data, an uninstall, an update or a
+permission taken back) ends its processes, and as on Android nothing from
+before it brings one back.
+
+- sysd numbers the stops of all packages and tells the system server each one
+  (`package-stopped <package> <number> <cause>`) before a process ends.
+- The system server takes the last number when work comes up (an app's start
+  of a service or an activity, a bind, a broadcast, a provider, a job that is
+  due), before it looks at anything, and gives it to sysd with
+  `start-process` and `start`. sysd refuses one from before the last stop of
+  the package. A line's place among the others would not tell: it can be
+  written before a stop and read after it, or written after it for older work.
+- On `package-stopped` the system server counts the app's processes as ended
+  at once. Their services, the services and activities that wait for a
+  process and the broadcasts from before the stop go. What the ending
+  processes still call for comes to nothing.
+- What comes up after the stop starts, also when the old process has not ended
+  yet: it waits for that. The number is of the work, not of the process, so a
+  sticky service that comes back after a crash, or a stop of another app,
+  makes no difference.
+- Kept as they are: the app's scheduled jobs and alarms. They start it again
+  when they are due, where Android's force stop cancels them.
+
 ## What a process leaves behind
 When a process of an app has ended, sysd ends what is left in its job
 (`crates/andruna-sysd/src/hardening/job.rs`), then says that it ended:
@@ -153,6 +179,16 @@ When a process of an app has ended, sysd ends what is left in its job
   does not tell who uses it, so the 5 seconds run only while no process of
   the app runs, isolated ones aside. A browser that hangs can so stay as long
   as another process of its app runs, or a new run of it.
+- **Data that is deleted** ("Clear data", an uninstall): what still runs in
+  the app's container is ended first, also a browser that would have more
+  time, since it holds files of the data. An uninstall that keeps the data
+  gives it the 5 seconds to save. What another program holds then is tried
+  again for 3 seconds and reported as not cleared; after an uninstall it is
+  deleted at the next start of sysd, and before the package is installed
+  again (`data\.removed-<package>`, which lists the files: when others came
+  or one was written since, nothing is deleted). An uninstall that cannot
+  write that file is refused and changes nothing. "Clear cache" leaves everything running.
+- **When sysd itself ends**, everything ends at once, browsers too.
 - **The pipes of its output** can be held by a process outside the job: sysd
   reads them for one more second, then stops.
 

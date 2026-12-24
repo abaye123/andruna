@@ -63,6 +63,10 @@ pub enum CommitOutcome {
 /// Runs once with the commit's sequence when its outcome is known.
 pub type Done = Box<dyn FnOnce(u32, CommitOutcome) + Send>;
 
+/// Hears of every input connection that starts: the uid of its process, or
+/// `None` for a window that has no editor.
+pub type OnEditor = Box<dyn Fn(Option<u32>) + Send + Sync>;
+
 /// Why a message was not sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SendError {
@@ -109,6 +113,7 @@ pub struct Channel {
     uid_checks: bool,
     /// The uid of the process whose editor has the input connection.
     editor: Mutex<Option<u32>>,
+    on_editor: Mutex<Option<OnEditor>>,
     /// The commits andruna_inputd has not answered, by sequence.
     waiting: Mutex<HashMap<u32, Done>>,
     next: AtomicU32,
@@ -132,6 +137,7 @@ impl Channel {
             pipe,
             uid_checks,
             editor: Mutex::new(None),
+            on_editor: Mutex::new(None),
             waiting: Mutex::new(HashMap::new()),
             next: AtomicU32::new(1),
         }
@@ -151,6 +157,12 @@ impl Channel {
     /// andruna_inputd last reported it.
     pub fn editor_uid(&self) -> Option<u32> {
         *self.editor.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Who hears of the editors, from the thread that reads the channel,
+    /// after [`Channel::editor_uid`] has the new one.
+    pub fn set_editor_handler(&self, h: OnEditor) {
+        *self.on_editor.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
     }
 
     /// How many commits wait for an answer.
@@ -239,8 +251,11 @@ impl Channel {
                 Incoming::Handled
             }
             KIND_EDITOR => {
-                *self.editor.lock().unwrap_or_else(|e| e.into_inner()) =
-                    (seq != NO_EDITOR).then_some(seq);
+                let uid = (seq != NO_EDITOR).then_some(seq);
+                *self.editor.lock().unwrap_or_else(|e| e.into_inner()) = uid;
+                if let Some(h) = &*self.on_editor.lock().unwrap_or_else(|e| e.into_inner()) {
+                    h(uid);
+                }
                 Incoming::Handled
             }
             _ => Incoming::Unknown,

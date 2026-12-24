@@ -210,6 +210,18 @@ pub fn inherit_to(tid: i32) {
     entry(tid).set_blocked(mask);
 }
 
+/// Whether another thread of the guest's runs: each has an entry from its
+/// creation on ([`inherit_to`]).
+pub(crate) fn other_threads() -> bool {
+    let me = crate::process::gettid();
+    let tids: Vec<i32> = lock(&THREADS)
+        .iter()
+        .flat_map(|m| m.keys().copied())
+        .collect();
+    tids.into_iter()
+        .any(|t| t != me && crate::sys::thread::is_own_thread(t as u32))
+}
+
 /// The calling thread's state if it exists already (no allocation).
 fn current_if_any() -> Option<Arc<ThreadSignals>> {
     ME.try_with(|m| m.get().map(|r| r.0.clone())).ok().flatten()
@@ -308,12 +320,36 @@ pub fn alternate_stack() -> Option<(u64, u64)> {
     (flags & SS_DISABLE == 0 && size != 0).then_some((sp, size))
 }
 
+/// The stack pointer of code the host runs for the calling thread beside its
+/// own stack (translated arm64 code), or `None` while there is none.
+pub type GuestStackPointer = fn() -> Option<u64>;
+
+static GUEST_SP: std::sync::OnceLock<GuestStackPointer> = std::sync::OnceLock::new();
+
+/// Registers `f`, which tells whether such code is on the alternate stack:
+/// that stack is in use then, though the thread's own stack pointer is
+/// elsewhere, and a signal frame goes below that code's frames. `f` runs
+/// while a signal is delivered. The first registration stays.
+pub fn set_guest_stack_pointer(f: GuestStackPointer) {
+    let _ = GUEST_SP.set(f);
+}
+
+/// The stack pointer of the host's code ([`set_guest_stack_pointer`]) if it
+/// is on the stack `[sp, sp + size)`.
+fn guest_on(sp: u64, size: u64) -> Option<u64> {
+    GUEST_SP
+        .get()
+        .and_then(|f| f())
+        .filter(|&g| g >= sp && g - sp < size)
+}
+
 /// `sigaltstack` for the calling thread; returns the old setting.
 pub fn sigaltstack(new: Option<StackT>, current_sp: u64) -> SysResult<StackT> {
     let t = current();
     let (sp, size, flags) = t.alt();
     let enabled = flags & SS_DISABLE == 0 && size != 0;
-    let on = enabled && current_sp >= sp && current_sp < sp + size;
+    let on =
+        enabled && (current_sp >= sp && current_sp < sp + size || guest_on(sp, size).is_some());
     let old = StackT {
         ss_sp: sp,
         ss_flags: if !enabled {
@@ -698,6 +734,16 @@ pub fn deliver_pending() {
 /// restore (`rt_sigsuspend` passes the mask from before the call).
 fn deliver_with(t: &Arc<ThreadSignals>, saved_mask: Option<SigSet>) -> bool {
     let mut ran = false;
+    while let Some((info, _)) = next_with_handler(t) {
+        frame::raise(&info, saved_mask.unwrap_or_else(|| t.blocked()));
+        ran = true;
+    }
+    ran
+}
+
+/// Takes the signals `t` can receive now, up to the first with a handler;
+/// the others take their default action or are ignored.
+fn next_with_handler(t: &Arc<ThreadSignals>) -> Option<(SigInfo, KernelSigaction)> {
     while let Some(info) = dequeue(t, t.blocked(), None) {
         let sig = info.si_signo;
         let a = action(sig);
@@ -713,13 +759,44 @@ fn deliver_with(t: &Arc<ThreadSignals>, saved_mask: Option<SigSet>) -> bool {
                 }
                 terminate(sig);
             }
-            _ => {
-                frame::raise(&info, saved_mask.unwrap_or_else(|| t.blocked()));
-                ran = true;
-            }
+            _ => return Some((info, a)),
         }
     }
-    ran
+    None
+}
+
+/// Whether a signal is queued anywhere in the process: a cheap check
+/// before [`start_handler`].
+pub fn waiting() -> bool {
+    QUEUED.load(Ordering::SeqCst) != 0
+}
+
+/// Delivers the calling thread's queued signals at the end of a system call
+/// without an exception, for a caller whose stack has no room for one. If a
+/// signal has a handler, makes `ctx`, the registers the thread continues
+/// with, those of the handler. The other signals follow when it returns.
+///
+/// `b` describes the stack in `ctx`. Returns the bounds for the TEB when the
+/// thread goes on at `ctx`, or `None` if no signal has a handler.
+///
+/// # Safety
+///
+/// `ctx` is a complete context record of the calling thread, which runs on
+/// another stack than the one in `ctx`; the TEB describes the stack it is
+/// on.
+pub unsafe fn start_handler(
+    ctx: &mut windows::Win32::System::Diagnostics::Debug::CONTEXT,
+    b: crate::stack::Bounds,
+) -> Option<crate::stack::Bounds> {
+    let t = current_if_any().unwrap_or_else(current);
+    let (info, act) = next_with_handler(&t)?;
+    // SAFETY: forwarded from this function's contract.
+    let (b, started) = unsafe { frame::start(ctx, b, &info, act, t.blocked()) };
+    if !started {
+        // As Linux does when it cannot write the frame.
+        terminate(SIGSEGV);
+    }
+    Some(b)
 }
 
 fn sender_info(sig: i32, code: i32) -> SigInfo {

@@ -373,7 +373,14 @@ enum Cmd {
         process: Option<usize>,
         reply: Sender<io::Result<()>>,
     },
-    CreateInputChannel(WindowId, Sender<io::Result<andruna_seqpacket::SeqPacket>>),
+    CreateInputChannel(
+        WindowId,
+        Option<u64>,
+        Sender<io::Result<andruna_seqpacket::SeqPacket>>,
+    ),
+    FocusInputChannel(WindowId, Option<u64>),
+    EditorReady(WindowId),
+    InputMethod(WindowId, ImeEvent),
     CreateChildInput(
         WindowId,
         Sender<io::Result<(u64, andruna_seqpacket::SeqPacket)>>,
@@ -406,6 +413,8 @@ const WM_APP_CHANNEL: u32 = 0x8000 + 3;
 const WM_APP_REVEAL: u32 = 0x8000 + 4;
 /// Posted to a window that got the focus on a PC with a touch screen.
 const WM_APP_NEED_KEYBOARD: u32 = 0x8000 + 5;
+/// Ends the input method's composition, which began in another editor.
+const WM_APP_END_COMPOSITION: u32 = 0x8000 + 8;
 /// Windows' accent color changed (`WM_DWMCOLORIZATIONCOLORCHANGED`).
 const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
 const SPLASH_TIMER: usize = 1;
@@ -819,12 +828,38 @@ impl Compositor {
     }
 
     /// Gives the window an `InputChannel` and returns the app's end, for a
-    /// host that passes it on itself (an inherited handle, Binder).
+    /// host that passes it on itself (an inherited handle, Binder). With
+    /// `id` the window's keys and focus go where
+    /// [`Compositor::focus_input_channel`] says, and to no channel before;
+    /// without, to the newest one.
     pub fn create_input_channel(
         &self,
         window: WindowId,
+        id: Option<u64>,
     ) -> io::Result<andruna_seqpacket::SeqPacket> {
-        self.call(|reply| Cmd::CreateInputChannel(window, reply))?
+        self.call(|reply| Cmd::CreateInputChannel(window, id, reply))?
+    }
+
+    /// Which of the window's `InputChannel`s (its `id`) has the focus and
+    /// gets the keys: that of the activity in front, once its window is laid
+    /// out. `None`: no activity is ready, and keys wait for the next one, up
+    /// to 5 seconds, as in Android's dispatcher.
+    pub fn focus_input_channel(&self, window: WindowId, id: Option<u64>) -> io::Result<()> {
+        self.send(Cmd::FocusInputChannel(window, id))
+    }
+
+    /// An editor of the window's app has started its input connection. After
+    /// the focus moved to another of the app's windows, text waits for this
+    /// report, up to a second: until then the connection may be the one of
+    /// the window that lost the focus.
+    pub fn editor_ready(&self, window: WindowId) -> io::Result<()> {
+        self.send(Cmd::EditorReady(window))
+    }
+
+    /// What an input method does to the window's text, as from Windows'
+    /// `WM_IME_COMPOSITION`: for harnesses, beside [`Compositor::drive`].
+    pub fn input_method(&self, window: WindowId, event: ImeEvent) -> io::Result<()> {
+        self.send(Cmd::InputMethod(window, event))
     }
 
     /// An `InputChannel` for a further window of the task window (a dialog,
@@ -998,26 +1033,37 @@ struct Win {
     after_dead: bool,
     high_surrogate: Option<u16>,
     composing: bool,
+    /// The app's editor shows a composition the input method has not ended.
+    composition_sent: bool,
+    /// The composition began in an editor that lost the focus: what is left
+    /// of it is for nobody.
+    composition_over: bool,
     publisher: Option<Box<InputPublisher>>,
     /// The window's `InputChannel` (ADR 0053); takes key, motion and focus
     /// events from the window channel when set.
-    input_channel: Option<Box<crate::input_channel::InputChannelPublisher>>,
-    /// The main channels of the activities below the current one (an
-    /// activity started over another one takes the main channel): when
-    /// the current one's app end closes (its window is gone), input goes
-    /// back to the latest of these that is still open.
-    earlier_channels: Vec<crate::input_channel::InputChannelPublisher>,
+    ///
+    /// One for each activity in the window, the newest last. That one gets
+    /// the pointer; [`KeysTo`] says which one has the focus and the keys.
+    /// When an activity's end closes (its window is gone), its channel goes.
+    main_channels: Vec<MainChannel>,
+    keys_to: KeysTo,
+    /// Where each key that is down went: its release goes there too.
+    keys_down: Vec<KeyDown>,
     /// Wakes the compositor thread when the app sends on the channel.
     watch: Option<EventWatch>,
     /// The InputChannels of the task's further windows (ADR 0108).
     children: Vec<ChildChannel>,
     next_child: u64,
-    /// Key events and committed texts in the order they were typed, while
-    /// a committed text is on its way to the editor or waits for earlier
-    /// key events to be finished (see [`pump_typed`]).
-    typed: std::collections::VecDeque<Typed>,
+    /// Key events and committed texts in the order they were typed, with
+    /// the time, while a committed text is on its way to the editor or waits
+    /// for earlier key events to be finished, or while no activity has the
+    /// focus yet (see [`pump_typed`]).
+    typed: std::collections::VecDeque<(i64, Typed)>,
     /// The committed text the editor has not taken yet, and when it went.
     commit_wait: Option<(u32, i64)>,
+    /// Since when another of the app's windows has the focus, until its
+    /// editor's report ([`Compositor::editor_ready`]).
+    editor_late: Option<i64>,
     /// Where the current pointer gesture goes.
     gesture: crate::child_input::Target,
     /// The app's drag (ADR 0274), with its shadow while that shows.
@@ -1596,7 +1642,7 @@ fn command(c: Cmd) {
             reply,
         } => {
             let r = (|| {
-                let app = new_input_channel(window)?;
+                let app = new_input_channel(window, None)?;
                 let value = app.duplicate_into(
                     process.map_or_else(current_process, |p| p as *mut core::ffi::c_void),
                     false,
@@ -1626,8 +1672,26 @@ fn command(c: Cmd) {
             })();
             let _ = reply.send(r);
         }
-        Cmd::CreateInputChannel(window, reply) => {
-            let _ = reply.send(new_input_channel(window));
+        Cmd::CreateInputChannel(window, id, reply) => {
+            let _ = reply.send(new_input_channel(window, id));
+        }
+        Cmd::FocusInputChannel(window, id) => {
+            with_window(window, |s, w| {
+                move_keys(s, w, id.map_or(KeysTo::Nobody, KeysTo::Channel));
+            });
+        }
+        Cmd::EditorReady(window) => {
+            with_window(window, |s, w| {
+                // A report before the app was told of the focus is not the
+                // editor's that gets it.
+                if w.has_focus && !keys_wait(w) {
+                    w.editor_late = None;
+                    pump_typed(s, w);
+                }
+            });
+        }
+        Cmd::InputMethod(window, event) => {
+            with_window(window, |s, w| input_method(s, w, event));
         }
         Cmd::CreateChildInput(window, reply) => {
             let _ = reply.send(new_child_input(window));
@@ -2293,7 +2357,7 @@ fn drive_step(s: &State, w: &mut Win, step: Step) -> io::Result<()> {
 fn input_idle(w: &Win) -> bool {
     w.typed.is_empty()
         && w.commit_wait.is_none()
-        && w.input_channel.as_ref().is_none_or(|c| c.pending() == 0)
+        && w.main_channels.iter().all(|c| c.publisher.pending() == 0)
         && w.children.iter().all(|c| c.publisher.pending() == 0)
 }
 
@@ -2463,14 +2527,18 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 after_dead: false,
                 high_surrogate: None,
                 composing: false,
+                composition_sent: false,
+                composition_over: false,
                 publisher: None,
-                input_channel: None,
-                earlier_channels: Vec::new(),
+                main_channels: Vec::new(),
+                keys_to: KeysTo::Newest,
+                keys_down: Vec::new(),
                 watch: None,
                 children: Vec::new(),
                 next_child: 1,
                 typed: std::collections::VecDeque::new(),
                 commit_wait: None,
+                editor_late: None,
                 gesture: crate::child_input::Target::Main,
                 drag: None,
                 keyboard: None,
@@ -2888,9 +2956,12 @@ fn drain_channels() {
 fn drain_channel(s: &mut State, w: &mut Win) {
     let now = clock::uptime_ns();
     let mut closed = false;
-    if let Some(c) = w.input_channel.as_mut() {
-        for reply in c.take_replies() {
-            closed |= matches!(reply, crate::input_channel::Reply::Closed);
+    for c in w.main_channels.iter_mut() {
+        for reply in c.publisher.take_replies() {
+            if matches!(reply, crate::input_channel::Reply::Closed) {
+                c.closed = true;
+                closed = true;
+            }
             emit(
                 s,
                 Event::InputReply {
@@ -2901,7 +2972,7 @@ fn drain_channel(s: &mut State, w: &mut Win) {
         }
     }
     if closed {
-        reopen_earlier_channel(w);
+        drop_closed_channels(w);
     }
     if !w.typed.is_empty() {
         pump_typed(s, w);
@@ -3141,9 +3212,48 @@ fn current_process() -> *mut core::ffi::c_void {
     -1isize as *mut core::ffi::c_void
 }
 
+/// The channel of one activity's window.
+struct MainChannel {
+    /// The window service's name for it; `None`: it has none.
+    id: Option<u64>,
+    publisher: Box<crate::input_channel::InputChannelPublisher>,
+    /// The app closed its end.
+    closed: bool,
+}
+
+/// Which of the window's main channels has the focus and gets the keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeysTo {
+    /// The newest: nobody says which.
+    Newest,
+    /// None yet: the activity in front has no window that can take them.
+    Nobody,
+    Channel(u64),
+}
+
+/// Where a key went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyPlace {
+    Main(KeysTo),
+    Child(u64),
+    /// Its window lost the focus and was told the key is up: the rest of it
+    /// is for nobody.
+    Released,
+}
+
+/// A key that is down.
+struct KeyDown {
+    /// Its press.
+    key: crate::input::KeyEvent,
+    place: KeyPlace,
+}
+
 /// A new `InputChannel` pair for the window: the dispatcher's end goes to
 /// the window, the app's end is returned.
-fn new_input_channel(window: WindowId) -> io::Result<andruna_seqpacket::SeqPacket> {
+fn new_input_channel(
+    window: WindowId,
+    id: Option<u64>,
+) -> io::Result<andruna_seqpacket::SeqPacket> {
     let (disp, app) = andruna_seqpacket::SeqPacket::pair()?;
     let thread = win::current_thread_id();
     let waker: Box<dyn Fn() + Send + Sync> = Box::new(move || {
@@ -3152,36 +3262,162 @@ fn new_input_channel(window: WindowId) -> io::Result<andruna_seqpacket::SeqPacke
     let p = crate::input_channel::InputChannelPublisher::new(disp, Some(waker))?;
     with_window(window, |_, win| {
         let mut p = p;
+        if id.is_some() && win.keys_to == KeysTo::Newest {
+            win.keys_to = KeysTo::Nobody;
+        }
         // The window may have taken the focus before the app had its
         // channel (the task window is shown, then the activity attaches):
         // the app is told now, or it never starts its input connection.
-        if win.has_focus && win.focus == crate::child_input::Target::Main {
+        if win.keys_to == KeysTo::Newest
+            && win.has_focus
+            && win.focus == crate::child_input::Target::Main
+        {
             let _ = p.publish(&InputEvent::Focus { has_focus: true }, clock::uptime_ns());
         }
-        if let Some(old) = win.input_channel.replace(Box::new(p)) {
-            win.earlier_channels.push(*old);
-        }
+        win.main_channels.push(MainChannel {
+            id,
+            publisher: Box::new(p),
+            closed: false,
+        });
     })
     .ok_or_else(|| io::Error::other("no such window"))?;
     Ok(app)
 }
 
-/// The current main channel closed (its activity's window is gone): the
-/// latest earlier one that is still open takes input again, with the
-/// window's focus, as the activity below gets it back on Android.
-fn reopen_earlier_channel(w: &mut Win) {
-    while let Some(mut c) = w.earlier_channels.pop() {
-        if c.take_replies()
-            .iter()
-            .any(|r| matches!(r, crate::input_channel::Reply::Closed))
-        {
-            continue;
-        }
-        if w.has_focus && w.focus == crate::child_input::Target::Main {
-            let _ = c.publish(&InputEvent::Focus { has_focus: true }, clock::uptime_ns());
-        }
-        w.input_channel = Some(Box::new(c));
+/// Forgets the main channels whose activity's window is gone, but the last
+/// one (input for it is dropped). Without someone who says where the focus
+/// is, the one below the newest gets it back.
+fn drop_closed_channels(w: &mut Win) {
+    let newest_closed = w.main_channels.last().is_some_and(|c| c.closed);
+    if w.main_channels.iter().all(|c| c.closed) {
+        w.main_channels.drain(..w.main_channels.len() - 1);
         return;
+    }
+    w.main_channels.retain(|c| !c.closed);
+    if newest_closed
+        && w.keys_to == KeysTo::Newest
+        && w.has_focus
+        && w.focus == crate::child_input::Target::Main
+        && let Some(c) = w.main_channels.last_mut()
+    {
+        let _ = c
+            .publisher
+            .publish(&InputEvent::Focus { has_focus: true }, clock::uptime_ns());
+    }
+}
+
+/// The main channel that has the focus and gets the keys.
+fn key_channel(w: &mut Win) -> Option<&mut crate::input_channel::InputChannelPublisher> {
+    let c = match w.keys_to {
+        KeysTo::Newest => w.main_channels.last_mut(),
+        KeysTo::Nobody => None,
+        KeysTo::Channel(id) => w.main_channels.iter_mut().find(|c| c.id == Some(id)),
+    };
+    c.map(|c| &mut *c.publisher)
+}
+
+/// Whether the keys are for an activity whose window cannot take them yet.
+fn keys_wait(w: &Win) -> bool {
+    w.focus == crate::child_input::Target::Main
+        && match w.keys_to {
+            KeysTo::Newest => false,
+            KeysTo::Nobody => true,
+            KeysTo::Channel(id) => !w.main_channels.iter().any(|c| c.id == Some(id)),
+        }
+}
+
+/// Moves the focus and the keys to another activity's window (or takes them
+/// from the last one, until the next is ready), telling both.
+fn move_keys(s: &State, w: &mut Win, to: KeysTo) {
+    if to == w.keys_to {
+        return;
+    }
+    let main = w.focus == crate::child_input::Target::Main;
+    if main {
+        leave_window(s, w);
+    }
+    let focused = w.has_focus && main;
+    if focused {
+        deliver_main(s, w, InputEvent::Focus { has_focus: false });
+    }
+    w.keys_to = to;
+    if focused {
+        deliver_main(s, w, InputEvent::Focus { has_focus: true });
+    }
+    if main && to != KeysTo::Nobody {
+        w.editor_late = Some(clock::uptime_ns());
+    }
+    pump_typed(s, w);
+}
+
+/// The window that has the focus is about to lose it to another one of the
+/// app: it is told that the keys pressed in it are up, and its editor that
+/// the input method's composition ended.
+fn leave_window(s: &State, w: &mut Win) {
+    let mut down = std::mem::take(&mut w.keys_down);
+    for d in &mut down {
+        let went = std::mem::replace(&mut d.place, KeyPlace::Released);
+        release_key(w, went, &d.key);
+    }
+    w.keys_down = down;
+
+    if !std::mem::take(&mut w.composition_sent) {
+        return;
+    }
+    // Its end may wait behind keys. What was typed after it is not of it.
+    let end = w.typed.iter().position(|(_, t)| {
+        matches!(
+            t,
+            Typed::Ime(ImeEvent::Commit { .. } | ImeEvent::FinishComposing)
+        )
+    });
+    let last = end.map_or(w.typed.len(), |i| i + 1);
+    let mut text = None;
+    let mut rest = std::collections::VecDeque::new();
+    for (i, (at, t)) in std::mem::take(&mut w.typed).into_iter().enumerate() {
+        match t {
+            Typed::Ime(e) if i < last => {
+                if let ImeEvent::Commit { text: t } = e {
+                    text = Some(t);
+                }
+            }
+            t => rest.push_back((at, t)),
+        }
+    }
+    w.typed = rest;
+    match text {
+        Some(text) => {
+            emit_commit(s, w, text);
+        }
+        None => deliver_main(s, w, InputEvent::Ime(ImeEvent::FinishComposing)),
+    }
+    if end.is_none() && std::mem::take(&mut w.composing) {
+        w.composition_over = true;
+        // Not from here: Windows answers with messages to this window.
+        win::post(w.hwnd, WM_APP_END_COMPOSITION);
+    }
+}
+
+/// Tells the window a key's press went to that the key is up, canceled.
+fn release_key(w: &mut Win, went: KeyPlace, key: &crate::input::KeyEvent) {
+    use crate::android::key as ak;
+    let now = clock::uptime_ns();
+    let mut up = key.clone();
+    up.action = ak::ACTION_UP;
+    up.flags |= ak::FLAG_CANCELED;
+    up.repeat_count = 0;
+    up.event_time_ns = now;
+    let up = InputEvent::Key(up);
+    let c = match went {
+        KeyPlace::Child(id) => return publish_child(w, id, &up),
+        KeyPlace::Main(KeysTo::Channel(id)) => {
+            w.main_channels.iter_mut().find(|c| c.id == Some(id))
+        }
+        KeyPlace::Main(KeysTo::Newest) => w.main_channels.last_mut(),
+        KeyPlace::Main(KeysTo::Nobody) | KeyPlace::Released => None,
+    };
+    if let Some(c) = c {
+        let _ = c.publisher.publish(&up, now);
     }
 }
 
@@ -3238,6 +3474,8 @@ fn refocus(s: &State, w: &mut Win) {
     if target == w.focus {
         return;
     }
+    leave_window(s, w);
+    w.editor_late = Some(clock::uptime_ns());
     let old = std::mem::replace(&mut w.focus, target);
     if !w.has_focus {
         return;
@@ -3248,38 +3486,79 @@ fn refocus(s: &State, w: &mut Win) {
             Target::Child(id) => publish_child(w, id, &InputEvent::Focus { has_focus }),
         }
     }
+    // What waited for an activity goes to the dialog that has the focus now.
+    pump_typed(s, w);
 }
 
-/// What the user typed, in order: a key event or a committed text.
+/// What the user typed, in order: a key event or an input method's text.
 enum Typed {
-    Key(InputEvent),
-    Commit(String),
+    Key(crate::input::KeyEvent),
+    Ime(ImeEvent),
 }
 
 /// How long a committed text may wait for the editor's answer before the
 /// key events after it go on regardless (an editor that does not answer).
 const COMMIT_WAIT_NS: i64 = 1_000_000_000;
 const COMMIT_TIMER: usize = 2;
+/// How long what the user types waits for an activity's window that is
+/// getting the focus, as in Android's dispatcher.
+const FOCUS_WAIT_NS: i64 = 5_000_000_000;
+const FOCUS_WAIT_TIMER: usize = 11;
+/// How long text waits for the editor of the window that got the focus. A
+/// window without one never reports; text for it is dropped.
+const EDITOR_WAIT_NS: i64 = 1_000_000_000;
+const EDITOR_WAIT_TIMER: usize = 12;
 
 /// The channel key events go to now: its key events not yet finished.
-fn key_channel_pending(w: &Win) -> usize {
+fn key_channel_pending(w: &mut Win) -> usize {
     match w.focus {
         crate::child_input::Target::Child(id) => w
             .children
             .iter()
             .find(|c| c.id == id)
             .map_or(0, |c| c.publisher.pending_keys()),
-        crate::child_input::Target::Main => {
-            w.input_channel.as_ref().map_or(0, |c| c.pending_keys())
+        crate::child_input::Target::Main => key_channel(w).map_or(0, |c| c.pending_keys()),
+    }
+}
+
+/// Forgets what waits. A key whose press was delivered and whose release
+/// waited is up all the same.
+fn drop_typed(w: &mut Win) {
+    for (_, t) in std::mem::take(&mut w.typed) {
+        if let Typed::Key(k) = t
+            && k.action == crate::android::key::ACTION_UP
+            && let Some(i) = key_down(w, &k)
+        {
+            let d = w.keys_down.swap_remove(i);
+            release_key(w, d.place, &d.key);
         }
     }
 }
 
+/// Sends committed text to the editor; its id.
+fn emit_commit(s: &State, w: &Win, text: String) -> u32 {
+    let id = LAST_COMMIT
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .wrapping_add(1);
+    emit(
+        s,
+        Event::ImeCommit {
+            window: w.id,
+            id,
+            text,
+        },
+    );
+    id
+}
+
 /// Sends what was typed in order. Key events go to the focused window's
-/// channel and committed texts to the editor's input connection, two
-/// paths with their own delays: a committed text waits until the key
-/// events before it are finished, and key events after it wait until the
-/// editor took it ([`Event::ImeCommit`], [`Compositor::ime_committed`]).
+/// channel and text to the editor's input connection, two paths with their
+/// own delays: text waits until the key events before it are finished, and
+/// what comes after a committed text waits until the editor took it
+/// ([`Event::ImeCommit`], [`Compositor::ime_committed`]). While no activity
+/// has the focus all of it waits, for [`FOCUS_WAIT_NS`]. After the focus
+/// moved, text waits for the new window's editor for [`EDITOR_WAIT_NS`]:
+/// the input connection is the old window's until then.
 fn pump_typed(s: &State, w: &mut Win) {
     let now = clock::uptime_ns();
     if let Some((_, since)) = w.commit_wait
@@ -3287,36 +3566,42 @@ fn pump_typed(s: &State, w: &mut Win) {
     {
         w.commit_wait = None;
     }
+    if keys_wait(w) {
+        let Some((at, _)) = w.typed.front() else {
+            return;
+        };
+        let left = at + FOCUS_WAIT_NS - now;
+        if left < 0 {
+            // All of it: the rest of a word is not a word.
+            drop_typed(w);
+        } else {
+            win::set_timer(w.hwnd, FOCUS_WAIT_TIMER, (left / 1_000_000) as u32 + 50);
+        }
+        return;
+    }
     while w.commit_wait.is_none() {
         match w.typed.front() {
-            Some(Typed::Key(_)) => {
-                if let Some(Typed::Key(e)) = w.typed.pop_front() {
-                    deliver_now(s, w, e);
+            Some((_, Typed::Key(_))) => {
+                if let Some((_, Typed::Key(k))) = w.typed.pop_front() {
+                    deliver_now(s, w, InputEvent::Key(k));
                 }
             }
-            Some(Typed::Commit(_)) => {
+            Some((_, Typed::Ime(_))) => {
+                if let Some(since) = w.editor_late {
+                    let left = since + EDITOR_WAIT_NS - now;
+                    if left < 0 || !w.has_focus {
+                        w.typed.pop_front();
+                        continue;
+                    }
+                    win::set_timer(w.hwnd, EDITOR_WAIT_TIMER, (left / 1_000_000) as u32 + 50);
+                    return;
+                }
                 if key_channel_pending(w) > 0 {
                     // Finished replies call this again.
                     return;
                 }
-                if let Some(Typed::Commit(text)) = w.typed.pop_front() {
-                    let id = LAST_COMMIT
-                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                        .wrapping_add(1);
-                    w.commit_wait = Some((id, now));
-                    win::set_timer(
-                        w.hwnd,
-                        COMMIT_TIMER,
-                        (COMMIT_WAIT_NS / 1_000_000) as u32 + 50,
-                    );
-                    emit(
-                        s,
-                        Event::ImeCommit {
-                            window: w.id,
-                            id,
-                            text,
-                        },
-                    );
+                if let Some((_, Typed::Ime(e))) = w.typed.pop_front() {
+                    send_text(s, w, e, now);
                 }
             }
             None => return,
@@ -3324,23 +3609,60 @@ fn pump_typed(s: &State, w: &mut Win) {
     }
 }
 
+/// Sends an input method's text to the editor.
+fn send_text(s: &State, w: &mut Win, event: ImeEvent, now: i64) {
+    w.composition_sent = matches!(&event, ImeEvent::Composing { text, .. } if !text.is_empty());
+    if let ImeEvent::Commit { text } = event {
+        w.commit_wait = Some((emit_commit(s, w, text), now));
+        win::set_timer(
+            w.hwnd,
+            COMMIT_TIMER,
+            (COMMIT_WAIT_NS / 1_000_000) as u32 + 50,
+        );
+    } else {
+        deliver_main(s, w, InputEvent::Ime(event));
+    }
+}
+
+/// What Windows' input method did: its composition's text now, the text it
+/// took, or the composition's end.
+fn input_method(s: &State, w: &mut Win, event: ImeEvent) {
+    if w.composition_over {
+        w.composition_over = matches!(event, ImeEvent::Composing { .. });
+        return;
+    }
+    match &event {
+        ImeEvent::Composing { text, .. } => w.composing = !text.is_empty(),
+        ImeEvent::Commit { .. } => w.composing = false,
+        ImeEvent::FinishComposing => {
+            if !std::mem::take(&mut w.composing) {
+                return;
+            }
+        }
+    }
+    deliver(s, w, InputEvent::Ime(event));
+}
+
 /// Delivers an input event to the task's window it is for (ADR 0108):
 /// pointer gestures to the window under the pointer, keys and focus to
 /// the focused one; the main window's events go on as before.
 fn deliver(s: &State, w: &mut Win, event: InputEvent) {
-    match &event {
-        InputEvent::Ime(ImeEvent::Commit { text }) => {
-            w.typed.push_back(Typed::Commit(text.clone()));
-            pump_typed(s, w);
-            return;
+    let now = clock::uptime_ns();
+    let waits = !w.typed.is_empty() || keys_wait(w);
+    let event = match event {
+        InputEvent::Ime(e)
+            if waits || w.editor_late.is_some() || matches!(e, ImeEvent::Commit { .. }) =>
+        {
+            w.typed.push_back((now, Typed::Ime(e)));
+            return pump_typed(s, w);
         }
-        InputEvent::Key(_) if !w.typed.is_empty() || w.commit_wait.is_some() => {
-            w.typed.push_back(Typed::Key(event));
-            pump_typed(s, w);
-            return;
+        InputEvent::Ime(e) => return send_text(s, w, e, now),
+        InputEvent::Key(k) if waits || w.commit_wait.is_some() => {
+            w.typed.push_back((now, Typed::Key(k)));
+            return pump_typed(s, w);
         }
-        _ => {}
-    }
+        event => event,
+    };
     deliver_now(s, w, event);
 }
 
@@ -3733,7 +4055,10 @@ fn deliver_now(s: &State, w: &mut Win, event: InputEvent) {
                 return;
             }
         }
-        InputEvent::Key(_) => {
+        InputEvent::Key(k) => {
+            if !key_goes_on(w, k) {
+                return;
+            }
             if let Target::Child(id) = w.focus {
                 publish_child(w, id, &event);
                 return;
@@ -3741,6 +4066,14 @@ fn deliver_now(s: &State, w: &mut Win, event: InputEvent) {
         }
         InputEvent::Focus { has_focus } => {
             w.has_focus = *has_focus;
+            if !has_focus && (keys_wait(w) || w.editor_late.is_some()) {
+                // The user went to another window: what waited is not for it.
+                drop_typed(w);
+            }
+            if *has_focus && w.editor_late.is_some() {
+                // The app starts the editor when it hears of the focus.
+                w.editor_late = Some(clock::uptime_ns());
+            }
             if let Target::Child(id) = w.focus {
                 publish_child(w, id, &event);
                 return;
@@ -3751,10 +4084,55 @@ fn deliver_now(s: &State, w: &mut Win, event: InputEvent) {
     deliver_main(s, w, event);
 }
 
+/// Where a key that is down is in `keys_down`.
+fn key_down(w: &Win, k: &crate::input::KeyEvent) -> Option<usize> {
+    w.keys_down
+        .iter()
+        .position(|d| (d.key.device_id, d.key.key_code) == (k.device_id, k.key_code))
+}
+
+/// Whether a key event goes to the window that has the focus. The rest of a
+/// key pressed in another one does not (the press may have closed that one,
+/// which was told the key is up: [`leave_window`]).
+fn key_goes_on(w: &mut Win, k: &crate::input::KeyEvent) -> bool {
+    use crate::android::key as ak;
+    let place = match w.focus {
+        crate::child_input::Target::Main => KeyPlace::Main(w.keys_to),
+        crate::child_input::Target::Child(id) => KeyPlace::Child(id),
+    };
+    let known = key_down(w, k);
+    if k.action == ak::ACTION_DOWN {
+        if k.repeat_count > 0
+            && let Some(i) = known
+        {
+            return w.keys_down[i].place == place;
+        }
+        let down = KeyDown {
+            key: k.clone(),
+            place,
+        };
+        match known {
+            Some(i) => w.keys_down[i] = down,
+            None => w.keys_down.push(down),
+        }
+        return true;
+    }
+    let Some(i) = known else {
+        // Its press waited too long for a window, or came before this one.
+        return w.keys_to == KeysTo::Newest;
+    };
+    let d = w.keys_down.swap_remove(i);
+    if d.place == place {
+        return true;
+    }
+    release_key(w, d.place, &d.key);
+    false
+}
+
 /// Delivers an input event to the window's app (its main window).
 fn deliver_main(s: &State, w: &mut Win, event: InputEvent) {
     let now = clock::uptime_ns();
-    if let Some(c) = w.input_channel.as_mut() {
+    if !w.main_channels.is_empty() {
         if matches!(event, InputEvent::Ime(_)) {
             // For the input method service, which talks to the focused
             // editor's InputConnection (not the window's channel).
@@ -3767,9 +4145,17 @@ fn deliver_main(s: &State, w: &mut Win, event: InputEvent) {
                 },
             );
         } else {
+            // The pointer is for the newest activity's window; the focus and
+            // the keys for the one that has them.
+            let c = match event {
+                InputEvent::Motion(_) => w.main_channels.last_mut().map(|c| &mut *c.publisher),
+                _ => key_channel(w),
+            };
             // A full or closed channel drops the event, as Android's
             // dispatcher drops events for an unresponsive window.
-            let _ = c.publish(&event, now);
+            if let Some(c) = c {
+                let _ = c.publish(&event, now);
+            }
         }
         return;
     }
@@ -3951,10 +4337,16 @@ fn handle_message(m: Msg) -> Option<isize> {
             uia::remove(m.hwnd);
             None
         }
-        wm::WM_TIMER if m.wparam == COMMIT_TIMER => {
+        wm::WM_TIMER
+            if matches!(
+                m.wparam,
+                COMMIT_TIMER | FOCUS_WAIT_TIMER | EDITOR_WAIT_TIMER
+            ) =>
+        {
             // A committed text the editor did not answer: the key events
-            // after it go on.
-            win::kill_timer(m.hwnd, COMMIT_TIMER);
+            // after it go on. Or no activity took the focus in time, or no
+            // editor started: what waited for it is dropped.
+            win::kill_timer(m.hwnd, m.wparam);
             with_state(|s| {
                 if let Some(mut w) = s.wins.remove(&m.hwnd.0) {
                     pump_typed(s, &mut w);
@@ -4199,25 +4591,34 @@ fn handle_message(m: Msg) -> Option<isize> {
                 ..m
             }))
         }
-        wm::WM_IME_STARTCOMPOSITION => Some(0),
+        wm::WM_IME_STARTCOMPOSITION => {
+            with_state(|s| {
+                if let Some(w) = s.wins.get_mut(&m.hwnd.0) {
+                    w.composition_over = false;
+                }
+            });
+            Some(0)
+        }
+        WM_APP_END_COMPOSITION => {
+            ime::complete(m.hwnd);
+            Some(0)
+        }
         wm::WM_IME_COMPOSITION => {
             let c = ime::composition(m.hwnd, m.lparam as u32);
             with_state(|s| {
                 if let Some(mut w) = s.wins.remove(&m.hwnd.0) {
                     if let Some(text) = c.result {
-                        w.composing = false;
-                        deliver(s, &mut w, InputEvent::Ime(ImeEvent::Commit { text }));
+                        input_method(s, &mut w, ImeEvent::Commit { text });
                     }
                     if let Some((text, cursor, target)) = c.composing {
-                        w.composing = !text.is_empty();
-                        deliver(
+                        input_method(
                             s,
                             &mut w,
-                            InputEvent::Ime(ImeEvent::Composing {
+                            ImeEvent::Composing {
                                 text,
                                 cursor,
                                 target,
-                            }),
+                            },
                         );
                     }
                     s.wins.insert(m.hwnd.0, w);
@@ -4228,10 +4629,7 @@ fn handle_message(m: Msg) -> Option<isize> {
         wm::WM_IME_ENDCOMPOSITION => {
             with_state(|s| {
                 if let Some(mut w) = s.wins.remove(&m.hwnd.0) {
-                    if w.composing {
-                        w.composing = false;
-                        deliver(s, &mut w, InputEvent::Ime(ImeEvent::FinishComposing));
-                    }
+                    input_method(s, &mut w, ImeEvent::FinishComposing);
                     s.wins.insert(m.hwnd.0, w);
                 }
             });

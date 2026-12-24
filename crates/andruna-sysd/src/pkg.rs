@@ -10,6 +10,7 @@ use andruna_ipc::{
 };
 use andruna_pkg::Code;
 use andruna_pkg::compile::Outcome;
+use andruna_pkg::db::PackageRecord;
 use andruna_pkg::desktop::app_user_model_id;
 use andruna_pkg::progress::{InstallObserver, NoObserver};
 use andruna_pkg::store::{InstallPart, InstallReport, Store};
@@ -339,7 +340,27 @@ pub fn uninstall_with(
         return r;
     }
     let started = std::time::Instant::now();
-    match store.uninstall(package, keep_data) {
+    // No start gets in between any more: one that did before is stopped.
+    let end = |record: &PackageRecord| {
+        if supervisor.is_running(package)
+            && let Some(Response::Error { message, .. }) =
+                stop_and_wait_on(supervisor, package, "uninstalled", StopCause::Stopped)
+        {
+            return Err(andruna_pkg::Error::new(Code::Busy, message));
+        }
+        // Data that is kept is worth the time a browser takes to save it.
+        let grace = if keep_data {
+            BROWSER_SAVES
+        } else {
+            Duration::ZERO
+        };
+        if let Err((_, e)) = crate::backup::end_container(record, grace) {
+            // What it holds goes later.
+            warn!("uninstall_process_left", package = package, error = e);
+        }
+        Ok(())
+    };
+    match store.uninstall_after(package, keep_data, end) {
         Ok(_) => {
             info!(
                 "uninstalled",
@@ -350,6 +371,13 @@ pub fn uninstall_with(
             if store.app_dir(package).exists() {
                 warn!(
                     "uninstall_code_left",
+                    package = package,
+                    detail = "another program holds some of its files; removed later"
+                );
+            }
+            if !keep_data && store.data_dir(package).exists() {
+                warn!(
+                    "uninstall_data_left",
                     package = package,
                     detail = "another program holds some of its files; removed later"
                 );
@@ -462,6 +490,29 @@ pub(crate) fn stop_and_wait_on(
         std::thread::sleep(Duration::from_millis(20));
     }
     None
+}
+
+/// How long the browser of an app may save what it has when the app is
+/// uninstalled and its data kept.
+const BROWSER_SAVES: Duration = Duration::from_secs(5);
+
+/// How long files that something still holds are tried again when data is
+/// cleared: a virus scanner or the search index lets go of them soon.
+const CLEAR_WAIT: Duration = Duration::from_secs(3);
+
+/// [`empty_dir`] of all of `data`, again and again for [`CLEAR_WAIT`] while
+/// something stays.
+fn empty_all(data: &Path) -> Emptied {
+    let until = Instant::now() + CLEAR_WAIT;
+    let mut freed = 0;
+    loop {
+        let r = empty_dir(data, data);
+        freed += r.freed;
+        if r.failed == 0 || Instant::now() > until {
+            return Emptied { freed, ..r };
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 /// The app's shared storage in its data directory: where
@@ -593,12 +644,12 @@ pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
             format!("`{package}` is not a valid package name"),
         );
     }
-    if ctx.store.get(package).is_none() {
+    let Some(record) = ctx.store.get(package) else {
         return Response::error(
             ErrorCode::NotInstalled,
             format!("{package} is not installed"),
         );
-    }
+    };
     let _claim = match ctx.supervisor.backups().claim(package, Purpose::Change) {
         Ok(c) => c,
         Err((code, message)) => return Response::error(code, message),
@@ -624,7 +675,12 @@ pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
         if let Some(r) = stop_and_wait(ctx, package, "cleared", StopCause::DataCleared) {
             return r;
         }
-        let r = empty_dir(&data, &data);
+        // Its browser outlives it for a moment and holds files of the data;
+        // nothing it would save is wanted.
+        if let Err((code, message)) = crate::backup::end_container(&record, Duration::ZERO) {
+            return Response::error(code, message);
+        }
+        let r = empty_all(&data);
         ctx.supervisor.documents().forget_package(package);
         ctx.supervisor.reset_package_in_framework(package, false);
         let ks = ctx.supervisor.keystore().clone();
@@ -721,7 +777,7 @@ impl andruna_pkg::hooks::InstallHooks for AppContainerHooks {
             .map_err(|e| e.to_string())
     }
 
-    fn removed(&self, record: &andruna_pkg::db::PackageRecord, _keep_data: bool) {
+    fn removed(&self, record: &PackageRecord, _keep_data: bool) {
         // With keep_data the profile goes too: a reinstall gets a new salt
         // and so a new identity, and re-secures the kept data directory
         // for it.
@@ -860,6 +916,70 @@ mod tests {
             assert_eq!(fs::read_dir(t.0.join("other")).unwrap().count(), 2);
             fs::remove_dir(&at).unwrap();
             fs::create_dir_all(&cache).unwrap();
+        }
+    }
+
+    /// The links apps make through lx (ADR 0275), which Windows does not
+    /// follow and reports with an error of its own.
+    #[test]
+    fn a_link_of_lx_is_deleted_and_never_followed() {
+        use andruna_lx::fs::{mount, symlinkat};
+        use andruna_lx::linux::fcntl::AT_FDCWD;
+        let t = Tree::new("lx-links");
+        mount::mount("/lx-links", &t.0).unwrap();
+        let link = |at: &Path, to: &str| {
+            let at = at.strip_prefix(&t.0).unwrap().to_str().unwrap();
+            let at = format!("/lx-links/{}", at.replace('\\', "/"));
+            symlinkat(to.as_bytes(), AT_FDCWD, at.as_bytes()).unwrap();
+        };
+        let c = t.cache();
+        link(&c.join("dir"), "/lx-links/other");
+        link(&c.join("sub/file"), "/lx-links/other/keep.txt");
+        link(&c.join("none"), "missing");
+        let r = empty_dir(&t.data(), &c);
+        assert_eq!((r.failed, r.first_error), (0, None));
+        assert_eq!(fs::read_dir(&c).unwrap().count(), 0);
+        t.others_are_there();
+        // A backup counts one, saves the file beside it and goes on.
+        struct Saved(Vec<String>);
+        impl andruna_backup::walk::Visitor for Saved {
+            fn dir(&mut self, _: &andruna_backup::archive::Entry) -> andruna_backup::Result<()> {
+                Ok(())
+            }
+            fn file(
+                &mut self,
+                e: &andruna_backup::archive::Entry,
+                _: u64,
+                _: &mut fs::File,
+            ) -> andruna_backup::Result<()> {
+                self.0.push(e.path.join("/"));
+                Ok(())
+            }
+        }
+        let files = c.with_file_name("files");
+        fs::create_dir(&files).unwrap();
+        fs::write(files.join("own"), b"own").unwrap();
+        link(&files.join("current"), "/lx-links/other");
+        let choice = andruna_backup::walk::Choice {
+            package: "a.b",
+            rules: &andruna_pkg::backup_rules::Rules::default(),
+        };
+        let mut saved = Saved(Vec::new());
+        let none = &andruna_backup::NoObserver;
+        let w = andruna_backup::walk::walk(&t.data(), choice, &mut saved, none).unwrap();
+        assert_eq!((w.skipped, saved.0), (1, vec!["files/own".to_string()]));
+        // In the place of the directory, and of the one above it.
+        for at in [c.clone(), c.parent().unwrap().to_path_buf()] {
+            fs::remove_dir_all(&at).unwrap();
+            link(&at, "/lx-links/other/a.b");
+            let r = empty_dir(&t.data(), &c);
+            assert_eq!((r.freed, r.failed), (0, 1), "{at:?}: {r:?}");
+            let e = HeldDir::open(&t.data(), &c).err().unwrap();
+            assert!(andruna_pkg::held::leads_out(&e), "{e}");
+            assert!(HeldDir::create(&t.data(), &c).is_err());
+            t.others_are_there();
+            fs::remove_file(&at).unwrap();
+            fs::create_dir_all(&c).unwrap();
         }
     }
 

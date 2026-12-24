@@ -710,6 +710,149 @@ void xlt_signal_async(void) {
     signal(SIGUSR1, SIG_DFL);
 }
 
+/* ---- an asynchronous signal on the alternate stack ---- */
+
+/* Go's runtime preempts its threads this way: their code runs on stacks of
+   a few KiB inside its heap, and the handler checks that it is on the
+   alternate one. */
+
+static char async_alt[64 * 1024] __attribute__((aligned(16)));
+static volatile int async_on_alt, async_context;
+static volatile uintptr_t async_sp;
+#if defined(__aarch64__)
+static volatile uintptr_t async_pc, async_kept;
+#endif
+
+static void on_urg(int sig, siginfo_t* si, void* context) {
+    char local;
+    ucontext_t* uc = context;
+    (void)sig;
+    (void)si;
+    if (&local > async_alt && &local < async_alt + sizeof async_alt) async_on_alt++;
+#if defined(__aarch64__)
+    uintptr_t sp = uc->uc_mcontext.sp;
+    /* The registers of a system call of the library's own are exact. */
+    if (async_pc != 0 && (uc->uc_mcontext.pc != async_pc || sp != async_sp || uc->uc_mcontext.regs[19] != async_kept))
+        return;
+#else
+    uintptr_t sp = (uintptr_t)uc->uc_mcontext.gregs[REG_RSP];
+#endif
+    if (sp <= async_sp && async_sp - sp < 64 * 1024) async_context++;
+}
+
+static char small_stack[32 * 1024] __attribute__((aligned(16)));
+
+/* tgkill of this thread with 1 KiB of stack; whether the memory below that
+   stack is as it was. */
+__attribute__((noinline)) static int signal_on_small_stack(int sig) {
+    memset(small_stack, 0x5a, sizeof small_stack);
+    char* top = small_stack + sizeof small_stack;
+#if defined(__aarch64__)
+    async_kept = 0x1122334455667788;
+    async_sp = (uintptr_t)top;
+    register long x0 __asm__("x0") = getpid();
+    register long x1 __asm__("x1") = gettid();
+    register long x2 __asm__("x2") = sig;
+    register long x8 __asm__("x8") = 131; /* tgkill */
+    register uintptr_t x19 __asm__("x19") = async_kept;
+    register char* x20 __asm__("x20") = top;
+    __asm__ volatile("adr x9, 1f\n str x9, [%[pc]]\n mov x21, sp\n mov sp, x20\n"
+                     "svc #0\n1: mov sp, x21\n"
+                     : "+r"(x0)
+                     : "r"(x1), "r"(x2), "r"(x8), "r"(x19), "r"(x20), [pc] "r"(&async_pc)
+                     : "x9", "x21", "memory", "cc");
+    async_pc = 0;
+#else
+    async_sp = (uintptr_t)__builtin_frame_address(0);
+    syscall(SYS_tgkill, getpid(), gettid(), sig);
+#endif
+    for (const char* p = small_stack; p < top - 1024; p++) {
+        if (*p != 0x5a) return 0;
+    }
+    return 1;
+}
+
+void xlt_signal_async_alternate(void) {
+    stack_t ss = {.ss_sp = async_alt, .ss_size = sizeof async_alt}, old_ss;
+    struct sigaction sa, old;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = on_urg;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
+    sigaltstack(&ss, &old_ss);
+    sigaction(SIGURG, &sa, &old);
+    async_sp = (uintptr_t)__builtin_frame_address(0);
+    raise(SIGURG);
+    int kept = signal_on_small_stack(SIGURG);
+    struct sigaction now;
+    sigaction(SIGURG, &old, &now);
+    sigaltstack(&old_ss, NULL);
+    printf("signal: %d of 2 on the alternate stack, %d of 2 contexts, stack %s, flags %s\n", async_on_alt,
+           async_context, kept ? "kept" : "overwritten", now.sa_flags & SA_ONSTACK ? "kept" : "lost");
+}
+
+/* ---- a fault below a handler that is on the alternate stack ---- */
+
+static sigjmp_buf nested_jb;
+static volatile int nested_caught, nested_kept, nested_flagged, nested_refused;
+
+static void on_nested_segv(int sig, siginfo_t* si, void* context) {
+    (void)sig;
+    (void)si;
+    (void)context;
+    nested_caught++;
+    siglongjmp(nested_jb, 1);
+}
+
+/* On the alternate stack: the frames here, and the signal frame above them,
+   must survive the handler of a fault in the host's strlen. */
+static void on_urg_that_faults(int sig, siginfo_t* si, void* context) {
+    volatile unsigned char mine[2048];
+    unsigned char above[128 + sizeof(ucontext_t)];
+    for (size_t i = 0; i < sizeof mine; i++) mine[i] = (unsigned char)(i * 7);
+    memcpy(above, si, 128);
+    memcpy(above + 128, context, sizeof(ucontext_t));
+    size_t (*volatile len)(const char*) = strlen;
+    if (sigsetjmp(nested_jb, 0) == 0) {
+        len((const char*)(uintptr_t)0x10);
+        return;
+    }
+    int kept = sig == SIGURG && !memcmp(above, si, 128) &&
+               !memcmp(above + 128, context, sizeof(ucontext_t));
+    for (size_t i = 0; i < sizeof mine; i++) kept &= mine[i] == (unsigned char)(i * 7);
+    nested_kept += kept;
+#if defined(__aarch64__)
+    /* The alternate stack is in use: it says so and cannot be changed. */
+    stack_t now, other = {.ss_flags = SS_DISABLE};
+    if (sigaltstack(NULL, &now) == 0 && (now.ss_flags & SS_ONSTACK)) nested_flagged++;
+    if (sigaltstack(&other, NULL) == -1 && errno == EPERM) nested_refused++;
+#else
+    /* Not for x64 code yet (docs/plan/quality-debt.md, "sigaltstack in a
+       handler"). */
+    nested_flagged++;
+    nested_refused++;
+#endif
+}
+
+void xlt_signal_nested_alternate(void) {
+    stack_t ss = {.ss_sp = async_alt, .ss_size = sizeof async_alt}, old_ss;
+    struct sigaction urg, segv, old_urg, old_segv;
+    memset(&urg, 0, sizeof urg);
+    urg.sa_sigaction = on_urg_that_faults;
+    urg.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    segv = urg;
+    segv.sa_sigaction = on_nested_segv;
+    segv.sa_flags |= SA_NODEFER;
+    sigaltstack(&ss, &old_ss);
+    sigaction(SIGURG, &urg, &old_urg);
+    sigaction(SIGSEGV, &segv, &old_segv);
+    for (int i = 0; i < 20; i++) raise(SIGURG);
+    sigaction(SIGSEGV, &old_segv, NULL);
+    sigaction(SIGURG, &old_urg, NULL);
+    sigaltstack(&old_ss, NULL);
+    printf("signal: %d faults below a handler, %d kept, %d flagged, %d refused\n", nested_caught, nested_kept,
+           nested_flagged, nested_refused);
+}
+
 /* ---- host function pointers with many arguments ---- */
 
 typedef double (*many_fn)(int, int, int, int, int, int, int, int, int, int, double, double, double,

@@ -896,3 +896,342 @@ fn closed_compositors_leave_no_handles() {
     let grown = seen[11].saturating_sub(seen[3]);
     assert!(grown < 8, "handles per compositor: {seen:?}");
 }
+
+/// What an activity's end of its channel got: focus changes and keys.
+#[derive(Debug, PartialEq)]
+enum Got {
+    Focus(bool),
+    /// The action, the code and whether it is canceled.
+    Key(i32, i32, bool),
+}
+
+fn got(app: &andruna_seqpacket::SeqPacket) -> Vec<Got> {
+    use andruna_compositor::inputmsg::{self, Message};
+    let mut all = Vec::new();
+    while let Ok(b) = app.recv(Some(Duration::from_millis(300))) {
+        match inputmsg::decode(&b).unwrap() {
+            Message::Focus { has_focus, .. } => all.push(Got::Focus(has_focus)),
+            Message::Key { body, .. } => all.push(Got::Key(
+                body.action,
+                body.key_code,
+                body.flags & key::FLAG_CANCELED != 0,
+            )),
+            _ => {}
+        }
+    }
+    all
+}
+
+/// Keys and the focus go to the activity's window that the window service
+/// names. While none can take them they wait, neither lost nor for the one
+/// that was in front before, but not for ever.
+#[test]
+fn keys_wait_for_the_window_that_gets_the_focus() {
+    use andruna_compositor::drive::Step;
+    use key::{ACTION_DOWN, ACTION_UP};
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna key focus test".into(),
+            client_size: Some(Size::new(400, 300)),
+            no_activate: true,
+            ..Default::default()
+        })
+        .expect("window");
+    config_of(&rx, w).expect("configuration");
+    let press = |code, down| c.drive(w, Step::Key { code, down }).unwrap();
+    let typed = |code| {
+        press(code, true);
+        press(code, false);
+    };
+    let whole = |code| {
+        [
+            Got::Key(ACTION_DOWN, code, false),
+            Got::Key(ACTION_UP, code, false),
+        ]
+    };
+
+    // The first activity: a key pressed before its window is laid out.
+    let home = c.create_input_channel(w, Some(1)).unwrap();
+    typed(keycode::A);
+    assert_eq!(got(&home), []);
+    c.focus_input_channel(w, Some(1)).unwrap();
+    let mut want = vec![Got::Focus(true)];
+    want.extend(whole(keycode::A));
+    assert_eq!(got(&home), want);
+
+    // Another one starts: what is typed is for it, from the first key on.
+    c.focus_input_channel(w, None).unwrap();
+    typed(keycode::B);
+    let page = c.create_input_channel(w, Some(2)).unwrap();
+    typed(keycode::BACK);
+    assert_eq!(got(&page), []);
+    c.focus_input_channel(w, Some(2)).unwrap();
+    let mut want = vec![Got::Focus(true)];
+    want.extend(whole(keycode::B));
+    want.extend(whole(keycode::BACK));
+    assert_eq!(got(&page), want);
+    assert_eq!(got(&home), [Got::Focus(false)]);
+
+    // A press closes it. The release is not for the one below, though its
+    // window is there still.
+    press(keycode::BACK, true);
+    c.focus_input_channel(w, None).unwrap();
+    press(keycode::BACK, false);
+    typed(keycode::C);
+    c.focus_input_channel(w, Some(1)).unwrap();
+    let mut want = vec![Got::Focus(true)];
+    want.extend(whole(keycode::C));
+    assert_eq!(got(&home), want);
+    assert_eq!(
+        got(&page),
+        [
+            Got::Key(ACTION_DOWN, keycode::BACK, false),
+            Got::Key(ACTION_UP, keycode::BACK, true),
+            Got::Focus(false),
+        ]
+    );
+    drop(page);
+    typed(keycode::D);
+    assert_eq!(got(&home), whole(keycode::D));
+
+    // Nobody takes the focus for longer than Android waits.
+    c.focus_input_channel(w, None).unwrap();
+    typed(keycode::A);
+    std::thread::sleep(Duration::from_millis(5500));
+    c.focus_input_channel(w, Some(1)).unwrap();
+    assert_eq!(got(&home), [Got::Focus(false), Got::Focus(true)]);
+    c.close(w).unwrap();
+}
+
+/// What an input method did as the app's editor is told, for a while; every
+/// commit is answered as the editor's.
+fn texts(c: &Compositor, rx: &std::sync::mpsc::Receiver<Event>, ms: u64) -> Vec<String> {
+    use andruna_compositor::input::ImeEvent;
+    let end = std::time::Instant::now() + Duration::from_millis(ms);
+    let mut all = Vec::new();
+    while let Some(left) = end.checked_duration_since(std::time::Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(Event::ImeCommit { id, text, .. }) => {
+                c.ime_committed(id).unwrap();
+                all.push(format!("commit {text}"));
+            }
+            Ok(Event::Input {
+                event: InputEvent::Ime(e),
+                ..
+            }) => all.push(match e {
+                ImeEvent::Composing { text, .. } => format!("composing {text}"),
+                ImeEvent::Commit { text } => format!("event {text}"),
+                ImeEvent::FinishComposing => "finish".into(),
+            }),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    all
+}
+
+/// A window with two activities' channels, the first in front with its
+/// editor started.
+fn two_activities(
+    c: &Compositor,
+    rx: &std::sync::mpsc::Receiver<Event>,
+) -> (
+    WindowId,
+    andruna_seqpacket::SeqPacket,
+    andruna_seqpacket::SeqPacket,
+) {
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna kept text test".into(),
+            client_size: Some(Size::new(400, 300)),
+            no_activate: true,
+            ..Default::default()
+        })
+        .expect("window");
+    config_of(rx, w).expect("configuration");
+    let old = c.create_input_channel(w, Some(1)).unwrap();
+    let new = c.create_input_channel(w, Some(2)).unwrap();
+    c.focus_input_channel(w, Some(1)).unwrap();
+    c.drive(w, andruna_compositor::drive::Step::Focus(true))
+        .unwrap();
+    c.editor_ready(w).unwrap();
+    assert_eq!(got(&old), [Got::Focus(true)]);
+    (w, old, new)
+}
+
+fn composing(text: &str) -> andruna_compositor::input::ImeEvent {
+    andruna_compositor::input::ImeEvent::Composing {
+        text: text.into(),
+        cursor: text.len() as i32,
+        target: None,
+    }
+}
+
+fn commit(text: &str) -> andruna_compositor::input::ImeEvent {
+    andruna_compositor::input::ImeEvent::Commit { text: text.into() }
+}
+
+/// All an input method does while the focus moves is for the next editor, in
+/// order; what it began in the old one stays there and is not repeated.
+#[test]
+fn a_composition_belongs_to_one_editor() {
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let (w, _old, _new) = two_activities(&c, &rx);
+
+    c.focus_input_channel(w, None).unwrap();
+    for e in [composing("n"), composing("ni"), commit("ni!")] {
+        c.input_method(w, e).unwrap();
+    }
+    assert_eq!(texts(&c, &rx, 300), [""; 0]);
+    c.focus_input_channel(w, Some(2)).unwrap();
+    assert_eq!(texts(&c, &rx, 300), [""; 0]);
+    c.editor_ready(w).unwrap();
+    assert_eq!(
+        texts(&c, &rx, 500),
+        ["composing n", "composing ni", "commit ni!"]
+    );
+
+    // Begun before the focus moves: finished there, and its end is not for
+    // the next editor. The one after it is.
+    c.input_method(w, composing("ha")).unwrap();
+    c.focus_input_channel(w, None).unwrap();
+    c.input_method(w, commit("HA")).unwrap();
+    c.input_method(w, composing("o")).unwrap();
+    c.input_method(w, commit("O")).unwrap();
+    c.focus_input_channel(w, Some(1)).unwrap();
+    c.editor_ready(w).unwrap();
+    assert_eq!(
+        texts(&c, &rx, 500),
+        ["composing ha", "finish", "composing o", "commit O"]
+    );
+    c.close(w).unwrap();
+}
+
+/// A key that is down when the focus moves is released in the window that
+/// got its press, however long the next one takes; its repeats and its
+/// release are for nobody.
+#[test]
+fn a_key_that_is_down_is_released_where_it_was_pressed() {
+    use andruna_compositor::drive::Step;
+    use key::{ACTION_DOWN, ACTION_UP};
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let (w, old, new) = two_activities(&c, &rx);
+    let press = |code, down| c.drive(w, Step::Key { code, down }).unwrap();
+    let released = |code| {
+        [
+            Got::Key(ACTION_DOWN, code, false),
+            Got::Key(ACTION_UP, code, true),
+            Got::Focus(false),
+        ]
+    };
+
+    press(keycode::A, true);
+    c.focus_input_channel(w, None).unwrap();
+    assert_eq!(got(&old), released(keycode::A));
+    press(keycode::A, true);
+    press(keycode::A, false);
+    c.focus_input_channel(w, Some(2)).unwrap();
+    assert_eq!(got(&new), [Got::Focus(true)]);
+    assert_eq!(got(&old), []);
+
+    // The user leaves the window before the next one is ready.
+    press(keycode::B, true);
+    c.focus_input_channel(w, None).unwrap();
+    press(keycode::B, false);
+    c.drive(w, Step::Focus(false)).unwrap();
+    assert_eq!(got(&new), released(keycode::B));
+
+    // A key after it is whole again.
+    c.drive(w, Step::Focus(true)).unwrap();
+    c.focus_input_channel(w, Some(1)).unwrap();
+    press(keycode::B, true);
+    press(keycode::B, false);
+    assert_eq!(
+        got(&old),
+        [
+            Got::Focus(true),
+            Got::Key(ACTION_DOWN, keycode::B, false),
+            Got::Key(ACTION_UP, keycode::B, false),
+        ]
+    );
+    c.close(w).unwrap();
+}
+
+/// Text typed as the focus moves is never for the editor that had it: it
+/// waits for the next one's report, and without one it is dropped.
+#[test]
+fn text_waits_for_the_editor_that_gets_the_focus() {
+    use andruna_compositor::drive::Step;
+    use key::{ACTION_DOWN, ACTION_UP};
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let (w, _old, new) = two_activities(&c, &rx);
+
+    c.focus_input_channel(w, None).unwrap();
+    // The old editor's report, late.
+    c.editor_ready(w).unwrap();
+    c.drive(w, Step::Text("secret".into())).unwrap();
+    c.focus_input_channel(w, Some(2)).unwrap();
+    assert_eq!(texts(&c, &rx, 400), [""; 0]);
+    c.editor_ready(w).unwrap();
+    assert_eq!(texts(&c, &rx, 400), ["commit secret"]);
+    assert_eq!(got(&new), [Got::Focus(true)]);
+
+    // A screen without an editor: the text goes nowhere, the keys go on.
+    c.focus_input_channel(w, Some(1)).unwrap();
+    c.focus_input_channel(w, Some(2)).unwrap();
+    c.drive(w, Step::Text("secret".into())).unwrap();
+    for down in [true, false] {
+        c.drive(
+            w,
+            Step::Key {
+                code: keycode::A,
+                down,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(texts(&c, &rx, 1500), [""; 0]);
+    assert_eq!(
+        got(&new),
+        [
+            Got::Focus(false),
+            Got::Focus(true),
+            Got::Key(ACTION_DOWN, keycode::A, false),
+            Got::Key(ACTION_UP, keycode::A, false),
+        ]
+    );
+
+    // An editor that starts later than that gets what is typed from then on.
+    c.focus_input_channel(w, Some(1)).unwrap();
+    assert_eq!(texts(&c, &rx, 1200), [""; 0]);
+    c.drive(w, Step::Text("secret".into())).unwrap();
+    assert_eq!(texts(&c, &rx, 300), [""; 0]);
+    c.editor_ready(w).unwrap();
+    c.drive(w, Step::Text("late".into())).unwrap();
+    assert_eq!(texts(&c, &rx, 400), ["commit late"]);
+    c.close(w).unwrap();
+}
+
+/// What waited too long for a window is dropped as a whole, not in part.
+#[test]
+fn half_a_word_never_arrives() {
+    use andruna_compositor::drive::Step;
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let (w, _old, new) = two_activities(&c, &rx);
+    c.focus_input_channel(w, None).unwrap();
+    c.drive(w, Step::Text("wo".into())).unwrap();
+    std::thread::sleep(Duration::from_millis(4000));
+    c.drive(w, Step::Text("rd".into())).unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    c.focus_input_channel(w, Some(2)).unwrap();
+    c.editor_ready(w).unwrap();
+    assert_eq!(texts(&c, &rx, 400), [""; 0]);
+    assert_eq!(got(&new), [Got::Focus(true)]);
+    c.close(w).unwrap();
+}

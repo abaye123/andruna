@@ -184,6 +184,8 @@ pub fn parse_addr(addr: &[u8]) -> SysResult<Addr> {
     }
     let end = path.iter().position(|&b| b == 0).unwrap_or(path.len());
     let p = crate::fs::path::normalize(&crate::fs::getcwd(), &path[..end])?;
+    // A socket is known by the name its links lead to.
+    let p = crate::fs::links::follow(&p, true)?.unwrap_or(p);
     Ok(Addr::Name(Name::Path(p.to_bytes())))
 }
 
@@ -327,6 +329,28 @@ fn service_at(n: &Name) -> Option<(Service, Option<Access>)> {
         .iter()
         .find(|(m, _, _)| m == n)
         .map(|(_, s, a)| (*s, *a))
+}
+
+/// The status of the socket a [`Sink`] or [`Service`] answers at `p`, if
+/// there is one. Programs look before they connect: Go's runtime writes the
+/// reason it ends for to the log only if it may write to
+/// `/dev/socket/logdw`.
+pub(crate) fn registered_stat(p: &crate::fs::path::LinuxPath) -> Option<StatData> {
+    let name = Name::Path(p.to_bytes());
+    let mode = if sink_at(&name).is_some() {
+        0o222
+    } else {
+        match service_at(&name)?.1 {
+            Some(access) if access().is_err() => 0,
+            _ => 0o666,
+        }
+    };
+    Some(StatData {
+        mode: S_IFSOCK | mode,
+        nlink: 1,
+        blksize: 4096,
+        ..StatData::default()
+    })
 }
 
 #[derive(Debug, Default)]
@@ -1798,6 +1822,32 @@ mod tests {
         f.downcast::<Socket>().unwrap().recv(&f, max, flags)
     }
 
+    /// Go's runtime asks `access(W_OK)` for the log's socket before it
+    /// writes there, and `stat` tells its type.
+    #[test]
+    fn a_socket_of_the_host_is_there_before_it_is_connected_to() {
+        use crate::fs::{faccessat, fstatat};
+        use crate::linux::stat::S_IFMT;
+        const R_OK: i32 = 4;
+        const W_OK: i32 = 2;
+        let access = |path: &[u8], mode| faccessat(AT_FDCWD, path, mode, 0);
+        let log = b"/dev/socket/lx-test-log";
+        assert_eq!(access(log, W_OK), Err(Errno::ENOENT));
+        register_sink("/dev/socket/lx-test-log", |_| {}).unwrap();
+        assert_eq!(access(log, W_OK), Ok(()));
+        assert_eq!(access(log, R_OK), Err(Errno::EACCES), "the log is written");
+        let st = fstatat(AT_FDCWD, log, 0).unwrap();
+        assert_eq!(st.mode & S_IFMT, S_IFSOCK);
+
+        register_service("/dev/socket/lx-test-service", |_| {}).unwrap();
+        assert_eq!(access(b"/dev/socket/lx-test-service", R_OK | W_OK), Ok(()));
+        let deny: Access = || Err(Errno::EACCES);
+        register_restricted_service("/dev/socket/lx-test-denied", |_| {}, deny).unwrap();
+        let denied = b"/dev/socket/lx-test-denied";
+        assert_eq!(access(denied, 0), Ok(()), "it is there");
+        assert_eq!(access(denied, W_OK), Err(Errno::EACCES));
+    }
+
     #[test]
     fn stream_pair_keeps_descriptor_boundaries() {
         let [a, b] = socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0).unwrap();
@@ -1834,6 +1884,36 @@ mod tests {
             Err(Errno::EPIPE)
         );
         for fd in [b, p, q] {
+            crate::fs::close(fd).unwrap();
+        }
+    }
+
+    /// A socket is found by every path that leads to it: programs put a
+    /// short link to the directory of a socket whose path is too long.
+    #[test]
+    fn a_socket_is_found_through_a_link() {
+        let d = crate::fs::tests::test_dir("socket-links");
+        crate::fs::symlinkat(b"socket-links", AT_FDCWD, b"/s").unwrap();
+        let address = |p: &str| {
+            let mut b = (AF_UNIX as u16).to_ne_bytes().to_vec();
+            b.extend_from_slice(p.as_bytes());
+            b.push(0);
+            parse_addr(&b).unwrap()
+        };
+        let s = socket(AF_UNIX, SOCK_DGRAM, 0).unwrap();
+        let c = socket(AF_UNIX, SOCK_DGRAM, 0).unwrap();
+        let to = sock(s);
+        to.downcast::<Socket>()
+            .unwrap()
+            .bind(address(&format!("{d}/a")))
+            .unwrap();
+        let f = sock(c);
+        f.downcast::<Socket>()
+            .unwrap()
+            .send(&f, b"ping", SendAnc::default(), Some(address("/s/a")), 0)
+            .unwrap();
+        assert_eq!(recv(s, 16, 0).unwrap().data, b"ping");
+        for fd in [s, c] {
             crate::fs::close(fd).unwrap();
         }
     }

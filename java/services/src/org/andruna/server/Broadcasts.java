@@ -101,7 +101,10 @@ public final class Broadcasts {
          * one sysd starts without a window for {@code reason} (at most
          * {@code timeoutMs}); null when it did not come.
          */
-        ProcessRecord start(ProcessKey key, String reason, long timeoutMs);
+        ProcessRecord start(ProcessKey key, String reason, long timeoutMs, long asked);
+
+        /** The stops of packages; {@code asked} above is its {@link PackageStops#now}. */
+        PackageStops stops();
 
         /** A receiver runs in {@code process}, or does not any more. */
         void work(ProcessRecord process, boolean begins);
@@ -132,18 +135,21 @@ public final class Broadcasts {
         final ActivityInfo manifest;
         /** The process it runs in, which names its queue. */
         final ProcessKey key;
+        /** The last stop before its broadcast was sent ({@link PackageStops#now}). */
+        final long asked;
 
         Target(ProcessRecord proc, Registered registered) {
-            this(proc, registered, null, proc.key);
+            this(proc, registered, null, proc.key, 0);
         }
 
         /** A manifest receiver, which runs in the process {@code key}. */
-        Target(ActivityInfo manifest, ProcessKey key) {
-            this(null, null, manifest, key);
+        Target(ActivityInfo manifest, ProcessKey key, long asked) {
+            this(null, null, manifest, key, asked);
         }
 
         private Target(ProcessRecord proc, Registered registered, ActivityInfo manifest,
-                ProcessKey key) {
+                ProcessKey key, long asked) {
+            this.asked = asked;
             this.key = key;
             this.proc = proc;
             this.registered = registered;
@@ -425,6 +431,18 @@ public final class Broadcasts {
         }
     }
 
+    /** {@code packageName} was stopped: what waits for its receivers is over, as on Android. */
+    void packageStopped(String packageName) {
+        PackageStops stops = mProcesses.stops();
+        mQueues.stopped(r -> {
+            Target t = (Target) r;
+            // One sent since the stop goes to the next process.
+            return t.key.packageName.equals(packageName) && (t.proc != null
+                    ? stops.fromStopped(t.proc.pid) : stops.since(packageName, t.asked));
+        });
+        poke();
+    }
+
     /** The receivers of a process that ended. */
     public void processDied(ProcessRecord proc) {
         synchronized (this) {
@@ -514,9 +532,14 @@ public final class Broadcasts {
             int senderUid, String senderPackage, ProcessRecord sender,
             java.util.Collection<String> onlyPackages, int maxManifestSdk,
             BroadcastOptions options, java.util.function.IntPredicate mayReceive) {
+        long asked = mProcesses.stops().now();
+        if (sender != null && mProcesses.stops().fromStopped(sender.pid)
+                || mProcesses.stops().fromStopped(android.os.Binder.getCallingPid())) {
+            return ActivityManager.BROADCAST_SUCCESS;
+        }
         Intent copy = new Intent(intent);
         List<Target> targets = targets(copy, resolvedType, requiredPermissions, senderUid,
-                maxManifestSdk);
+                maxManifestSdk, asked);
         if (onlyPackages != null) {
             targets.removeIf(t -> !onlyPackages.contains(t.manifest != null
                     ? t.manifest.packageName : t.proc.packageName));
@@ -546,7 +569,7 @@ public final class Broadcasts {
     }
 
     private List<Target> targets(Intent intent, String resolvedType, String[] required,
-            int senderUid, int maxManifestSdk) {
+            int senderUid, int maxManifestSdk, long asked) {
         List<Target> out = new ArrayList<>();
         ComponentName cn = intent.getComponent();
         String pkg = cn != null ? cn.getPackageName() : intent.getPackage();
@@ -577,7 +600,7 @@ public final class Broadcasts {
         }
         if (pkg != null) {
             manifestTargets(pkg, intent, resolvedType, required, senderUid, false,
-                    maxManifestSdk, out);
+                    maxManifestSdk, asked, out);
         } else {
             // Implicit: the manifest receivers of every package, by
             // Android's rules for implicit broadcasts.
@@ -587,7 +610,7 @@ public final class Broadcasts {
                     continue;
                 }
                 manifestTargets(p, intent, resolvedType, required, senderUid, true,
-                        maxManifestSdk, out);
+                        maxManifestSdk, asked, out);
             }
             index.save();
         }
@@ -597,7 +620,7 @@ public final class Broadcasts {
     /** The manifest receivers of {@code pkg} the broadcast goes to, into {@code out}. */
     private void manifestTargets(String pkg, Intent intent, String resolvedType,
             String[] required, int senderUid, boolean implicit, int maxManifestSdk,
-            List<Target> out) {
+            long asked, List<Target> out) {
         ComponentName cn = intent.getComponent();
         PackageParser.Package p = mPackages.get(pkg);
         if (p == null || p.receivers.isEmpty()) {
@@ -634,7 +657,7 @@ public final class Broadcasts {
             info.applicationInfo = ai;
             // The process its manifest names, when the broadcast is
             // delivered: it may start or end in between.
-            out.add(new Target(info, mPackages.process(info)));
+            out.add(new Target(info, mPackages.process(info), asked));
         }
     }
 
@@ -689,11 +712,14 @@ public final class Broadcasts {
         }
 
         @Override
-        public void start(String name) {
+        public void start(String name, BroadcastQueues.Receiver<ProcessRecord> first) {
+            long asked = ((Target) first).asked;
             mStarts.execute(() -> {
-                boolean ok = mProcesses.start(ProcessKey.parse(name), "broadcast",
-                        START_TIMEOUT_MS) != null;
-                mQueues.started(name, ok);
+                ProcessKey key = ProcessKey.parse(name);
+                boolean ok = mProcesses.start(key, "broadcast", START_TIMEOUT_MS, asked) != null;
+                // One from before a stop ends with it; one sent since waits
+                // for a start of its own.
+                mQueues.started(name, ok || mProcesses.stops().since(key.packageName, asked));
                 poke();
             });
         }

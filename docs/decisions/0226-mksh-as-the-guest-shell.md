@@ -47,12 +47,13 @@ cost far more and behave less like Android.
 ## Consequences
 - `sh -c` with built-ins and external commands in sequence, `if`, `&&`
   and the like works, as does running a `#!/system/bin/sh` script; the
-  external commands are those in `/system/bin` (today only `getprop`) and
-  the app's own allowed programs.
+  external commands are those in `/system/bin` (`getprop`, and since
+  [ADR 0276](0276-toybox-the-commands-of-system-bin.md) toybox's) and the
+  app's own allowed programs.
 - Subshells (`( ... )`), pipelines, command substitution (`$(...)`) and
   background jobs (`&`) need `fork` and fail with mksh's "can't fork"
   message. Recorded in `docs/plan/quality-debt.md`.
 - An `exec` in the shell leaves the shell process running as the
   program's parent: the program has another pid than the shell had.
 - toybox (`ls`, `cat`, `ps` and the rest of Android's commands) is not
-  part of this decision; it is 0BSD and can come later from the farm.
+  part of this decision; ADR 0276 adds it.

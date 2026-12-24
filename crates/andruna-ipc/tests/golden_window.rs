@@ -291,6 +291,15 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
             }),
         ),
         ("to_app.input_channel", ToApp::InputChannel { id: 12 }),
+        (
+            "to_app.focus_input_channel",
+            ToApp::FocusInputChannel { id: Some(12) },
+        ),
+        (
+            "to_app.focus_input_channel_none",
+            ToApp::FocusInputChannel { id: None },
+        ),
+        ("to_app.editor_ready", ToApp::EditorReady),
         ("to_app.child_input", ToApp::ChildInput { id: 13 }),
         (
             "to_app.bind_child_input",

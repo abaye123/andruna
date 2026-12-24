@@ -10,6 +10,10 @@
 //! address is kept in a hidden part of the frame; `rt_sigreturn` applies
 //! the `ucontext_t` to it and resumes it with `RtlRestoreContext`.
 //!
+//! A system call that ends on a stack with no room for an exception starts
+//! the handler without one ([`start`]): the caller's registers are a context
+//! record already, and the frame's stack gets a copy of it.
+//!
 //! On the interrupted stack the frame is written 4 KiB below the vectored
 //! handler's own frames, so that neither the exception record nor lx's
 //! frames are overwritten. On the alternate stack it starts at the top.
@@ -89,6 +93,18 @@ struct Hidden {
     alt_flags: u64,
     /// 1 if `SS_AUTODISARM` disabled the alternate stack for the handler.
     disarmed: u64,
+    /// 1 if [`start`] made the frame, with `context` a copy.
+    copied: u64,
+}
+
+/// The context record a frame is made from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Record {
+    /// The exception's own, on the interrupted stack until the handler
+    /// returns.
+    Exception,
+    /// The caller's of [`start`], which goes away: the frame gets a copy.
+    Caller,
 }
 
 /// A per-process secret mixed into the frame magic.
@@ -233,7 +249,7 @@ unsafe fn handle(ep: *mut EXCEPTION_POINTERS, no_commit: bool) -> bool {
             return true;
         }
         // SAFETY: `ctx` is the exception context (contract).
-        return unsafe { setup(ctx, &d.info, act, d.saved_mask, None) };
+        return unsafe { setup(ctx, Record::Exception, &d.info, act, d.saved_mask, None) };
     }
     let pc = arch::pc(ctx);
     let mem_info = || {
@@ -350,7 +366,7 @@ unsafe fn handle(ep: *mut EXCEPTION_POINTERS, no_commit: bool) -> bool {
         }))
     });
     // SAFETY: `ctx` is the exception context (contract).
-    unsafe { setup(ctx, &info, act, mask, mem) }
+    unsafe { setup(ctx, Record::Exception, &info, act, mask, mem) }
 }
 
 /// A fault lx gave to a handler of the app's, kept for the report of an
@@ -502,6 +518,26 @@ pub(super) fn raise(info: &SigInfo, saved_mask: SigSet) {
     unsafe { RaiseException(LX_SIGNAL, 0, Some(&args)) };
 }
 
+/// Makes `ctx`, the registers a thread continues with after a system call
+/// on the stack `b`, those of the handler `act` for `info`. Returns the
+/// bounds to go on with, and false if there is no room for the frame.
+///
+/// # Safety
+///
+/// As for [`super::start_handler`].
+pub(super) unsafe fn start(
+    ctx: &mut CONTEXT,
+    b: Bounds,
+    info: &SigInfo,
+    act: KernelSigaction,
+    saved_mask: SigSet,
+) -> (Bounds, bool) {
+    // SAFETY: forwarded from this function's contract.
+    stack::prepare(b, arch::sp(ctx), || unsafe {
+        setup(ctx, Record::Caller, info, act, saved_mask, None)
+    })
+}
+
 // ---- frame set-up --------------------------------------------------------------
 
 /// Writes the frame for `info` and points `ctx` at the handler. Returns
@@ -510,16 +546,19 @@ pub(super) fn raise(info: &SigInfo, saved_mask: SigSet) {
 /// # Safety
 ///
 /// `ctx` is the context record of the exception being handled on this
-/// thread, which stays in place until the thread resumes.
+/// thread, which stays in place until the thread resumes, or as in
+/// [`start`].
 #[inline(never)]
 unsafe fn setup(
     ctx: &mut CONTEXT,
+    record: Record,
     info: &SigInfo,
     act: KernelSigaction,
     saved_mask: SigSet,
     fault: Option<(u64, bool, bool)>,
 ) -> bool {
     let marker = 0u8;
+    let copied = record == Record::Caller;
     let here = stack::dispatch_frame().unwrap_or(&marker as *const u8 as u64);
     let t = current();
     let sp = arch::sp(ctx);
@@ -531,25 +570,36 @@ unsafe fn setup(
     if overflow && !use_alt {
         return false;
     }
-    let top = if use_alt {
-        alt_sp + alt_size
+    let mut top = if use_alt {
+        // Below the frames of the host's translated code on that stack.
+        super::guest_on(alt_sp, alt_size).map_or(alt_sp + alt_size, |g| {
+            g.saturating_sub(RED_ZONE).max(alt_sp)
+        })
     } else {
         let mut top = sp - RED_ZONE;
-        if here < sp {
+        if !copied && here < sp {
             top = top.min(here - SAME_STACK_GAP);
         }
         top
     };
+    let len = stack::record_len(ctx);
+    if copied {
+        // The record goes above the frame, as aligned as it is: its
+        // extended state needs that.
+        top = ((top - len as u64 - 64) & !63) + (ctx as *const CONTEXT as u64 & 63);
+    }
     let (frame_sp, uc) = arch::layout(top);
     let frame_low = frame_sp;
     if use_alt && frame_low < alt_sp {
         return false;
     }
-    if !use_alt && stack::below_limit(frame_low) {
+    // A stack the app made itself may lie anywhere, also below the thread's.
+    let own = copied && stack::guest_bounds(None).is_none_or(|g| sp < g.limit || sp >= g.base);
+    if !use_alt && !own && stack::below_limit(frame_low) {
         // No room left for the frame: as on Linux, no handler can run.
         return false;
     }
-    if !use_alt {
+    if !use_alt && !copied {
         // Touch the pages down to the frame in order, so that a Windows
         // stack grows through its guard page instead of being jumped over.
         let mut p = here & !0xfff;
@@ -568,6 +618,13 @@ unsafe fn setup(
             Some(x) => x,
             None => return false,
         }
+    } else if copied {
+        // SAFETY: the record and its extended state; the place was chosen
+        // above, on a stack this code does not run on.
+        unsafe {
+            core::ptr::copy_nonoverlapping(ctx as *const _ as *const u8, top as *mut u8, len)
+        };
+        (top, act.handler)
     } else {
         (ctx as *mut CONTEXT as u64, act.handler)
     };
@@ -596,6 +653,7 @@ unsafe fn setup(
         alt_size,
         alt_flags: alt_flags as u64,
         disarmed: u64::from(disarm),
+        copied: u64::from(copied),
     };
     IN_FRAME.with(|c| c.set(true));
     // SAFETY: the frame lies on the chosen stack below `top`, inside the
@@ -686,16 +744,51 @@ pub unsafe fn sigreturn(uc: u64) -> crate::errno::Errno {
         if h.disarmed != 0 {
             t.set_alt(h.alt_sp, h.alt_size, h.alt_flags as i32);
         }
-        stack::set_bounds(stack::renewed(Bounds {
+        let b = stack::renewed(Bounds {
             base: h.stack_base,
             limit: h.stack_limit,
             dealloc: h.stack_dealloc,
             guarantee: h.stack_guarantee as u32,
-        }));
+        });
+        if h.copied != 0 {
+            // SAFETY: as before, with the caller's registers in `ctx`.
+            unsafe { next(ctx, b) };
+        }
+        stack::set_bounds(b);
     }
     // SAFETY: a complete context for this thread.
     unsafe { RtlRestoreContext(ctx, None) };
     unreachable!("RtlRestoreContext returned")
+}
+
+/// Goes on with the handler of the next signal, if one waits, before the
+/// thread continues at `ctx` on the stack `b`: after a frame [`start`] made,
+/// no system call's end follows that would.
+///
+/// # Safety
+///
+/// As for [`start`], but the record may lie where the new frame goes.
+unsafe fn next(ctx: &CONTEXT, b: Bounds) {
+    /// Room for a record with the AVX-512 state, and the alignment.
+    #[repr(C, align(64))]
+    struct Room([u8; 8192]);
+    let len = stack::record_len(ctx);
+    let at = ctx as *const CONTEXT as usize & 63;
+    if !super::waiting() || at + len > size_of::<Room>() {
+        return;
+    }
+    let mut room = Room([0; 8192]);
+    let copy = room.0[at..].as_mut_ptr();
+    // SAFETY: the record is readable and fits (checked).
+    unsafe { core::ptr::copy_nonoverlapping(ctx as *const CONTEXT as *const u8, copy, len) };
+    // SAFETY: the copy, as aligned as the record.
+    let ctx = unsafe { &mut *copy.cast::<CONTEXT>() };
+    // SAFETY: forwarded from this function's contract.
+    if let Some(b) = unsafe { super::start_handler(ctx, b) } {
+        stack::set_bounds(b);
+        // SAFETY: the handler's registers.
+        unsafe { RtlRestoreContext(ctx, None) };
+    }
 }
 
 /// The restorer lx uses when the action has none: `rt_sigreturn` with the

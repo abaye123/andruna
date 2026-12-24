@@ -517,6 +517,7 @@ impl WindowHost {
                 c.close(w)?
             }
             ToApp::ImeCommitted { id } => c.ime_committed(id)?,
+            ToApp::EditorReady => c.editor_ready(w)?,
             // What the app's views are, for UI Automation (ADR 0269).
             ToApp::Accessibility(b) => {
                 match andruna_ipc::accessibility::Update::decode(b.expose()) {
@@ -551,6 +552,7 @@ impl WindowHost {
             // The window's InputChannels, created here (task T5,
             // `crate::window_input`).
             ToApp::InputChannel { .. }
+            | ToApp::FocusInputChannel { .. }
             | ToApp::ChildInput { .. }
             | ToApp::BindChildInput { .. }
             | ToApp::RemoveChildInput { .. }

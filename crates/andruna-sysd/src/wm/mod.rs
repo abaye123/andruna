@@ -843,7 +843,49 @@ impl WindowManager {
     pub fn set_input_services(&self, s: Option<Arc<crate::input::InputServices>>) {
         // App-owned windows' text goes through sysd's checks (ADR 0172).
         self.ime().set_input_services(s.clone());
+        if let Some(s) = &s {
+            self.watch_editors(s.ime_channel());
+        }
         *self.input.lock().unwrap_or_else(|e| e.into_inner()) = s;
+    }
+
+    /// Tells the windows of an editor's app that it started: text typed
+    /// while their focus moved waits for that ([`Compositor::editor_ready`]).
+    fn watch_editors(&self, channel: &crate::ime::Channel) {
+        let me = self.ime_apps().me.clone();
+        channel.set_editor_handler(Box::new(move |uid| {
+            if let (Some(wm), Some(uid)) = (me.upgrade(), uid) {
+                wm.editor_started(uid);
+            }
+        }));
+    }
+
+    fn editor_started(&self, uid: u32) {
+        let windows: Vec<(WindowId, bool)> = self
+            .state()
+            .tasks
+            .iter()
+            .map(|(w, t)| (*w, t.owner == WindowOwner::App))
+            .collect();
+        let compositor = self
+            .compositor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        for (w, app) in windows {
+            if !app {
+                // sysd's compositor leaves out a window without the focus.
+                if let Some(c) = &compositor {
+                    let _ = c.editor_ready(w);
+                }
+                continue;
+            }
+            // The lock is released before the message goes out.
+            let theirs = self.ime_apps().uids.get(&w) == Some(&uid);
+            if theirs {
+                self.send(w, ToApp::EditorReady);
+            }
+        }
     }
 
     fn input_services(&self) -> Option<Arc<crate::input::InputServices>> {
@@ -1244,17 +1286,33 @@ impl WindowManager {
     /// focus go there as `InputMessage`s, and IME text goes to the input
     /// services instead of the window channel. For a window the app owns,
     /// the app creates the channel and sysd takes its end ([`app_input`]).
+    /// It gets the focus and the keys when [`Self::focus_input_channel`]
+    /// names its `token`.
     pub fn input_channel(
         self: &Arc<Self>,
         window: WindowId,
+        token: u64,
     ) -> io::Result<andruna_seqpacket::SeqPacket> {
         if !self.state().tasks.contains_key(&window) {
             return Err(io::Error::other("no such task window"));
         }
         if self.brokered(window) {
-            return self.app_input_channel(window);
+            return self.app_input_channel(window, token);
         }
-        self.compositor()?.create_input_channel(window)
+        self.compositor()?.create_input_channel(window, Some(token))
+    }
+
+    /// Which channel from [`WindowManager::input_channel`] has the window's
+    /// focus and gets its keys; `None`: keys wait for the next one.
+    pub fn focus_input_channel(
+        self: &Arc<Self>,
+        window: WindowId,
+        token: Option<u64>,
+    ) -> io::Result<()> {
+        if self.brokered(window) {
+            return self.app_focus_input_channel(window, token);
+        }
+        self.compositor()?.focus_input_channel(window, token)
     }
 
     /// An InputChannel for another window of the task window's app (ADR
@@ -3350,12 +3408,25 @@ mod tests {
         wm.attach_app_process(w, me).unwrap();
         assert!(wm.app_message(w, FromApp::Created { hwnd: own.0 as u64 }));
         assert!(wm.ime().is_open(ime_window(w)));
-        inputd.send(&header(KIND_EDITOR, UID), How::Block).unwrap();
+        // Only an editor of the app's own uid is the window's.
+        wm.watch_editors(&channel);
+        for uid in [crate::ime::channel::NO_EDITOR, UID + 1, UID] {
+            inputd.send(&header(KIND_EDITOR, uid), How::Block).unwrap();
+        }
         let t = Instant::now();
         while channel.editor_uid() != Some(UID) {
             assert!(t.elapsed() < wait, "no editor report");
             std::thread::sleep(Duration::from_millis(2));
         }
+        let mut told = link.take();
+        while told.is_empty() {
+            assert!(t.elapsed() < wait, "the app was not told of its editor");
+            std::thread::sleep(Duration::from_millis(2));
+            told = link.take();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        told.extend(link.take());
+        assert_eq!(told, [ToApp::EditorReady]);
 
         // Not in the foreground: dropped, and the commit answered at once.
         let hello = "\u{05E9}\u{05DC}\u{05D5}\u{05DD}";

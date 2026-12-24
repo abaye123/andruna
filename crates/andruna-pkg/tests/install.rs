@@ -1568,6 +1568,187 @@ fn uninstall_succeeds_while_another_program_holds_the_apk() {
     assert!(env.store.get(p).is_some());
 }
 
+/// Data that another program holds at an uninstall goes later, and never
+/// to the next app of that name.
+#[test]
+fn held_data_of_an_uninstalled_app_goes_before_the_next_install() {
+    let env = Env::new("helddata");
+    let p = "org.example.helddata";
+    let apk = env.apk("data.apk", &ApkSpec::new(p), key());
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    let data = env.store.data_dir(p);
+    std::fs::create_dir_all(data.join("a")).unwrap();
+    std::fs::write(data.join(r"a\held.txt"), b"x").unwrap();
+    std::fs::write(data.join(r"a\zfree.txt"), b"x").unwrap();
+    let open = hold_without_delete_sharing(&data.join(r"a\held.txt"));
+    env.store.uninstall(p, false).unwrap();
+    assert!(env.store.get(p).is_none());
+    assert_eq!(files(&data), ["a/held.txt"], "what is free goes at once");
+
+    let e = env.store.install(std::slice::from_ref(&apk)).unwrap_err();
+    assert_eq!(e.code, Code::Io);
+    assert!(e.message.contains(andruna_pkg::store::HELD_FILES), "{e}");
+    assert_eq!(env.store.finish_removals(), [p.to_string()]);
+    drop(open);
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    assert!(
+        !data.join("a").exists(),
+        "the new app has the old one's data"
+    );
+
+    // Or at the next start. An installed app's data is never taken for it.
+    std::fs::write(data.join("own.txt"), b"x").unwrap();
+    let marker = data.with_file_name(format!(".removed-{p}"));
+    std::fs::write(&marker, b"").unwrap();
+    drop(Store::open(StoreConfig::new(env.dir.join("root"))).unwrap());
+    assert!(data.join("own.txt").is_file());
+    assert!(!marker.exists());
+    // Nor is data that is kept.
+    std::fs::write(&marker, b"").unwrap();
+    env.store.uninstall(p, true).unwrap();
+    assert!(env.store.finish_removals().is_empty());
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    let open = hold_without_delete_sharing(&data.join("own.txt"));
+    env.store.uninstall(p, false).unwrap();
+    assert!(data.join("own.txt").is_file());
+    drop(open);
+    drop(Store::open(StoreConfig::new(env.dir.join("root"))).unwrap());
+    assert!(!data.exists() && !marker.exists());
+}
+
+/// Holds a directory as a terminal does whose current directory it is.
+fn hold_directory(path: &Path) -> std::fs::File {
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3) // no FILE_SHARE_DELETE
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)
+        .unwrap()
+}
+
+/// The store waits for held files once, not for each of them, and not at
+/// all when it opens.
+#[test]
+fn many_held_files_are_waited_for_together() {
+    let env = Env::new("heldmany");
+    let p = "org.example.heldmany";
+    let apk = env.apk("many.apk", &ApkSpec::new(p), key());
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    let data = env.store.data_dir(p);
+    let open: Vec<_> = (0..4)
+        .map(|i| {
+            let f = data.join(format!("{i}.txt"));
+            std::fs::write(&f, b"x").unwrap();
+            hold_without_delete_sharing(&f)
+        })
+        .collect();
+    let apk_open = hold_without_delete_sharing(&env.store.app_dir(p).join("base.apk"));
+    let start = Instant::now();
+    env.store.uninstall(p, false).unwrap();
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(8), "the uninstall took {took:?}");
+    assert_eq!(files(&data).len(), 4);
+
+    let start = Instant::now();
+    drop(Store::open(StoreConfig::new(env.dir.join("root"))).unwrap());
+    let took = start.elapsed();
+    assert!(took < Duration::from_secs(2), "the start took {took:?}");
+    drop((open, apk_open));
+    drop(Store::open(StoreConfig::new(env.dir.join("root"))).unwrap());
+    assert!(!data.exists() && !env.store.app_dir(p).exists());
+}
+
+/// Without a marker the next app of that name would get data that is held:
+/// then nothing is removed.
+#[test]
+fn an_uninstall_that_cannot_mark_the_data_changes_nothing() {
+    let env = Env::new("heldunmarked");
+    let p = "org.example.unmarked";
+    let apk = env.apk("unmarked.apk", &ApkSpec::new(p), key());
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    let data = env.store.data_dir(p);
+    std::fs::write(data.join("own.txt"), b"x").unwrap();
+    let before = files(&env.store.app_dir(p));
+    // A directory in its place: it cannot be written.
+    let marker = data.with_file_name(format!(".removed-{p}"));
+    std::fs::create_dir(&marker).unwrap();
+    let e = env.store.uninstall(p, false).unwrap_err();
+    assert_eq!(e.code, Code::Io);
+    assert!(env.store.get(p).is_some());
+    assert_eq!(files(&env.store.app_dir(p)), before);
+    assert_eq!(files(&data), ["own.txt"]);
+    let left: Vec<_> = std::fs::read_dir(env.store.app_root())
+        .unwrap()
+        .chain(std::fs::read_dir(data.parent().unwrap()).unwrap())
+        .flatten()
+        .map(|e| e.file_name())
+        .filter(|n| n.to_string_lossy().starts_with(".trash-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    std::fs::remove_dir(&marker).unwrap();
+    env.store.uninstall(p, false).unwrap();
+    assert!(!data.exists() && !marker.exists());
+}
+
+/// A terminal in a folder of the app keeps the folder, but nothing of the
+/// app is in it.
+#[test]
+fn a_held_empty_folder_does_not_stop_a_reinstall() {
+    let env = Env::new("heldfolder");
+    let p = "org.example.heldfolder";
+    let apk = env.apk("folder.apk", &ApkSpec::new(p), key());
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    let (data, app) = (env.store.data_dir(p), env.store.app_dir(p));
+    std::fs::create_dir_all(data.join("a")).unwrap();
+    std::fs::write(data.join(r"a\own.txt"), b"x").unwrap();
+    let open = [hold_directory(&data.join("a")), hold_directory(&app)];
+    env.store.uninstall(p, false).unwrap();
+    assert!(files(&data).is_empty());
+    // A directory without a marker counts as an installed package's.
+    assert_eq!(files(&app), [".removed"]);
+    assert!(env.store.finish_removals().is_empty());
+    assert_eq!(files(&app), [".removed"]);
+    env.store.install(std::slice::from_ref(&apk)).unwrap();
+    assert!(app.join("base.apk").is_file());
+    assert!(!app.join(".removed").exists());
+    assert!(files(&data).is_empty());
+    drop(open);
+}
+
+/// An older Andruna does not know the marker: an app installed again there
+/// gets the held data, and what the user keeps of it is not deleted when
+/// this one runs again.
+#[test]
+fn data_that_was_used_after_the_uninstall_is_kept() {
+    for (name, change) in [
+        ("heldnew", "new.txt"),
+        ("heldchanged", "held.txt"),
+        ("helddeep", r"a\b\new.txt"),
+    ] {
+        let env = Env::new(name);
+        let p = "org.example.heldkept";
+        let apk = env.apk("kept.apk", &ApkSpec::new(p), key());
+        env.store.install(std::slice::from_ref(&apk)).unwrap();
+        let data = env.store.data_dir(p);
+        std::fs::write(data.join("held.txt"), b"old").unwrap();
+        let open = hold_without_delete_sharing(&data.join("held.txt"));
+        env.store.uninstall(p, false).unwrap();
+        drop(open);
+        let marker = data.with_file_name(format!(".removed-{p}"));
+        assert!(marker.is_file());
+        // The older one's app writes, and its uninstall keeps the data.
+        std::fs::create_dir_all(data.join(r"a\b")).unwrap();
+        std::fs::write(data.join(change), b"NEW").unwrap();
+        let kept = files(&data);
+        drop(Store::open(StoreConfig::new(env.dir.join("root"))).unwrap());
+        assert_eq!(files(&data), kept, "{name}");
+        assert!(!marker.exists());
+        env.store.install(std::slice::from_ref(&apk)).unwrap();
+        assert_eq!(std::fs::read(data.join(change)).unwrap(), b"NEW");
+    }
+}
+
 #[test]
 fn a_reinstall_finishes_the_removal_itself() {
     let env = Env::new("heldreinstall");

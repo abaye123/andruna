@@ -38,9 +38,10 @@ final class Launches<L> {
         notifyAll();
     }
 
-    /** The process of {@code seq} ended. Whether it had not attached. */
-    synchronized boolean drop(long seq) {
-        return mEntries.remove(seq) != null;
+    /** The process of {@code seq} ended. Its launch when it had not attached, else null. */
+    synchronized L drop(long seq) {
+        Entry<L> e = mEntries.remove(seq);
+        return e != null ? e.launch : null;
     }
 
     synchronized void dropIf(Predicate<L> p) {

@@ -63,36 +63,61 @@ const HOST_STACK_RED_ZONE: u64 = 256;
 /// stack pointer to use, or 0 when the thread has no Windows stack saved
 /// or is already in a system call (nested calls stay where they are).
 pub(crate) fn enter_host_stack() -> u64 {
+    // A call from the guest stack is not nested in the one before: that one
+    // never came back here (`rt_sigreturn`, or a handler of its fault that
+    // left with `siglongjmp`).
+    enter_host_stack_if(|_| stack::on_guest_stack()).unwrap_or(0)
+}
+
+/// [`enter_host_stack`] for a call whose caller's stack pointer is `sp`,
+/// maybe on a stack the caller made itself (Go's goroutines). A call nested
+/// in another one comes from a signal handler, on the alternate stack or on
+/// the Windows stack below that call. `None`: the call stays where it is.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn enter_host_stack_from(sp: u64) -> Option<u64> {
+    enter_host_stack_if(|host| {
+        let on_alternate = andruna_lx::signal::alternate_stack()
+            .is_some_and(|(lo, size)| (lo..lo + size).contains(&sp));
+        if on_alternate || (host.dealloc..host.base).contains(&sp) {
+            return None;
+        }
+        stack::guest_bounds(None)
+    })
+}
+
+/// The part both have: `when_in_call` is asked for the bounds of the
+/// caller's stack, given those of the Windows stack, if a call did not
+/// come back; `None` when that one is still going on.
+fn enter_host_stack_if(when_in_call: impl FnOnce(Bounds) -> Option<Bounds>) -> Option<u64> {
     let sp = HOST_SP.with(|c| c.get());
-    let Some(host) = SAVED_BOUNDS.with(|c| c.get()) else {
-        return 0;
-    };
+    let host = SAVED_BOUNDS.with(|c| c.get())?;
     if sp == 0 {
-        return 0;
+        return None;
     }
     let guest = if IN_SYSCALL.with(|c| c.get()).is_some() {
-        // A call from the guest stack is not nested in the one before: that
-        // one never came back here (`rt_sigreturn`, or a handler of its
-        // fault that left with `siglongjmp`).
-        match stack::on_guest_stack() {
-            Some(g) => g,
-            None => return 0,
-        }
+        when_in_call(host)?
     } else {
         stack::bounds()
     };
     stack::entering_host_stack();
     IN_SYSCALL.with(|c| c.set(Some(guest)));
     stack::set_bounds(host);
-    sp - HOST_STACK_RED_ZONE
+    Some(sp - HOST_STACK_RED_ZONE)
 }
 
 /// Back to the guest stack after [`enter_host_stack`].
 pub(crate) fn leave_host_stack() {
-    if let Some(b) = IN_SYSCALL.with(|c| c.take()) {
-        // The call may have changed the guard below the stack.
-        stack::set_bounds(stack::guest_bounds(Some(b)).unwrap_or(b));
+    if let Some(b) = take_caller() {
+        stack::set_bounds(b);
     }
+}
+
+/// The end of a system call that [`enter_host_stack`] moved: the bounds of
+/// the caller's stack. The TEB still describes the Windows stack.
+pub(crate) fn take_caller() -> Option<Bounds> {
+    let b = IN_SYSCALL.with(|c| c.take())?;
+    // The call may have changed the guard below the stack.
+    Some(stack::guest_bounds(Some(b)).unwrap_or(b))
 }
 
 /// The TEB stack bounds `(base, limit)` for a guest stack whose top is
@@ -141,6 +166,11 @@ fn region_of(top: u64) -> (u64, u64) {
 /// Switches the current thread to the guest stack `top` and calls the
 /// guest function `entry(a0, a1)`; never returns.
 fn enter_stack(top: u64, entry: u64, a0: u64, a1: u64) -> ! {
+    // Above the saved stack pointer, for as long as the thread runs.
+    #[cfg(target_arch = "x86_64")]
+    let mut gate = crate::rawsys::Gate::new();
+    #[cfg(target_arch = "x86_64")]
+    gate.open();
     SAVED_BOUNDS.with(|c| c.set(Some(stack::bounds())));
     let (base, limit) = region_of(top);
     let host_sp = HOST_SP.with(|c| c.as_ptr());

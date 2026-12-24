@@ -3,18 +3,18 @@
 use core::ffi::c_void;
 
 use windows::Wdk::Storage::FileSystem::{NtReadFile, NtWriteFile};
-use windows::Win32::Foundation::{self as wf, HANDLE};
+use windows::Win32::Foundation::{self as wf, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, CreateFileW, CreateSymbolicLinkW,
+    BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE,
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
-    FILE_CREATION_DISPOSITION, FILE_END_OF_FILE_INFO, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_RENAME_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileAttributeTagInfo,
-    FileBasicInfo, FileDispositionInfoEx, FileEndOfFileInfo, FileIdBothDirectoryInfo,
+    FILE_CREATION_DISPOSITION, FILE_END_OF_FILE_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileAttributeTagInfo, FileBasicInfo,
+    FileDispositionInfoEx, FileEndOfFileInfo, FileIdBothDirectoryInfo,
     FileIdBothDirectoryRestartInfo, FileIdInfo, FileRenameInfoEx, FileStandardInfo,
     FlushFileBuffers, GetFileAttributesW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    INVALID_FILE_ATTRIBUTES, SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE,
-    SYMBOLIC_LINK_FLAG_DIRECTORY, SetFileInformationByHandle,
+    INVALID_FILE_ATTRIBUTES, SYNCHRONIZE, SetFileInformationByHandle,
 };
 use windows::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows::core::PCWSTR;
@@ -25,7 +25,7 @@ use crate::util::UserBuf;
 
 /// `IO_REPARSE_TAG_SYMLINK`.
 pub const REPARSE_TAG_SYMLINK: u32 = 0xa000_000c;
-/// `IO_REPARSE_TAG_LX_SYMLINK` (symbolic links created by WSL).
+/// `IO_REPARSE_TAG_LX_SYMLINK` (symbolic links as WSL and lx make them).
 pub const REPARSE_TAG_LX_SYMLINK: u32 = 0xa000_001d;
 
 /// `CreateFileW` with Linux-like sharing (other opens, renames and deletes
@@ -416,23 +416,45 @@ pub fn create_directory(path: &[u16]) -> Result<(), u32> {
     unsafe { CreateDirectoryW(PCWSTR(path.as_ptr()), None) }.map_err(win32_code)
 }
 
-/// `CreateSymbolicLinkW` without requiring the privilege where Windows
-/// allows it (developer mode). Returns the Win32 error code on failure.
-pub fn create_symlink(link: &[u16], target: &[u16], directory: bool) -> Result<(), u32> {
-    assert_eq!(link.last(), Some(&0), "path must be NUL-terminated");
-    assert_eq!(target.last(), Some(&0), "target must be NUL-terminated");
-    let mut flags = SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE;
-    if directory {
-        flags |= SYMBOLIC_LINK_FLAG_DIRECTORY;
-    }
-    // SAFETY: both are NUL-terminated UTF-16 strings.
-    let ok = unsafe { CreateSymbolicLinkW(PCWSTR(link.as_ptr()), PCWSTR(target.as_ptr()), flags) };
-    if ok {
-        Ok(())
-    } else {
-        // SAFETY: reads the calling thread's last error.
-        Err(unsafe { wf::GetLastError() }.0)
-    }
+/// Creates the symbolic link `link` to the Linux path `target`, as WSL
+/// does: a file with the reparse tag of its links, which needs no privilege.
+/// Returns the Win32 error code on failure, `ERROR_PRIVILEGE_NOT_HELD` on a
+/// volume without reparse points.
+pub fn create_link(link: &[u16], target: &[u8]) -> Result<(), u32> {
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00a4;
+    let h = create(
+        link,
+        GENERIC_WRITE.0 | DELETE.0 | SYNCHRONIZE.0,
+        CREATE_NEW,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+    )?;
+    // ReparseTag, DataLength, Reserved, then a version word and the target.
+    let mut b = REPARSE_TAG_LX_SYMLINK.to_le_bytes().to_vec();
+    b.extend_from_slice(&(target.len() as u16 + 4).to_le_bytes());
+    b.extend_from_slice(&[0; 2]);
+    b.extend_from_slice(&2u32.to_le_bytes());
+    b.extend_from_slice(target);
+    // SAFETY: `b` is a readable buffer of the size passed; the call is
+    // synchronous and writes nothing back.
+    let r = unsafe {
+        DeviceIoControl(
+            h.raw(),
+            FSCTL_SET_REPARSE_POINT,
+            Some(b.as_ptr() as *const c_void),
+            b.len() as u32,
+            None,
+            0,
+            None,
+            None,
+        )
+    };
+    r.map_err(|e| {
+        let _ = delete(h.raw());
+        match wf::WIN32_ERROR(win32_code(e)) {
+            wf::ERROR_INVALID_FUNCTION | wf::ERROR_NOT_SUPPORTED => wf::ERROR_PRIVILEGE_NOT_HELD.0,
+            c => c.0,
+        }
+    })
 }
 
 /// `FlushFileBuffers`.
@@ -447,7 +469,7 @@ pub enum LinkTarget {
     /// A Windows symbolic link: the substitute name and whether it is
     /// relative.
     Windows { name: Vec<u16>, relative: bool },
-    /// A Linux symbolic link created by WSL: the target bytes.
+    /// A Linux symbolic link of WSL's form: the target bytes.
     Linux(Vec<u8>),
 }
 

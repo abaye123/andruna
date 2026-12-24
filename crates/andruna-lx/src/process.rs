@@ -9,7 +9,7 @@
 //! takes a thread id. Other threads keep their Windows thread ids.
 
 use std::sync::RwLock;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::sys::thread;
 
@@ -260,12 +260,26 @@ pub fn main_stack() -> (u64, u64) {
 }
 
 /// The program: its Windows path and its arguments.
-static PROGRAM: RwLock<Option<(std::path::PathBuf, Vec<String>)>> = RwLock::new(None);
+static PROGRAM: RwLock<Option<(std::path::PathBuf, Vec<Vec<u8>>)>> = RwLock::new(None);
 
 /// Records the program the host runs (the executable's Windows path and
 /// `argv`), for `/proc/self/exe` and `/proc/self/cmdline`.
-pub fn set_program(exe: &std::path::Path, argv: &[String]) {
+pub fn set_program(exe: &std::path::Path, argv: &[Vec<u8>]) {
     *crate::util::write(&PROGRAM) = Some((exe.to_path_buf(), argv.to_vec()));
+}
+
+static CHILD_PROGRAM: AtomicBool = AtomicBool::new(false);
+
+/// Marks the process as one that a guest started for a program
+/// (`andruna-app --child`).
+pub(crate) fn set_child_program() {
+    CHILD_PROGRAM.store(true, Ordering::Relaxed);
+}
+
+/// Whether the process is a guest's child with a program of its own. An
+/// app's process is not, though it runs a program too (`app_process`).
+pub fn is_child_program() -> bool {
+    CHILD_PROGRAM.load(Ordering::Relaxed)
 }
 
 /// The executable's Linux path, through the mount table; `None` when no
@@ -339,7 +353,7 @@ pub fn cmdline() -> Vec<u8> {
     let g = crate::util::read(&PROGRAM);
     let mut out = Vec::new();
     for a in g.as_ref().map(|p| p.1.as_slice()).unwrap_or_default() {
-        out.extend_from_slice(a.as_bytes());
+        out.extend_from_slice(a);
         out.push(0);
     }
     out

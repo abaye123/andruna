@@ -7,6 +7,7 @@ use std::io::Read;
 use std::os::windows::ffi::OsStringExt;
 
 use crate::errno::{Errno, SysResult};
+use crate::fs::links;
 use crate::fs::path::{LinuxPath, normalize};
 use crate::util;
 
@@ -42,8 +43,6 @@ const SYSTEM_ROOTS: [&[u8]; 7] = [
     b"/data/app",
 ];
 
-const STORAGE_ROOTS: [&[u8]; 3] = [b"/sdcard", b"/storage", b"/mnt"];
-
 fn under(path: &[u8], root: &[u8]) -> bool {
     path == root || (path.starts_with(root) && path.get(root.len()) == Some(&b'/'))
 }
@@ -52,7 +51,7 @@ fn under(path: &[u8], root: &[u8]) -> bool {
 /// A system directory counts only through a mount of its own: under the
 /// root mount (the app's writable tree) it is app data.
 pub fn place(path: &[u8], mount_point: &[u8]) -> Place {
-    if STORAGE_ROOTS.iter().any(|r| under(path, r)) {
+    if crate::fs::on_shared_storage(path) {
         return Place::Storage;
     }
     if mount_point != b"/" && SYSTEM_ROOTS.iter().any(|r| under(mount_point, r)) {
@@ -194,13 +193,24 @@ pub fn resolve(cwd: &[u8], path: &[u8], argv: Vec<Vec<u8>>, target_sdk: i32) -> 
 }
 
 /// The Linux and Windows paths of an executable file at `path`, after the
-/// checks of `execve`: `/proc` is refused, a directory is `EACCES`, and
+/// checks of `execve`: a file of `/proc` and a directory are `EACCES`, and
 /// the place must allow execution.
 fn locate(cwd: &[u8], path: &[u8], target_sdk: i32) -> SysResult<(LinuxPath, Vec<u16>)> {
     if path.is_empty() {
         return Err(Errno::ENOENT);
     }
-    let linux = normalize(cwd, path)?;
+    // The file a link leads to is what runs, and where it is decides.
+    let mut linux = normalize(cwd, path)?;
+    linux = links::follow(&linux, true)?.unwrap_or(linux);
+    // A link of /proc to a file (`/proc/self/exe`, by which a program starts
+    // itself again) stands for the file.
+    if crate::fs::proc::is_proc(&linux)
+        && let crate::fs::proc::Node::Link(target) = crate::fs::proc::lookup(&linux)?
+        && target.starts_with(b"/")
+    {
+        linux = normalize(b"/", &target)?;
+        linux = links::follow(&linux, true)?.unwrap_or(linux);
+    }
     if crate::fs::proc::is_proc(&linux) {
         return Err(Errno::EACCES);
     }
@@ -299,6 +309,31 @@ mod tests {
         h[16..18].copy_from_slice(&ty.to_le_bytes());
         h[18..20].copy_from_slice(&machine.to_le_bytes());
         h
+    }
+
+    /// A program started by a link is the one the link leads to: its place
+    /// decides whether it may run, and it is `/proc/self/exe`.
+    #[test]
+    fn a_link_to_a_program_runs_the_program() {
+        use crate::fs::{close, openat, symlinkat, write};
+        use crate::linux::fcntl::{AT_FDCWD, O_CREAT, O_WRONLY};
+        let d = crate::fs::tests::test_dir("exec-links");
+        for dir in [d.clone(), crate::fs::tests::test_dir("sdcard")] {
+            let tool = format!("{dir}/tool");
+            let fd = openat(AT_FDCWD, tool.as_bytes(), O_CREAT | O_WRONLY, 0o755).unwrap();
+            write(fd, util::UserBuf::from_ref(&elf(2, 3, EM_NATIVE))).unwrap();
+            close(fd).unwrap();
+        }
+        let argv = vec![b"ls".to_vec()];
+        let run = |p: &[u8], sdk| {
+            resolve(d.as_bytes(), p, argv.clone(), sdk).map(|p| (p.guest_path, p.argv))
+        };
+        symlinkat(b"tool", AT_FDCWD, format!("{d}/ls").as_bytes()).unwrap();
+        symlinkat(b"/sdcard/tool", AT_FDCWD, format!("{d}/no").as_bytes()).unwrap();
+        let tool = (format!("{d}/tool").into_bytes(), argv.clone());
+        assert_eq!(run(b"ls", 28), Ok(tool));
+        assert_eq!(run(b"ls", 29), Err(Errno::EACCES));
+        assert_eq!(run(b"no", 28), Err(Errno::EACCES));
     }
 
     #[test]

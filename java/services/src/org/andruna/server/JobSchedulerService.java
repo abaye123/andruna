@@ -211,7 +211,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
     private final JobStore mStore;
     /** Packages whose process was asked for a job and has not attached yet. */
     private final java.util.Set<ProcessKey> mStarting = new java.util.HashSet<>();
-    private volatile java.util.function.Predicate<ProcessKey> mProcessStarter;
+    private volatile java.util.function.BiPredicate<ProcessKey, Long> mProcessStarter;
     private int mWorkIds;
 
     /** How often waiting power and storage constraints are looked at again. */
@@ -292,9 +292,10 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
 
     /**
      * How a process is started for a job: blocks until the process
-     * attached (true) or did not come (false).
+     * attached (true) or did not come (false). It is also told the last
+     * stop before the job was looked at ({@link PackageStops#now}).
      */
-    void setProcessStarter(java.util.function.Predicate<ProcessKey> starter) {
+    void setProcessStarter(java.util.function.BiPredicate<ProcessKey, Long> starter) {
         mProcessStarter = starter;
     }
 
@@ -651,6 +652,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
 
     /** Starts the jobs that can run and plans the next look. */
     private void evaluate() {
+        long asked = mControl.stops().now();
         long now = SystemClock.elapsedRealtime();
         long next = Long.MAX_VALUE;
         List<Job> run = new ArrayList<>();
@@ -685,7 +687,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         for (Job j : run) {
             start(j, now >= j.deadline);
         }
-        java.util.function.Predicate<ProcessKey> starter = mProcessStarter;
+        java.util.function.BiPredicate<ProcessKey, Long> starter = mProcessStarter;
         for (ProcessKey key : processes) {
             if (starter == null) {
                 synchronized (this) {
@@ -696,11 +698,15 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             // Off the job thread: the start waits for the process to attach;
             // the attach listener evaluates again.
             Thread t = new Thread(() -> {
-                boolean ok = starter.test(key);
+                boolean ok = starter.test(key, asked);
                 synchronized (this) {
                     mStarting.remove(key);
                 }
-                if (!ok) {
+                if (!ok && mControl.stops().jobsEndedSince(key.packageName, asked)) {
+                    dropDue(key);
+                    // A repeated one has its next time now.
+                    mHandler.post(this::evaluate);
+                } else if (!ok) {
                     Slog.w(TAG, "the process " + key + " did not start for its jobs");
                     // Tried again at the next look, not at once.
                     mHandler.postDelayed(this::evaluate, DEVICE_STATE_POLL_MS);
@@ -714,6 +720,39 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             // As a delay: the jobs' times are elapsed realtime, the
             // Handler's uptime, and the two differ once the PC has slept.
             mHandler.postDelayed(mEvaluate, Math.max(next - now, 10));
+        }
+    }
+
+    /**
+     * The package of {@code key} was stopped in a way that ends its jobs
+     * while its process was to start for those that are due: they end as
+     * those that run do
+     * ({@link #died}), and do not bring the app back in a moment.
+     */
+    private synchronized void dropDue(ProcessKey key) {
+        long now = SystemClock.elapsedRealtime();
+        boolean persisted = false;
+        for (Job j : new ArrayList<>(mJobs)) {
+            if (j.running == null && key.equals(processOf(j))
+                    && unmet(j, now).equals(List.of("process"))) {
+                j.work.clear();
+                persisted |= j.info.isPersisted();
+                endLocked(j, now);
+            }
+        }
+        if (persisted) {
+            persistLocked();
+        }
+    }
+
+    /** {@code j} is done: repeated (periodic) or removed. Locked. */
+    private void endLocked(Job j, long now) {
+        if (j.info.isPeriodic()) {
+            j.failures = 0;
+            j.earliest = now + j.info.getIntervalMillis() - j.info.getFlexMillis();
+            j.deadline = now + j.info.getIntervalMillis();
+        } else if (j.work.isEmpty()) {
+            mJobs.remove(j);
         }
     }
 
@@ -831,12 +870,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 long delay = j.info.getBackoffPolicy() == JobInfo.BACKOFF_POLICY_LINEAR
                         ? backoff * j.failures : backoff << Math.min(j.failures - 1, 20);
                 j.earliest = now + Math.min(delay, 5 * 60 * 60 * 1000L);
-            } else if (j.info.isPeriodic()) {
-                j.failures = 0;
-                j.earliest = now + j.info.getIntervalMillis() - j.info.getFlexMillis();
-                j.deadline = now + j.info.getIntervalMillis();
-            } else if (j.work.isEmpty()) {
-                mJobs.remove(j);
+            } else {
+                endLocked(j, now);
             }
             if (j.info.isPersisted()) {
                 persistLocked();

@@ -101,6 +101,10 @@ fn of_proc(linux: &LinuxPath) -> Statfs {
 
 /// `statfs`.
 pub fn statfs(path: &[u8]) -> SysResult<Statfs> {
+    super::links::following(AT_FDCWD, path, true, |_, p| statfs_of(p))
+}
+
+fn statfs_of(path: &[u8]) -> SysResult<Statfs> {
     if let Some((linux, _)) = proc_lookup(AT_FDCWD, path, false)? {
         if !proc::is_proc(&linux) {
             return statfs(&linux.to_bytes());

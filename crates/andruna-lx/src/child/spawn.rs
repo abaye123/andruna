@@ -21,7 +21,7 @@ use crate::errno::{Errno, SysResult};
 use crate::fd::OpenFile;
 use crate::linux::fcntl::SEEK_CUR;
 use crate::linux::signal::{SIG_IGN, sigbit};
-use crate::sys::child::{self as os, Process};
+use crate::sys::child::{self as os, Job, Process};
 
 /// How one description reaches the program; `None`: it does not.
 fn describe(
@@ -104,9 +104,15 @@ fn wide(p: &std::path::Path) -> Vec<u16> {
     p.as_os_str().encode_wide().collect()
 }
 
-/// Starts `program` for the child `b` with environment `envp`; returns the
-/// new process's id, the child's pid from now on.
-pub(super) fn start(b: &Build, program: Program, envp: Vec<Vec<u8>>) -> SysResult<i32> {
+/// Starts `program` for the child `b` with environment `envp`, in `job` if
+/// one is given; returns the new process, whose id is the child's pid from
+/// now on.
+pub(super) fn start(
+    b: &Build,
+    program: Program,
+    envp: Vec<Vec<u8>>,
+    job: Option<&Job>,
+) -> SysResult<Arc<Process>> {
     let app = std::env::current_exe().map_err(|_| Errno::ENOENT)?;
     let mut app_w = wide(&app);
     app_w.push(0);
@@ -127,6 +133,9 @@ pub(super) fn start(b: &Build, program: Program, envp: Vec<Vec<u8>>) -> SysResul
         crate::waitq::notify();
         e
     };
+    if let Some(job) = job {
+        job.add(&process).map_err(|e| fail(&process, e))?;
+    }
     let fds = descriptors(b, &process, pid, &gone).map_err(|e| fail(&process, e))?;
     let ignored = b
         .actions
@@ -200,5 +209,5 @@ pub(super) fn start(b: &Build, program: Program, envp: Vec<Vec<u8>>) -> SysResul
     framed.extend_from_slice(&record);
     let _ = os::write_all(start_w.raw(), &framed);
     drop(start_w);
-    Ok(pid)
+    Ok(process)
 }

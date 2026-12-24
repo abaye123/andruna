@@ -16,7 +16,8 @@
         <!-- Takes three seconds to start. -->
         <provider android:name=".SlowProvider" android:process=":remote"
             android:authorities="org.andruna.remoteother.slow" android:exported="false" />
-        <service android:name=".OtherService" android:process=":remote" />
+        <service android:name=".OtherService" android:process=":remote"
+            android:exported="true" />
         <!-- The name of a process of the first package: another process. -->
         <service android:name=".CommonService" android:process="org.andruna.common" />
     </application>

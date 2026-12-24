@@ -97,7 +97,7 @@ fn main_inner() -> Result<i32, String> {
         "PATH=/system/bin",
     ]
     .iter()
-    .map(|s| s.to_string())
+    .map(|s| s.as_bytes().to_vec())
     // `ANDRUNA_GUEST_ENV` (`;`-separated `NAME=value`) adds variables, as in
     // andruna-elf.
     .chain(
@@ -107,7 +107,7 @@ fn main_inner() -> Result<i32, String> {
             .flat_map(|v| {
                 v.split(';')
                     .filter(|s| !s.is_empty())
-                    .map(String::from)
+                    .map(|s| s.as_bytes().to_vec())
                     .collect::<Vec<_>>()
             }),
     )
@@ -116,7 +116,7 @@ fn main_inner() -> Result<i32, String> {
     match run(Program {
         config,
         exe,
-        args: argv,
+        args: argv.into_iter().map(String::into_bytes).collect(),
         env,
     }) {
         Ok(n) => match n {},

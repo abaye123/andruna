@@ -197,8 +197,9 @@ struct Thread {
     /// The guest's stack pointer, about, at its last system call made with
     /// the zone lowered.
     guest_sp: Cell<u64>,
-    /// While an exception is handled on the Windows stack: the lowest frame
-    /// on the guest stack, and the bounds to set afterwards.
+    /// While an exception is handled on the Windows stack, or a signal after
+    /// a system call ([`prepare`]): the lowest frame on the guest stack, and
+    /// the bounds to set afterwards.
     floor: Cell<u64>,
     resume: Cell<Bounds>,
     /// The signal handler the trampoline goes on to.
@@ -809,6 +810,21 @@ pub(crate) fn interrupted_bounds() -> Bounds {
     })
 }
 
+/// Runs `f` on the calling thread's Windows stack, which the TEB describes,
+/// to prepare the registers with which the thread goes on on the stack `b`,
+/// now at `sp`. Returns the bounds to set then, and what `f` returned.
+pub(crate) fn prepare<R>(b: Bounds, sp: u64, f: impl FnOnce() -> R) -> (Bounds, R) {
+    THREAD.with(|t| {
+        t.resume.set(b);
+        t.floor.set(sp);
+    });
+    let r = f();
+    THREAD.with(|t| {
+        t.floor.set(0);
+        (t.resume.get(), r)
+    })
+}
+
 /// Sets the bounds the thread continues with after the exception.
 pub(crate) fn resume_with(b: Bounds) {
     THREAD.with(|t| {
@@ -858,7 +874,7 @@ const CONTEXT_COPY: usize = 32 << 10;
 
 /// The size of a context record and, if it has one, of the extended state
 /// after it, which the `CONTEXT_EX` behind the record describes.
-fn record_len(ctx: &CONTEXT) -> usize {
+pub(crate) fn record_len(ctx: &CONTEXT) -> usize {
     /// The bit of `CONTEXT_XSTATE` (AVX and later).
     #[cfg(target_arch = "x86_64")]
     const XSTATE: u32 = 0x40;

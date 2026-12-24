@@ -14,6 +14,11 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows::Win32::System::Console::{STD_ERROR_HANDLE, SetStdHandle};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectExtendedLimitInformation, SetInformationJobObject,
+};
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, CreateProcessW,
@@ -167,6 +172,50 @@ impl Process {
     }
 }
 
+/// A job that ends with this process, and its processes with it. It lies
+/// inside the app's job.
+#[derive(Debug)]
+pub struct Job(OwnedHandle);
+
+impl Job {
+    pub fn new() -> SysResult<Self> {
+        // SAFETY: an unnamed job with default security; the handle is owned
+        // right after and is not inheritable.
+        let job = Self(OwnedHandle::from_raw(
+            unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(Errno::from)?,
+        ));
+        job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE)?;
+        Ok(job)
+    }
+
+    /// Puts `p`, with every process it creates from now on, into the job.
+    pub fn add(&self, p: &Process) -> SysResult<()> {
+        // SAFETY: both handles are open (this value and `p` own them).
+        unsafe { AssignProcessToJobObject(self.0.raw(), p.handle.raw()) }.map_err(Errno::from)
+    }
+
+    /// Lets the processes that are still in the job outlive this process.
+    pub fn release(self) {
+        let _ = self.limit(JOB_OBJECT_LIMIT(0));
+    }
+
+    fn limit(&self, flags: JOB_OBJECT_LIMIT) -> SysResult<()> {
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = flags;
+        // SAFETY: the job is open; `info` is initialized and of the size
+        // passed.
+        unsafe {
+            SetInformationJobObject(
+                self.0.raw(),
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of_val(&info) as u32,
+            )
+        }
+        .map_err(Errno::from)
+    }
+}
+
 /// An anonymous pipe: (read end, write end), neither inheritable.
 pub fn pipe() -> SysResult<(OwnedHandle, OwnedHandle)> {
     let (mut r, mut w) = (HANDLE::default(), HANDLE::default());
@@ -302,6 +351,11 @@ pub fn set_std_error(h: HANDLE) {
     let _ = unsafe { SetStdHandle(STD_ERROR_HANDLE, h) };
 }
 
+/// Undoes [`set_std_error`], before the descriptor's handle is closed.
+pub fn forget_std_error() {
+    set_std_error(HANDLE::default());
+}
+
 /// Takes ownership of a handle value another process duplicated into this
 /// one (the start pipe named on the command line).
 ///
@@ -325,6 +379,44 @@ mod tests {
         assert_eq!(read(r.raw(), &mut b).unwrap(), 5);
         assert_eq!(&b[..5], b"hello");
         assert_eq!(read(r.raw(), &mut b).unwrap(), 0);
+    }
+
+    /// Runs `ping` for a minute, in `job`.
+    fn long_program(job: &Job) -> Process {
+        let ping = format!(
+            r"{}\System32\PING.EXE",
+            std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into())
+        );
+        let app: Vec<u16> = ping.encode_utf16().chain([0]).collect();
+        let (r, _w) = pipe().unwrap();
+        set_inheritable(&r).unwrap();
+        let (p, t) = create_suspended(&app, "ping -n 60 127.0.0.1", r.raw()).unwrap();
+        job.add(&p).unwrap();
+        t.resume().unwrap();
+        p
+    }
+
+    fn ends_within(p: &Process, ms: u32) -> bool {
+        // SAFETY: a process handle `p` owns.
+        unsafe { WaitForSingleObject(p.handle.raw(), ms) == WAIT_OBJECT_0 }
+    }
+
+    /// The program of an `execve` in place ends when this process does (its
+    /// job handle is closed then), and what a finished one left does not.
+    #[test]
+    fn a_job_ends_its_processes_unless_it_is_released() {
+        let job = Job::new().unwrap();
+        let p = long_program(&job);
+        assert!(!ends_within(&p, 200));
+        drop(job);
+        assert!(ends_within(&p, 10_000));
+
+        let job = Job::new().unwrap();
+        let p = long_program(&job);
+        job.release();
+        let lives = !ends_within(&p, 500);
+        p.terminate(0);
+        assert!(lives);
     }
 
     #[test]

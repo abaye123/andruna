@@ -354,6 +354,21 @@ fn a_field_stays_visible_above_the_keyboard() {
     std::thread::sleep(Duration::from_secs(1));
     assert!(asked().is_empty());
     assert!(!app.last("reading insets ").contains("true"));
+
+    // Text typed as another activity opens is for its field, though the main
+    // activity's still has the input connection then.
+    let mut top = "reading";
+    for _ in 0..3 {
+        let start = app.now();
+        env.key(app.window, 4);
+        app.wait(start, &format!("{top} destroyed"));
+        let start = app.tap("write");
+        app.wait(start, "writing place field ");
+        app.drive(&Gesture::Text("\u{5d0}\u{5d1}".into()));
+        app.wait(start, "writing text 5d0 5d1");
+        assert_eq!(app.last("main text "), "main text 5e9 5dc 5d5 5dd");
+        top = "writing";
+    }
 }
 
 #[test]

@@ -527,7 +527,19 @@ finally {
             while ((Test-Path $InstallDir) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
         }
         $gone = -not (Test-Path $InstallDir) -and -not (Test-Path $UninstallKey)
-        Add-Step 'uninstall Andruna' $gone $(if ($gone) { 'program folder and entry removed' } else { 'left behind' })
+        # What stayed, and what still runs (the uninstaller runs from a copy
+        # in %TEMP%), to tell a file in use from a step that hangs.
+        $stayed = @()
+        if (-not $gone) {
+            if (Test-Path $UninstallKey) { $stayed += 'the entry in Installed apps' }
+            $files = @(Get-ChildItem $InstallDir -Recurse -File -ErrorAction SilentlyContinue)
+            if (Test-Path $InstallDir) { $stayed += "$($files.Count) files" }
+            $stayed += @($files | Select-Object -First 10 | ForEach-Object { $_.FullName.Substring($InstallDir.Length + 1) })
+            $stayed += @(Get-Process -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -like "$InstallDir\*" -or $_.Name -like 'Un*' -or $_.Name -like '*andruna*' } |
+                ForEach-Object { "process $($_.Name) $($_.Id)" })
+        }
+        Add-Step 'uninstall Andruna' $gone $(if ($gone) { 'program folder and entry removed' } else { "left behind: $($stayed -join ', ')" })
         Remove-Item -Recurse -Force $ProductRoot -ErrorAction SilentlyContinue
     }
     if ($Mode -eq 'DataRoot') {

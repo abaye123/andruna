@@ -68,11 +68,18 @@ type Waiting = HashMap<(WindowId, u32), mpsc::SyncSender<FromApp>>;
 pub(super) struct Replies {
     next: AtomicU32,
     waiting: Mutex<Waiting>,
+    /// The window service's tokens of the main channels, with the id of the
+    /// request that made each, which is the app's name for it.
+    main: Mutex<HashMap<(WindowId, u64), u32>>,
 }
 
 impl Replies {
     fn waiting(&self) -> std::sync::MutexGuard<'_, Waiting> {
         self.waiting.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn main(&self) -> std::sync::MutexGuard<'_, HashMap<(WindowId, u64), u32>> {
+        self.main.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -102,12 +109,17 @@ fn not_connected() -> io::Error {
 impl WindowManager {
     /// The window's main InputChannel, created by the app: the app's end,
     /// taken out of the app's process.
-    pub(super) fn app_input_channel(&self, window: WindowId) -> io::Result<SeqPacket> {
+    pub(super) fn app_input_channel(&self, window: WindowId, token: u64) -> io::Result<SeqPacket> {
         match self.ask_app(window, |id| ToApp::InputChannel { id })? {
             FromApp::InputChannel {
                 handle: Some(value),
-                ..
+                id,
             } => {
+                let open: Vec<WindowId> = self.state().tasks.keys().copied().collect();
+                let mut main = self.input_replies.main();
+                main.retain(|(w, _), _| open.contains(w));
+                main.insert((window, token), id);
+                drop(main);
                 let app = self.open_app(window)?;
                 let end = take_from_app(app.as_raw_handle(), value);
                 if let Err(e) = &end {
@@ -118,6 +130,16 @@ impl WindowManager {
             }
             _ => Err(io::Error::other("the app created no InputChannel")),
         }
+    }
+
+    /// Which main channel has the focus. One the app did not make has none.
+    pub(super) fn app_focus_input_channel(
+        &self,
+        window: WindowId,
+        token: Option<u64>,
+    ) -> io::Result<()> {
+        let id = token.and_then(|t| self.input_replies.main().get(&(window, t)).copied());
+        self.send_input(window, ToApp::FocusInputChannel { id })
     }
 
     /// A further window's InputChannel, created by the app: its id and
@@ -502,7 +524,9 @@ mod tests {
             drop(to_sysd);
         });
 
-        let main = wm.input_channel(w).expect("the app's main InputChannel");
+        let main = wm
+            .input_channel(w, 40)
+            .expect("the app's main InputChannel");
         assert_eq!(main.recv(Some(Duration::from_secs(5))).unwrap(), b"hello");
         let (child, end) = wm.child_input(w).expect("the app's child InputChannel");
         assert_eq!(child, 7);
@@ -528,11 +552,20 @@ mod tests {
         );
         assert_eq!(next(), ToApp::UnplaceChildInput { child: 7 });
         assert_eq!(next(), ToApp::RemoveChildInput { child: 7 });
+        // The app knows its main channel by the id of the request.
+        for token in [Some(40), None, Some(99)] {
+            wm.focus_input_channel(w, token).unwrap();
+        }
+        let ToApp::FocusInputChannel { id: Some(_) } = next() else {
+            panic!("the channel has no name");
+        };
+        assert_eq!(next(), ToApp::FocusInputChannel { id: None });
+        assert_eq!(next(), ToApp::FocusInputChannel { id: None });
 
         // A file is not an InputChannel end; no channel is an error too.
-        let e = wm.input_channel(w).err().unwrap();
+        let e = wm.input_channel(w, 41).err().unwrap();
         assert_eq!(e.kind(), io::ErrorKind::InvalidData, "{e}");
-        assert!(wm.input_channel(w).is_err());
+        assert!(wm.input_channel(w, 42).is_err());
 
         // The stand-in app ends when sysd lets go of the channel.
         drop(app);

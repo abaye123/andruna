@@ -208,6 +208,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             this.opaque = Translucency.opaque(info);
         }
 
+        /** The last stop when it was last started ({@link PackageStops#now}). */
+        long asked;
+
         /** Its process and window, for sysd's lines; only once that attached. */
         ProcessRun run() {
             return new ProcessRun(process, pid,
@@ -680,6 +683,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * such activity.
      */
     boolean openApp(String packageName, String activity, boolean shown) {
+        return openApp(packageName, activity, shown, mControl.stops().now());
+    }
+
+    /** As above, for what the user did at that number of the stops. */
+    private boolean openApp(String packageName, String activity, boolean shown, long asked) {
         if (activity == null) {
             synchronized (this) {
                 ActivityRecord front = mTasks.front(packageName);
@@ -701,6 +709,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         Start s = openStart(info, activity == null);
         s.shown = shown;
+        s.asked = asked;
         start(List.of(s));
         return true;
     }
@@ -731,8 +740,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     @Override
     public void onStartActivity(String packageName, String activity) {
+        long asked = mControl.stops().now();
         inOrder(() -> {
-            if (!openApp(packageName, activity, true)) {
+            if (!openApp(packageName, activity, true, asked)) {
                 Slog.w(TAG, "the user started " + packageName + "/" + activity
                         + ": no such activity");
             }
@@ -751,7 +761,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     // --- the start path (docs/plan/activity-process-model.md, stage 3) ------------
 
     /** One start on its way: who asks for what. */
-    private static final class Start {
+    private final class Start {
+        /** The last stop before it ({@link PackageStops#now}). */
+        long asked = mControl.stops().now();
         final Origin origin;
         /** Whose start it is: the calling app, or the creator of the pending intent. */
         final int uid;
@@ -804,6 +816,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     private int start(List<Start> all) {
         Start last = all.get(all.size() - 1);
+        if (mControl.stops().fromStopped(Binder.getCallingPid())) {
+            return ActivityManager.START_ABORTED;
+        }
         long ident = Binder.clearCallingIdentity();
         try {
             if (mInstallRequests != null && all.size() == 1 && last.packageName != null
@@ -1015,7 +1030,17 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private int place(List<Start> all) {
         Set<ActivityRecord> changed = new HashSet<>();
         int code = ActivityManager.START_SUCCESS;
+        for (Start s : all) {
+            packageStopped(s.info.packageName);
+        }
         synchronized (this) {
+            for (Start s : all) {
+                if (mControl.stops().since(s.info.packageName, s.asked)) {
+                    // Its app was stopped meanwhile.
+                    cancelResult(all.get(all.size() - 1));
+                    return ActivityManager.START_ABORTED;
+                }
+            }
             ActivityRecord before = null;
             for (Start s : all) {
                 if (before != null) {
@@ -1070,6 +1095,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 () -> new ActivityRecord(info, intent, s.uid, s.packageName, key, p));
         boolean created = out.result == ActivityStarts.Result.STARTED;
         ActivityRecord r = out.activity;
+        r.asked = Math.max(r.asked, s.asked);
         if (created) {
             mActivities.put(r.token, r);
             if (p != null) {
@@ -1118,7 +1144,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     .add(r.component.getClassName());
             if (!s.shown) {
                 Control.reply("start " + key.packageName + " " + key.processName + " "
-                        + r.component.getClassName());
+                        + r.component.getClassName() + " " + s.asked);
             }
             mTimer.schedule(() -> notStarted(key, waiting), PROCESS_WAIT_MS,
                     TimeUnit.MILLISECONDS);
@@ -1231,6 +1257,31 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /**
+     * What a stop of {@code packageName} ends: the activities of its
+     * processes and those from before it that wait for one. Nothing when it
+     * was not stopped, or that is done.
+     */
+    void packageStopped(String packageName) {
+        java.util.Map<ProcessKey, List<ActivityRecord>> waiting = new java.util.HashMap<>();
+        List<Integer> ended = new ArrayList<>();
+        synchronized (this) {
+            for (AppProcess p : mProcesses.of(packageName)) {
+                if (mControl.stops().fromStopped(p.pid)) {
+                    ended.add(p.pid);
+                }
+            }
+            for (ActivityRecord r : mActivities.values()) {
+                if (r.app == null && r.process.packageName.equals(packageName)
+                        && mControl.stops().since(packageName, r.asked)) {
+                    waiting.computeIfAbsent(r.process, k -> new ArrayList<>()).add(r);
+                }
+            }
+        }
+        ended.forEach(this::processDied);
+        waiting.forEach(this::notStarted);
+    }
+
     /** The process {@code key} that was asked for does not come. */
     void startFailed(ProcessKey key) {
         List<ActivityRecord> waiting = new ArrayList<>();
@@ -1260,7 +1311,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return;
             }
             Slog.w(TAG, "the process " + key.processName + " did not start");
-            mRequested.remove(key);
+            boolean others = false;
+            for (ActivityRecord r : mActivities.values()) {
+                others |= r.app == null && r.process.equals(key) && !late.contains(r);
+            }
+            if (!others) {
+                mRequested.remove(key);
+            }
             finishAll(late, changed);
         }
         reconcile(changed);
@@ -1280,6 +1337,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         boolean requested;
         boolean empty;
         synchronized (this) {
+            if (mControl.stops().fromStopped(pid)) {
+                // It ends: what is asked for since waits for the next one.
+                return;
+            }
             mProcesses.put(new AppProcess(p));
             mWindows.first(pid);
             Set<String> asked = mRequested.remove(key);
@@ -1298,6 +1359,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ProcessRun first = new ProcessRun(key, pid);
         if (!requested) {
             Start s = openStart(named, launcher);
+            if (mControl.stops().fromStopped(pid)) {
+                return;
+            }
             s.shown = mPackages.process(named).equals(key);
             start(List.of(s));
             if (!s.shown) {
@@ -1329,7 +1393,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** The process {@code key} if it can show activities, or null; lock held. */
     private AppProcess processOf(ProcessKey key) {
         AppProcess p = mProcesses.get(key);
-        return p != null && mWindows.usable(p.pid) ? p : null;
+        return p != null && mWindows.usable(p.pid) && !mControl.stops().fromStopped(p.pid)
+                ? p : null;
     }
 
     /**
@@ -1836,6 +1901,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                             TimeUnit.MILLISECONDS);
                 }
                 gone = mTasks.stack(packageName, pid, window).isEmpty();
+                focusInput(run);
             }
         } finally {
             Binder.restoreCallingIdentity(ident);
@@ -1844,6 +1910,25 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         if (gone) {
             closeIfEmpty(run, false);
         }
+    }
+
+    /** Says which activity in the window {@code run} the keys are for; with the lock held. */
+    private void focusInput(ProcessRun run) {
+        ActivityRecord top = null;
+        for (ActivityRecord r : mTasks.stack(run.key.packageName, run.pid, run.window)) {
+            if (r.life.alive()) {
+                top = r;
+            }
+        }
+        InputFocus.Ready ready = InputFocus.Ready.NO;
+        if (top != null) {
+            ready = switch (top.life.state()) {
+                case RESUMED, PAUSING, PAUSED -> InputFocus.Ready.YES;
+                case RESUMING -> InputFocus.Ready.AS_BEFORE;
+                default -> InputFocus.Ready.NO;
+            };
+        }
+        WindowSession.INPUT_FOCUS.top(run, top != null ? top.token : null, ready);
     }
 
     /** {@link #reconcile} for every window with activities of {@code packageName}. */
@@ -2197,6 +2282,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return;
             }
             mWindowAttributes.remove(run);
+            WindowSession.INPUT_FOCUS.closed(run);
             mTitles.closed(run);
         }
         Slog.w(TAG, "window " + run + " closed before its activities finished");
@@ -2794,6 +2880,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return;
             }
             mWindowAttributes.remove(run);
+            WindowSession.INPUT_FOCUS.closed(run);
             mTitles.closed(run);
             last = !mWindows.any(run.pid);
         }
@@ -2856,6 +2943,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             mWindows.ended(pid);
             mTitles.ended(pid);
             mWindowAttributes.keySet().removeIf(w -> w.pid == pid);
+            WindowSession.INPUT_FOCUS.ended(pid);
         }
         reconcile(changed);
     }

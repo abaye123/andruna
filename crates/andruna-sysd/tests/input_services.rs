@@ -34,9 +34,12 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use andruna_compositor::drive::Gesture;
 use andruna_compositor::input::{ImeEvent, kcm};
 use andruna_compositor::sys::{inject, win};
+use andruna_compositor::wire;
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
+use andruna_sysd::ime::channel::KIND_EDITOR;
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
 use andruna_sysd::wm::{TaskSpec, WindowManager};
 
@@ -364,7 +367,19 @@ fn input_and_input_method_services() {
         Ok(task) => {
             // The window session's InputChannel (the framework's
             // addToDisplay): IME text then goes to the input services.
-            let _app_end = wm.input_channel(task.window).expect("input channel");
+            let _app_end = wm.input_channel(task.window, 1).expect("input channel");
+            wm.focus_input_channel(task.window, Some(1))
+                .expect("the focus");
+            // The app hears of the focus and starts its editor. The one of
+            // this test's app runs since before, so its report comes from
+            // here.
+            wm.drive(task.window, &Gesture::Focus(true)).unwrap();
+            let mut report = Vec::new();
+            report.extend_from_slice(&12u32.to_le_bytes());
+            report.extend_from_slice(&KIND_EDITOR.to_le_bytes());
+            report.extend_from_slice(&wire::VERSION.to_le_bytes());
+            report.extend_from_slice(&APP_UID.to_le_bytes());
+            services.ime_channel().dispatch(&report);
             let hwnd = win::Hwnd(wm.native_window(task.window).expect("window"));
             const WM_CHAR: u32 = 0x102;
             let t = Instant::now();

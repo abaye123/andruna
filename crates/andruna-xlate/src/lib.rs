@@ -389,6 +389,15 @@ pub fn host_call_lines() -> Vec<String> {
     Vec::new()
 }
 
+/// The stack pointer of the translated arm64 code that waits for the host on
+/// the calling thread, or `None` when none does.
+pub fn guest_stack_pointer() -> Option<u64> {
+    #[cfg(xlate_jit)]
+    return cpu::running().map(|c| c.reg(31));
+    #[cfg(not(xlate_jit))]
+    None
+}
+
 /// Saves the translation cache's records (at process exit).
 pub fn flush_cache() {
     #[cfg(xlate_jit)]

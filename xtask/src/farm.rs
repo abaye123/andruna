@@ -454,7 +454,9 @@ pub const STAGES: &[Stage] = &[
             Out::Tree(
                 "out/framework/deps/packages/providers/MediaProvider/pdf/framework/libs/pdfClient",
             ),
-            // The sources of libmediandk (ADR 0198) for the framework stage.
+            // The sources of libmediandk and libcamera2ndk (ADR 0198) for the
+            // framework stage.
+            Out::Tree("out/framework/deps/frameworks/av/camera/ndk"),
             Out::Tree("out/framework/deps/frameworks/av/include/media"),
             Out::Tree("out/framework/deps/frameworks/av/media"),
             Out::File("out/framework-tests/frameworkbasics.dex"),
@@ -492,6 +494,8 @@ pub const STAGES: &[Stage] = &[
             "external/mksh",
             "external/pdfium",
             "external/sqlite",
+            // The commands of the guest's /system/bin (ADR 0276).
+            "external/toybox",
             "external/vixl",
             "external/xz-embedded",
             "frameworks/base",
@@ -526,10 +530,9 @@ pub const STAGES: &[Stage] = &[
         outputs: &[
             Out::Tree("out/guest/{arch}/art-root/framework"),
             Out::File("out/guest/{arch}/art-root/bin/andruna_app_process"),
-            // The guest's /system/bin (ADR 0225).
-            Out::File("out/guest/{arch}/art-root/system-bin/getprop"),
-            Out::File("out/guest/{arch}/art-root/system-bin/sh"),
-            Out::File("out/guest/{arch}/art-root/system-bin/mksh"),
+            // The guest's /system/bin (ADR 0225, ADR 0276).
+            Out::Tree("out/guest/{arch}/art-root/system-bin"),
+            Out::File("out/guest/{arch}/art-root/lib64/libtoybox.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroidfw.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroid_runtime.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libandroid.so"),
@@ -545,6 +548,7 @@ pub const STAGES: &[Stage] = &[
             Out::File("out/guest/{arch}/art-root/lib64/libmedia_jni.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libaaudio.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libmediandk.so"),
+            Out::File("out/guest/{arch}/art-root/lib64/libcamera2ndk.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libsync.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libamidi.so"),
             Out::File("out/guest/{arch}/art-root/lib64/libpdfclient.so"),

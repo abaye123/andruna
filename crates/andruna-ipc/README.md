@@ -346,6 +346,8 @@ does not know a kind refuses the message and ends the channel.
 | ImeCommitted | 0x020B | sysd to app | `u32` id |
 | Activity | 0x020C | sysd to app | activity, as in Spec: the window's activity changed |
 | InputChannel | 0x020D | sysd to app | `u32` id: create the task window's main InputChannel |
+| FocusInputChannel | 0x0227 | sysd to app | optional `u32` id of the InputChannel request whose channel has the focus and gets the keys (absent: keys wait; so before the first one) |
+| EditorReady | 0x0228 | sysd to app | -: an editor of the app's uid started its input connection; text typed after the focus moved waits for it |
 | ChildInput | 0x020E | sysd to app | `u32` id: create an InputChannel for a further window (ADR 0108) |
 | BindChildInput | 0x020F | sysd to app | `u64` child, `u64` surface (0: none), rectangle, `u32` flags (0x1 touch-modal, 0x2 focusable, 0x4 watch-outside) |
 | RemoveChildInput | 0x0210 | sysd to app | `u64` child |

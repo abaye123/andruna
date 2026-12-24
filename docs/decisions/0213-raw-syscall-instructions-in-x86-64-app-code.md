@@ -108,26 +108,101 @@ load-time scan had left (the entropy rule), and it reached NT.
 - A site in such memory is checked again each time it is reached, as the
   app may have written other code there.
 
+### Amendment, 2026-12-24: calls in functions that only a pointer leads to
+A library made with Go has no `.eh_frame` for its Go code, and much of its
+runtime is called through pointers, so neither rule for finding
+instructions reaches it: of about 41 calls in the `libgojni.so` of
+`proton.android.pass.fdroid` 1.43.0, 30 were trapped and the log said
+nothing of the others. Those reached NT. The app ended a second after it
+loaded the library, with the status `STATUS_INVALID_HANDLE` and no fault to
+report: NT's service 15, for one, is `NtClose`, and Linux's call 15 is
+`rt_sigreturn`.
+
+- **In code of an object that no path reaches, the neighbours decide,** as
+  in memory the app makes executable: a pair `0f 05` right after an
+  instruction that loads a system call number, or right before the
+  comparison with Linux's error range. A function `.eh_frame` describes
+  still decides about its own bytes, and the entropy rule still applies.
+
+### Amendment, 2026-12-24: a jump instead of the trap in libraries made with Go
+With all its calls trapped, a Go library still ends its app soon after it
+starts. Go runs its code on goroutine stacks, which begin with 2 KiB in the
+runtime's heap, and makes a system call there with a few hundred bytes left.
+Windows writes the record of an exception below the stack pointer, whatever
+lies there. Measured on a stack of that size: a trapped `getpid` overwrites
+3.7 KiB, one that a signal follows 9 KiB. That memory belongs to other
+goroutines.
+
+- **In a library with Go's build information a call becomes a jump** to a
+  piece of code of its own near the library, which makes the call and then
+  runs the instructions the five bytes of the jump took the place of. Other
+  libraries keep the trap: their stacks have room, and the change to their
+  code is smaller.
+- **Only where the neighbours allow it.** The instructions after the call must
+  work at another address (none relative to the instruction pointer, no
+  branch but a jump that ends the function, which the piece of code makes
+  itself), and no branch of the library may lead between them. The ones of
+  the runtime's own calls do (`cmp rax, -4095`, a store to the stack, `ret`
+  before padding), except `rt_sigreturn`, which Go makes on its signal stack.
+  A call whose neighbours do not allow it is trapped.
+- **Nothing is written to the caller's stack.** The registers are kept in a
+  few KiB of the thread's Windows stack, set aside when the thread starts,
+  and the call runs below them on that stack, as bionic's calls do.
+- **A signal's handler starts without an exception:** from the kept
+  registers, on the alternate stack if its action asks for that. More
+  signals follow when it returns.
+- **The pointer to the running goroutine moves from bionic's slot to one in
+  the TEB** (`crates/andruna-linker/src/rawsys/goroutine.rs`). Windows sets
+  the base of FS to 0 when it takes the processor from a thread (spike S4),
+  so Go's `mov r14, fs:[r14]` after each call of other code was an exception
+  as soon as that code had waited, or another program had the processor:
+  measured in Tailscale and Bitmask, what was left on goroutine stacks after
+  the calls. All of Go's accesses load the slot's
+  offset from one variable, `runtime.tls_g`, so the load becomes one of a TEB
+  slot's offset (`mov r14, imm32`, as long as it was) and the prefix FS
+  becomes GS, whose base always stays. Nothing moves. The accesses must all
+  mean the same slot, so all are changed or, when one use of the variable is
+  not understood, none. The variable keeps its value, which Go's start-up
+  code checks and finds the thread pointer with. bionic's `TLS_SLOT_APP`
+  stays empty; nothing but Go uses it.
+- **Memory is committed when it is mapped** from the time such a library is
+  loaded ([ADR 0143](0143-commit-on-first-touch.md), amendment of the same
+  day), since a first touch is an exception too.
+
 ## Verification
-`andruna-linker`'s `rawsys` tests: the scan on hand-made code (pairs
-inside an instruction, past a jump, in a function that does not decode,
-among random bytes), and code with raw `syscall` instructions in lx
-memory, trapped by the loader's path: `getpid`, the anonymous `mmap` of
-the report (an address, written to), `munmap`, a pipe written and read,
-`openat` of a missing file (`-ENOENT`), a futex wait on a changed value
-(`-EAGAIN`) and a wake, and the registers after the call. The guest test
-`raw_syscall_test` (a bionic program) makes the same calls through the
-loader. Measured on a Core Ultra 7 258V, release build: a trapped `getpid`
-takes about 1.0 us against 11 ns dispatched directly. The scan of an
-object without any `0f 05` pair is a byte search (libc.so 0.7 ms); the
-worst case measured, libart.so loaded by a Windows path (in an app it is
-an `/apex` library and not scanned), took 83 ms with recursive descent.
+`andruna-linker`'s `rawsys` tests: the scan on hand-made code (pairs inside
+an instruction, past a jump, in a function that does not decode, among
+random bytes), and code with raw `syscall` instructions in lx memory,
+trapped by the loader's path: `getpid`, the anonymous `mmap` of the report
+(an address, written to), `munmap`, a pipe written and read, `openat` of a
+missing file (`-ENOENT`), a futex wait on a changed value (`-EAGAIN`) and a
+wake, and the registers after the call. The guest test `raw_syscall_test` (a
+bionic program) makes the same calls through the loader. For the calls that
+are jumps, the tests of `rawsys/direct.rs` make them on a stack in memory
+that shows every write to it, with all registers checked after each call,
+with signals waiting, inside a handler, after a handler that left the call,
+and on four threads that send signals to each other; with the trap in their
+place these tests fail. Those of `rawsys/goroutine.rs` find the accesses in
+hand-made code of the compiler's and the runtime's forms, leave a library
+with any other use alone, and run changed code on threads without a base of
+FS. In a library built with Go 1.25.5 and cgo for Android x86_64
+(`-buildmode=c-shared`, with `net/http`), all 913 loads and the 920 accesses
+that use them are found, and 40 of the 42 calls can be jumps; the other two,
+`exit` of a thread and `rt_sigreturn`, do not return. Measured on a Core Ultra 7 258V, release build: a
+trapped `getpid` takes about 1.0 us against 11 ns dispatched directly. One
+that is a jump took 177 ns in a run on the same PC under load, in which the
+trap took 3.1 us and the direct call 29 ns. The scan of an object without
+any `0f 05` pair is a byte search (libc.so 0.7 ms); the worst case measured,
+libart.so loaded by a Windows path (in an app it is an `/apex` library and
+not scanned), took 83 ms with recursive descent.
 
 ## Consequences
 - Raw system calls in app libraries reach lx and get Linux's results.
   `clone`, `fork` and `vfork` keep ADR 0016's `ENOSYS`.
-- Each trapped call costs an exception (about 1 us) instead of a call;
-  acceptable for packers' few calls, slow for Go's.
+- Each trapped call costs an exception (about 1 us) instead of a call,
+  acceptable for packers' few calls. Go's do not pay it (amendment above).
+- A fault in Go code (a nil pointer, which the runtime turns into a panic)
+  is still an exception on a goroutine's stack (quality debt).
 - An app library with `0f 05` pairs outside its `.eh_frame` functions
   costs a recursive descent at each load (tens of milliseconds for
   10 MiB of code).

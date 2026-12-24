@@ -71,6 +71,10 @@ channel of [gl-in-apps.md](gl-in-apps.md). Decisions:
 - **Compositor routing.** A window with an `InputChannel` sends key,
   motion and focus events there; IME events go out as `Event::Input` for
   the input method service; replies come out as `Event::InputReply`.
+  With a channel for each activity in the window, the window service says
+  which one has the focus and gets the keys (`focus_input_channel`, ADR
+  0086); what is typed while a screen opens or closes waits for it, text
+  also for its editor (`editor_ready`).
 - **Devices and key character map** (`andruna_compositor::input::devices`,
   `input::kcm::for_windows_layout`): virtual keyboard (-1), keyboard (1),
   mouse (2), touchscreen (3), pen (4) with their sources and motion

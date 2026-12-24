@@ -351,6 +351,71 @@ fn tgkill_self_runs_handler_at_syscall_exit() {
     restore(SIGUSR1, old);
 }
 
+/// At the end of a system call on a stack with no room for an exception,
+/// the handler's registers take the place of the caller's: the frame is on
+/// the alternate stack, and the caller's stack is not touched.
+#[test]
+fn a_handler_is_prepared_for_a_caller_on_another_stack() {
+    use windows::Win32::System::Diagnostics::Debug::RtlCaptureContext;
+
+    #[repr(C, align(64))]
+    struct Record(CONTEXT);
+    fn at(ctx: &mut CONTEXT) -> (&mut u64, &mut u64) {
+        #[cfg(target_arch = "x86_64")]
+        return (&mut ctx.Rip, &mut ctx.Rsp);
+        #[cfg(target_arch = "aarch64")]
+        return (&mut ctx.Pc, &mut ctx.Sp);
+    }
+
+    let _g = serial();
+    let old = set_action(SIGUSR1, usr_count as usize, SA_ONSTACK);
+    std::thread::spawn(|| {
+        const LEN: usize = 64 << 10;
+        let rw = PROT_READ | PROT_WRITE;
+        let (alternate, own) = (anon(LEN, rw) as u64, anon(LEN, rw) as u64);
+        let ss = StackT {
+            ss_sp: alternate,
+            ss_flags: 0,
+            _pad: 0,
+            ss_size: LEN as u64,
+        };
+        sigaltstack(Some(ss), 0).unwrap();
+        let b = crate::stack::bounds();
+        let mut r = Record(CONTEXT::default());
+        // SAFETY: a context record.
+        unsafe { RtlCaptureContext(&mut r.0) };
+        let sp = own + 2048;
+        *at(&mut r.0).1 = sp;
+        // SAFETY: the record of this thread, with another stack.
+        assert!(unsafe { start_handler(&mut r.0, b) }.is_none());
+        let me = crate::process::gettid();
+        tgkill(None, me, SIGUSR1, None).unwrap();
+        assert!(waiting());
+        // SAFETY: as before.
+        let next = unsafe { start_handler(&mut r.0, b) }.expect("a handler");
+        let (pc, frame) = at(&mut r.0);
+        assert_eq!(*pc, usr_count as usize as u64);
+        let on_alternate = alternate..alternate + LEN as u64;
+        assert!(on_alternate.contains(frame), "{frame:#x}");
+        assert!(next.base >= on_alternate.end && next.limit <= alternate);
+        assert_eq!(crate::stack::bounds(), b, "until the thread goes on");
+        assert_ne!(current().blocked() & sigbit(SIGUSR1), 0);
+        // SAFETY: the mapping made above.
+        let written = unsafe { core::slice::from_raw_parts(own as *const u8, LEN) }
+            .iter()
+            .filter(|&&b| b != 0)
+            .count();
+        assert_eq!(written, 0, "bytes on the caller's stack");
+        assert_eq!(sigpending(), 0);
+        for m in [alternate, own] {
+            crate::mem::munmap(m as usize, LEN).unwrap();
+        }
+    })
+    .join()
+    .unwrap();
+    restore(SIGUSR1, old);
+}
+
 #[test]
 fn sigtimedwait_takes_a_signal_from_another_thread() {
     let _g = serial();

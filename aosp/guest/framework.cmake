@@ -12,6 +12,7 @@
 #   andruna_app_process     AndroidRuntime::start() for one main class
 #   getprop                 the guest's /system/bin/getprop (ADR 0225)
 #   mksh                    the guest's /system/bin/sh (ADR 0226)
+#   toybox                  the other commands of /system/bin (ADR 0276)
 #   libandroid.so           the NDK's libandroid (with the input natives;
 #                           ADR 0113)
 #   libframework-connectivity-jni.so
@@ -38,7 +39,9 @@
 #   libOpenSLES.so          and its OpenSL ES (media/aaudio.cpp,
 #                           media/opensles.cpp, ADR 0114)
 #   libmediandk.so          the NDK's media library (mediandk.cmake, ADR 0198)
-#   libsync.so, libamidi.so the NDK's fence and MIDI libraries (same file)
+#   libcamera2ndk.so, libsync.so, libamidi.so
+#                           the NDK's camera, fence and MIDI libraries (same
+#                           file)
 #   libpdfclient.so         PdfRenderer's natives on PDFium (ADR 0168)
 #   librs_jni.so, libRS.so, libRS_internal.so, libRSDriver.so,
 #   libRSCpuRef.so, libRSCacheDir.so
@@ -126,7 +129,8 @@ endif()
 # Exported through AOSP's libandroid.map.txt; the functions not built yet are not defined (--undefined-version). On Android
 # libandroid.so holds libnativewindow, so the NDK's ANativeWindow_*
 # functions are found through it: here it needs the hwui stage's
-# libnativewindow.so, named by a link-only placeholder with that soname.
+# libnativewindow.so, named by a link-only placeholder with that soname, and
+# likewise libhwui.so for the system fonts (aosp/guest/hwui.cmake).
 if(_fw_input)
   set(_na "${AOSP}/frameworks/base/native/android")
   set(_storage "${AOSP}/frameworks/base/libs/storage")
@@ -169,7 +173,8 @@ if(_fw_input)
   set_target_properties(android_ndk_so PROPERTIES CXX_STANDARD 23 OUTPUT_NAME libandroid.so)
   target_link_libraries(android_ndk_so PRIVATE aosp_android android_runtime_so androidfw_so
     system_root_input system_root_binder system_root_utils system_root_cutils
-    art_root_log art_root_nativehelper nativewindow_link_only nativedisplay_link_only -ldl)
+    art_root_log art_root_nativehelper nativewindow_link_only nativedisplay_link_only
+    hwui_link_only -ldl)
   target_link_options(android_ndk_so PRIVATE -Wl,--no-as-needed -Wl,--no-undefined
     "-Wl,--version-script,${_na}/libandroid.map.txt" -Wl,--undefined-version)
   guest_shared(android_ndk_so libandroid.so)
@@ -271,10 +276,10 @@ set_target_properties(mediaparser_jni PROPERTIES OUTPUT_NAME "libmediaparser-jni
 guest_shared(mediaparser_jni libmediaparser-jni.so)
 target_link_options(mediaparser_jni PRIVATE -Wl,--no-undefined)
 
-# SoundPool's natives, and MediaPlayer's, MediaCodec's and MediaExtractor's,
-# on the host's decoders and output (ADR 0114, ADR 0150;
-# aosp/guest/jni/soundpool.cpp, media_*.cpp), and AudioEffect's and
-# Visualizer's without effects (audioeffect_none.cpp).
+# SoundPool's natives, and MediaPlayer's, MediaCodec's, MediaExtractor's and
+# MediaMetadataRetriever's, on the host's decoders and output (ADR 0114,
+# ADR 0150, ADR 0277; aosp/guest/jni/soundpool.cpp, media_*.cpp), and
+# AudioEffect's and Visualizer's without effects (audioeffect_none.cpp).
 foreach(t soundpool audioeffect_jni media_jni)
   if(t STREQUAL "soundpool")
     set(_src "${CMAKE_CURRENT_SOURCE_DIR}/jni/soundpool.cpp")
@@ -285,6 +290,7 @@ foreach(t soundpool audioeffect_jni media_jni)
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_common.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_codec.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_extractor.cpp"
+      "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_retriever.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_descrambler.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/jni/media_muxer.cpp"
       "${CMAKE_CURRENT_SOURCE_DIR}/media/input_surface.cpp"
@@ -429,27 +435,62 @@ target_compile_definitions(mksh PRIVATE
   "MKSH_DEFAULT_PROFILEDIR=\"/system/etc\"" "MKSHRC_PATH=\"/system/etc/mkshrc\""
   "MKSH_DEFAULT_EXECSHELL=\"/system/bin/sh\"" "MKSH_DEFAULT_TMPDIR=\"/data/local\"")
 guest_executable(mksh)
+# toybox, Android's other commands (ADR 0276): the sources and options of
+# external/toybox's Android.bp for a device, with Andruna's configuration
+# (system_bin/toybox/generated/config.h). It is one library, and the program
+# `toybox` has nothing but the library's main: build_guest.py installs a copy
+# of it under the name of every command, which main looks at.
+set(TOYBOX "${AOSP}/external/toybox")
+file(READ "${TOYBOX}/Android.bp" _toybox_bp)
+set(_toybox_sources)
+foreach(n all_srcs linux_srcs device_srcs)
+  if(NOT _toybox_bp MATCHES "\n${n} = \\[([^]]*)\\]")
+    message(FATAL_ERROR "${TOYBOX}/Android.bp has no list ${n}")
+  endif()
+  string(REGEX MATCHALL "[A-Za-z0-9_/]+\\.c" _srcs "${CMAKE_MATCH_1}")
+  list(APPEND _toybox_sources ${_srcs})
+endforeach()
+# SELinux's commands.
+list(REMOVE_ITEM _toybox_sources toys/android/getenforce.c toys/android/load_policy.c
+  toys/android/restorecon.c toys/android/runcon.c toys/android/setenforce.c toys/other/chcon.c)
+list(TRANSFORM _toybox_sources PREPEND "${TOYBOX}/")
+add_library(toybox_so SHARED ${_toybox_sources})
+target_include_directories(toybox_so PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/system_bin/toybox"
+  "${TOYBOX}/android/device" "${TOYBOX}"
+  $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
+target_compile_options(toybox_so PRIVATE -Os -funsigned-char -fno-asynchronous-unwind-tables)
+target_compile_definitions(toybox_so PRIVATE "TOYBOX_VENDOR=\"-android\"")
+target_link_libraries(toybox_so PRIVATE aosp_android libz art_root_log)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/toybox.map" "{ global: main; local: *; };\n")
+target_link_options(toybox_so PRIVATE -Wl,--no-undefined -Wl,--gc-sections
+  "-Wl,--version-script,${CMAKE_CURRENT_BINARY_DIR}/toybox.map")
+set_target_properties(toybox_so PROPERTIES OUTPUT_NAME "libtoybox.so")
+guest_shared(toybox_so libtoybox.so)
+add_executable(toybox "${_empty}")
+target_link_libraries(toybox PRIVATE toybox_so)
+guest_executable(toybox)
 set(SYSTEM_BIN_OUT "${CMAKE_BINARY_DIR}/out-system-bin")
 add_custom_target(system_bin_install ALL
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${SYSTEM_BIN_OUT}"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:getprop> "${SYSTEM_BIN_OUT}"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:mksh> "${SYSTEM_BIN_OUT}/mksh"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:mksh> "${SYSTEM_BIN_OUT}/sh"
-  DEPENDS getprop mksh
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different $<TARGET_FILE:toybox> "${SYSTEM_BIN_OUT}"
+  DEPENDS getprop mksh toybox
   VERBATIM)
 
 set(FW_OUT "${CMAKE_BINARY_DIR}/out")
 add_custom_target(framework_install ALL
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${FW_OUT}"
   COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-    $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so>
+    $<TARGET_FILE:androidfw_so> $<TARGET_FILE:android_runtime_so> $<TARGET_FILE:toybox_so>
     $<TARGET_FILE:andruna_app_process> $<TARGET_FILE:connectivity_t_jni>
     $<TARGET_FILE:stats_jni> $<TARGET_FILE:mediaparser_jni> $<TARGET_FILE:connectivity_jni> $<TARGET_FILE:soundpool_none>
     $<TARGET_FILE:audioeffect_jni_none>
     $<TARGET_FILE:media_jni_none> $<TARGET_FILE:aaudio> $<TARGET_FILE:OpenSLES>
     $<TARGET_FILE:netd_client> $<TARGET_FILE:pdfclient> $<TARGET_FILE:mediandk>
-    $<TARGET_FILE:sync_so> $<TARGET_FILE:amidi> ${_fw_ndk} ${_rs_files} "${FW_OUT}"
+    $<TARGET_FILE:camera2ndk> $<TARGET_FILE:sync_so> $<TARGET_FILE:amidi> ${_fw_ndk} ${_rs_files} "${FW_OUT}"
   DEPENDS androidfw_so android_runtime_so andruna_app_process connectivity_t_jni stats_jni mediaparser_jni
     connectivity_jni soundpool_none audioeffect_jni_none media_jni_none aaudio OpenSLES netd_client pdfclient mediandk
-    sync_so amidi ${_fw_ndk_target} ${_rs_targets}
+    camera2ndk sync_so amidi ${_fw_ndk_target} ${_rs_targets}
   VERBATIM)

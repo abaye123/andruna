@@ -88,6 +88,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     private final IntentSenders mIntentSenders = new IntentSenders();
     /** The attached app processes; guarded by itself. */
     private final ProcessTable<ProcessRecord> mProcs = new ProcessTable<>();
+    private final PackageStops mStops;
     /** Processes sysd was asked to start without a window; with mProcs held. */
     private final java.util.Set<ProcessKey> mStarting = new java.util.HashSet<>();
     /** How many starts of each process failed; with mProcs held. */
@@ -166,6 +167,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             ActivityTaskManagerService atm, SettingsProvider settings, UriGrants uriGrants) {
         super(Permissions.Enforcer.INSTANCE);
         mControl = control;
+        mStops = control.stops();
         mPackages = packages;
         mAtm = atm;
         // Without its window the process goes on for what it runs, or is
@@ -189,8 +191,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         mUriGrants = uriGrants;
         mProviders = new Providers(packages, uriGrants, new Providers.Processes() {
             @Override
-            public ProcessRecord start(ProcessKey key, long timeoutMs) {
-                return startProcess(key, "provider", timeoutMs);
+            public ProcessRecord start(ProcessKey key, long timeoutMs, long asked) {
+                return startProcess(key, "provider", timeoutMs, asked);
+            }
+
+            @Override
+            public PackageStops stops() {
+                return mStops;
             }
 
             @Override
@@ -220,8 +227,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             }
 
             @Override
-            public ProcessRecord start(ProcessKey key, String reason, long timeoutMs) {
-                return startProcess(key, reason, timeoutMs);
+            public ProcessRecord start(ProcessKey key, String reason, long timeoutMs,
+                    long asked) {
+                return startProcess(key, reason, timeoutMs, asked);
+            }
+
+            @Override
+            public PackageStops stops() {
+                return mStops;
             }
 
             @Override
@@ -236,6 +249,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             @Override
             public int broadcast(IntentSenders.Sender s, Intent intent, String resolvedType,
                     IIntentReceiver resultTo, String requiredPermission) {
+                if (mStops.fromStopped(Binder.getCallingPid())) {
+                    return ActivityManager.START_CANCELED;
+                }
                 return mBroadcasts.send(intent, resolvedType, resultTo, 0, null, null,
                         requiredPermission != null ? new String[] {requiredPermission} : null,
                         false, s.uid, s.packageName);
@@ -254,6 +270,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
             @Override
             public int startService(IntentSenders.Sender s, Intent intent) {
+                long asked = mStops.now();
+                if (mStops.fromStopped(Binder.getCallingPid())) {
+                    return ActivityManager.START_CANCELED;
+                }
                 // As its creator: the service its intent names (explicit,
                 // or the first match in the named package).
                 ComponentName cn = resolveService(intent, null);
@@ -265,7 +285,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 try {
                     return startServiceAs(cn, new Intent(intent).setComponent(cn), s.uid,
                             "service", false, inUse(s.packageName)
-                                    || inUse(cn.getPackageName())) != null
+                                    || inUse(cn.getPackageName()), asked) != null
                                     ? ActivityManager.START_SUCCESS
                                     : ActivityManager.START_INTENT_NOT_RESOLVED;
                 } catch (SecurityException e) {
@@ -385,11 +405,15 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * {@code reason} ({@code start-process}, ADR 0104), waiting at most
      * {@code timeoutMs} for it to attach. Null when it did not come; at once
      * when sysd refuses the start or the process ends before it attaches
-     * ({@link #startFailed}).
+     * ({@link #startFailed}), or when its package was stopped since the
+     * start was {@code asked} for ({@link PackageStops#now}).
      */
-    ProcessRecord startProcess(ProcessKey key, String reason, long timeoutMs) {
+    ProcessRecord startProcess(ProcessKey key, String reason, long timeoutMs, long asked) {
         long end = System.currentTimeMillis() + timeoutMs;
         synchronized (mProcs) {
+            if (mStops.since(key.packageName, asked)) {
+                return null;
+            }
             ProcessRecord p = boundProcess(key);
             if (p != null) {
                 return p;
@@ -398,10 +422,18 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             if (mStarting.add(key)) {
                 Slog.i(TAG, "starting the process " + key.processName + " for a " + reason);
                 Control.reply("start-process " + key.packageName + " " + key.processName
-                        + " " + reason + (mPackages.isIsolated(key) ? " isolated" : ""));
+                        + " " + asked + " " + reason
+                        + (mPackages.isIsolated(key) ? " isolated" : ""));
             }
             try {
-                while ((p = boundProcess(key)) == null) {
+                while (true) {
+                    if (mStops.since(key.packageName, asked)) {
+                        return null;
+                    }
+                    p = boundProcess(key);
+                    if (p != null) {
+                        return p;
+                    }
                     if (mStartFailures.getOrDefault(key, 0) != failures) {
                         return null;
                     }
@@ -415,7 +447,6 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     }
                     mProcs.wait(left);
                 }
-                return p;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return null;
@@ -429,9 +460,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * The process {@code key} that was asked for does not come:
      * {@code start-failed} from sysd, or it ended before it attached. Who
      * waits for it goes on now, and the activities that waited for it are
-     * gone ({@link ActivityTaskManagerService#startFailed}).
+     * gone ({@link ActivityTaskManagerService#startFailed}). Nothing when
+     * its package was stopped since it was {@code asked} for: who waits now
+     * waits for another start.
      */
-    void startFailed(ProcessKey key, String reason) {
+    void startFailed(ProcessKey key, long asked, String reason) {
+        if (mStops.since(key.packageName, asked)) {
+            Slog.i(TAG, "the process " + key.processName + " from before a stop does not come: "
+                    + reason);
+            return;
+        }
         Slog.w(TAG, "the process " + key.processName + " did not start: " + reason);
         mAtm.startFailed(key);
         synchronized (mProcs) {
@@ -443,23 +481,58 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /** The process {@code key} that may get calls for receivers and services. Locked. */
     private ProcessRecord boundProcess(ProcessKey key) {
         ProcessRecord p = mProcs.get(key);
-        return p != null && p.bound ? p : null;
+        return p != null && p.bound && !p.stopped ? p : null;
+    }
+
+    /**
+     * sysd stops {@code packageName} for {@code cause}; its processes end in
+     * a moment. As in Android's force stop nothing goes to them any more,
+     * and what waits for a process of it is over: also a start sysd was
+     * asked for, which it refuses.
+     */
+    void packageStopped(String packageName, long number, String cause) {
+        List<ProcessRecord> procs;
+        synchronized (mProcs) {
+            procs = mProcs.of(packageName);
+            List<Integer> pids = new java.util.ArrayList<>();
+            for (ProcessRecord p : procs) {
+                p.stopped = true;
+                pids.add(p.pid);
+            }
+            mStops.stopped(packageName, number, !ServiceRestart.jobsGoOn(cause), pids);
+            mStarting.removeIf(k -> k.packageName.equals(packageName));
+            mProcs.notifyAll();
+        }
+        for (ProcessRecord p : procs) {
+            // First: the state before its end is still known.
+            mExits.died(p.seq, p.pid);
+            mProviders.processDied(p.pid);
+        }
+        if (mAppServices != null) {
+            mAppServices.packageStopped(packageName, cause);
+        }
+        mBroadcasts.packageStopped(packageName);
+        // Not on the thread that reads sysd's lines: this may ask sysd.
+        mServiceStarts.execute(() -> {
+            mAtm.packageStopped(packageName);
+            procs.forEach(this::processEnded);
+        });
     }
 
     /**
      * sysd's {@code process-exit}: what {@code cause} means for the
-     * services of the process; {@code attached} is false for one that ended
-     * before it attached. The death of its binder can be handled a second
+     * services of the process; {@code waiting} is the launch of one that ended
+     * before it attached, else null. The death of its binder can be handled a second
      * later, when the app's next process may run already, so its end counts
      * from here.
      */
-    void processExited(ProcessRun run, String cause, boolean attached) {
-        if (!attached) {
+    void processExited(ProcessRun run, String cause, Control.Launch waiting) {
+        if (waiting != null) {
             if (cause.equals("replaced")) {
                 // One with a window is started in its place.
                 return;
             }
-            startFailed(run.key, "it ended before it attached (" + cause + ")");
+            startFailed(run.key, waiting.stops, "it ended before it attached (" + cause + ")");
             return;
         }
         if (mAppServices != null) {
@@ -799,6 +872,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             String[] excludedPermissions, String[] excludedPackages, int appOp, Bundle options,
             boolean serialized, boolean sticky, int userId) {
         Callers.enforceNotIsolated("broadcastIntent");
+        if (mStops.fromStopped(Binder.getCallingPid())) {
+            return ActivityManager.BROADCAST_SUCCESS;
+        }
         int uid = Binder.getCallingUid();
         ProcessRecord process = senderProcess(caller);
         String sender = process != null ? process.packageName
@@ -903,6 +979,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     + startSeq + ")");
             throw new SecurityException("unknown start sequence " + startSeq);
         }
+        if (mStops.since(l.packageName, l.stops)) {
+            // It was still starting when its package was stopped: sysd ends it.
+            Slog.i(TAG, "process " + pid + " of " + l.packageName + " attaches after a stop");
+            return;
+        }
         long ident = Binder.clearCallingIdentity();
         try {
             ApplicationInfo ai = mPackages.applicationInfo(l.packageName, 0);
@@ -924,7 +1005,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                         : "it has no activity " + l.activity;
                 Control.reply("failed " + l.packageName + " " + l.key.processName + " " + startSeq
                         + " " + why);
-                startFailed(l.key, why);
+                startFailed(l.key, l.stops, why);
                 return;
             }
             ProcessRecord proc = new ProcessRecord(l.key, main, startSeq, uid,
@@ -937,8 +1018,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             Optional<String> opened;
             proc.window = !l.background;
             synchronized (mProcs) {
-                mProcs.put(proc);
                 opened = mOpened.remove(pid);
+                if (mStops.since(l.packageName, l.stops)) {
+                    // Stopped just now: nothing may wait for this one.
+                    synchronized (mBinding) {
+                        mBinding.remove(startSeq);
+                    }
+                    return;
+                }
+                mStops.attached(pid);
+                mProcs.put(proc);
             }
             mExits.attached(startSeq, l.packageName, proc.processName, pid, uid);
             app.asBinder().linkToDeath(() -> {
@@ -1401,7 +1490,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     public void setAppServices(AppServices services) {
         mAppServices = services;
-        services.setProcessStarter(key -> ensureServiceProcess(key, "service"));
+        services.setProcessStarter(
+                (key, asked) -> ensureServiceProcess(key, "service", asked), mStops);
         services.setHost(new AppServices.Host() {
             @Override
             public void changed() {
@@ -1437,6 +1527,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             String resolvedType, boolean requireForeground, String callingPackage,
             String callingFeatureId, int userId) throws RemoteException {
         Callers.enforceNotIsolated("startService");
+        long asked = mStops.now();
+        if (mStops.fromStopped(Binder.getCallingPid())) {
+            return null;
+        }
         int uid = Binder.getCallingUid();
         Callers.checkPackage(mControl, uid, callingPackage);
         if (service != null && service.hasFileDescriptors()) {
@@ -1461,7 +1555,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         try {
             return startServiceAs(cn, new Intent(service).setComponent(cn), uid, "service",
                     requireForeground, uid < android.os.Process.FIRST_APPLICATION_UID
-                            || inUse(callingPackage) || inUse(cn.getPackageName()));
+                            || inUse(callingPackage) || inUse(cn.getPackageName()), asked);
         } finally {
             Binder.restoreCallingIdentity(ident);
         }
@@ -1535,18 +1629,19 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
 
     ComponentName startServiceAs(ComponentName cn, Intent service, int callerUid,
             String reason) {
-        return startServiceAs(cn, service, callerUid, reason, false, false);
+        return startServiceAs(cn, service, callerUid, reason, false, false, mStops.now());
     }
 
     /**
      * Starts the service {@code cn} for {@code callerUid}, checked as
      * ActiveServices does ({@link ServiceRules}); its process is started
      * through sysd when it does not run (ADR 0104); {@code inUse}: its
-     * start came from an app the user uses ({@link #inUse}). The component,
-     * or null when there is no such service.
+     * start came from an app the user uses ({@link #inUse}); {@code asked}:
+     * the last stop before it ({@link PackageStops#now}). The component,
+     * or null when there is no such service or its app was stopped since.
      */
     ComponentName startServiceAs(ComponentName cn, Intent service, int callerUid,
-            String reason, boolean foreground, boolean inUse) {
+            String reason, boolean foreground, boolean inUse, long asked) {
         if (mAppServices == null) {
             return null;
         }
@@ -1556,9 +1651,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
         checkServiceAccess(info, callerUid);
         ComponentName r = mAppServices.start(cn, service,
-                mUriGrants.needed(callerUid, cn.getPackageName(), service), foreground, inUse);
+                mUriGrants.needed(callerUid, cn.getPackageName(), service), foreground, inUse,
+                asked);
         if (r != null) {
-            ensureServiceProcess(mPackages.process(info), reason);
+            ensureServiceProcess(mPackages.process(info), reason, asked);
         }
         return r;
     }
@@ -1582,13 +1678,13 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * pending services come up when it attaches; off the caller's thread,
      * as Android brings services up asynchronously.
      */
-    private void ensureServiceProcess(ProcessKey key, String reason) {
+    private void ensureServiceProcess(ProcessKey key, String reason, long asked) {
         if (mAppServices.process(key) != null) {
             return;
         }
         mServiceStarts.execute(() -> {
-            if (startProcess(key, reason, Broadcasts.START_TIMEOUT_MS) == null) {
-                int n = mAppServices.dropPending(key);
+            if (startProcess(key, reason, Broadcasts.START_TIMEOUT_MS, asked) == null) {
+                int n = mAppServices.dropPending(key, asked);
                 Slog.w(TAG, "the process " + key.processName + " of " + key.packageName
                         + " did not start; " + n + " pending service(s) dropped");
             }
@@ -1635,6 +1731,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             String resolvedType, IServiceConnection connection, long flags, String instanceName,
             String callingPackage, int userId) {
         Callers.enforceNotIsolated("bindService");
+        long asked = mStops.now();
+        if (mStops.fromStopped(Binder.getCallingPid())) {
+            return 0;
+        }
         int uid = Binder.getCallingUid();
         Callers.checkPackage(mControl, uid, callingPackage);
         if (service != null && service.hasFileDescriptors()) {
@@ -1666,9 +1766,9 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                         + cn.flattenToShortString() + "'");
             }
             int r = mAppServices.bindApp(cn, instanceName, service, connection, flags, uid, pid,
-                    callingPackage);
+                    callingPackage, asked);
             if (r != 0 && (flags & android.content.Context.BIND_AUTO_CREATE) != 0) {
-                ensureServiceProcess(mPackages.process(info, instanceName), "service");
+                ensureServiceProcess(mPackages.process(info, instanceName), "service", asked);
             }
             return r;
         } finally {
@@ -1691,15 +1791,17 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             return false;
         }
         ComponentName cn = found.get(0).getComponentInfo().getComponentName();
+        long asked = mStops.now();
         long ident = Binder.clearCallingIdentity();
         try {
             if (mAppServices.bindApp(cn, service, connection,
                     android.content.Context.BIND_AUTO_CREATE
                             | android.content.Context.BIND_FOREGROUND_SERVICE,
-                    uid, 0, packageName) == 0) {
+                    uid, 0, packageName, asked) == 0) {
                 return false;
             }
-            ensureServiceProcess(mPackages.process(found.get(0).serviceInfo), "service");
+            ensureServiceProcess(mPackages.process(found.get(0).serviceInfo), "service",
+                    asked);
             return true;
         } finally {
             Binder.restoreCallingIdentity(ident);
@@ -1713,14 +1815,15 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
      * the system's own bindings on Android.
      */
     boolean bindForSystem(ComponentName service, String action, IServiceConnection connection) {
+        long asked = mStops.now();
         android.content.pm.ServiceInfo info = mPackages.serviceInfo(service, 0);
         if (info == null || mAppServices == null || mAppServices.bindApp(service,
                 new Intent(action).setComponent(service), connection,
                 android.content.Context.BIND_AUTO_CREATE, android.os.Process.SYSTEM_UID,
-                android.os.Process.myPid(), Packages.FRAMEWORK) == 0) {
+                android.os.Process.myPid(), Packages.FRAMEWORK, asked) == 0) {
             return false;
         }
-        ensureServiceProcess(mPackages.process(info), "service");
+        ensureServiceProcess(mPackages.process(info), "service", asked);
         return true;
     }
 

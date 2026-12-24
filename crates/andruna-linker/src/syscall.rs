@@ -285,7 +285,7 @@ fn getrandom(buf: *mut u8, len: usize, flags: i64) -> i64 {
 gfn! {
     /// The Rust side of `__andruna_syscall`: the number arrives as the
     /// seventh argument (pushed by the x64 entry, moved to x6 on arm64).
-    unsafe fn raw_entry(a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, n: i64) -> i64 {
+    pub(crate) unsafe fn raw_entry(a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, n: i64) -> i64 {
         crate::host::guard(-i64::from(EIO), || {
             // SAFETY: guest code calls with the kernel's contract.
             unsafe { dispatch(n, [a1, a2, a3, a4, a5, a6]) }
@@ -397,9 +397,29 @@ pub unsafe extern "sysv64" fn andruna_syscall() {
         "pop rbx",
         "pop rbp",
         "ret",
-        // The call ended a vfork child: return from `__andruna_vfork` as
-        // the parent, with the registers saved there (rax: the context).
+        // The call ended a vfork child.
         "4:",
+        "jmp {resume}",
+        ".globl andruna_syscall_end",
+        "andruna_syscall_end:",
+        enter = sym stack_enter,
+        leave = sym stack_leave,
+        deliver = sym deliver_signals,
+        entry = sym raw_entry,
+        resume = sym resume_parent,
+    )
+}
+
+/// Returns from `__andruna_vfork` as the parent, with the registers saved
+/// there (`rax`: the context).
+///
+/// # Safety
+///
+/// Jumped to at the end of the system call that ended the child.
+#[cfg(target_arch = "x86_64")]
+#[unsafe(naked)]
+pub(crate) unsafe extern "sysv64" fn resume_parent() {
+    core::arch::naked_asm!(
         "mov rbx, [rax + {c_rbx}]",
         "mov rbp, [rax + {c_rbp}]",
         "mov r12, [rax + {c_r12}]",
@@ -412,12 +432,6 @@ pub unsafe extern "sysv64" fn andruna_syscall() {
         "add rsp, 8",
         "mov rax, [rax + {c_result}]",
         "jmp rcx",
-        ".globl andruna_syscall_end",
-        "andruna_syscall_end:",
-        enter = sym stack_enter,
-        leave = sym stack_leave,
-        deliver = sym deliver_signals,
-        entry = sym raw_entry,
         c_rbx = const crate::vfork::off::RBX,
         c_rbp = const crate::vfork::off::RBP,
         c_r12 = const crate::vfork::off::R12,

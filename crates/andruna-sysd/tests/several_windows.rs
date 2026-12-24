@@ -309,6 +309,7 @@ fn tasks_and_their_windows() {
     t.after(0, "page focus true");
     t.env.key(t.home, keycode::BACK);
     t.after(0, "page destroyed");
+    t.never(0, "page has the focus too early");
 
     let a = t.opens(keycode::A, "document a");
     let b = t.opens(keycode::B, "document b");
@@ -358,6 +359,29 @@ fn tasks_and_their_windows() {
     t.env.key(t.home, keycode::D);
     t.after(shared, "always resumed");
     assert_eq!(t.windows().len(), 8, "{:?}", &t.env.reports()[from..]);
+    t.lives();
+}
+
+/// What the user types while another screen opens in the window is for that
+/// one: neither for the one it replaces nor lost.
+#[test]
+fn keys_wait_for_the_screen_that_opens() {
+    let Some(t) = T::new("several-keys", false) else {
+        return;
+    };
+    let from = t.now();
+    t.env.key(t.home, keycode::W);
+    // The page takes a second to be created.
+    t.after(from, "home paused");
+    t.env.key(t.home, keycode::A);
+    t.env.key(t.home, keycode::BACK);
+    t.after(from, "page key KEYCODE_A");
+    t.after(from, "page destroyed");
+    t.after(from, "home resumed");
+    t.never(from, "page has the focus too early");
+    t.never(from, "home key KEYCODE_A");
+    // The one that comes back has the focus and takes keys again.
+    t.ask(t.home, keycode::L, "home tasks home=1");
     t.lives();
 }
 
@@ -538,6 +562,79 @@ fn the_last_window_to_close_ends_a_process_that_hangs() {
     // And the app starts again.
     let (_, pid) = t.env.open(APP);
     assert_ne!(pid, t.pid);
+}
+
+/// The user closes a document, and then one that has not shown anything
+/// yet, while the first still saves its work: that is saved.
+#[test]
+fn a_window_that_closes_has_time_to_save() {
+    let Some(t) = T::new("several-save", false) else {
+        return;
+    };
+    let a = t.opens(keycode::A, "document a");
+    t.click_close(t.home);
+    t.closes(t.home, STEP);
+    t.env.focus(a);
+    t.ask(a, keycode::U, "document a edited");
+    let from = t.now();
+    t.env.key(a, keycode::S);
+    t.after(from, "document slow created ");
+    let slow = *t.windows().iter().find(|w| **w != a).unwrap();
+    let wm = t.env.supervisor.windows();
+    t.click_close(a);
+    // Its close is under way before the other's.
+    uia::until("the first window hides", || {
+        // SAFETY: a query of a window by handle.
+        (!unsafe { IsWindowVisible(t.hwnd(a)) }.as_bool()).then_some(())
+    });
+    assert!(wm.first_frame(slow, Duration::ZERO).is_none(), "too late");
+    t.click_close(slow);
+    t.closes(slow, STEP);
+    t.after(from, "document a saved");
+    t.closes(a, STEP);
+    t.never(from, "document slow focus true");
+
+    // The app opens again, and has what was saved.
+    let from = t.now();
+    let (home, _) = t.env.open(APP);
+    t.env.focus(home);
+    t.after(from, "home focus true");
+    assert_eq!(t.ask(home, keycode::G, "home saved "), "home saved [a]");
+}
+
+/// The user closes one window of a slow app, the other one ends by itself,
+/// and the user starts the app before the first is gone: it opens.
+#[test]
+fn a_start_while_the_last_windows_close_opens_a_window() {
+    let Some(t) = T::new("several-start", false) else {
+        return;
+    };
+    let a = t.opens(keycode::A, "document a");
+    t.ask(a, keycode::U, "document a edited");
+    let b = t.opens(keycode::B, "document b");
+    t.click_close(t.home);
+    t.closes(t.home, STEP);
+    t.env.focus(b);
+    let from = t.now();
+    t.last_key(b, keycode::Z);
+    t.after(from, "document b ending");
+    t.click_close(a);
+    t.closes(b, STEP);
+    let wm = t.env.supervisor.windows();
+    assert!(wm.native_window(a).is_some(), "too late");
+    let from = t.now();
+    let (home, _) = t.env.open(APP);
+    assert_ne!(home, a);
+    t.after(from, "home resumed");
+    t.env.focus(home);
+    t.after(from, "home focus true");
+    assert_eq!(t.windows(), [home]);
+    assert_eq!(t.ask(home, keycode::G, "home saved "), "home saved [a]");
+    // Nothing of the closing is left: the next start is a quick one.
+    let start = Instant::now();
+    t.env.supervisor.start(APP).expect("start");
+    assert!(start.elapsed() < Duration::from_secs(2), "it waited");
+    assert_eq!(t.windows(), [home]);
 }
 
 /// A screen reader gets of each window what is in it, and what happens in

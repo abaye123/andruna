@@ -122,6 +122,9 @@ public final class WindowSession extends UnsupportedIWindowSession
         int z;
         /** Its own InputChannel's id (ADR 0108), or -1. */
         long input = -1;
+        /** An activity's window: the activity, and its channel ({@link InputFocus}). */
+        IBinder activity;
+        long main = -1;
         /** The frame and flags its channel was placed with. */
         Rect inputFrame;
         int inputFlags;
@@ -147,6 +150,9 @@ public final class WindowSession extends UnsupportedIWindowSession
 
     /** Every session's windows (one session per app process), by IWindow. */
     private static final Map<IBinder, State> mStates = new HashMap<>();
+
+    /** Which activity's window has the focus in each task window. */
+    static final InputFocus<IBinder> INPUT_FOCUS = new InputFocus<>(Control::reply);
 
     /** Which processes have a FLAG_SECURE window, for sysd (ADR 0261). */
     private static final SecureWindows sSecure = new SecureWindows(Control::reply);
@@ -745,15 +751,19 @@ public final class WindowSession extends UnsupportedIWindowSession
                 }
             }
         } else if (ask) {
-            long handle = mWindows.requestInputChannel(run, INPUT_CHANNEL_WAIT_MS);
-            if (handle > 0) {
+            long[] channel = mWindows.requestInputChannel(run, INPUT_CHANNEL_WAIT_MS);
+            if (channel != null) {
                 try {
-                    InputChannel ch = InputChannels.fromHandle(name, handle, null);
+                    InputChannel ch = InputChannels.fromHandle(name, channel[1], null);
                     ch.copyTo(out);
                     // The app holds its copy; this one would keep the
                     // channel open after the app's window is gone, and the
                     // compositor sees a window go by its channel closing.
                     ch.dispose();
+                    if (attrs != null && attrs.token != null) {
+                        s.activity = attrs.token;
+                        s.main = channel[0];
+                    }
                     return;
                 } catch (Throwable e) {
                     // The InputChannel natives may not be built yet.
@@ -789,6 +799,9 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         if (s != null && s.input >= 0) {
             mWindows.removeChildInput(s.run, s.input);
+        }
+        if (s != null && s.activity != null) {
+            INPUT_FOCUS.hidden(s.run, s.activity, s.main);
         }
         if (s != null) {
             if (s.run != null) {
@@ -862,6 +875,15 @@ public final class WindowSession extends UnsupportedIWindowSession
             KEYBOARD.hidden(s.run, window.asBinder());
         }
         fill(outRelayoutResult, w);
+        if (s != null && s.activity != null) {
+            // The app attached its views before it asks for this layout: it
+            // can take the focus.
+            if (viewVisibility == View.VISIBLE) {
+                INPUT_FOCUS.shown(s.run, s.activity, s.main);
+            } else {
+                INPUT_FOCUS.hidden(s.run, s.activity, s.main);
+            }
+        }
         // The activity's window draws into the task window's main surface;
         // the others (dialogs, popups) get surfaces of their own in the
         // same task window (ADR 0108). By type, as the input channels are

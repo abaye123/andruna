@@ -63,11 +63,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   it. An lx pipe becomes a Windows pipe with a copy thread in the parent,
   so a child's writes complete once the copy thread has taken them (the
   pipe holds more than 64 KiB) and two descriptors of one pipe in the
-  child share one Windows pipe end. Arguments and environment that are
-  not UTF-8 are passed lossily (the loader takes `String`s). Proper:
-  passing sockets as duplicated Winsock sockets and other objects by
-  their kind; lx pipes as Windows pipes from the start when a child may
-  inherit them; byte strings through the loader.
+  child share one Windows pipe end. Proper: passing sockets as duplicated
+  Winsock sockets and other objects by their kind; lx pipes as Windows
+  pipes from the start when a child may inherit them.
   (crates/andruna-lx/src/child/spawn.rs, ADR 0225)
 
 - **Child processes: signals and wait** - a signal sent to a child takes
@@ -84,10 +82,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (crates/andruna-lx/src/child, crates/andruna-linker/src/vfork.rs,
   ADR 0225)
 
-- **`/system/bin` has `getprop` and `sh` only** - no toybox: a
-  `Runtime.exec("ls")` or `cat` fails with `ENOENT`, inside `sh -c` too.
-  Proper: toybox (0BSD) from the farm as a stage of its own, with its
-  applet links. (aosp/guest/system_bin, ADR 0225, ADR 0226)
+- **A program that replaces itself keeps its process** - `execve` of a
+  program's own process (`env`, `nice`) starts the new program in a
+  process of its own and waits for it: the program's pid is not the one
+  its parent knows, and a stop or a signal its handler should see does not
+  reach it (being ended does). A process with several threads, and an
+  app's own, gets `ENOSYS`. Proper: the loader starting over in the same
+  process, or the pid of the first process kept for the second.
+  (crates/andruna-lx/src/child/replace.rs, ADR 0225)
+
+- **Commands of `/system/bin` that are missing** - toybox is all there
+  is besides `getprop` and the shell: Android's own programs (`am`, `pm`,
+  `input`, `settings`, `logcat`, `dumpsys`, `ping`, `screencap` and more)
+  fail with `ENOENT`, and so do toybox's six commands for SELinux.
+  Commands that read what lx does not have (`/proc` of other processes,
+  `/sys`) show only what is there. Proper: `am`, `pm`, `input`, `settings`
+  and `cmd` as clients of the system server under the app's identity,
+  `logcat` on the app's own log.
+  (aosp/guest/system_bin, ADR 0276)
 
 - **The shell forks only to run a program** - mksh starts an external
   command with `vfork` and `execve` (patches/external/mksh), but
@@ -398,17 +410,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stage's shared objects, then bionic's rule in the default namespace too.
   (p5-native-libs, ADR 0112)
 - **libandroid coverage** - absent from libandroid.so (an app that needs one
-  fails to load): the system fonts (ASystemFontIterator, AFont,
-  AFontMatcher), AInputTransferToken and AInputReceiver, ADisplayLuts,
-  ANativeService, and the system's own AActivityManager,
-  APermissionManager and ADynamicInstrumentationManager. The resolver of a
+  fails to load): AInputTransferToken and AInputReceiver, ADisplayLuts,
+  ANativeService, ANpuManager, and the system's own AActivityManager and
+  ADynamicInstrumentationManager (the list that
+  crates/andruna-linker/tests/ndk_symbols.rs checks). The resolver of a
   given network (`android_res_*`) and socket tags answer ENOSYS.
   AStorageManager needs a "mount" service with OBB support; without it
   `AStorageManager_new` gives null. AChoreographer and ASurfaceTexture are
   libnativedisplay's exports found through libandroid (p5-native-graphics,
   ADR 0121), which needs libnativewindow.so and libnativedisplay.so through
-  link-only placeholders instead of holding them. Proper: the fonts on
-  libhwui's minikin, the rest of libandroid on the hwui stage's libraries
+  link-only placeholders instead of holding them; the system fonts are in
+  libhwui.so with minikin, and found the same way. Proper: the rest of
+  libandroid on the hwui stage's libraries
   (one stage with the framework's natives), libnativewindow and
   libnativedisplay folded in as on Android. (p5-native-libs, ADR 0113,
   ADR 0198)
@@ -447,16 +460,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: drop them from opengl_es1.cpp (keeping the *Bounds functions)
   with the next change of the hwui stage, which rebuilds it anyway.
   (fix-sweep-stale-runtime)
-- **Missing public libraries** - libcamera2ndk,
-  libneuralnetworks, libOpenMAXAL and libwebviewchromium_plat_support are
-  not shipped (libRS is, since ADR 0222; see "RenderScript's limits"); an app that needs one fails to load with "library not
-  found". libamidi.so refuses every call, since there is no MIDI service.
+- **Missing public libraries** - libneuralnetworks, libOpenMAXAL and
+  libwebviewchromium_plat_support are not shipped (libRS is, since ADR 0222;
+  see "RenderScript's limits"); an app that needs one fails to load with
+  "library not found". libamidi.so refuses every call, since there is no
+  MIDI service, and libcamera2ndk.so lists no camera, since the PC's have
+  hardware level LEGACY: an app whose only camera code is native finds none.
   libjnigraphics.so is built in the framework stage
   against libhwui.so by soname through a link-only placeholder, with
   AImageDecoder forwarded to libandruna_view.so (p5-native-graphics,
   p5-surface-control, ADR 0121). Proper: libjnigraphics in the hwui stage
-  (see the entry above); libcamera2ndk on the in-process camera service
-  (ADR 0156); MIDI on Windows' MIDI API. libstdc++.so needs libc++.so.1 (the guest
+  (see the entry above); libcamera2ndk's devices, requests and sessions on
+  the in-process camera device of ADR 0156, and the list with them; MIDI on
+  Windows' MIDI API. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113, ADR 0198)
 - **RenderScript's limits** - RenderScript runs on the CPU reference
@@ -480,6 +496,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   CPU memory: `AImage_getHardwareBuffer` is unsupported, and so are usages
   that need a graphic buffer. No DRM or crypto. Proper: one
   codec core for both, images on graphic buffers. (ADR 0198)
+- **MediaMetadataRetriever's pictures** - every picture makes a decoder and
+  decodes from the sync sample before it, and one by index also reads the
+  times of all samples first, so an app that takes many in a row waits for
+  the same work again. Without a time, the first sync sample is taken, not
+  the one a file marks as its thumbnail (Android's extractors choose the
+  largest of the first ones). Pixels that are not square stay so, pictures of
+  10 bits come out as 8, and HEIF images, the capture frame rate, the
+  languages of subtitles and XMP are not given. Proper: keep the decoder and
+  the sample times between calls, and a reader for HEIF. (ADR 0277)
 - **Libraries loaded at a reserved address are copied** - Windows maps files
   at 64 KiB steps, so a library that android_dlopen_ext loads into a caller's
   reservation is mostly read into private memory instead of mapped, and its
@@ -885,6 +910,35 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   of a new default output with the next volume change, not with the change
   itself. Proper: the audio port events (AudioPortEventHandler) in the
   system server. (java/services MediaRouterService)
+- **Touches while the screen changes** - the pointer goes to the newest
+  activity's window, also while that one is not laid out yet or finishes;
+  only keys and the focus follow the activity in front. Proper: hit testing
+  over the activities' windows that show, as Android's dispatcher.
+  (`crates/andruna-compositor/src/compositor.rs` `deliver_main`, ADR 0086)
+- **Editors are told apart by their app only** - andruna_inputd's report of
+  a new input connection (kind 0x43) names the uid. An input connection that
+  the window which lost the focus starts late counts as the new window's, and
+  text that waited goes to it; the time for that is the few milliseconds of a
+  start already under way. Proper: the report carries the window's token, and
+  sysd compares it with the window that has the focus.
+  (`aosp/guest/input/inputd/inputd.cpp` `sendEditor`,
+  `crates/andruna-sysd/src/wm/mod.rs` `editor_started`, ADR 0086)
+- **Text for a screen that is slow to start its editor** - text from an
+  input method, the touch keyboard or the emoji panel waits 1 s from the
+  moment the focus moves, not from the moment it was typed, and is dropped
+  after it; keys behind it wait as long when the screen has no editor. Proper:
+  the time counts only once the screen has handled its focus event.
+  (`crates/andruna-compositor/src/compositor.rs` `pump_typed`, ADR 0086)
+- **A covered activity's dialog keeps the keys** - the topmost focusable
+  further window of the task gets the keys, whichever activity it is of, so a
+  dialog that stays open under a new activity takes what is typed for that
+  one. Proper: further windows carry their activity, and only those of the
+  one that has the focus count. (`crates/andruna-compositor/src/compositor.rs`
+  `refocus`, `crates/andruna-compositor/src/child_input.rs` `key_target`)
+- **Keys before the first InputChannel** - keys pressed in a task window that
+  has no InputChannel yet (the app is starting) are dropped. Proper: they
+  wait like those between two activities. (`compositor.rs`
+  `new_input_channel`, `KeysTo::Newest`)
 - **WindowId focus observers** - `View.getWindowId` gives the window's
   identity and its focus now; `WindowId.FocusObserver` is accepted and not
   called. Proper: the task window's and its dialogs' focus changes from
@@ -989,10 +1043,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   address. A handler run from x64 code for any other signal (an
   asynchronous one, or a fault of x64 code the guest did not call) is a
   nested call: leaving it with `longjmp` keeps the x64 frames below it,
-  which the translator says once per process. Proper: a signature table
+  which the translator says once per process, and what it changes in its
+  `ucontext` has no effect. When x64 code that an arm64 handler on the
+  alternate stack did not call itself faults below it, and an arm64 handler
+  takes that fault too, both kinds of frames would grow on the one stack:
+  the process ends by SIGSEGV with a report. Proper: a signature table
   for these functions, precise faults by default, x64 frames unwound on a
-  `longjmp` out of a nested handler. (ADR 0118, p5-arm64-xlate,
+  `longjmp` out of a nested handler, asynchronous signals delivered in the
+  run loop when a system call of the guest's own returns, a part of the
+  alternate stack set aside for such a nested arm64 handler. (ADR 0118, p5-arm64-xlate,
   crates/andruna-xlate/src/signal.rs)
+- **sigaltstack in a handler** - x64 code that calls `sigaltstack` in a
+  handler on the alternate stack is not told `SS_ONSTACK`, and may change or
+  disable that stack where Linux answers `EPERM`: the system call runs on the
+  thread's Windows stack, whose stack pointer lx compares. arm64 code gets
+  Linux's answers. Proper: the system call's entry hands lx the caller's
+  stack pointer. (crates/andruna-lx/src/ffi/syscall.rs `sys_sigaltstack`)
 - **arm64 code made at run time** - code the guest makes executable is
   tracked from its own `mmap`/`mprotect`/`munmap`/`mremap`/`madvise`
   (libc, `syscall()`, `svc`); memory x64 code releases for it (`free` of
@@ -1463,15 +1529,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the app's `mprotect` makes it executable. Code written into memory that
   is executable already (mapped or kept `PROT_WRITE | PROT_EXEC`), and a
   call whose number is loaded in a way `is_call_context` does not know,
-  still reach the NT kernel. Each trapped call also costs an exception
-  instead of a call. Proper: keep writable and executable memory apart (a
-  page is one or the other, and is looked at when it is first executed
-  after a write); and for hot sites, a jump to a per-site stub instead of
-  the trap where the instruction's neighbours allow it. The scan is
+  still reach the NT kernel. Proper: keep writable and executable memory
+  apart (a page is one or the other, and is looked at when it is first
+  executed after a write). The scan is
   repeated at every load (up to tens of milliseconds for a large library
   whose `0f 05` pairs lie outside its `.eh_frame` functions); proper: keep
   each library's sites by build id beside its other installed data.
   (crates/andruna-linker/src/rawsys.rs, fix/raw-syscall-anker, ADR 0213)
+- **Exceptions on a goroutine's stack** - in x86_64 libraries made with Go
+  the system calls, the memory they map and the pointer to the running
+  goroutine no longer raise one (ADR 0213, amendment of 2026-12-24), but two
+  things still do, and Windows writes the
+  record over what lies below the goroutine's few KiB: a fault in Go code
+  (the runtime turns a nil pointer into a panic, which programs may recover
+  from), and a call that stays a trap because the instructions after it
+  cannot move. Go code that spins without a system call is also not
+  interrupted by the runtime's preemption signal, as signals are delivered
+  at system calls. Proper: a stack of its own for exceptions, which Windows
+  does not offer; or running such a library in the translator, whose guest
+  stacks no exception touches. (crates/andruna-linker/src/rawsys/direct.rs,
+  fix/go-calls-without-exceptions)
 - **Touchpad gestures pulled by a timer, not tested on a touchpad** - the
   compositor pulls DirectManipulation's updates with a window timer
   (Windows' resolution, about 64 Hz) while a touchpad gesture runs, and
@@ -1508,6 +1585,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   of `app\<package>` in sysd, the launcher and the tests.
   (crates/andruna-pkg/src/store.rs `uninstall`, `finish_removals`,
   `wait_for_held`; branch fix/gesher-items)
+
+- **Held data of an uninstalled app, and an older Andruna** - the marker
+  `data\.removed-<package>` lists the files that are to be deleted. An
+  Andruna from before it does not know it: an app installed again there
+  gets the held files. When this one runs again, it deletes only if no file
+  was added or written since; else all of it stays, as data the user may
+  have kept, and so do held files that the program holding them wrote
+  after the uninstall. Proper: the data of each install in a directory of
+  its own name, so that no later install can meet it.
+  (crates/andruna-pkg/src/store.rs `finish_data_removal`)
 
 ## Performance
 
@@ -2536,6 +2623,24 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Narrator that crashed** leaves its running flag in the registry, and
   accessibility stays on until it starts and ends again. Proper: look for its
   process. (crates/andruna-sysd/src/wm/accessibility.rs)
+
+## A stop of an app (ADR 0262)
+
+- **Jobs and alarms outlive the user's stop** - they start the app again when
+  they are due; only the jobs that run or are due at the stop end. Android's
+  force stop cancels them all. (java/services JobSchedulerService.java,
+  AlarmManagerService.java)
+- **A job with queued work comes back after a stop** - a running one whose
+  `JobWorkItem`s are not completed stays, and is started again at once.
+  Proper: a stop drops the work. (java/services JobSchedulerService.finish)
+- **A lost `package-stopped` line** - when it cannot be sent, the system
+  server goes on with the older number, and sysd refuses its background
+  starts of the package until the next stop. Proper: a refusal carries the
+  current number. (crates/andruna-sysd/src/processes.rs `tell_stops`)
+- **Tests miss reports once `sysd.log` is full** - it is rotated at 1 MiB, and
+  the tests' `Env` reads only the current file: a report before the rotation
+  is not found. Proper: read the rotated file too.
+  (crates/andruna-sysd/tests/common/apps.rs `log_lines`)
 
 ## Several windows per app (ADR 0270)
 

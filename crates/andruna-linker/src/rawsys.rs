@@ -7,9 +7,10 @@
 //! runs:
 //!
 //! - [`scan`] finds the `syscall` instructions of an object's code: those
-//!   in the functions `.eh_frame` describes (each decoded from its start)
-//!   and those on the paths of recursive descent from the object's entry
-//!   points. A byte pair `0f 05` that neither decodes as an instruction is
+//!   in the functions `.eh_frame` describes (each decoded from its start),
+//!   those on the paths of recursive descent from the object's entry
+//!   points, and those in code that neither covers whose neighbours are
+//!   those of a call ([`is_call_context`]). Any other byte pair `0f 05` is
 //!   left alone, and so is an instruction in bytes that look encrypted or
 //!   compressed (entropy above [`ENTROPY_LIMIT`]).
 //! - [`trap_object`] replaces each with `ud2` (also two bytes) after
@@ -21,6 +22,9 @@
 //! - Code that is in no object: [`code_became_executable`] looks at memory
 //!   the app makes executable (`mprotect`), and [`enter`] also takes a
 //!   `ud2` that the app copied from a trapped site with the code around it.
+//! - In a library made with Go, whose stacks have no room for an exception,
+//!   [`direct`] makes the call a jump where it can, and [`goroutine`] moves
+//!   the pointer to the running goroutine to where reading it raises none.
 
 use std::collections::BTreeSet;
 use std::sync::RwLock;
@@ -32,6 +36,11 @@ use iced_x86::{Code, Decoder, DecoderOptions, FlowControl, Instruction};
 use crate::elf::{PF_X, STT_FUNC, STT_GNU_IFUNC};
 use crate::image::{PAGE, page_down};
 use crate::object::Object;
+
+mod direct;
+mod goroutine;
+
+pub(crate) use direct::{Gate, is_entry as is_direct_entry};
 
 /// `ud2`, which replaces a `syscall` (`0f 05`) of the same length.
 const UD2: [u8; 2] = [0x0f, 0x0b];
@@ -87,6 +96,23 @@ impl<'a> Text<'a> {
                 &r.bytes[lo as usize..hi as usize]
             })
             .unwrap_or(&[])
+    }
+
+    /// The bytes before the pair at `addr` and those after it, up to
+    /// [`CONTEXT`] on each side.
+    fn around(&self, addr: u64) -> (&'a [u8], &'a [u8]) {
+        self.ranges
+            .iter()
+            .find(|r| addr >= r.addr && addr - r.addr < r.bytes.len() as u64)
+            .map(|r| {
+                let (before, rest) = r.bytes.split_at((addr - r.addr) as usize);
+                let after = rest.get(2..).unwrap_or(&[]);
+                (
+                    &before[before.len().saturating_sub(CONTEXT)..],
+                    &after[..after.len().min(CONTEXT)],
+                )
+            })
+            .unwrap_or((&[], &[]))
     }
 }
 
@@ -235,7 +261,9 @@ pub fn scan(ranges: &[Range<'_>], roots: &[u64], functions: &[(u64, u64)]) -> Sc
         funcs[..i].iter().rev().take(4).find(|f| a < f.1).copied()
     };
     // Candidates in a function that decodes are decided by its sweep; the
-    // rest by recursive descent.
+    // rest by recursive descent and, where no path from the roots leads, by
+    // their neighbours. Go's runtime makes a quarter of its calls in
+    // functions that only a pointer leads to.
     let mut sites: BTreeSet<u64> = BTreeSet::new();
     let mut swept: std::collections::HashMap<u64, Option<Vec<u64>>> = Default::default();
     let mut open = vec![];
@@ -260,7 +288,10 @@ pub fn scan(ranges: &[Range<'_>], roots: &[u64], functions: &[(u64, u64)]) -> Sc
             &code,
             roots.iter().copied().chain(funcs.iter().map(|f| f.0)),
         );
-        sites.extend(open.iter().filter(|c| reached.contains(c)));
+        sites.extend(open.iter().filter(|c| {
+            let (before, after) = code.around(**c);
+            reached.contains(c) || is_call_context(before, after)
+        }));
     }
     let mut out = Scan::default();
     for s in sites {
@@ -294,7 +325,8 @@ const NUMBERS: u32 = 600;
 /// Whether the bytes around a pair `0f 05` (or the `ud2` that replaced it)
 /// say that it is a system call: an instruction right before it loads the
 /// number, or the comparison with Linux's error range follows it. There is
-/// no entry point to decode generated code from, so this takes the place of
+/// no entry point to decode generated code from, nor for a function of an
+/// object that is called through a pointer only, so this takes the place of
 /// the scan's decoding. It asks for at least four fixed bytes besides the
 /// pair, which other code or data has by chance about once in 2^31 places.
 fn is_call_context(before: &[u8], after: &[u8]) -> bool {
@@ -456,16 +488,40 @@ pub fn trap_sites(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
 
 /// [`trap_sites`] without the record.
 fn replace(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
+    let edits: Vec<_> = sites.iter().map(|&s| Edit::call(s, UD2.to_vec())).collect();
+    rewrite(&edits, prot)
+}
+
+/// A change of code.
+struct Edit {
+    at: u64,
+    /// What stands there, at least its start.
+    old: Vec<u8>,
+    new: Vec<u8>,
+}
+
+impl Edit {
+    /// Of the `syscall` at `at` and what follows it.
+    fn call(at: u64, new: Vec<u8>) -> Self {
+        let old = SYSCALL.to_vec();
+        Self { at, old, new }
+    }
+}
+
+/// Makes each edit where the old bytes still are; the edits are ascending
+/// and shorter than a page. Returns the addresses written.
+fn rewrite(edits: &[Edit], prot: impl Fn(u64) -> u32) -> Vec<u64> {
     let mut done = vec![];
     let mut i = 0;
-    while i < sites.len() {
-        let page = page_down(sites[i]);
+    while i < edits.len() {
+        let page = page_down(edits[i].at);
         let mut j = i;
-        while j < sites.len() && page_down(sites[j]) == page {
+        while j < edits.len() && page_down(edits[j].at) == page {
             j += 1;
         }
-        // A site may end on the next page.
-        let len = if page_down(sites[j - 1] + 1) != page {
+        // An edit may end on the next page.
+        let last = &edits[j - 1];
+        let len = if page_down(last.at + last.new.len() as u64 - 1) != page {
             2 * PAGE
         } else {
             PAGE
@@ -477,15 +533,15 @@ fn replace(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
         )
         .is_ok()
         {
-            for &s in &sites[i..j] {
-                let p = s as *mut [u8; 2];
-                // SAFETY: the page was just made writable; `s` is a
-                // `syscall` instruction of an object that no thread runs
-                // yet, or of memory the app is making executable.
+            for e in &edits[i..j] {
+                let p = e.at as *mut u8;
+                // SAFETY: the pages were just made writable; they are of an
+                // object that no thread runs yet, or of memory the app is
+                // making executable.
                 unsafe {
-                    if p.read_unaligned() == SYSCALL {
-                        p.write_unaligned(UD2);
-                        done.push(s);
+                    if core::slice::from_raw_parts(p, e.old.len()) == e.old {
+                        core::ptr::copy_nonoverlapping(e.new.as_ptr(), p, e.new.len());
+                        done.push(e.at);
                     }
                 }
             }
@@ -510,6 +566,8 @@ pub fn forget(start: u64, end: u64) {
     for g in gone {
         s.remove(&g);
     }
+    drop(s);
+    direct::forget(start);
 }
 
 /// Whether the object is one of Andruna's own system libraries, whose
@@ -574,15 +632,53 @@ pub fn trap_object(o: &Object, roots: &[u64]) {
     if found.sites.is_empty() && found.high_entropy.is_empty() {
         return;
     }
-    let trapped = trap_sites(&found.sites, |page| o.image.page_prot(&o.headers, page));
+    let prot = |page| o.image.page_prot(&o.headers, page);
+    let mut sites = found.sites;
+    let all = sites.len();
+    let jumps = if direct::made_with_go(o) {
+        // The runtime's stacks lie in memory it maps from now on.
+        andruna_lx::mem::commit_new_mappings_at_once();
+        redirect_goroutine(o, &ranges, prot);
+        let library = (o.image.base, o.image.base + o.image.size);
+        direct::install(&direct::plan(&ranges, &sites), library, prot)
+    } else {
+        vec![]
+    };
+    sites.retain(|s| jumps.binary_search(s).is_err());
+    let trapped = trap_sites(&sites, prot);
     crate::debug::report(format_args!(
-        "{}: {} raw system call instructions trapped, {} left in encrypted-looking code, \
-         {} not changed ({} ms, ADR 0213)",
+        "{}: {} raw system call instructions trapped, {} made jumps, {} left in \
+         encrypted-looking code, {} not changed ({} ms, ADR 0213)",
         o.name,
         trapped.len(),
+        jumps.len(),
         found.high_entropy.len(),
-        found.sites.len() - trapped.len(),
+        all - trapped.len() - jumps.len(),
         t0.elapsed().as_millis()
+    ));
+}
+
+/// [`goroutine`] for a library made with Go; reports the result.
+fn redirect_goroutine(o: &Object, ranges: &[Range<'_>], prot: impl Fn(u64) -> u32) {
+    let word = |at: u64| {
+        let b = o.bytes(at.checked_sub(o.addr(0))?, 8).ok()?;
+        Some(u64::from_le_bytes(b.try_into().ok()?))
+    };
+    let uses = goroutine::find(ranges, word);
+    let done = uses
+        .as_ref()
+        .is_some_and(|u| goroutine::redirect(ranges, u, prot));
+    crate::debug::report(format_args!(
+        "{}: the goroutine pointer is {} (ADR 0213)",
+        o.name,
+        match uses {
+            Some(u) if done => format!(
+                "in the TEB, {} loads and {} accesses changed",
+                u.loads.len(),
+                u.accesses.len()
+            ),
+            _ => "where the library has it".into(),
+        }
     ));
 }
 
@@ -818,7 +914,26 @@ mod tests {
         let b = [0xeb, 0x02, 0x0f, 0x05, 0xc3];
         assert_eq!(scan_one(&b, &[0x1000], &[]), Scan::default());
         // Nor without any root or function.
-        assert_eq!(scan_one(&GETPID, &[], &[]), Scan::default());
+        assert_eq!(scan_one(&b, &[], &[]), Scan::default());
+    }
+
+    #[test]
+    fn a_call_only_a_pointer_leads_to_is_a_site() {
+        // Go's runtime.usleep and runtime.Syscall6, which the library calls
+        // through pointers and has no `.eh_frame` for: ret; the functions.
+        // mov eax, 35; syscall; add rsp, 16; pop rbp; ret
+        let mut b = vec![0xc3, 0xb8, 0x23, 0, 0, 0, 0x0f, 0x05];
+        b.extend_from_slice(&[0x48, 0x83, 0xc4, 0x10, 0x5d, 0xc3]);
+        // mov rdi, rbx; syscall; cmp rax, -4095
+        b.extend_from_slice(&[0x48, 0x89, 0xdf, 0x0f, 0x05]);
+        b.extend_from_slice(&[0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff, 0xc3]);
+        assert_eq!(scan_one(&b, &[0x1000], &[]).sites, vec![0x1006, 0x1011]);
+        // A described function decides about its own bytes: the pair is the
+        // immediate of mov eax, imm32 behind what looks like a number.
+        let b = [0xb8, 0xb8, 0x0f, 0x05, 0, 0xc3];
+        let within = [0xb9, 0xb8, 0x23, 0, 0, 0x90, 0xc3];
+        assert_eq!(scan_one(&b, &[], &[(0x1000, 0x1006)]), Scan::default());
+        assert_eq!(scan_one(&within, &[], &[(0x1000, 0x1007)]), Scan::default());
     }
 
     #[test]
@@ -836,15 +951,19 @@ mod tests {
     #[test]
     fn a_function_that_does_not_decode_decides_nothing() {
         // An invalid opcode (0x06 in 64-bit mode) before the pair: the
-        // sweep fails, and with no root the pair stays.
-        let mut b = vec![0x06];
-        b.extend_from_slice(&GETPID);
-        assert_eq!(scan_one(&b, &[], &[(0x1000, 0x1009)]), Scan::default());
+        // sweep fails, and with no root the pair stays, as nothing around
+        // it says that it is a call.
+        let b = [0x06, 0x89, 0xf8, 0x0f, 0x05, 0xc3];
+        assert_eq!(scan_one(&b, &[], &[(0x1000, 0x1006)]), Scan::default());
         // A root that reaches it still finds it.
         assert_eq!(
-            scan_one(&b, &[0x1001], &[(0x1000, 0x1009)]).sites,
-            vec![0x1006]
+            scan_one(&b, &[0x1001], &[(0x1000, 0x1006)]).sites,
+            vec![0x1003]
         );
+        // So does the number loaded before it.
+        let mut b = vec![0x06];
+        b.extend_from_slice(&GETPID);
+        assert_eq!(scan_one(&b, &[], &[(0x1000, 0x1009)]).sites, vec![0x1006]);
     }
 
     #[test]

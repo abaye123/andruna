@@ -672,6 +672,81 @@ fn a_stop_reaches_every_process() {
     }
 }
 
+/// What was asked for before a stop comes to nothing, however late sysd hears
+/// of it; what is asked for after it starts.
+#[test]
+fn a_stop_is_final_for_what_was_asked_before_it() {
+    let Some(t) = T::new("remote-final") else {
+        return;
+    };
+    let s = t.env.supervisor.clone();
+    let server = s.system_server().expect("the system server");
+    let side = format!("{OTHER}:remote");
+    // OTHER starts its service; the system server asks sysd for the
+    // process, and sysd does not hear it yet.
+    let asks = || {
+        let (other, _) = t.env.open(OTHER);
+        t.env.focus(other);
+        let held = server.hold_line("@andruna start-process org.andruna.remoteother ");
+        t.env.key(other, keycode::S);
+        assert!(held.wait(STEP), "no process was asked for");
+        held
+    };
+    let nothing_comes = |want: &[&str]| {
+        let end = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < end {
+            assert_eq!(names(&t.env, OTHER), want);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(t.count("other service in "), 0);
+    };
+
+    let held = asks();
+    s.stop(OTHER).expect("stop");
+    until(&t.env, OTHER, &[], STEP);
+    drop(held);
+    nothing_comes(&[]);
+
+    // So with its data.
+    let held = asks();
+    let r = clear(&t.env, OTHER);
+    assert!(
+        matches!(r, andruna_ipc::Response::DataCleared { .. }),
+        "{r:?}"
+    );
+    drop(held);
+    nothing_comes(&[]);
+
+    // The user opens the app right after the stop.
+    let held = asks();
+    s.stop(OTHER).expect("stop");
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        t.env.open(OTHER);
+    });
+    nothing_comes(&[OTHER]);
+    s.stop(OTHER).expect("stop");
+
+    // Another app starts the same service after the stop, while the request
+    // from before it is still on its way.
+    let held = asks();
+    s.stop(OTHER).expect("stop");
+    std::thread::sleep(Duration::from_millis(500));
+    let from = t.now();
+    t.env.focus(t.window);
+    t.env.key(t.window, keycode::H);
+    t.after(from, "main starts the other's service");
+    std::thread::sleep(Duration::from_millis(500));
+    drop(held);
+    t.after(from, &format!("other service in {side} "));
+    assert_eq!(names(&t.env, OTHER), [side.as_str()]);
+    assert_eq!(t.count("other service in "), 1);
+    t.main_lives();
+}
+
 /// A process nobody needs ends, by the app's request and by the limits; the
 /// main one and its window stay.
 #[test]
@@ -720,6 +795,45 @@ fn a_second_process_gets_androids_webview_exception() {
     t.main_lives();
 }
 
+/// `ClearPackageData` for everything.
+fn clear(env: &Env, package: &str) -> andruna_ipc::Response {
+    let ctx = andruna_sysd::Context {
+        layout: env.layout.clone(),
+        activity: std::sync::Arc::new(andruna_sysd::Activity::new(Duration::from_secs(3600))),
+        supervisor: env.supervisor.clone(),
+        store: env.store.clone(),
+        started: Instant::now(),
+        test_dialogs: false,
+        test_automation: false,
+        installs: Default::default(),
+    };
+    andruna_sysd::pkg::clear_data(&ctx, package, false)
+}
+
+/// Clearing the data of an app whose browser runs leaves nothing of either.
+#[test]
+fn clearing_data_waits_for_no_browser_and_leaves_none() {
+    let Some(t) = T::new("remote-clear-web") else {
+        return;
+    };
+    let (other, main) = t.env.open(OTHER);
+    t.env.focus(other);
+    let from = t.now();
+    t.env.key(other, keycode::W);
+    t.after(from, "other web loaded org.andruna.remoteother ");
+    let sid = container(main);
+    let data = t.env.store.data_dir(OTHER);
+    assert!(data.join("webview2").is_dir());
+    let r = clear(&t.env, OTHER);
+    assert!(
+        matches!(r, andruna_ipc::Response::DataCleared { .. }),
+        "{r:?}"
+    );
+    assert!(in_container(&sid).is_empty(), "its browser goes on");
+    assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0);
+    t.main_lives();
+}
+
 /// Clearing the data and taking a permission back end every process of the
 /// app, and none comes back by itself with what it had.
 #[test]
@@ -754,18 +868,8 @@ fn clearing_data_and_a_revoked_permission_reach_every_process() {
     t.after(from, ":remote service start first");
     assert_eq!(s.process_ids(APP).len(), 2);
     let data = t.env.store.data_dir(APP);
-    let ctx = andruna_sysd::Context {
-        layout: t.env.layout.clone(),
-        activity: std::sync::Arc::new(andruna_sysd::Activity::new(Duration::from_secs(3600))),
-        supervisor: s.clone(),
-        store: t.env.store.clone(),
-        started: Instant::now(),
-        test_dialogs: false,
-        test_automation: false,
-        installs: Default::default(),
-    };
     let from = t.now();
-    let r = andruna_sysd::pkg::clear_data(&ctx, APP, false);
+    let r = clear(&t.env, APP);
     assert!(
         matches!(r, andruna_ipc::Response::DataCleared { .. }),
         "{r:?}"
@@ -821,6 +925,17 @@ fn an_activity_of_another_process_has_a_window_there() {
     let r = t.after(from, "main page result ");
     assert_eq!(r, format!("main page result 1 5 from {pid}"));
     t.after(from, "main resumed");
+    // The activity that finished above it has its window a while longer:
+    // keys are for the one that is in front now.
+    t.env.key(t.window, keycode::Q);
+    t.after(from, "main who failed ");
+    assert!(
+        !t.env.reports()[from..]
+            .iter()
+            .any(|l| l == "main TopActivity focus true"),
+        "one that finishes got the focus: {:?}",
+        t.env.reports()
+    );
     t.closed(page);
     t.main_lives();
 

@@ -134,11 +134,31 @@ graphics_shared(graphics_androidfw_so libandroidfw.so)
 # Skia is whole-archived, as Android's whole_static_libs: libhwui.so exports
 # Skia's codec API to its platform users (libhwui.map.txt), and the
 # android.graphics JNI (register_android_graphics_classes).
+#
+# The system fonts of the NDK's libandroid (ASystemFontIterator, AFontMatcher,
+# AFont: frameworks/base/native/android/system_fonts.cpp) are in this library
+# too: they read minikin's fonts of the process, and minikin is a static part
+# of libhwui here. libandroid.so needs libhwui.so, so an app finds them through
+# it (ADR 0113).
+add_library(system_fonts_objects OBJECT
+  "${AOSP}/frameworks/base/native/android/system_fonts.cpp")
+hwui_target(system_fonts_objects)
+target_compile_options(system_fonts_objects PRIVATE -fvisibility=default
+  -fvisibility-inlines-hidden)
+file(READ "${AOSP}/frameworks/base/libs/hwui/libhwui.map.txt" _hwui_map)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/libhwui.map.txt" CONTENT "${_hwui_map}
+LIBANDROID_FONTS {
+  global:
+    ASystemFontIterator_*;
+    AFontMatcher_*;
+    AFont_*;
+};
+" @ONLY)
 add_library(hwui_so SHARED)
-target_link_libraries(hwui_so PRIVATE libhwui_objects libhwui_jni_objects
+target_link_libraries(hwui_so PRIVATE libhwui_objects libhwui_jni_objects system_fonts_objects
   "$<LINK_LIBRARY:WHOLE_ARCHIVE,libskia>" graphics_hwui_deps graphics_androidfw_so
   binder_ndk_so)
-graphics_shared(hwui_so libhwui.so "${AOSP}/frameworks/base/libs/hwui/libhwui.map.txt")
+graphics_shared(hwui_so libhwui.so "${CMAKE_CURRENT_BINARY_DIR}/libhwui.map.txt")
 
 # --- libandruna_view.so (docs/decisions/0085) -----------------------------------------
 include("${CMAKE_CURRENT_LIST_DIR}/view/view.cmake")

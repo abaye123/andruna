@@ -44,6 +44,26 @@ pub(super) struct Build {
     pub sid: i32,
 }
 
+impl Build {
+    /// A copy of the process's state.
+    pub fn of_process() -> Self {
+        Self {
+            pid: provisional_pid(),
+            fds: FDS
+                .entries()
+                .into_iter()
+                .map(|(fd, f, c)| (fd, (f, c)))
+                .collect(),
+            cwd: crate::fs::getcwd(),
+            umask: crate::fs::modes::current_umask(),
+            mask: crate::signal::current().blocked(),
+            actions: BTreeMap::new(),
+            pgid: crate::process::pgid(),
+            sid: crate::process::sid(),
+        }
+    }
+}
+
 thread_local! {
     static BUILD: RefCell<Option<Build>> = const { RefCell::new(None) };
     static EXECUTED: Cell<Option<i32>> = const { Cell::new(None) };
@@ -75,22 +95,7 @@ pub(super) fn begin() -> SysResult<()> {
     if active() {
         return Err(Errno::ENOSYS);
     }
-    let fds = FDS
-        .entries()
-        .into_iter()
-        .map(|(fd, f, c)| (fd, (f, c)))
-        .collect();
-    let b = Build {
-        pid: provisional_pid(),
-        fds,
-        cwd: crate::fs::getcwd(),
-        umask: crate::fs::modes::current_umask(),
-        mask: crate::signal::current().blocked(),
-        actions: BTreeMap::new(),
-        pgid: crate::process::pgid(),
-        sid: crate::process::sid(),
-    };
-    BUILD.with(|s| *s.borrow_mut() = Some(b));
+    BUILD.with(|s| *s.borrow_mut() = Some(Build::of_process()));
     EXECUTED.with(|e| e.set(None));
     ACTIVE.fetch_add(1, Ordering::SeqCst);
     Ok(())
@@ -170,7 +175,7 @@ fn absolute(dirfd: i32, path: &[u8]) -> SysResult<Vec<u8>> {
 /// # Safety
 ///
 /// `p` is null or a readable array of NUL-terminated strings.
-unsafe fn strings(p: usize) -> SysResult<Vec<Vec<u8>>> {
+pub(super) unsafe fn strings(p: usize) -> SysResult<Vec<Vec<u8>>> {
     /// Linux's limit on the total size of arguments and environment
     /// (a quarter of an 8 MiB stack).
     const ARG_MAX: usize = 2 << 20;
@@ -381,13 +386,9 @@ fn sigprocmask(how: i32, set: Option<SigSet>, size: usize) -> SysResult<SigSet> 
 }
 
 fn chdir_to(abs: Vec<u8>) -> SysResult<i64> {
-    let st = crate::fs::fstatat(AT_FDCWD, &abs, 0)?;
-    if st.mode & crate::linux::stat::S_IFMT != crate::linux::stat::S_IFDIR {
-        return Err(Errno::ENOTDIR);
-    }
-    let norm = crate::fs::path::normalize(b"/", &abs)?.to_bytes();
+    let dir = crate::fs::directory(&abs)?;
     with(|b| {
-        b.cwd = norm;
+        b.cwd = dir;
         Ok(0)
     })
 }
@@ -405,8 +406,8 @@ unsafe fn execve(path: Vec<u8>, argv: usize, envp: usize) -> SysResult<i64> {
     let envp = unsafe { strings(envp) }?;
     let cwd = with(|b| Ok(b.cwd.clone()))?;
     let program = exec::resolve(&cwd, &path, argv, super::target_sdk())?;
-    let pid = with(|b| super::spawn::start(b, program, envp))?;
-    EXECUTED.with(|e| e.set(Some(pid)));
+    let process = with(|b| super::spawn::start(b, program, envp, None))?;
+    EXECUTED.with(|e| e.set(Some(process.pid as i32)));
     // The child's descriptors are dropped now: the program has its own.
     drop(end());
     Ok(0)
