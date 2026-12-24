@@ -110,7 +110,8 @@ def problems(sources, lists, workflows):
             if not isinstance(why, str) or not why.strip():
                 out.append(f"{n} is in `{k}` without a reason")
     for n, skip in lists.get("may_skip", {}).items():
-        if not any(n in names for names in shards.values()):
+        if not any(n in names for names in shards.values()) \
+                and n not in lists.get("quick", {}).get("tests", []):
             out.append(f"{n} is in `may_skip`, but in no shard")
         if not skip.get("line", "").strip() or not skip.get("why", "").strip():
             out.append(f"{n} is in `may_skip` without the line or without a reason")

@@ -230,6 +230,9 @@ jobs:
         shell: pwsh
     env:
       TARGET: x86_64-pc-windows-gnullvm
+      # Ninety programs of tens of megabytes of debug information each took
+      # longer to link and to send than to compile.
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
     steps:
       - uses: actions/checkout@v4
 
@@ -277,6 +280,7 @@ jobs:
             target/debug/xtask.exe
           if-no-files-found: error
           retention-days: 3
+          compression-level: 1
 
   window:
     name: window activity (x64, WARP)

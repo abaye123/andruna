@@ -140,3 +140,4 @@ packages = "andruna-app refuses the packages before it starts a runtime"
 # line of that kind fails them.
 [may_skip]
 lifecycle = { line = "set ANDRUNA_MEASURE", why = "a measurement for a person, not a check" }
+webview_activity = { line = "ANDRUNA_WEBVIEW_APK is not set", why = "an app of the person who runs it by hand" }
