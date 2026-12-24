@@ -768,8 +768,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             procs = new java.util.ArrayList<>(mProcs.values());
         }
         for (ProcessRecord p : procs) {
-            mAtm.updateProcessConfiguration(p.thread, LocaleManagerService.globalConfiguration(
-                    mControl.displayFor(p.key), p.packageName));
+            mAtm.updateProcessConfiguration(p.key, p.pid, p.thread);
             mAtm.onAppLocalesChanged(p.packageName);
         }
         Intent i = new Intent(Intent.ACTION_LOCALE_CHANGED);
@@ -1052,8 +1051,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     false /* persistent */,
                     // With the app's own locales, as Android's process
                     // configuration (ADR 0139).
-                    LocaleManagerService.globalConfiguration(
-                            mControl.displayFor(l.key), l.packageName),
+                    mAtm.bindConfiguration(l.key, pid, !l.background),
                     CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO,
                     isolated ? servicesOfIsolated() : null,
                     mSettings.coreSettings(), Build.UNKNOWN /* buildSerial */,

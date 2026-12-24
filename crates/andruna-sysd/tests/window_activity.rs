@@ -224,6 +224,39 @@ fn read_png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     Some((info.width, info.height, buf))
 }
 
+/// The sizes the application of `package` was told (ADR 0279), after the
+/// first `seen` reports of them: those of its window, not of the monitor.
+/// Returns how many reports there are.
+fn application_sizes(root: &Path, package: &str, seen: usize) -> usize {
+    let value = |line: &str, key: &str| {
+        line.split(&format!(" {key}="))
+            .nth(1)
+            .and_then(|v| v.split(' ').next())
+            .unwrap_or_else(|| panic!("{key} in {line}"))
+            .to_string()
+    };
+    let end = Instant::now() + Duration::from_secs(20);
+    let of = format!(" package={package} ");
+    let lines = loop {
+        let log = std::fs::read_to_string(root.join("sysd.log")).unwrap_or_default();
+        let lines: Vec<String> = log
+            .lines()
+            .filter(|l| l.contains(&of) && l.contains("window: sizes "))
+            .map(str::to_string)
+            .collect();
+        if lines.len() > seen {
+            break lines;
+        }
+        assert!(Instant::now() < end, "{package} reported no sizes");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    for l in &lines[seen..] {
+        assert_eq!(value(l, "application"), value(l, "activity"), "{l}");
+        assert_eq!(value(l, "real"), value(l, "window"), "{l}");
+    }
+    lines.len()
+}
+
 /// Turns `package`'s task window to the other orientation at three
 /// quarters of its client area (the phone portrait window, ADR 0109,
 /// becomes a landscape one: a size change alone within the same size
@@ -685,7 +718,9 @@ fn an_activity_draws_into_its_task_window() {
 
     // A resize (ADR 0085, 0088): the test app declares no configChanges,
     // so its activity is relaunched and draws again at the new size.
+    let launched = application_sizes(&root, PACKAGE, 0);
     resize_and_check(&supervisor, window, PACKAGE, &root, true);
+    application_sizes(&root, PACKAGE, launched);
 
     // The same activity in a package whose manifest declares the size
     // configChanges: onConfigurationChanged, no relaunch; only the window
@@ -748,7 +783,9 @@ fn an_activity_draws_into_its_task_window() {
         .windows()
         .first_frame(window_cc, Duration::from_secs(60))
         .expect("window_cc's first frame");
+    let launched = application_sizes(&root, PACKAGE_CC, 0);
     resize_and_check(&supervisor, window_cc, PACKAGE_CC, &root, false);
+    application_sizes(&root, PACKAGE_CC, launched);
 
     // A second window of a task (ADR 0108): the activity shows an
     // AlertDialog after its first draw; the dialog gets a surface of its

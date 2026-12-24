@@ -234,8 +234,10 @@ fn non_resizable_app_is_letterboxed_when_maximized() {
     c.maximize(w, true).unwrap();
     let (max, changes) = config_of(&rx, w).expect("maximized configuration");
     assert!(max.letterboxed, "{max:?}");
-    // Same app configuration: only the window bounds moved.
-    assert_eq!(changes, CONFIG_WINDOW_CONFIGURATION);
+    // Same app configuration, its bounds included (ADR 0279): only the
+    // content's place in the window is told.
+    assert_eq!(changes, 0);
+    assert_eq!(max.config, normal.config);
     assert_eq!(max.config.screen_width_dp, normal.config.screen_width_dp);
     assert_eq!(max.config.screen_height_dp, normal.config.screen_height_dp);
     // Content centered horizontally.
@@ -265,6 +267,15 @@ fn non_resizable_app_is_letterboxed_when_maximized() {
     c.maximize(w, false).unwrap();
     let (back, _) = config_of(&rx, w).expect("restored");
     assert!(!back.letterboxed);
+
+    // A window that only moves is the same to its app.
+    while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+    let r = win::window_rect(hwnd);
+    win::set_window_rect(hwnd, r.offset(-40, 15));
+    assert_ne!(win::window_rect(hwnd), r, "the window moved");
+    while let Ok(e) = rx.recv_timeout(Duration::from_millis(500)) {
+        assert!(!matches!(e, Event::Configuration { .. }), "{e:?}");
+    }
 }
 
 #[test]

@@ -32,7 +32,7 @@ public final class TaskConfig {
     public final Rect bounds;
     /** Where the app draws (the content area), in pixels. */
     public final Rect appBounds;
-    /** The monitor. */
+    /** The largest the app may take its display for: its window (ADR 0279). */
     public final Rect maxBounds;
     public final int windowingMode;
     /**

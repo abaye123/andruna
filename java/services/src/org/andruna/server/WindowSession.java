@@ -631,14 +631,17 @@ public final class WindowSession extends UnsupportedIWindowSession
                 : new Rect(w.left, w.top, w.left + w.width, w.top + w.height);
         if (r.frames != null) {
             r.frames.frame.set(frame);
-            r.frames.displayFrame.set(display);
+            // The part of the display the window may use, as computeFrames
+            // has it for a window in a task: popups are placed inside it.
+            r.frames.displayFrame.set(frame);
             r.frames.parentFrame.set(frame);
             r.frames.compatScale = 1f;
         }
         if (r.insetsState != null) {
             InsetsState state = r.insetsState;
             state.set(new InsetsState(), true);
-            state.setDisplayFrame(display);
+            // Of a task window the app's screen is the window (ADR 0279).
+            state.setDisplayFrame(frame);
             // No sources: the task window's title bar and bottom bar are
             // outside the app's window, as a desktop program's frame is
             // (ADR 0163), so it has no caption bar, status bar or
@@ -656,15 +659,19 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         if (r.mergedConfiguration != null) {
             // The configuration activities of the task window get (ADR
-            // 0088): the global configuration of its monitor and the task
-            // window's own as the override, as ActivityTaskManagerService
+            // 0088): the configuration its process has, which may be that
+            // of another window (ADR 0279), and the task window's own
+            // as the override, as ActivityTaskManagerService
             // launches them, with the app's own locales; headless: the
             // display's.
             String pkg = w != null ? w.packageName : null;
             Control.DisplaySpec d = w != null ? mControl.displayFor(w.run) : mDisplay;
             TaskConfig task = w != null ? mControl.taskConfig(w.run) : null;
+            Configuration process = w != null
+                    ? ActivityTaskManagerService.givenConfiguration(w.run.pid) : null;
             r.mergedConfiguration.setConfiguration(
-                    LocaleManagerService.globalConfiguration(d, pkg),
+                    process != null ? process
+                            : LocaleManagerService.globalConfiguration(d, pkg),
                     LocaleManagerService.overrideConfiguration(task, pkg));
         }
     }
@@ -711,6 +718,9 @@ public final class WindowSession extends UnsupportedIWindowSession
         int res = WindowManagerGlobal.ADD_OKAY;
         if (w != null) {
             res |= WindowManagerGlobal.ADD_FLAG_APP_VISIBLE;
+        }
+        if (WindowManagerService.inTouchMode()) {
+            res |= WindowManagerGlobal.ADD_FLAG_IN_TOUCH_MODE;
         }
         return res;
     }
@@ -981,7 +991,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         InsetsState insets = out != null ? out.insetsState : new InsetsState();
         synchronized (mLayout) {
-            mLayout.computeFrames(attrs, insets, displayRect(), task,
+            // The app's screen is its window (ADR 0279).
+            mLayout.computeFrames(attrs, insets, task, task,
                     android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM, requestedWidth,
                     requestedHeight, WindowInsets.Type.defaultVisible(), 1f, frames);
         }

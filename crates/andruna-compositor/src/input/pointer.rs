@@ -96,7 +96,6 @@ pub struct PointerTracker {
     hover: Option<(i32, PointerCoords)>,
     buttons: i32,
     down_time: i64,
-    raw_offset: (f32, f32),
 }
 
 const CONTACT_BUTTONS: i32 = BUTTON_PRIMARY | BUTTON_SECONDARY | BUTTON_TERTIARY;
@@ -119,13 +118,7 @@ impl PointerTracker {
             hover: None,
             buttons: 0,
             down_time: 0,
-            raw_offset: (0.0, 0.0),
         }
-    }
-
-    /// The window's position on its display, for raw coordinates.
-    pub fn set_raw_offset(&mut self, x: f32, y: f32) {
-        self.raw_offset = (x, y);
     }
 
     pub fn device_id(&self) -> i32 {
@@ -231,7 +224,7 @@ impl PointerTracker {
             button_state: self.buttons,
             classification: CLASSIFICATION_NONE,
             down_time_ns: self.down_time,
-            raw_offset: self.raw_offset,
+            raw_offset: crate::input::TASK_WINDOW_ORIGIN,
             pointers: props,
             samples: vec![MotionSample {
                 event_time_ns: time,
@@ -576,17 +569,12 @@ pub struct PinchConverter {
     focus: (f32, f32),
     span: f32,
     active: bool,
-    raw_offset: (f32, f32),
 }
 
 /// The initial distance between the two synthetic fingers, in pixels.
 pub const PINCH_INITIAL_SPAN: f32 = 200.0;
 
 impl PinchConverter {
-    pub fn set_raw_offset(&mut self, x: f32, y: f32) {
-        self.raw_offset = (x, y);
-    }
-
     fn event(&self, action: i32, t: i64, meta: i32, factor: f32) -> MotionEvent {
         let (fx, fy) = self.focus;
         let half = self.span / 2.0;
@@ -609,7 +597,7 @@ impl PinchConverter {
             button_state: 0,
             classification: CLASSIFICATION_PINCH,
             down_time_ns: self.down_time,
-            raw_offset: self.raw_offset,
+            raw_offset: crate::input::TASK_WINDOW_ORIGIN,
             pointers: (0..n)
                 .map(|id| PointerProperties {
                     id,
@@ -700,10 +688,6 @@ pub struct TouchpadGestures {
 }
 
 impl TouchpadGestures {
-    pub fn set_raw_offset(&mut self, x: f32, y: f32) {
-        self.pinch.set_raw_offset(x, y);
-    }
-
     /// Whether a pinch is in progress.
     pub fn pinching(&self) -> bool {
         self.pinching
