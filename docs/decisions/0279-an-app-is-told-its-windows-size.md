@@ -1,6 +1,6 @@
 # 0279 - An app is told its window's size everywhere
 
-**Status:** proposed (2026-12-24)
+**Status:** accepted (2026-12-24)
 
 ## Context
 ADR 0088 gives an activity its task window's configuration, with the
