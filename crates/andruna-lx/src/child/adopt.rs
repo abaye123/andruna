@@ -103,6 +103,9 @@ fn apply(s: &ChildStart) -> Result<(), String> {
     if s.handles_enabled {
         crate::handles::enable();
     }
+    if !s.sockets.is_empty() {
+        crate::socket::join(&lossy(&s.sockets));
+    }
     descriptors(s)?;
     crate::fs::set_cwd(&lossy(&s.cwd)).map_err(|e| format!("cwd: errno {}", e.0))?;
     for sig in 1..=crate::linux::signal::SIGRTMAX {

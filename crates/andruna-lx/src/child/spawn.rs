@@ -153,6 +153,7 @@ pub(super) fn start(b: &Build, program: Program, envp: Vec<Vec<u8>>) -> SysResul
         ignored,
         target_sdk: super::target_sdk(),
         handles_enabled: crate::handles::enabled(),
+        sockets: crate::socket::scope().unwrap_or_default().into(),
         mounts: crate::util::read(&crate::fs::mount::MOUNTS).all(),
         properties: crate::properties::defined()
             .into_iter()

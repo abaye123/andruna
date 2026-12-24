@@ -9,8 +9,8 @@
 //! app, and it ends when the app's job ends.
 
 use windows::Win32::Foundation::{
-    DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, NTSTATUS,
-    SetHandleInformation, WAIT_OBJECT_0,
+    DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, HANDLE_FLAG_INHERIT,
+    HANDLE_FLAGS, NTSTATUS, SetHandleInformation, WAIT_OBJECT_0,
 };
 use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
 use windows::Win32::System::Console::{STD_ERROR_HANDLE, SetStdHandle};
@@ -112,6 +112,23 @@ impl Process {
         }
         .map_err(Errno::from)?;
         Ok(out.0 as u64)
+    }
+
+    /// Closes the handle `v` of that process, which this one opened there.
+    pub fn close_in(&self, v: u64) {
+        // SAFETY: closes a handle of the target only; `self` owns the
+        // process handle, and no handle is made here.
+        let _ = unsafe {
+            DuplicateHandle(
+                self.handle.raw(),
+                HANDLE(v as usize as *mut _),
+                HANDLE::default(),
+                std::ptr::null_mut(),
+                0,
+                false,
+                DUPLICATE_CLOSE_SOURCE,
+            )
+        };
     }
 
     /// Suspends every thread of the process (`SIGSTOP`).

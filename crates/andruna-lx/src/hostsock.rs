@@ -155,12 +155,16 @@ pub fn adopt_handle(
     cloexec: bool,
     min_fd: usize,
 ) -> SysResult<i32> {
+    FDS.insert(adopt_file(handle, kind), cloexec, min_fd)
+}
+
+/// [`adopt_handle`] without a descriptor.
+pub(crate) fn adopt_file(handle: OwnedHandle, kind: Kind) -> Arc<OpenFile> {
     let (guest, bridge) = pair_objects(SOCK_SEQPACKET);
     let guest = guest.with_host(HostEnd {
         unused: Mutex::new(Some((handle, kind, Box::new(bridge)))),
     });
-    let file = Arc::new(OpenFile::new(Box::new(guest), O_RDWR));
-    FDS.insert(file, cloexec, min_fd)
+    Arc::new(OpenFile::new(Box::new(guest), O_RDWR))
 }
 
 /// Whether a handle this process was given by one it trusts is a

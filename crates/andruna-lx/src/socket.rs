@@ -5,7 +5,10 @@
 //!
 //! Sockets are lx objects inside this process: each socket has a receive
 //! queue of messages (data with the descriptors sent along), and a
-//! connected socket writes into its peer's queue. A stream read never
+//! connected socket writes into its peer's queue. The peer can be a socket
+//! of another process of the app (ADR 0272): [`names`] finds it, and
+//! [`channel`] carries what is sent, with a queue here that stands for the
+//! one there. A stream read never
 //! joins data sent with descriptors to data sent before or after it, as on
 //! Linux.
 //!
@@ -15,15 +18,28 @@
 //!
 //! # Deviations from Linux
 //!
-//! - Names are known inside this process only: binding a file-system name
-//!   creates the file, but a socket bound in another process cannot be
-//!   reached through it (`ECONNREFUSED`), and the file reports a regular
-//!   file in `stat`.
+//! - Names are known to the processes of one app only. A name in the
+//!   abstract namespace is not taken by another app's, and a connection to
+//!   another app's socket is `ECONNREFUSED` (on Android SELinux refuses it).
+//! - `connect` to a process that is stopped fails with `EAGAIN` after a few
+//!   seconds; on Linux the connection is made without that process.
+//! - Over a connection to another process, descriptors of internet, stream
+//!   and datagram sockets, directories, eventfds, epoll and timers cannot be
+//!   sent (`EOPNOTSUPP`, and nothing is sent). A file's position is passed
+//!   and not shared afterwards.
+//! - A peer that closes with unread data gives the end of data, not
+//!   `ECONNRESET`.
+//! - A datagram socket that is connected takes datagrams of others too.
 //! - A socket whose own descriptor is queued in its own receive queue is
 //!   not collected while it stays there.
 //! - Out-of-band data (`MSG_OOB`) is refused with `EOPNOTSUPP`.
 
+mod channel;
+mod names;
+mod wire;
+
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::errno::{Errno, SysResult};
@@ -35,6 +51,12 @@ use crate::linux::stat::{S_IFSOCK, StatData};
 use crate::pipe::raise_sigpipe;
 use crate::util::{UserBuf, lock};
 use crate::waitq;
+
+use channel::{Channel, Held, Permit, Remote, Sending};
+pub use names::join;
+pub(crate) use names::scope;
+use names::{Door, Key};
+use wire::{Answer, Hello};
 
 pub const AF_UNIX: i32 = 1;
 pub const AF_INET: i32 = 2;
@@ -93,6 +115,17 @@ pub const SHUT_RDWR: i32 = 2;
 
 /// Linux's default socket buffer size (`net.core.wmem_default`).
 const DEFAULT_BUF: usize = 212_992;
+/// How much can be on its way to another process in one direction.
+const WINDOW: usize = DEFAULT_BUF;
+/// The most descriptors in one message.
+pub const SCM_MAX_FD: usize = 253;
+/// The most connections that wait for `accept` from other processes, each
+/// with a thread, whatever `listen` asked for.
+const MAX_WAITING: usize = 128;
+/// The senders of other processes a datagram socket hears at a time.
+const MAX_SENDERS: usize = 64;
+/// The sockets of other processes a datagram socket keeps a connection to.
+const MAX_ROUTES: usize = 16;
 /// `sizeof(struct sockaddr_un)`.
 pub const SOCKADDR_UN_LEN: usize = 110;
 
@@ -163,6 +196,10 @@ struct Msg {
     fds: Vec<Arc<OpenFile>>,
     /// The sender's name (datagrams).
     from: Option<Name>,
+    /// The process that sent it; 0 for this one.
+    pid: u32,
+    /// Of a message from another process.
+    held: Option<Held>,
 }
 
 #[derive(Debug)]
@@ -175,8 +212,26 @@ struct Queue {
     /// The reader is gone: writes fail with `EPIPE` (or `ECONNREFUSED`
     /// for datagrams).
     closed: bool,
+    /// The reader shut its side down: writes fail with `EPIPE`.
+    deaf: bool,
     /// Who brings messages here from another process.
     feeders: Vec<Weak<Framed>>,
+    /// The connections to other processes whose messages come here.
+    sources: Vec<Weak<Channel>>,
+    /// Set on a queue that stands for one in another process: it has no
+    /// messages, `bytes` are on their way there.
+    remote: Option<Remote>,
+}
+
+impl Queue {
+    /// No more data will come from the side that calls this.
+    fn end(&mut self) {
+        if !std::mem::replace(&mut self.eof, true)
+            && let Some(r) = &self.remote
+        {
+            r.0.fin();
+        }
+    }
 }
 
 type QueueRef = Arc<Mutex<Queue>>;
@@ -188,7 +243,10 @@ fn new_queue() -> QueueRef {
         cap: DEFAULT_BUF,
         eof: false,
         closed: false,
+        deaf: false,
         feeders: Vec::new(),
+        sources: Vec::new(),
+        remote: None,
     }))
 }
 
@@ -198,6 +256,16 @@ struct Peer {
     name: Option<Name>,
     /// A host receiver instead of a socket ([`register_sink`]).
     sink: Option<Sink>,
+}
+
+impl Peer {
+    /// The process of the other socket.
+    fn pid(&self) -> i32 {
+        lock(&self.rx)
+            .remote
+            .as_ref()
+            .map_or_else(crate::process::getpid, |r| r.0.pid() as i32)
+    }
 }
 
 /// A datagram receiver the host process provides at a file-system name,
@@ -276,6 +344,9 @@ struct Opts {
 #[derive(Debug)]
 struct State {
     name: Option<Name>,
+    /// Of a socket that was bound: its place in [`NAMES`] and, in a process
+    /// that joined, its door.
+    bound: Option<(Key, Option<Door>)>,
     peer: Option<Peer>,
     /// Pending connections of a listening socket.
     backlog: Option<(VecDeque<Arc<Inner>>, usize)>,
@@ -290,6 +361,14 @@ struct Inner {
     rx: QueueRef,
     state: Mutex<State>,
     opts: Mutex<Opts>,
+    /// Datagrams: the queues that stand for sockets of other processes this
+    /// one sent to by name, the last used at the end.
+    routes: Mutex<Vec<(Key, QueueRef)>>,
+    /// Datagrams: the connections of senders in other processes.
+    senders: Mutex<Vec<QueueRef>>,
+    /// How many [`Socket`]s there are: the name goes with the last, not with
+    /// one who is just looking at this.
+    owners: AtomicUsize,
 }
 
 impl Inner {
@@ -300,6 +379,7 @@ impl Inner {
             rx: new_queue(),
             state: Mutex::new(State {
                 name: None,
+                bound: None,
                 peer: None,
                 backlog: None,
                 shut_rd: false,
@@ -310,30 +390,122 @@ impl Inner {
                 rcvbuf: DEFAULT_BUF as i32,
                 ..Opts::default()
             }),
+            routes: Mutex::default(),
+            senders: Mutex::default(),
+            owners: AtomicUsize::new(0),
         })
+    }
+
+    /// Someone of the process `pid` is at the door of this socket's name.
+    fn knock(&self, h: Hello, pid: u32) -> Answer {
+        if h.ty != self.ty {
+            return Answer::Type;
+        }
+        let Ok(permit) = Permit::new() else {
+            return Answer::Full;
+        };
+        let pipe = || names::answer_call(&h.nonce, pid);
+        if self.ty == SOCK_DGRAM {
+            {
+                let q = lock(&self.rx);
+                if q.bytes >= q.cap {
+                    return Answer::Full;
+                }
+            }
+            // Dropped after the lock.
+            let mut done = Vec::new();
+            let mut all = lock(&self.senders);
+            let mut i = 0;
+            while i < all.len() {
+                if lock(&all[i]).closed {
+                    done.push(all.swap_remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+            if all.len() >= MAX_SENDERS {
+                return Answer::Full;
+            }
+            let Some(q) = pipe().and_then(|p| Channel::start(p, pid, &self.rx, true, permit).ok())
+            else {
+                return Answer::Refused;
+            };
+            all.push(q);
+            drop(all);
+            return Answer::Welcome;
+        }
+        let room = |st: &State| match &st.backlog {
+            None => Err(Answer::Refused),
+            Some((q, max)) if q.len() >= (*max).min(MAX_WAITING) => Err(Answer::Full),
+            Some(_) => Ok(st.name.clone()),
+        };
+        let name = match room(&lock(&self.state)) {
+            Ok(n) => n,
+            Err(a) => return a,
+        };
+        let server = Inner::new(self.ty);
+        let Some(rx) = pipe().and_then(|p| Channel::start(p, pid, &server.rx, false, permit).ok())
+        else {
+            return Answer::Refused;
+        };
+        {
+            let mut ss = lock(&server.state);
+            ss.name = name;
+            ss.peer = Some(Peer {
+                rx,
+                name: h.from,
+                sink: None,
+            });
+        }
+        let mut st = lock(&self.state);
+        if let Err(a) = room(&st) {
+            drop(st);
+            return a;
+        }
+        if let Some((q, _)) = &mut st.backlog {
+            q.push_back(server);
+        }
+        drop(st);
+        waitq::notify();
+        Answer::Welcome
+    }
+}
+
+impl Drop for Socket {
+    fn drop(&mut self) {
+        if self.inner.owners.fetch_sub(1, Ordering::SeqCst) > 1 {
+            return;
+        }
+        let bound = lock(&self.inner.state).bound.take();
+        if let Some((key, door)) = bound {
+            // Here before the door: this one still has the name there.
+            if let Some(m) = lock(&NAMES).as_mut() {
+                m.remove(&key);
+            }
+            // Waits for who is at the door, who may lock the state.
+            drop(door);
+        }
     }
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        let st = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
-        {
+        let msgs = {
             let mut q = lock(&self.rx);
             q.closed = true;
-            q.msgs.clear();
             q.bytes = 0;
-        }
-        if self.ty != SOCK_DGRAM
-            && let Some(p) = &st.peer
-        {
-            lock(&p.rx).eof = true;
-        }
-        if let Some(n) = st.name.take() {
-            let mut r = lock(&NAMES);
-            if let Some(m) = r.as_mut()
-                && m.get(&n).is_some_and(|w| w.strong_count() == 0)
-            {
-                m.remove(&n);
+            std::mem::take(&mut q.msgs)
+        };
+        // Outside the lock: a message can hold the last descriptor of
+        // another socket, or a place in another process's window.
+        drop(msgs);
+        let st = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        if let Some(p) = st.peer.take() {
+            // A connection to another process ends with the queue that
+            // stands for that side.
+            let mut q = lock(&p.rx);
+            if self.ty != SOCK_DGRAM && q.remote.is_none() {
+                q.eof = true;
             }
         }
         waitq::notify();
@@ -341,10 +513,46 @@ impl Drop for Inner {
 }
 
 /// Bound names of this process.
-static NAMES: Mutex<Option<HashMap<Name, Weak<Inner>>>> = Mutex::new(None);
+static NAMES: Mutex<Option<HashMap<Key, Weak<Inner>>>> = Mutex::new(None);
 
-fn lookup(n: &Name) -> Option<Arc<Inner>> {
-    lock(&NAMES).as_ref()?.get(n)?.upgrade()
+fn lookup(k: &Key) -> Option<Arc<Inner>> {
+    lock(&NAMES).as_ref()?.get(k)?.upgrade()
+}
+
+/// Takes the name behind `key` for `inner`, in this process and in the app.
+fn reserve(inner: &Arc<Inner>, key: Key) -> SysResult<(Key, Option<Door>)> {
+    {
+        let mut names = lock(&NAMES);
+        let m = names.get_or_insert_with(HashMap::new);
+        m.retain(|_, w| w.strong_count() > 0);
+        if m.contains_key(&key) {
+            return Err(Errno::EADDRINUSE);
+        }
+        m.insert(key.clone(), Arc::downgrade(inner));
+    }
+    let door = Door::claim(&key).and_then(|mut d| {
+        if let Some(d) = &mut d {
+            d.open(Arc::downgrade(inner))?;
+        }
+        Ok(d)
+    });
+    match door {
+        Ok(d) => Ok((key, d)),
+        Err(e) => {
+            if let Some(m) = lock(&NAMES).as_mut() {
+                m.remove(&key);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// What `n` is the name of; the error of the path when it leads nowhere.
+fn key_of(n: &Name) -> SysResult<Key> {
+    match n {
+        Name::Path(p) => crate::fs::fstatat(AT_FDCWD, p, 0).map(|s| Key::File(s.dev, s.ino)),
+        Name::Abstract(a) => Ok(Key::Abstract(a.clone())),
+    }
 }
 
 /// A socket descriptor's object.
@@ -389,6 +597,7 @@ pub fn own_cred() -> (i32, u32, u32) {
 
 impl Socket {
     fn of(inner: Arc<Inner>) -> Socket {
+        inner.owners.fetch_add(1, Ordering::SeqCst);
         Socket { inner, host: None }
     }
 
@@ -399,10 +608,7 @@ impl Socket {
     /// The same socket for one more owner (its peer sees it closed when
     /// all have given it up).
     pub(crate) fn another(&self) -> Socket {
-        Socket {
-            inner: self.used().clone(),
-            host: None,
-        }
+        Socket::of(self.used().clone())
     }
 
     /// The socket's inner state, for a use of it: an end that came from
@@ -499,47 +705,57 @@ impl Socket {
 
     /// `bind`.
     pub fn bind(&self, addr: Addr) -> SysResult<()> {
-        let mut st = lock(&self.used().state);
+        let inner = self.used();
+        // Of this socket only: nothing here waits for another one.
+        let mut st = lock(&inner.state);
         if st.name.is_some() {
             return Err(Errno::EINVAL);
         }
-        let mut names = lock(&NAMES);
-        let m = names.get_or_insert_with(HashMap::new);
-        m.retain(|_, w| w.strong_count() > 0);
-        let name = match addr {
+        let (name, bound) = match addr {
             Addr::Unnamed => {
                 // Autobind: five hex digits in the abstract namespace.
                 let mut n = (crate::process::getpid() as u32).wrapping_mul(2_654_435_761);
+                n = n.wrapping_add(self.inner.ino as u32);
+                let mut tries = 0;
                 loop {
-                    n = n.wrapping_add(self.inner.ino as u32) & 0xfffff;
-                    let c = Name::Abstract(format!("{n:05x}").into_bytes());
-                    if !m.contains_key(&c) {
-                        break c;
+                    n &= 0xfffff;
+                    let a = format!("{n:05x}").into_bytes();
+                    match reserve(inner, Key::Abstract(a.clone())) {
+                        Ok(b) => break (Name::Abstract(a), b),
+                        Err(Errno::EADDRINUSE) if tries < 0xfffff => {}
+                        Err(e) => return Err(e),
                     }
                     n = n.wrapping_add(1);
+                    tries += 1;
                 }
             }
-            Addr::Name(n) => {
-                if m.contains_key(&n) {
-                    return Err(Errno::EADDRINUSE);
+            Addr::Name(Name::Abstract(a)) => {
+                let b = reserve(inner, Key::Abstract(a.clone()))?;
+                (Name::Abstract(a), b)
+            }
+            Addr::Name(Name::Path(p)) => {
+                let flags = O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC;
+                let fd = crate::fs::openat(AT_FDCWD, &p, flags, 0o777).map_err(|e| {
+                    if e == Errno::EEXIST {
+                        Errno::EADDRINUSE
+                    } else {
+                        e
+                    }
+                })?;
+                let id = crate::fs::fstat(fd);
+                let _ = crate::fs::close(fd);
+                let _ = crate::fs::modes::mark_socket(&p);
+                match id.and_then(|s| reserve(inner, Key::File(s.dev, s.ino))) {
+                    Ok(b) => (Name::Path(p), b),
+                    Err(e) => {
+                        let _ = crate::fs::unlinkat(AT_FDCWD, &p, 0);
+                        return Err(e);
+                    }
                 }
-                if let Name::Path(p) = &n {
-                    let flags = O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC;
-                    let fd = crate::fs::openat(AT_FDCWD, p, flags, 0o777).map_err(|e| {
-                        if e == Errno::EEXIST {
-                            Errno::EADDRINUSE
-                        } else {
-                            e
-                        }
-                    })?;
-                    let _ = crate::fs::close(fd);
-                    let _ = crate::fs::modes::mark_socket(p);
-                }
-                n
             }
         };
-        m.insert(name.clone(), Arc::downgrade(self.used()));
         st.name = Some(name);
+        st.bound = Some(bound);
         Ok(())
     }
 
@@ -567,11 +783,11 @@ impl Socket {
         let Addr::Name(name) = addr else {
             return Err(Errno::EINVAL);
         };
-        let target = lookup(&name);
+        let key = key_of(&name);
+        let target = key.as_ref().ok().and_then(lookup);
+        let nonblock = file.status_flags() & O_NONBLOCK != 0;
         if self.inner.ty == SOCK_DGRAM {
-            if target.is_none()
-                && let Some(sink) = sink_at(&name)
-            {
+            if let Some(sink) = sink_at(&name) {
                 lock(&self.used().state).peer = Some(Peer {
                     rx: new_queue(),
                     name: Some(name),
@@ -579,16 +795,17 @@ impl Socket {
                 });
                 return Ok(());
             }
-            let t = target.ok_or_else(|| missing(&name))?;
-            if t.ty != SOCK_DGRAM {
-                return Err(Errno::EPROTOTYPE);
-            }
-            let mut st = lock(&self.used().state);
-            st.peer = Some(Peer {
-                rx: t.rx.clone(),
+            let rx = match target {
+                Some(t) if t.ty != SOCK_DGRAM => return Err(Errno::EPROTOTYPE),
+                Some(t) => t.rx.clone(),
+                None => self.call(&key?, &new_queue(), nonblock)?,
+            };
+            let old = lock(&self.used().state).peer.replace(Peer {
+                rx,
                 name: Some(name),
                 sink: None,
             });
+            drop(old);
             return Ok(());
         }
         {
@@ -609,7 +826,16 @@ impl Socket {
                     }
                     return self.connect_service(name, svc);
                 }
-                _ => return Err(missing(&name)),
+                _ => {
+                    let rx = self.call(&key?, &self.used().rx, nonblock)?;
+                    lock(&self.used().state).peer = Some(Peer {
+                        rx,
+                        name: Some(name),
+                        sink: None,
+                    });
+                    waitq::notify();
+                    return Ok(());
+                }
             },
         };
         if listener.ty != self.inner.ty {
@@ -626,7 +852,7 @@ impl Socket {
                 q.push_back(server.clone());
                 return Ok(Some(()));
             }
-            if file.status_flags() & O_NONBLOCK != 0 {
+            if nonblock {
                 return Err(Errno::EAGAIN);
             }
             Ok(None)
@@ -655,6 +881,65 @@ impl Socket {
         });
         waitq::notify();
         Ok(())
+    }
+
+    /// Connects to the socket `key` of another process: what comes from it
+    /// goes to `rx`. The queue that stands for that socket.
+    fn call(&self, key: &Key, rx: &QueueRef, nonblock: bool) -> SysResult<QueueRef> {
+        let from = lock(&self.used().state).name.clone();
+        let timeout = lock(&self.used().opts).sndtimeo;
+        let permit = Permit::new()?;
+        let deadline = waitq::deadline_in(timeout);
+        let (pipe, pid) = names::call(key, self.inner.ty, from.as_ref(), deadline, nonblock)?;
+        Channel::start(pipe, pid, rx, false, permit)
+    }
+
+    /// Where a datagram to `n` goes.
+    fn route(&self, n: &Name, nonblock: bool) -> SysResult<QueueRef> {
+        let key = key_of(n)?;
+        if let Some(t) = lookup(&key) {
+            if t.ty != SOCK_DGRAM {
+                return Err(Errno::EPROTOTYPE);
+            }
+            return Ok(t.rx.clone());
+        }
+        let known = {
+            let mut all = lock(&self.inner.routes);
+            let at = all.iter().position(|(k, _)| *k == key);
+            at.map(|i| all.remove(i).1)
+        };
+        // The socket may be closed, and its name another's now.
+        let live = known.filter(|q| {
+            refresh(q);
+            !lock(q).closed
+        });
+        let q = match live {
+            Some(q) => q,
+            None => self.call(&key, &new_queue(), nonblock)?,
+        };
+        let old = {
+            let mut all = lock(&self.inner.routes);
+            all.push((key, q.clone()));
+            (all.len() > MAX_ROUTES).then(|| all.remove(0))
+        };
+        drop(old);
+        Ok(q)
+    }
+
+    /// Takes what other processes have sent here, when nothing else waits:
+    /// a call that may not wait then sees it.
+    fn catch_up(&self) -> bool {
+        let sources: Vec<Arc<Channel>> = {
+            let q = lock(&self.inner.rx);
+            if !q.msgs.is_empty() {
+                return false;
+            }
+            q.sources.iter().filter_map(Weak::upgrade).collect()
+        };
+        for c in &sources {
+            c.pump();
+        }
+        !sources.is_empty()
     }
 
     /// Connects to a host [`Service`]: its end runs on a new thread.
@@ -756,27 +1041,33 @@ impl Socket {
         if flags & MSG_OOB != 0 {
             return Err(Errno::EOPNOTSUPP);
         }
+        if anc.fds.len() > SCM_MAX_FD {
+            return Err(Errno::EINVAL);
+        }
         let ty = self.inner.ty;
+        let named = match &to {
+            Some(Addr::Name(n)) if ty == SOCK_DGRAM => {
+                if lock(&self.used().state).shut_wr {
+                    return Err(Errno::EPIPE);
+                }
+                if let Some(sink) = sink_at(n) {
+                    sink(data);
+                    return Ok(data.len());
+                }
+                Some(self.route(n, nonblock(file, flags))?)
+            }
+            _ => None,
+        };
         let (rx, from) = {
             let st = lock(&self.used().state);
             if st.shut_wr {
                 return Err(Errno::EPIPE);
             }
             match (ty, to) {
-                (SOCK_DGRAM, Some(Addr::Name(n))) => {
-                    if lookup(&n).is_none()
-                        && let Some(sink) = sink_at(&n)
-                    {
-                        sink(data);
-                        return Ok(data.len());
-                    }
-                    let t = lookup(&n).ok_or_else(|| missing(&n))?;
-                    if t.ty != SOCK_DGRAM {
-                        return Err(Errno::EPROTOTYPE);
-                    }
-                    (t.rx.clone(), st.name.clone())
-                }
                 (SOCK_DGRAM, Some(Addr::Unnamed)) => return Err(Errno::EINVAL),
+                (SOCK_DGRAM, _) if named.is_some() => {
+                    (named.unwrap_or_else(new_queue), st.name.clone())
+                }
                 (_, Some(_)) if st.peer.is_some() => return Err(Errno::EISCONN),
                 _ => match &st.peer {
                     Some(Peer {
@@ -797,17 +1088,87 @@ impl Socket {
         }
         let timeout = lock(&self.used().opts).sndtimeo;
         let deadline = waitq::deadline_in(timeout);
+        let gone = if ty == SOCK_DGRAM {
+            Errno::ECONNREFUSED
+        } else {
+            Errno::EPIPE
+        };
         let mut fds = Some(anc.fds);
+        // The descriptors, opened in the process of the other socket.
+        let mut sending: Option<Sending> = None;
         let mut done = 0usize;
         loop {
+            let far = lock(&rx).remote.as_ref().map(|r| r.0.clone());
+            if let Some(c) = &far {
+                // What that side has read or shut down since.
+                c.pump();
+                if sending.is_none()
+                    && let Some(files) = &fds
+                    && !files.is_empty()
+                {
+                    // Not for a call that fails for want of room.
+                    waitq::wait_until(deadline, || {
+                        let q = lock(&rx);
+                        if q.closed || fits_now(&q, ty, data.len()) {
+                            return Ok(Some(()));
+                        }
+                        if nonblock(file, flags) {
+                            return Err(Errno::EAGAIN);
+                        }
+                        Ok(None)
+                    })
+                    .map_err(|e| match e {
+                        Errno::ETIMEDOUT => Errno::EAGAIN,
+                        e => e,
+                    })?;
+                    match Sending::new(c.pid(), files) {
+                        Ok(s) => sending = Some(s),
+                        Err(e) => {
+                            // Its process may just have ended.
+                            c.pump();
+                            return Err(if lock(&rx).closed { gone } else { e });
+                        }
+                    }
+                }
+            }
             let r = waitq::wait_until(deadline, || {
                 let mut q = lock(&rx);
                 if q.closed {
-                    return Err(if ty == SOCK_DGRAM {
-                        Errno::ECONNREFUSED
+                    return Err(gone);
+                }
+                if q.deaf {
+                    return Err(Errno::EPIPE);
+                }
+                if ty == SOCK_STREAM && data.is_empty() {
+                    // Nothing to read, and nothing carries descriptors.
+                    return Ok(Some(0));
+                }
+                if let Some(c) = &far {
+                    let left = data.len() - done;
+                    if !fits_now(&q, ty, left) {
+                        if nonblock(file, flags) {
+                            return Err(Errno::EAGAIN);
+                        }
+                        return Ok(None);
+                    }
+                    let files = sending.as_ref().map_or(&[][..], |s| &s.fds);
+                    let (head, over) = channel::head_of(from.as_ref(), files);
+                    let n = if ty == SOCK_STREAM {
+                        left.min(q.cap.saturating_sub(q.bytes + over).max(1))
                     } else {
-                        Errno::EPIPE
-                    });
+                        left
+                    };
+                    if !c.send(head, &data[done..done + n]) {
+                        q.closed = true;
+                        return Err(gone);
+                    }
+                    q.bytes += n + over;
+                    // They are the other process's now.
+                    if let Some(s) = &mut sending {
+                        s.fds.clear();
+                    }
+                    fds = None;
+                    return Ok(Some(n));
                 }
                 let free = q.cap.saturating_sub(q.bytes);
                 let left = data.len() - done;
@@ -827,6 +1188,7 @@ impl Socket {
                         read: 0,
                         fds: fds.take().unwrap_or_default(),
                         from: from.clone(),
+                        ..Msg::default()
                     });
                     q.bytes += n;
                     return Ok(Some(n));
@@ -854,9 +1216,15 @@ impl Socket {
 
     /// `recvmsg` of up to `max` bytes.
     pub fn recv(&self, file: &OpenFile, max: usize, flags: i32) -> SysResult<Received> {
-        let r = self.recv_here(file, max, flags);
+        let mut r = self.recv_here(file, max, flags);
         if r.as_ref().err() != Some(&Errno::EAGAIN) || !nonblock(file, flags) {
             return r;
+        }
+        if self.catch_up() {
+            r = self.recv_here(file, max, flags);
+            if r.as_ref().err() != Some(&Errno::EAGAIN) {
+                return r;
+            }
         }
         // Nothing has come, but the other process may have sent something
         // before what brought the caller here (the end of a pipe's data).
@@ -889,6 +1257,7 @@ impl Socket {
         let timeout = lock(&self.used().opts).rcvtimeo;
         let passcred = lock(&self.used().opts).passcred;
         let mut out = Received::default();
+        let mut sender = 0;
         let r = waitq::wait_until(waitq::deadline_in(timeout), || {
             let shut_rd = lock(&self.used().state).shut_rd;
             let mut q = lock(&self.used().rx);
@@ -911,6 +1280,7 @@ impl Socket {
                 let mut i = 0;
                 while i < q.msgs.len() && out.data.len() < max {
                     let m = &mut q.msgs[i];
+                    sender = m.pid;
                     // Descriptors belong to the first byte of their message;
                     // a read ends after the message that carried them.
                     let start = m.read;
@@ -952,6 +1322,8 @@ impl Socket {
                         read: 0,
                         fds: m.fds.clone(),
                         from: m.from.clone(),
+                        pid: m.pid,
+                        held: None,
                     }
                 } else {
                     let m = q.msgs.pop_front().unwrap_or_default();
@@ -966,6 +1338,7 @@ impl Socket {
                     }
                 }
                 out.data = m.data[..m.data.len().min(max)].to_vec();
+                sender = m.pid;
                 out.fds = m.fds;
                 out.from = m.from;
                 Ok(Some(()))
@@ -981,7 +1354,10 @@ impl Socket {
             waitq::notify();
         }
         if passcred {
-            out.cred = Some(own_cred());
+            let (own, uid, gid) = own_cred();
+            // The processes of an app have one uid.
+            let pid = if sender == 0 { own } else { sender as i32 };
+            out.cred = Some((pid, uid, gid));
         }
         Ok(out)
     }
@@ -995,16 +1371,28 @@ impl Socket {
         if st.peer.is_none() && self.inner.ty != SOCK_DGRAM {
             return Err(Errno::ENOTCONN);
         }
+        let peer = st.peer.as_ref().filter(|_| self.inner.ty != SOCK_DGRAM);
+        if let Some(p) = peer {
+            let mut q = lock(&p.rx);
+            // The other side writes to this one's queue.
+            if how != SHUT_WR
+                && !st.shut_rd
+                && let Some(r) = &q.remote
+            {
+                r.0.deaf();
+            }
+            if how != SHUT_RD {
+                q.end();
+            }
+        }
         if how != SHUT_WR {
             st.shut_rd = true;
+            if self.inner.ty != SOCK_DGRAM {
+                lock(&self.inner.rx).deaf = true;
+            }
         }
         if how != SHUT_RD {
             st.shut_wr = true;
-            if self.inner.ty != SOCK_DGRAM
-                && let Some(p) = &st.peer
-            {
-                lock(&p.rx).eof = true;
-            }
         }
         drop(st);
         waitq::notify();
@@ -1044,11 +1432,12 @@ impl Socket {
             SO_RCVTIMEO => tv(o.rcvtimeo),
             SO_SNDTIMEO => tv(o.sndtimeo),
             SO_PEERCRED => {
-                let connected = lock(&self.used().state).peer.is_some();
-                let (pid, uid, gid) = if connected {
-                    own_cred()
-                } else {
-                    (0, u32::MAX, u32::MAX)
+                // As Windows says who is there, and one uid for the app.
+                let peer = lock(&self.used().state).peer.as_ref().map(Peer::pid);
+                let (_, uid, gid) = own_cred();
+                let (pid, uid, gid) = match peer {
+                    Some(pid) => (pid, uid, gid),
+                    None => (0, u32::MAX, u32::MAX),
                 };
                 let mut v = pid.to_ne_bytes().to_vec();
                 v.extend_from_slice(&uid.to_ne_bytes());
@@ -1124,14 +1513,20 @@ impl Socket {
     }
 }
 
-/// The error for connecting to a name nobody listens on.
-fn missing(n: &Name) -> Errno {
-    match n {
-        Name::Path(p) => match crate::fs::fstatat(AT_FDCWD, p, 0) {
-            Ok(_) => Errno::ECONNREFUSED,
-            Err(e) => e,
-        },
-        Name::Abstract(_) => Errno::ECONNREFUSED,
+/// Whether a message of `len` bytes (a part of it, on a stream) may go now to
+/// the socket of another process that `q` stands for.
+fn fits_now(q: &Queue, ty: i32, len: usize) -> bool {
+    // One alone always may.
+    let over = wire::overhead(0);
+    let need = if ty == SOCK_STREAM { 1 } else { len };
+    q.bytes == 0 || q.bytes + over + need <= q.cap
+}
+
+/// Takes what the socket that `q` stands for has said since.
+fn refresh(q: &QueueRef) {
+    let c = lock(q).remote.as_ref().map(|r| r.0.clone());
+    if let Some(c) = c {
+        c.pump();
     }
 }
 
@@ -1176,6 +1571,7 @@ impl FileOps for Socket {
                 if lock(&self.used().state).backlog.is_some() {
                     return Err(Errno::EINVAL);
                 }
+                self.catch_up();
                 let q = lock(&self.used().rx);
                 let n = if self.inner.ty == SOCK_DGRAM {
                     q.msgs.front().map_or(0, |m| m.data.len())
@@ -1197,13 +1593,28 @@ impl FileOps for Socket {
     }
 
     fn poll(&self) -> u32 {
-        let st = lock(&self.used().state);
+        self.used();
+        self.catch_up();
+        let full = {
+            let st = lock(&self.inner.state);
+            let p = st.peer.as_ref().map(|p| p.rx.clone());
+            p.filter(|q| {
+                let q = lock(q);
+                q.remote.is_some() && !fits_now(&q, SOCK_STREAM, 1)
+            })
+        };
+        if let Some(q) = full {
+            refresh(&q);
+        }
+        let st = lock(&self.inner.state);
         if let Some((q, _)) = &st.backlog {
             return if q.is_empty() { 0 } else { POLLIN | POLLRDNORM };
         }
         let mut ev = 0;
+        let ended;
         {
             let q = lock(&self.used().rx);
+            ended = q.eof;
             if !q.msgs.is_empty() {
                 ev |= POLLIN | POLLRDNORM;
             }
@@ -1219,8 +1630,18 @@ impl FileOps for Socket {
                         ev |= POLLHUP;
                     }
                     ev |= POLLOUT | POLLWRNORM;
-                } else if q.bytes < q.cap && !st.shut_wr {
-                    ev |= POLLOUT | POLLWRNORM;
+                } else if !st.shut_wr {
+                    let room = match &q.remote {
+                        Some(_) => fits_now(&q, SOCK_STREAM, 1),
+                        None => q.bytes < q.cap,
+                    };
+                    if room || q.deaf {
+                        ev |= POLLOUT | POLLWRNORM;
+                    }
+                }
+                // The other side shut both directions down.
+                if q.deaf && ended && self.inner.ty != SOCK_DGRAM {
+                    ev |= POLLHUP;
                 }
             }
             None if self.inner.ty == SOCK_DGRAM => ev |= POLLOUT | POLLWRNORM,

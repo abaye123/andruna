@@ -27,11 +27,9 @@ use std::sync::{Arc, Mutex};
 
 use andruna_lx::errno::{Errno, SysResult};
 use andruna_lx::fd::{FDS, FileOps, OpenFile};
-use andruna_lx::fs::file::RegularFile;
-use andruna_lx::hostsock;
 use andruna_lx::linux::fcntl::O_RDWR;
 use andruna_lx::linux::stat::{S_IFCHR, StatData};
-use andruna_lx::shm::Shm;
+use andruna_lx::passed;
 
 use andruna_binder::sys;
 use andruna_binder::transport::*;
@@ -340,80 +338,16 @@ impl Conn {
     }
 }
 
-/// What a handle passed in a transaction is, as its sender says (the high
-/// half of the object's value). The receiver believes it: a call on a
-/// handle of another process, even one that asks for its type, can be made
-/// to wait for as long as that process likes, and would hold up a Binder
-/// thread. A false claim gives a descriptor that fails when it is used.
-mod kind {
-    /// A file or a shared memory section, which are told apart without
-    /// touching the file.
-    pub const FILE: u32 = 0;
-    pub const PIPE_READ: u32 = 1;
-    pub const PIPE_WRITE: u32 = 2;
-    pub const SOCKET: u32 = 3;
-    pub const FRAMED_SOCKET: u32 = 4;
-}
-
-/// The Windows handle of descriptor `fd` and its [`kind`], for passing it
-/// in a transaction.
-///
-/// A regular file passes its file handle; a shared memory object
-/// (`memfd`, ashmem) passes its section, so the receiver maps the same
-/// pages (read-only when the object is write-sealed); a pipe or a
-/// sequenced-packet socket becomes one between processes (ADR 0260). What
-/// has to stay open until the broker has the handle goes to `keep`.
+/// The value of descriptor `fd` in a transaction: its Windows handle, and in
+/// the high half what that is ([`passed::kind`]). What has to stay open until
+/// the broker has the handle goes to `keep`.
 fn fd_handle(fd: i32, keep: &mut Vec<Box<dyn Any>>) -> Option<u64> {
     let f = FDS.get(fd).ok()?;
-    let value = |h: usize, kind: u32| {
-        u32::try_from(h)
-            .ok()
-            .map(|h| u64::from(kind) << 32 | u64::from(h))
-    };
-    if let Some((h, k)) = hostsock::export(&f) {
-        let v = std::os::windows::io::AsRawHandle::as_raw_handle(&h) as usize;
-        keep.push(Box::new(h));
-        return value(
-            v,
-            match k {
-                hostsock::Kind::Plain => kind::SOCKET,
-                hostsock::Kind::Framed => kind::FRAMED_SOCKET,
-            },
-        );
-    }
-    let any: &dyn Any = f.ops();
-    if let Some(end) = any.downcast_ref::<andruna_lx::pipe::PipeEnd>() {
-        let h = end.export().ok()?;
-        let v = h.raw().0 as usize;
-        keep.push(Box::new(h));
-        return value(
-            v,
-            if end.is_write_end() {
-                kind::PIPE_WRITE
-            } else {
-                kind::PIPE_READ
-            },
-        );
-    }
-    if let Some(held) = any.downcast_ref::<andruna_lx::handles::HeldHandle>() {
-        // Opened only to be passed on (an InputChannel's pipe in the
-        // system server), from sysd: it may be asked what it is.
-        let h = held.raw_handle();
-        return value(
-            h as usize,
-            if hostsock::is_host_socket_handle(h) {
-                kind::SOCKET
-            } else {
-                kind::FILE
-            },
-        );
-    }
-    let h = if let Some(rf) = any.downcast_ref::<RegularFile>() {
-        rf.raw_handle()
-    } else {
-        any.downcast_ref::<Shm>()?.export_raw().ok()?
-    };
-    value(h.0 as usize, kind::FILE)
+    let e = passed::export(&f)?;
+    let h = u32::try_from(e.handle.0 as usize).ok()?;
+    let v = u64::from(e.kind) << 32 | u64::from(h);
+    keep.push(Box::new(e));
+    Some(v)
 }
 
 /// A descriptor for a handle the broker duplicated into this process.
@@ -423,34 +357,9 @@ fn install_fd(v: u64) -> i32 {
         return -1;
     }
     let handle = windows::Win32::Foundation::HANDLE(h as usize as *mut _);
-    let k = (v >> 32) as u32;
-    match k {
-        kind::SOCKET | kind::FRAMED_SOCKET => {
-            // SAFETY: as below; the handle is owned from here on.
-            let owned = unsafe { std::os::windows::io::FromRawHandle::from_raw_handle(handle.0) };
-            let k = if k == kind::SOCKET {
-                hostsock::Kind::Plain
-            } else {
-                hostsock::Kind::Framed
-            };
-            return hostsock::adopt_handle(owned, k, true, 0).unwrap_or(-1);
-        }
-        kind::PIPE_READ | kind::PIPE_WRITE => {
-            // SAFETY: as below; the handle is owned from here on.
-            let file = unsafe { andruna_lx::pipe::adopt(handle, k == kind::PIPE_WRITE) };
-            return FDS.insert(file, true, 0).unwrap_or(-1);
-        }
-        _ => {}
-    }
     // SAFETY: the broker duplicated the handle into this process for this
-    // transaction; nothing else owns it. A section becomes a shared memory
-    // object, anything else a file.
-    let ops: Box<dyn FileOps> = match unsafe { Shm::adopt_raw(handle) } {
-        Some(shm) => Box::new(shm),
-        // SAFETY: as above; the handle was not taken.
-        None => Box::new(unsafe { RegularFile::from_raw_handle(handle) }),
-    };
-    let file = Arc::new(OpenFile::new(ops, O_RDWR));
+    // transaction; nothing else owns it.
+    let file = unsafe { passed::adopt(handle, (v >> 32) as u32, O_RDWR) };
     FDS.insert(file, true, 0).unwrap_or(-1)
 }
 

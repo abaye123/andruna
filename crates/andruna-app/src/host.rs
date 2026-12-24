@@ -875,6 +875,8 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
                 e.0
             );
         }
+        // And connect to each other's sockets by name (ADR 0272).
+        andruna_lx::socket::join(&a.package);
         let profile = if a.google_sign_in {
             host::SIGN_IN_WEBVIEW_PROFILE
         } else {

@@ -48,6 +48,7 @@ pub mod inotify;
 pub mod linux;
 pub mod mem;
 pub mod netlink;
+pub mod passed;
 pub mod pipe;
 pub mod poll;
 pub mod process;
