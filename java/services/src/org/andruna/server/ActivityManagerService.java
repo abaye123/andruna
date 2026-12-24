@@ -62,7 +62,8 @@ import java.util.Optional;
  * caller's own and other packages' exported ones, their processes started
  * through sysd (startService, stopService, stopServiceToken,
  * bindService, bindServiceInstance, unbindService, publishService,
- * unbindFinished: {@link AppServices}); getMyMemoryState (the process
+ * unbindFinished, getServices (the caller's own): {@link AppServices});
+ * getMyMemoryState (the process
  * state from its activities and services); getHistoricalProcessExitReasons
  * ({@link ExitRecords}); setRequestedOrientation;
  * frozenBinderTransactionDetected (no app is ever frozen). Other methods:
@@ -1140,6 +1141,16 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             list.add(info);
         }
         return list;
+    }
+
+    /**
+     * getRunningServices: the caller's own services, as Android answers an
+     * app without REAL_GET_TASKS since API 26. Never null: apps go through
+     * the list without a check to see whether their service runs.
+     */
+    @Override
+    public List<ActivityManager.RunningServiceInfo> getServices(int maxNum, int flags) {
+        return mAppServices.running(Binder.getCallingUid(), maxNum);
     }
 
     /**

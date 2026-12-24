@@ -641,6 +641,10 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == EmptyManagers.VPN_REQUEST) {
+            EmptyManagers.VPN_ANSWER.complete(resultCode);
+            return;
+        }
         if (requestCode == ADD_ACCOUNT_REQUEST) {
             report("add_account_result code=" + resultCode + " waited="
                     + (android.os.SystemClock.uptimeMillis() - mAccountAsked >= 1000));
@@ -1240,5 +1244,7 @@ public class MainActivity extends Activity {
             vt.recycle();
             return "moving_right=" + (x > 5000f);
         });
+        AnsweredCalls.run(this);
+        EmptyManagers.run(this);
     }
 }

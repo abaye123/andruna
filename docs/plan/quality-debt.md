@@ -852,6 +852,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Audio focus details** - no delayed focus (AUDIOFOCUS_FLAG_DELAY_OK) and
   no external focus policy; the duck ramp is 250 ms for every usage.
   Proper: as apps need them. (ADR 0115)
+- **MediaRouter2 after a change of the output** - a registered router hears
+  of a new default output with the next volume change, not with the change
+  itself. Proper: the audio port events (AudioPortEventHandler) in the
+  system server. (java/services MediaRouterService)
+- **WindowId focus observers** - `View.getWindowId` gives the window's
+  identity and its focus now; `WindowId.FocusObserver` is accepted and not
+  called. Proper: the task window's and its dialogs' focus changes from
+  WindowSession. (java/services WindowSession)
 - **Surround Opus** - Ogg Opus with channel mapping family 1 (more than two
   channels) fails as unsupported: the Opus crate does not export the
   multistream decoder. Proper: the multistream decoder. (ADR 0126)
@@ -1768,14 +1776,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (no media.metrics service runs);
   Windows' assistive technology is not bridged to accessibility;
   `ACTION_BATTERY_CHANGED` is current when read but
-  not sent on changes; a change of an app's own locales reaches a process
+  not sent on changes; the form of address an app sets for itself
+  (`GrammaticalInflectionManager`) is not kept and changes no
+  configuration; an app's VPN is declined and the PC's USB devices are not
+  offered to apps; a change of an app's own locales reaches a process
   of the app without a running activity only at its next activity or
   process; an activity that handles `locale` gets the new resources but
   its `onConfigurationChanged` was not seen to run in the services test
   (the change was sent as an activity configuration change; the cause in
   the client is not found yet). Proper:
   the battery broadcast on sysd's power
-  line, the process configuration sent to every process of the package,
+  line, the form of address kept like the locales, the process
+  configuration sent to every process of the package,
   the handled locale change reaching `onConfigurationChanged` (then
   check `changed=true` in `system_services.rs` again).
 

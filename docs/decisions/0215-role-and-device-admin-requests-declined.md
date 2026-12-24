@@ -41,3 +41,9 @@ sees nothing.
   [ADR 0202](0202-settings-pages-andruna-answers-itself.md): the user cannot
   act on it, and the device's own screen shows nothing either.
 - `ActivityNotFoundException` (before): honest, but the app ends.
+
+## Amendment, 2026-12-23: becoming the VPN
+
+`VpnService.prepare` hands the app an intent for the system's own dialog,
+by its component. No app can be the PC's VPN, so starting it is declined in
+the same way: `RESULT_CANCELED`, as when the user says no.

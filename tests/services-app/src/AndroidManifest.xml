@@ -23,7 +23,7 @@
         </intent>
     </queries>
     <!-- Cleartext: Network.openConnection to a server of this process. -->
-    <application android:label="Services" android:hasCode="true"
+    <application android:label="Services" android:hasCode="true" android:appCategory="game"
         android:usesCleartextTraffic="true">
         <!-- Optional, as Waze declares it: the package manager still puts
              the library on the class path, as a builtin SharedLibraryInfo. -->
