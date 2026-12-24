@@ -2642,6 +2642,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   its alarm comes 5 s later (Android's shortest time) and sysd waits 1 s.
   Proper: the system server says that an alarm of the app is due.
   (crates/andruna-sysd/src/supervisor.rs `tell_closed`)
+- **An app that finishes its screen and ends its process** may start the
+  activity below it when that one never launched. Whether Android does too is
+  not checked. Proper: compare on a device, then keep or drop it in
+  `Tasks.processDied`.
+- **A start while the reason of a process's end is awaited** can lose its
+  intent when it goes to an activity that waits to start again. Proper: skip
+  the activities whose request changed since the loss
+  (`ActivityTaskManagerService.startAgain`).
 
 ## Several windows per app (ADR 0270)
 
