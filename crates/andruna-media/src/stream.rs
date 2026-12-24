@@ -1345,6 +1345,7 @@ mod tests {
     /// On this PC's own output, with silence: the position runs at the
     /// speed, across a change, and ends at the last frame.
     #[test]
+    #[ignore = "opens this PC's audio output; run it by name"]
     fn a_speed_on_the_real_output() {
         let cfg = silent(48_000, false).sh.cfg;
         let Ok(s) = Stream::open(cfg) else { return };
