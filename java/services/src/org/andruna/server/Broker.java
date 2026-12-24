@@ -44,6 +44,12 @@ public final class Broker {
     private final java.util.concurrent.CopyOnWriteArrayList<Consumer<BrokerCodec.Message>>
             mNotices = new java.util.concurrent.CopyOnWriteArrayList<>();
 
+    /** Listeners of every channel, whenever it connects. */
+    private static final java.util.concurrent.CopyOnWriteArrayList<Consumer<BrokerCodec.Message>>
+            sStanding = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** The last SCREEN_READER notice, which can come before its listener. */
+    private static BrokerCodec.Message sScreenReader;
+
     private Broker(FileDescriptor fd) {
         mFd = fd;
     }
@@ -135,6 +141,46 @@ public final class Broker {
     /** Adds a listener of sysd's notices (each service its kinds). */
     public void addNoticeListener(Consumer<BrokerCodec.Message> l) {
         mNotices.addIfAbsent(l);
+    }
+
+    /**
+     * Adds a listener of the notices of every channel, also one that is not
+     * connected yet; it is told at once whether a screen reader runs.
+     */
+    static void addStandingListener(Consumer<BrokerCodec.Message> l) {
+        BrokerCodec.Message last;
+        synchronized (sStanding) {
+            sStanding.add(l);
+            last = sScreenReader;
+        }
+        if (last != null) {
+            l.accept(last);
+        }
+    }
+
+    private void notice(BrokerCodec.Message m) {
+        List<Consumer<BrokerCodec.Message>> all;
+        synchronized (sStanding) {
+            if (m.kind == BrokerCodec.SCREEN_READER) {
+                sScreenReader = m;
+            }
+            all = new java.util.ArrayList<>(sStanding);
+        }
+        all.addAll(mNotices);
+        for (Consumer<BrokerCodec.Message> l : all) {
+            try {
+                l.accept(m);
+            } catch (RuntimeException e) {
+                Slog.w(TAG, "notice listener failed", e);
+            }
+        }
+    }
+
+    /** Sends {@code call}, a kind sysd does not answer. */
+    void post(BrokerCodec.Message call) throws IOException {
+        long seq = mPending.add();
+        mPending.remove(seq);
+        write(BrokerCodec.parts(call.kind, seq, BrokerCodec.body(call)));
     }
 
     /** The caller of the current Binder call, for a call to sysd. */
@@ -245,13 +291,7 @@ public final class Broker {
                 continue;
             }
             if (m.seq == 0) {
-                for (Consumer<BrokerCodec.Message> l : mNotices) {
-                    try {
-                        l.accept(m);
-                    } catch (RuntimeException e) {
-                        Slog.w(TAG, "notice listener failed", e);
-                    }
-                }
+                notice(m);
                 continue;
             }
             if (!mPending.offer(m)) {

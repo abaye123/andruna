@@ -14,5 +14,6 @@ pub mod swapchain;
 pub mod time;
 pub mod toast;
 pub mod uia;
+pub mod uia_app;
 pub mod vsync;
 pub mod win;

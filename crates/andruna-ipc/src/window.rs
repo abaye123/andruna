@@ -60,12 +60,16 @@
 //!    window's surface exists (a dialog, a popup; ADR 0108): sysd sends
 //!    [`ToApp::LayoutSurface`], [`ToApp::DimSurface`] and
 //!    [`ToApp::RemoveSurface`] for it.
-//! 7. sysd: [`ToApp::Close`]; app: [`FromApp::Destroyed`] when the window
+//! 7. Any time: the app asks for its windows' accessibility tree
+//!    ([`FromApp::Accessibility`]) and sysd passes on what the system
+//!    server's service says ([`ToApp::Accessibility`], ADR 0269).
+//! 8. sysd: [`ToApp::Close`]; app: [`FromApp::Destroyed`] when the window
 //!    is gone. The window also ends with the process.
 
 use std::fmt;
 use std::io::{self, Read, Write};
 
+use crate::account::Secret;
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the window channel protocol. 2: the report button's names in
@@ -131,6 +135,7 @@ mod kind {
     pub const REMOVE_SURFACE: u16 = 0x0215;
     pub const PASS_FOREGROUND: u16 = 0x0220;
     pub const JOYSTICK: u16 = 0x0221;
+    pub const ACCESSIBILITY: u16 = 0x0222;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -151,6 +156,7 @@ mod kind {
     pub const SURFACE_ADDED: u16 = 0x0291;
     pub const JOYSTICK_ANCHOR: u16 = 0x0292;
     pub const REPORT_PROBLEM: u16 = 0x0293;
+    pub const ACCESSIBILITY_REQUEST: u16 = 0x0294;
 }
 
 // ---------------------------------------------------------------------------
@@ -487,6 +493,9 @@ pub enum ToApp {
     /// The window's joystick (ADR 0228): on with these settings, or off
     /// (`None`). Sent after [`ToApp::Spec`] when on, and on each change.
     Joystick(Option<Joystick>),
+    /// An encoded [`crate::accessibility::Update`] (ADR 0269). The app
+    /// checks it: it says what the app's own views said.
+    Accessibility(Secret),
     /// The focused editor took the text of [`FromApp::ImeCommit`] `id`.
     ImeCommitted {
         id: u32,
@@ -577,6 +586,8 @@ pub enum FromApp {
     /// menu (ADR 0261). It carries nothing: sysd knows the app, takes the
     /// picture of its window itself and asks whether the user is there.
     ReportProblem,
+    /// An encoded [`crate::accessibility::Request`] (ADR 0269).
+    Accessibility(Secret),
     /// The user chose the joystick's center in the window (ADR 0228):
     /// fractions (0 to 1) of the app window's width and height.
     JoystickAnchor {
@@ -1061,6 +1072,11 @@ impl ToApp {
                 w.0
             }
             Self::Focus => W::new(kind::FOCUS).0,
+            Self::Accessibility(b) => {
+                let mut w = W::new(kind::ACCESSIBILITY);
+                w.0.extend_from_slice(b.expose());
+                w.0
+            }
             Self::Joystick(j) => {
                 let mut w = W::new(kind::JOYSTICK);
                 match j {
@@ -1253,6 +1269,7 @@ impl ToApp {
             }),
             kind::FOCUS => Self::Focus,
             kind::PASS_FOREGROUND => Self::PassForeground { pid: r.u32()? },
+            kind::ACCESSIBILITY => Self::Accessibility(Secret::new(r.take(r.0.len())?.to_vec())),
             kind::JOYSTICK => Self::Joystick(r.opt(|r| {
                 Ok(Joystick {
                     anchor_x: r.f32()?,
@@ -1361,6 +1378,11 @@ impl FromApp {
             Self::CloseRequested => W::new(kind::CLOSE_REQUESTED).0,
             Self::LocationIndicator => W::new(kind::LOCATION_INDICATOR).0,
             Self::ReportProblem => W::new(kind::REPORT_PROBLEM).0,
+            Self::Accessibility(b) => {
+                let mut w = W::new(kind::ACCESSIBILITY_REQUEST);
+                w.0.extend_from_slice(b.expose());
+                w.0
+            }
             Self::JoystickAnchor { x, y } => {
                 let mut w = W::new(kind::JOYSTICK_ANCHOR);
                 w.f32(*x);
@@ -1522,6 +1544,10 @@ impl FromApp {
             kind::CLOSE_REQUESTED => Self::CloseRequested,
             kind::LOCATION_INDICATOR => Self::LocationIndicator,
             kind::REPORT_PROBLEM => Self::ReportProblem,
+            // The rest of the frame, checked by `validate`.
+            kind::ACCESSIBILITY_REQUEST => {
+                Self::Accessibility(Secret::new(r.take(r.0.len())?.to_vec()))
+            }
             kind::JOYSTICK_ANCHOR => Self::JoystickAnchor {
                 x: r.f32()?,
                 y: r.f32()?,
@@ -1709,6 +1735,9 @@ impl FromApp {
                 }
                 _ => Ok(()),
             },
+            Self::Accessibility(b) => crate::accessibility::Request::decode(b.expose())
+                .map(|_| ())
+                .map_err(|_| Invalid::Field("accessibility")),
         }
     }
 }

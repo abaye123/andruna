@@ -2641,6 +2641,7 @@ impl Supervisor {
                 .with_share(self.share().clone())
                 .with_pictures(self.pictures())
                 .with_drags(self.drags().clone())
+                .with_windows(self.windows.clone())
                 .with_print(self.print().clone())
                 .with_nfc_readers(self.nfc_readers())
                 .with_speech(self.speech.clone())

@@ -209,6 +209,47 @@ public final class WindowSession extends UnsupportedIWindowSession
         return out;
     }
 
+    /** A shown window, for the accessibility service. */
+    static final class Shown {
+        final IBinder window;
+        final CharSequence title;
+        /** Relative to the task window. */
+        final Rect frame;
+        final boolean main;
+        final boolean modal;
+        final boolean focusable;
+
+        Shown(State s, TaskWindows.Window task) {
+            window = s.window.asBinder();
+            title = s.title;
+            frame = new Rect(s.frame);
+            frame.offset(-task.left, -task.top);
+            main = s.child < 0;
+            modal = s.modal;
+            focusable = s.attrs == null
+                    || (s.attrs.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
+        }
+    }
+
+    /** The shown windows of {@code run} in its task window {@code task}, top first. */
+    static List<Shown> shownWindows(ProcessRun run, TaskWindows.Window task) {
+        List<State> shown = new java.util.ArrayList<>();
+        List<Shown> out = new java.util.ArrayList<>();
+        synchronized (mStates) {
+            for (State s : mStates.values()) {
+                if (run.equals(s.run) && s.window != null && s.surface >= 0 && s.frame != null) {
+                    shown.add(s);
+                }
+            }
+            shown.sort(java.util.Comparator.comparingInt((State s) -> s.child >= 0 ? s.z : -1)
+                    .reversed());
+            for (State s : shown) {
+                out.add(new Shown(s, task));
+            }
+        }
+        return out;
+    }
+
     /** The package of the caller's window {@code window}; an exception when it is not. */
     private String ownWindow(IWindow window) {
         State s;

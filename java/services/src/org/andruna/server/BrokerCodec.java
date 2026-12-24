@@ -89,6 +89,8 @@ public final class BrokerCodec {
     public static final int NFC = 0x0341;
     /** A request of the text to speech service (ADR 0239): caller, SpeechWire bytes. */
     public static final int SPEECH = 0x0343;
+    /** AccessibilityWire update bytes for an app's windows; it has no reply (ADR 0269). */
+    public static final int ACCESSIBILITY_UPDATE = 0x0344;
     /**
      * An intent's URI for Windows' handler of its scheme (ADR 0160):
      * {@code uri}, and {@code flag} to open it (else only asked whether
@@ -180,6 +182,10 @@ public final class BrokerCodec {
     public static final int MEDIA_REPLY = 0x03A3;
     /** Files in the apps' folders came, went or changed. */
     public static final int MEDIA_CHANGED = 0x03C7;
+    /** AccessibilityWire request bytes of the process {@code name} {@code request} (ADR 0269). */
+    public static final int ACCESSIBILITY = 0x03C8;
+    /** {@code flag}: a screen reader runs in Windows. */
+    public static final int SCREEN_READER = 0x03C9;
     /** Windows' contacts changed, or were turned on or off there. */
     public static final int CONTACTS_CHANGED = 0x03C6;
     /**
@@ -758,7 +764,10 @@ public final class BrokerCodec {
                     PASSWORDS_REPLY, CONTACTS_REPLY, MEDIA_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY,
                     NFC_EVENT, SPEECH_REPLY ->
                     w.bytes(m.data);
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH ->
+            case ACCESSIBILITY -> w.str(m.name).u32(m.request).bytes(m.data);
+            case SCREEN_READER -> w.bool(m.flag);
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH,
+                    ACCESSIBILITY_UPDATE ->
                     w.caller(m.caller).bytes(m.data);
             case ACCOUNTS_CHANGED, PASSWORDS_CHANGED, CONTACTS_CHANGED, MEDIA_CHANGED -> { }
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
@@ -1137,7 +1146,14 @@ public final class BrokerCodec {
                     PASSWORDS_REPLY, CONTACTS_REPLY, MEDIA_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY,
                     NFC_EVENT, SPEECH_REPLY ->
                     m.data = r.bytes();
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH -> {
+            case ACCESSIBILITY -> {
+                m.name = r.str();
+                m.request = r.u32();
+                m.data = r.bytes();
+            }
+            case SCREEN_READER -> m.flag = r.bool();
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH,
+                    ACCESSIBILITY_UPDATE -> {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }

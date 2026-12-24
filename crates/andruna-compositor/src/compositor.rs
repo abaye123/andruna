@@ -45,7 +45,7 @@ use crate::sys::gfx::{
 use crate::sys::shm::EventWatch;
 use crate::sys::toast::Tooltip;
 use crate::sys::win::{self, Hwnd, Msg};
-use crate::sys::{capture, dmanip, ime, pointer, shell, uia, vsync};
+use crate::sys::{capture, dmanip, ime, pointer, shell, uia, uia_app, vsync};
 use crate::wire::{ChildGeometry, SurfaceMessage, WireConfiguration};
 
 pub use crate::sys::vsync::TargetId;
@@ -2556,6 +2556,7 @@ fn relayout(h: Hwnd) {
             w.chrome = std::mem::take(&mut w.chrome).without(Button::Report);
         }
         uia::set(h, &w.chrome.buttons, &w.spec.chrome_text);
+        uia_app::set_content(h.0, layout.content, layout.scale);
         let caption = Caption {
             width: size.width,
             height: caption_px,

@@ -125,6 +125,7 @@ mod kind {
     pub const PASSWORDS: u16 = 0x037B;
     pub const CONTACTS: u16 = 0x037F;
     pub const SPEECH: u16 = 0x0343;
+    pub const ACCESSIBILITY_UPDATE: u16 = 0x0344;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -166,6 +167,8 @@ mod kind {
     pub const PASSWORDS_CHANGED: u16 = 0x03C5;
     pub const CONTACTS_CHANGED: u16 = 0x03C6;
     pub const MEDIA_CHANGED: u16 = 0x03C7;
+    pub const ACCESSIBILITY: u16 = 0x03C8;
+    pub const SCREEN_READER: u16 = 0x03C9;
 }
 
 /// Why a message could not be decoded.
@@ -800,6 +803,10 @@ pub enum Call {
     /// [`Reply::Speech`]. The text spoken is the app's: it is a
     /// [`Secret`], never shown by `Debug`.
     Speech { caller: Caller, request: Secret },
+    /// An encoded [`crate::accessibility::Update`] for the windows of the
+    /// app process `caller` (ADR 0269). It has no reply, and updates are
+    /// passed on in the order they come.
+    AccessibilityUpdate { caller: Caller, update: Secret },
     /// A file of the caller's install `session` (ADR 0211): sysd creates
     /// `name` in the session's staging directory unless it is there, and
     /// answers [`Reply::Handle`] opened for writing. The system server hands
@@ -1229,6 +1236,16 @@ pub enum Notice {
     /// Files in the apps' folders came, went or changed (ADR 0256): the
     /// media store asks what, and tells the apps that observe it.
     MediaChanged,
+    /// An encoded [`crate::accessibility::Request`] of the process that
+    /// owns `package`'s window (ADR 0269); sysd checked that it decodes.
+    Accessibility {
+        package: String,
+        pid: u32,
+        request: Secret,
+    },
+    /// A screen reader started or ended in Windows (ADR 0269); told once
+    /// at the start when one runs.
+    ScreenReader { on: bool },
 }
 
 /// Anything on the channel.
@@ -1771,6 +1788,11 @@ impl Message {
                     w.bytes(request.expose());
                     kind::SPEECH
                 }
+                Call::AccessibilityUpdate { caller, update } => {
+                    w.caller(caller);
+                    w.bytes(update.expose());
+                    kind::ACCESSIBILITY_UPDATE
+                }
                 Call::InstallWrite {
                     caller,
                     session,
@@ -2205,6 +2227,20 @@ impl Message {
             Message::Notice(Notice::PasswordsChanged) => kind::PASSWORDS_CHANGED,
             Message::Notice(Notice::ContactsChanged) => kind::CONTACTS_CHANGED,
             Message::Notice(Notice::MediaChanged) => kind::MEDIA_CHANGED,
+            Message::Notice(Notice::Accessibility {
+                package,
+                pid,
+                request,
+            }) => {
+                w.str(package);
+                w.u32(*pid);
+                w.bytes(request.expose());
+                kind::ACCESSIBILITY
+            }
+            Message::Notice(Notice::ScreenReader { on }) => {
+                w.bool(*on);
+                kind::SCREEN_READER
+            }
         };
         (k, w.0)
     }
@@ -2413,6 +2449,16 @@ impl Message {
             }),
             kind::PASSWORDS_REPLY => Message::Reply(Reply::Passwords(Secret::new(r.bytes()?))),
             kind::PASSWORDS_CHANGED => Message::Notice(Notice::PasswordsChanged),
+            kind::ACCESSIBILITY_UPDATE => Message::Call(Call::AccessibilityUpdate {
+                caller: r.caller()?,
+                update: Secret::new(r.bytes()?),
+            }),
+            kind::ACCESSIBILITY => Message::Notice(Notice::Accessibility {
+                package: r.str()?,
+                pid: r.u32()?,
+                request: Secret::new(r.bytes()?),
+            }),
+            kind::SCREEN_READER => Message::Notice(Notice::ScreenReader { on: r.bool()? }),
             kind::SPEECH => Message::Call(Call::Speech {
                 caller: r.caller()?,
                 request: Secret::new(r.bytes()?),

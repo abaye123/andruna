@@ -96,6 +96,7 @@ use crate::framework::ActivityApplied;
 use crate::{info, warn};
 
 pub mod above_manager;
+pub mod accessibility;
 pub mod app_input;
 pub mod app_surface;
 pub mod broker;
@@ -108,6 +109,7 @@ pub mod window_state;
 
 pub mod app_drive;
 
+use andruna_ipc::broker::Secret;
 use andruna_ipc::window::{self as proto, FromApp, ToApp};
 use broker::{APP_MAIN_SURFACE, AppLink, Broker, Effect, Win32, to_proto};
 pub use report::{REPORT_CAPTURES, clear_report_captures, drop_report_capture};
@@ -379,6 +381,8 @@ pub struct WindowManager {
     window_settings: Mutex<Option<WindowSettings>>,
     placements: placements::Placements,
     on_location_choice: Mutex<Option<Arc<LocationChoiceHandler>>>,
+    /// The apps' windows for Windows' assistive technology (ADR 0269).
+    accessibility: accessibility::Accessibility,
     /// "Report a problem" on a task window ([`report`]).
     reports: report::Reports,
     /// Starting windows offered by launchers for the next task window of
@@ -455,6 +459,7 @@ impl WindowManager {
             window_settings: Mutex::new(None),
             placements: Default::default(),
             on_location_choice: Mutex::new(None),
+            accessibility: Default::default(),
             reports: Default::default(),
             starting: Mutex::new(HashMap::new()),
             title_bar: Mutex::new(TitleBarSetting {
@@ -478,6 +483,21 @@ impl WindowManager {
         });
         wm.ime_apps().me = Arc::downgrade(&wm);
         wm
+    }
+
+    /// The requests of the apps' windows for their accessibility trees.
+    pub fn accessibility(&self) -> &accessibility::Accessibility {
+        &self.accessibility
+    }
+
+    /// Passes what the `accessibility` service says of the process `pid` of
+    /// `package` to that process's window, and to no other.
+    pub fn accessibility_update(&self, package: &str, pid: u32, update: &Secret) {
+        for w in self.windows_of_process(package, pid) {
+            if self.brokered(w) {
+                self.send(w, ToApp::Accessibility(update.clone()));
+            }
+        }
     }
 
     /// What happens when the user clicks a location indicator (the
@@ -2351,6 +2371,12 @@ impl WindowManager {
                     );
                 }
                 Effect::Other(m) if is_ime(&m) => self.ime_message(window, &package, m),
+                Effect::Other(FromApp::Accessibility(request)) => {
+                    let pid = self.state().broker.pid(window);
+                    if let Some(pid) = pid {
+                        self.accessibility.request(package.clone(), pid, request);
+                    }
+                }
                 Effect::Other(FromApp::JoystickAnchor { x, y }) => {
                     self.joystick_anchor(window, x, y)
                 }
@@ -2385,6 +2411,7 @@ impl WindowManager {
                     std::thread::sleep(SETTINGS_POLL);
                     let Some(wm) = me.upgrade() else { break };
                     wm.check_title_bar_setting();
+                    wm.accessibility.poll();
                     let due = wm.state().broker.tick(Instant::now());
                     for (w, e) in due {
                         wm.apply_effects(w, vec![e]);

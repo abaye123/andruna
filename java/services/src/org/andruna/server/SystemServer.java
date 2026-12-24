@@ -110,7 +110,7 @@ public final class SystemServer {
         });
         control.addPackageListener(locales::forgetPackage);
         s.put(LocaleManagerService.NAME, locales);
-        s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
+        s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService(control));
         s.put(TextServicesService.NAME, new TextServicesService());
         s.put(LegacyPermissionService.NAME, new LegacyPermissionService(control, packages));
         s.put(VibratorManagerService.NAME, new VibratorManagerService());
