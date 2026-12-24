@@ -16,9 +16,112 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
+  # Without debug information the tests link much faster; a panic still names
+  # its file and line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
   ANDRUNA_LLVM_MINGW: C:\tools\llvm-mingw
 
 jobs:
+  # What needs no test run, next to the tests instead of before them.
+  lint:
+    name: lint and build (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-latest
+            target: x86_64-pc-windows-gnullvm
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-gnullvm
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      # rustup reads rust-toolchain.toml and installs the pinned version
+      # with its components and targets on first use. ARM64 Windows images
+      # may not ship rustup, so install it when missing.
+      - name: Rust toolchain
+        run: |
+          if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'aarch64' } else { 'x86_64' }
+            Invoke-WebRequest "https://static.rust-lang.org/rustup/dist/$arch-pc-windows-msvc/rustup-init.exe" -OutFile rustup-init.exe
+            ./rustup-init.exe -y --default-toolchain none --profile minimal
+            Remove-Item rustup-init.exe
+            "$env:USERPROFILE\.cargo\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+            $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
+          }
+          rustup show active-toolchain
+          rustc --version
+
+      # The sources of the dependencies only. `target` would be gigabytes:
+      # restoring and saving it took longer than it saved, and it pushed
+      # every other cache out of the repository's quota.
+      - name: Cache crates
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
+
+      - name: Cache llvm-mingw
+        uses: actions/cache@v4
+        with:
+          path: C:\tools\llvm-mingw
+          key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+
+      # Installs (or verifies) the pinned llvm-mingw and adds its bin
+      # directory to PATH for the following steps.
+      - name: llvm-mingw
+        run: cargo xtask toolchain
+
+      # CMake, Ninja and the cached JIT of the arm64 translator (ADR 0119).
+      - name: arm64 translator JIT
+        if: matrix.arch == 'x64'
+        uses: ./.github/actions/xlate-jit
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
+
+      - name: Build
+        run: cargo xtask build --arch ${{ matrix.arch }}
+
+      # Committed test APKs that record their sources are made from the
+      # sources in the checkout (tests/apk_sources.py).
+      - name: Test APKs match their sources
+        if: matrix.arch == 'x64'
+        run: python tests/apk_sources.py
+
+      # The step above passes the tests that need the guest without running
+      # them; each must run in framework.yml or gles.yml.
+      - name: Guest tests are in a list
+        if: matrix.arch == 'x64'
+        run: |
+          python tests/guest_tests_test.py
+          if ($LASTEXITCODE -ne 0) { throw "guest_tests.py is wrong" }
+          python tests/guest_tests.py check
+          if ($LASTEXITCODE -ne 0) { throw "a guest test is in no list" }
+
+      # The system server's code that needs no framework (the broker codec
+      # against the Rust golden parts), on the host JDK.
+      - name: Java host tests
+        if: matrix.arch == 'x64'
+        run: |
+          $env:PATH = "$env:JAVA_HOME_21_X64\bin;$env:PATH"
+          python java/services/build.py --test
+          if ($LASTEXITCODE -ne 0) { throw "Java host tests failed" }
+
   rust:
     name: rust (${{ matrix.arch }})
     strategy:
@@ -54,16 +157,18 @@ jobs:
           rustup show active-toolchain
           rustc --version
 
-      - name: Cache
+      # The sources of the dependencies only. `target` would be gigabytes:
+      # restoring and saving it took longer than it saved, and it pushed
+      # every other cache out of the repository's quota.
+      - name: Cache crates
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: cargo-${{ matrix.target }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: cargo-${{ matrix.target }}-
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
 
       - name: Cache llvm-mingw
         uses: actions/cache@v4
@@ -81,15 +186,6 @@ jobs:
         if: matrix.arch == 'x64'
         uses: ./.github/actions/xlate-jit
 
-      - name: Format
-        run: cargo fmt --all --check
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --target ${{ matrix.target }} -- -D warnings
-
-      - name: Build
-        run: cargo xtask build --arch ${{ matrix.arch }}
-
       - name: Test
         run: cargo test --workspace --target ${{ matrix.target }}
         env:
@@ -106,30 +202,6 @@ jobs:
           }
           cargo test -p andruna-media --release --features video-asm --test video --target ${{ matrix.target }} -- --nocapture --test-threads 1
 
-      # Committed test APKs that record their sources are made from the
-      # sources in the checkout (tests/apk_sources.py).
-      - name: Test APKs match their sources
-        if: matrix.arch == 'x64'
-        run: python tests/apk_sources.py
-
-      # The step above passes the tests that need the guest without running
-      # them; each must run in framework.yml or gles.yml.
-      - name: Guest tests are in a list
-        if: matrix.arch == 'x64'
-        run: |
-          python tests/guest_tests_test.py
-          if ($LASTEXITCODE -ne 0) { throw "guest_tests.py is wrong" }
-          python tests/guest_tests.py check
-          if ($LASTEXITCODE -ne 0) { throw "a guest test is in no list" }
-
-      # The system server's code that needs no framework (the broker codec
-      # against the Rust golden parts), on the host JDK.
-      - name: Java host tests
-        if: matrix.arch == 'x64'
-        run: |
-          $env:PATH = "$env:JAVA_HOME_21_X64\bin;$env:PATH"
-          python java/services/build.py --test
-          if ($LASTEXITCODE -ne 0) { throw "Java host tests failed" }
 
   # AOSP layers 1 and 2 (liblog, libbase, libziparchive, libartbase,
   # libdexfile, ...) built with CMake and Ninja. About 25 s per
@@ -244,16 +316,18 @@ jobs:
           rustup show active-toolchain
           rustc --version
 
-      - name: Cache
+      # The sources of the dependencies only. `target` would be gigabytes:
+      # restoring and saving it took longer than it saved, and it pushed
+      # every other cache out of the repository's quota.
+      - name: Cache crates
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: cargo-installer-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: cargo-installer-
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
 
       - name: Cache llvm-mingw
         uses: actions/cache@v4
@@ -277,7 +351,10 @@ jobs:
       # Builds the Rust executables for x64 and arm64, publishes the manager
       # for both and builds one unsigned installer without the runtime (the
       # Installer workflow builds the one with the ART root and ANGLE).
+      # Lightly optimized: installer.yml builds the programs as they ship.
       - name: Installer
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
         run: ./installer/build.ps1 -Unsigned -NoRuntime
 
       # What the installer does over an installed Andruna (ADR 0193), with
