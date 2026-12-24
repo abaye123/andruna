@@ -23,7 +23,8 @@ failed, or a test harness that does not start it) nothing registered
 - It answers as Android's service does with no input devices known:
   `getVelocityTrackerStrategy` null (the property is unset, so the default
   strategy), `getInputDeviceIds` none, `getInputDevice` null, and
-  `registerInputDevicesChangedListener` accepted. Other methods take
+  `registerInputDevicesChangedListener` accepted, `hasKeys` none (added
+  2026-12-23: its proxy cannot read an empty reply). Other methods take
   Android's unsupported path and are counted.
 
 ## Consequences

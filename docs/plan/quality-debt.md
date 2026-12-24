@@ -877,6 +877,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   every configuration the system server sends, and a drawn-frame sync
   between resize and present. (p3-window-features, ADR 0088)
 
+- **Input that an app makes or asks for** - a key or touch an app sends to
+  itself (`Instrumentation.sendKeyDownUpSync`) does not arrive: on Android it
+  does, in the app's own windows. `requestPointerCapture`, which games use
+  for the mouse, never captures. The current input method subtype is null,
+  so an app cannot tell the language of the Windows keyboard layout from it.
+  Proper: sysd puts an app's own events into its input channel, the
+  compositor hides and confines the pointer, and the layout's language is
+  the subtype. (andruna_inputd, ADR 0054)
+
 - **More windows per task** - dialogs and popups draw in surfaces of
   their own and get input channels of their own (ADR 0108), and are laid
   out again when the task window's frame changes, but a hidden and shown
