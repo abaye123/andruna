@@ -2,7 +2,8 @@
 //! sysd makes (ADR 0135).
 //!
 //! - `adapter`: the radio (present, on, address, LE and classic support).
-//! - `bonded`: the devices paired with Windows.
+//! - `bonded`: the devices paired with Windows, their audio profiles and
+//!   the services Windows knows of them; none of them is asked.
 //! - `scan [--ms N]`: LE advertisements for N ms (default 5000), one line
 //!   per address with its RSSI and AD structures.
 
@@ -10,7 +11,22 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use andruna_bluetooth::{Advertisement, Scanner, adapter, bonded, format_address};
+use andruna_bluetooth::classic::Classic;
+use andruna_bluetooth::sdp::uuid32;
+use andruna_bluetooth::win::Windows;
+use andruna_bluetooth::{Advertisement, Bonded, Scanner, adapter, bonded, format_address};
+
+/// The 16 bits of the classic services that have such a number.
+fn services(b: &Bonded) -> Vec<u16> {
+    if b.low_energy {
+        return Vec::new();
+    }
+    let all = Windows.services(b.address, false).unwrap_or_default();
+    all.into_iter()
+        .filter(|u| uuid32((u >> 96) as u32) == *u)
+        .map(|u| (u >> 96) as u16)
+        .collect()
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -48,11 +64,13 @@ fn main() {
             Ok(list) => {
                 for b in list {
                     println!(
-                        "{} le={} class={:#08x} connected={} {:?}",
+                        "{} le={} class={:#08x} connected={} audio={:#x} services={:x?} {:?}",
                         format_address(b.address),
                         b.low_energy,
                         b.class_of_device,
                         b.connected,
+                        b.audio,
+                        services(&b),
                         b.name
                     );
                 }

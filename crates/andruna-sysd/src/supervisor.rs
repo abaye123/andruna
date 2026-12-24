@@ -222,6 +222,8 @@ pub struct Supervisor {
     /// The card readers of the NFC service (ADR 0230;
     /// [`Supervisor::set_nfc_readers`]).
     nfc_readers: Mutex<Arc<dyn andruna_nfc::pcsc::Readers>>,
+    /// The classic Bluetooth radio (ADR 0268; [`Supervisor::set_bluetooth`]).
+    bluetooth: Mutex<Arc<dyn andruna_bluetooth::classic::Classic>>,
     /// The PC's Wi-Fi for apps (ADR 0267), made on first use, and what it
     /// is made of ([`Supervisor::set_wifi`]).
     wifi: std::sync::OnceLock<Arc<andruna_wifi::service::Service>>,
@@ -473,6 +475,7 @@ impl Supervisor {
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
             nfc_readers: Mutex::new(andruna_nfc::system_readers()),
+            bluetooth: Mutex::new(Arc::new(andruna_bluetooth::win::Windows)),
             wifi: std::sync::OnceLock::new(),
             wifi_parts: Mutex::new(None),
             google: std::sync::OnceLock::new(),
@@ -516,6 +519,19 @@ impl Supervisor {
     /// the PC's (tests bring a synthetic reader).
     pub fn set_nfc_readers(&self, readers: Arc<dyn andruna_nfc::pcsc::Readers>) {
         *self.nfc_readers.lock().unwrap_or_else(|e| e.into_inner()) = readers;
+    }
+
+    /// The Bluetooth radio of system servers started from now on, in place
+    /// of the PC's (tests bring a synthetic one; its LE part stays the PC's).
+    pub fn set_bluetooth(&self, radio: Arc<dyn andruna_bluetooth::classic::Classic>) {
+        *self.bluetooth.lock().unwrap_or_else(|e| e.into_inner()) = radio;
+    }
+
+    fn bluetooth(&self) -> Arc<dyn andruna_bluetooth::classic::Classic> {
+        self.bluetooth
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// The Wi-Fi of apps, in place of the PC's (tests bring a synthetic
@@ -780,6 +796,7 @@ impl Supervisor {
                 Some(&self.layout.root.join("system")),
                 crate::camera_source::image_in_place(&self.layout.root.join("system")),
                 &*self.nfc_readers(),
+                &*self.bluetooth(),
                 &crate::vulkan::for_apps(&self.config.exe, &self.layout.root.join("system")),
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
@@ -2725,8 +2742,15 @@ impl Supervisor {
             Some(i) => broker.with_installs(i.clone()),
             None => broker,
         };
+        let binder = self
+            .framework
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|f| f.binder.clone());
         Arc::new(
             broker
+                .with_bluetooth(self.bluetooth(), binder)
                 .with_keystore(self.keystore.clone())
                 .with_accounts(self.accounts().clone())
                 .with_uri_handoff(self.uri_handoff.clone())

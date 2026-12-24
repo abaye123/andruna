@@ -30,6 +30,18 @@ pub mod kind {
     pub const PIPE_WRITE: u32 = 2;
     pub const SOCKET: u32 = 3;
     pub const FRAMED_SOCKET: u32 = 4;
+    /// A pipe to sysd that is a stream socket here (ADR 0268).
+    pub const STREAM: u32 = 5;
+}
+
+/// The socket behind the [`kind`] `k`, if it is one.
+pub fn socket_kind(k: u32) -> Option<hostsock::Kind> {
+    match k {
+        kind::SOCKET => Some(hostsock::Kind::Plain),
+        kind::FRAMED_SOCKET => Some(hostsock::Kind::Framed),
+        kind::STREAM => Some(hostsock::Kind::Stream),
+        _ => None,
+    }
 }
 
 /// A handle of this process to duplicate into the receiver.
@@ -45,7 +57,8 @@ pub struct Export {
 /// A regular file passes its file handle; a shared memory object (`memfd`,
 /// ashmem) passes its section, so the receiver maps the same pages (read-only
 /// when the object is write-sealed); a pipe or a sequenced-packet socket
-/// becomes one between processes. `None` for anything else.
+/// becomes one between processes; an unused stream to sysd passes its pipe.
+/// `None` for anything else.
 pub fn export(file: &OpenFile) -> Option<Export> {
     if let Some((h, k)) = hostsock::export(file) {
         return Some(Export {
@@ -53,6 +66,7 @@ pub fn export(file: &OpenFile) -> Option<Export> {
             kind: match k {
                 hostsock::Kind::Plain => kind::SOCKET,
                 hostsock::Kind::Framed => kind::FRAMED_SOCKET,
+                hostsock::Kind::Stream => kind::STREAM,
             },
             _keep: Some(Box::new(h)),
         });
@@ -80,8 +94,14 @@ pub fn export(file: &OpenFile) -> Option<Export> {
         // Opened only to be passed on (an InputChannel's pipe in the
         // system server), from sysd: it may be asked what it is.
         let h = held.raw_handle();
-        let socket = hostsock::is_host_socket_handle(h);
-        return plain(HANDLE(h), if socket { kind::SOCKET } else { kind::FILE });
+        let k = if held.is_stream() {
+            kind::STREAM
+        } else if hostsock::is_host_socket_handle(h) {
+            kind::SOCKET
+        } else {
+            kind::FILE
+        };
+        return plain(HANDLE(h), k);
     }
     if let Some(rf) = file.downcast::<RegularFile>() {
         return plain(rf.raw_handle(), kind::FILE);
@@ -97,22 +117,14 @@ pub fn export(file: &OpenFile) -> Option<Export> {
 /// `handle` was duplicated into this process for this call: nothing else
 /// owns or closes it.
 pub unsafe fn adopt(handle: HANDLE, kind: u32, flags: u32) -> Arc<OpenFile> {
-    match kind {
-        kind::SOCKET | kind::FRAMED_SOCKET => {
-            // SAFETY: contract.
-            let owned = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.0) };
-            let k = if kind == kind::SOCKET {
-                hostsock::Kind::Plain
-            } else {
-                hostsock::Kind::Framed
-            };
-            return hostsock::adopt_file(owned, k);
-        }
-        kind::PIPE_READ | kind::PIPE_WRITE => {
-            // SAFETY: contract.
-            return unsafe { crate::pipe::adopt(handle, kind == kind::PIPE_WRITE) };
-        }
-        _ => {}
+    if let Some(k) = socket_kind(kind) {
+        // SAFETY: contract.
+        let owned = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.0) };
+        return hostsock::adopt_file(owned, k);
+    }
+    if kind == kind::PIPE_READ || kind == kind::PIPE_WRITE {
+        // SAFETY: contract.
+        return unsafe { crate::pipe::adopt(handle, kind == kind::PIPE_WRITE) };
     }
     // SAFETY: contract. A section becomes a shared memory object, anything
     // else a file.

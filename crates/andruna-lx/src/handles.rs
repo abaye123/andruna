@@ -25,6 +25,9 @@
 //! read the pipe too, and take the app's input events (two readers of one
 //! pipe).
 //!
+//! `/dev/andruna-handle/stream-<value>` is the same for a pipe end that is a
+//! stream to who gets it (a Bluetooth socket, ADR 0268), and only to pass on.
+//!
 //! The path exists only in a process whose host called [`enable`] (the
 //! system server); elsewhere it is an ordinary missing file. Adopting gives
 //! no access the process does not already hold: the handle is in its own
@@ -67,7 +70,11 @@ fn value_of(p: &LinuxPath) -> Option<usize> {
     if p.components.len() != 3 || p.components[0] != b"dev" || p.components[1] != DIR {
         return None;
     }
-    let s = std::str::from_utf8(&p.components[2]).ok()?;
+    value_in(&p.components[2])
+}
+
+fn value_in(digits: &[u8]) -> Option<usize> {
+    let s = std::str::from_utf8(digits).ok()?;
     if s.is_empty() || s.len() > 20 || !s.bytes().all(|b| b.is_ascii_digit()) || s.starts_with('0')
     {
         return None;
@@ -81,9 +88,17 @@ pub(crate) fn open(p: &LinuxPath, flags: u32) -> Option<SysResult<i32>> {
     if !enabled() || p.components.len() < 2 || p.components[1] != DIR || p.components[0] != b"dev" {
         return None;
     }
-    let Some(v) = value_of(p) else {
+    let stream = p.components.get(2).and_then(|c| c.strip_prefix(b"stream-"));
+    let v = match stream {
+        Some(digits) => value_in(digits).filter(|_| p.components.len() == 3),
+        None => value_of(p),
+    };
+    let Some(v) = v else {
         return Some(Err(Errno::ENOENT));
     };
+    if stream.is_some() {
+        return Some(hold(v, true, flags & O_CLOEXEC != 0));
+    }
     Some(adopt(v, flags))
 }
 
@@ -91,12 +106,20 @@ pub(crate) fn open(p: &LinuxPath, flags: u32) -> Option<SysResult<i32>> {
 /// with `EBADF`, as for a Linux `O_PATH` descriptor; Binder passes the
 /// handle itself. Unlike Linux's, its status flags can be set (`fcntl`).
 #[derive(Debug)]
-pub struct HeldHandle(std::os::windows::io::OwnedHandle);
+pub struct HeldHandle {
+    handle: std::os::windows::io::OwnedHandle,
+    stream: bool,
+}
 
 impl HeldHandle {
     /// The handle, for passing it to another process.
     pub fn raw_handle(&self) -> std::os::windows::io::RawHandle {
-        std::os::windows::io::AsRawHandle::as_raw_handle(&self.0)
+        std::os::windows::io::AsRawHandle::as_raw_handle(&self.handle)
+    }
+
+    /// Whether it is a [`crate::hostsock::Kind::Stream`].
+    pub fn is_stream(&self) -> bool {
+        self.stream
     }
 }
 
@@ -120,28 +143,37 @@ impl FileOps for HeldHandle {
     }
 }
 
+/// Takes ownership of handle value `v` only to pass it on.
+fn hold(v: usize, stream: bool, cloexec: bool) -> SysResult<i32> {
+    let h = HANDLE(v as *mut _);
+    // SAFETY: GetHandleInformation only reads the handle table entry;
+    // a value that names no handle is refused before it is owned.
+    if unsafe { windows::Win32::Foundation::GetHandleInformation(h, &mut 0u32) }.is_err() {
+        return Err(Errno::ENXIO);
+    }
+    // SAFETY: a handle in this process's table that the caller hands
+    // over by opening its path; owned by the descriptor from here.
+    let owned = unsafe { std::os::windows::io::FromRawHandle::from_raw_handle(h.0) };
+    // Status flags of a read-write descriptor, so `fcntl(F_SETFL)` works:
+    // libinput's InputChannel sets O_NONBLOCK on the descriptor it wraps
+    // (Linux refuses that on an O_PATH descriptor; reading and writing
+    // still fail here).
+    let file = Arc::new(OpenFile::new(
+        Box::new(HeldHandle {
+            handle: owned,
+            stream,
+        }),
+        crate::linux::fcntl::O_RDWR,
+    ));
+    FDS.insert(file, cloexec, 0)
+}
+
 /// Takes ownership of handle value `v` and installs a descriptor for it.
 fn adopt(v: usize, flags: u32) -> SysResult<i32> {
     let cloexec = flags & O_CLOEXEC != 0;
     let h = HANDLE(v as *mut _);
     if flags & O_PATH != 0 {
-        // SAFETY: GetHandleInformation only reads the handle table entry;
-        // a value that names no handle is refused before it is owned.
-        if unsafe { windows::Win32::Foundation::GetHandleInformation(h, &mut 0u32) }.is_err() {
-            return Err(Errno::ENXIO);
-        }
-        // SAFETY: a handle in this process's table that the caller hands
-        // over by opening its path; owned by the descriptor from here.
-        let owned = unsafe { std::os::windows::io::FromRawHandle::from_raw_handle(h.0) };
-        // Status flags of a read-write descriptor, so `fcntl(F_SETFL)` works:
-        // libinput's InputChannel sets O_NONBLOCK on the descriptor it wraps
-        // (Linux refuses that on an O_PATH descriptor; reading and writing
-        // still fail here).
-        let file = Arc::new(OpenFile::new(
-            Box::new(HeldHandle(owned)),
-            crate::linux::fcntl::O_RDWR,
-        ));
-        return FDS.insert(file, cloexec, 0);
+        return hold(v, false, cloexec);
     }
     if crate::hostsock::is_host_socket_handle(h.0) {
         // SAFETY: a pipe end in this process's handle table that the caller

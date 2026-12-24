@@ -61,7 +61,9 @@ dependencies = [
 name = "andruna-bluetooth"
 version = "0.1.0-alpha.5"
 dependencies = [
+ "andruna-seqpacket",
  "windows",
+ "windows-collections",
 ]
 
 [[package]]

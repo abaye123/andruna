@@ -785,19 +785,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`java/services/src/org/andruna/server/PictureCapture.java`,
   `ui/src/Andruna.Manager/Notifications/TakePictureWindow.cs`)
 - **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:
-  classic discovery (`startDiscovery` false), RFCOMM and L2CAP sockets
-  (`createRfcommSocketToServiceRecord` has no socket manager), pairing
-  from an app (`createBond` false), LE advertising and the GATT server
+  L2CAP sockets (Windows has none for apps), Bluetooth LE devices in
+  classic discovery (`startDiscovery` finds only classic ones), the reason
+  of a failed pairing, removing a pairing, `createBond` for an LE device
+  with a random address, `ACTION_ACL_CONNECTED` and
+  `ACTION_ACL_DISCONNECTED`, LE advertising and the GATT server
   role, scans for a PendingIntent, `CALLBACK_TYPE_MATCH_LOST`, periodic
   advertising, profiles other than A2DP and headset, and of these two all
   but the devices and their state (no broadcast when one connects, no
   codec, no active device: Windows uses them itself), the remote RSSI of a
   connection, PHY and connection priority
-  choices, the remote device's SDP UUIDs and battery level, turning the
-  radio on or off from an app (Android's enable dialog). Proper: classic
-  discovery on `DeviceWatcher` and RFCOMM on `StreamSocket` first (serial
-  apps), then advertising on `BluetoothLEAdvertisementPublisher`. (ADR
-  0135)
+  choices, battery level, turning the radio on or off from an app
+  (Android's enable dialog). Proper: advertising on
+  `BluetoothLEAdvertisementPublisher`, a watcher of connections for the
+  broadcasts. (ADR 0135, ADR 0268)
 - **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
   AudioTrack playback rate and parameters other than the track's own,
   volume shapers, aux effects, `AudioEffect` and `Visualizer` (no effect is
@@ -1710,8 +1711,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Socket pairs between apps** - Binder passes pipes and
   sequenced-packet socket pairs (ADR 0260), but refuses an end of a stream
   or datagram pair (`ParcelFileDescriptor.createSocketPair`), and
-  descriptors sent over a passed socket (`SCM_RIGHTS`) are dropped. Proper:
-  bridge them over the framed channel of named sockets (ADR 0272), which has
+  descriptors sent over a passed socket (`SCM_RIGHTS`) are dropped. Only
+  sysd can be the other end of a stream, and pass descriptors on it
+  (ADR 0268). Proper: bridge them over the framed channel of named sockets (ADR 0272), which has
   half-close and handles. (crates/andruna-lx/src/hostsock.rs,
   crates/andruna-lx/src/socket/channel.rs, crates/andruna-binder-device)
 - **Kinds of descriptors between an app's processes** - over a named local

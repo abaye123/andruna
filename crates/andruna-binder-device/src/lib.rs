@@ -23,7 +23,7 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::os::windows::io::OwnedHandle;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use andruna_lx::errno::{Errno, SysResult};
 use andruna_lx::fd::{FDS, FileOps, OpenFile};
@@ -39,6 +39,26 @@ use andruna_binder::{pack, uapi};
 /// Registers `/dev/binder` with andruna-lx.
 pub fn register() {
     andruna_lx::fs::dev::register_with_stat(b"binder", open, device_stat());
+    hostsock::set_taker(take);
+}
+
+/// The first connection of this process, for [`take`].
+static CONN: Mutex<Weak<Conn>> = Mutex::new(Weak::new());
+
+/// Fetches a handle that sysd keeps for this process.
+fn take(number: u128) -> Option<(OwnedHandle, hostsock::Kind)> {
+    let conn = CONN.lock().unwrap_or_else(|e| e.into_inner()).upgrade()?;
+    let r = conn
+        .call(Msg {
+            op: op::TAKE as i32,
+            a: number as u64,
+            b: (number >> 64) as u64,
+            ..Msg::default()
+        })
+        .ok()?;
+    // SAFETY: the broker duplicated it into this process for this call.
+    let h = unsafe { sys::own(r.a) };
+    Some((h, passed::socket_kind(r.b as u32)?))
 }
 
 /// The status of `/dev/binder`, from `stat` and `fstat` (libbinder checks
@@ -86,16 +106,20 @@ fn open(_flags: u32) -> SysResult<Box<dyn FileOps>> {
     // SAFETY: the broker duplicated these handles into this process for
     // this connection.
     let (broker, poll_event) = unsafe { (sys::own(r.a), sys::own(r.b)) };
-    Ok(Box::new(BinderFile {
-        conn: Arc::new(Conn {
-            pipe: Mutex::new(pipe),
-            broker,
-            poll_event: Arc::new(poll_event),
-            buffer: Mutex::new(None),
-            lanes: Mutex::new(HashMap::new()),
-            poll_thread: AtomicBool::new(false),
-        }),
-    }))
+    let conn = Arc::new(Conn {
+        pipe: Mutex::new(pipe),
+        broker,
+        poll_event: Arc::new(poll_event),
+        buffer: Mutex::new(None),
+        lanes: Mutex::new(HashMap::new()),
+        poll_thread: AtomicBool::new(false),
+    });
+    let mut first = CONN.lock().unwrap_or_else(|e| e.into_inner());
+    if first.strong_count() == 0 {
+        *first = Arc::downgrade(&conn);
+    }
+    drop(first);
+    Ok(Box::new(BinderFile { conn }))
 }
 
 /// One lane of this process (one per guest thread).
@@ -337,6 +361,9 @@ impl Conn {
             });
     }
 }
+
+// sysd says it with what it keeps for a guest ([`op::TAKE`]).
+const _: () = assert!(passed::kind::STREAM == andruna_binder::host::STREAM);
 
 /// The value of descriptor `fd` in a transaction: its Windows handle, and in
 /// the high half what that is ([`passed::kind`]). What has to stay open until

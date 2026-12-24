@@ -498,12 +498,32 @@ public final class Broadcasts {
             int senderUid, String senderPackage, ProcessRecord sender,
             java.util.Collection<String> onlyPackages, int maxManifestSdk,
             BroadcastOptions options) {
+        return send(intent, resolvedType, resultTo, resultCode, resultData, extras,
+                requiredPermissions, ordered, senderUid, senderPackage, sender, onlyPackages,
+                maxManifestSdk, options, null);
+    }
+
+    /** The system's {@code intent}, to the receivers whose uid {@code mayReceive}. */
+    void sendTo(Intent intent, java.util.function.IntPredicate mayReceive) {
+        send(intent, null, null, 0, null, null, null, false, android.os.Process.SYSTEM_UID,
+                "android", null, null, Integer.MAX_VALUE, null, mayReceive);
+    }
+
+    private int send(Intent intent, String resolvedType, IIntentReceiver resultTo, int resultCode,
+            String resultData, Bundle extras, String[] requiredPermissions, boolean ordered,
+            int senderUid, String senderPackage, ProcessRecord sender,
+            java.util.Collection<String> onlyPackages, int maxManifestSdk,
+            BroadcastOptions options, java.util.function.IntPredicate mayReceive) {
         Intent copy = new Intent(intent);
         List<Target> targets = targets(copy, resolvedType, requiredPermissions, senderUid,
                 maxManifestSdk);
         if (onlyPackages != null) {
             targets.removeIf(t -> !onlyPackages.contains(t.manifest != null
                     ? t.manifest.packageName : t.proc.packageName));
+        }
+        if (mayReceive != null) {
+            targets.removeIf(t -> !mayReceive.test(t.manifest != null
+                    ? t.manifest.applicationInfo.uid : t.proc.uid));
         }
         Slog.i(TAG, "broadcast " + copy.getAction() + " from " + senderPackage + " to "
                 + targets.size() + " receiver(s)" + (ordered ? ", ordered" : ""));

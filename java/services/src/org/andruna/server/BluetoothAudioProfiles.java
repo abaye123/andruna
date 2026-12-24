@@ -1,6 +1,5 @@
 package org.andruna.server;
 
-import android.bluetooth.BluetoothClass;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.IBluetoothA2dp;
@@ -26,9 +25,10 @@ import java.util.function.Supplier;
  * chooses or controls one (the methods not implemented are Android's
  * unsupported path, {@link Coverage}).
  *
- * <p>Windows tells whether a device is connected, not with which profile:
- * a connected device is connected with each audio profile its class of
- * device stands for ({@link BluetoothClass#doesClassMatch}).
+ * <p>Which profiles a device has is told by its services and by the audio
+ * endpoints Windows keeps for it, and which are connected by whether these
+ * endpoints are there to play to now (ADR 0268). A device connected only
+ * for data is not connected with an audio profile.
  */
 final class BluetoothAudioProfiles {
     private final BluetoothRadio mRadio;
@@ -57,7 +57,7 @@ final class BluetoothAudioProfiles {
     /** Whether a device is connected with {@code profile}. */
     boolean connected(int profile) {
         for (BluetoothWire.Bonded b : mBonded.get()) {
-            if (b.connected && has(b, profile)) {
+            if (has(b, profile) && state(b, profile) == BluetoothProfile.STATE_CONNECTED) {
                 return true;
             }
         }
@@ -65,25 +65,23 @@ final class BluetoothAudioProfiles {
     }
 
     private static boolean has(BluetoothWire.Bonded b, int profile) {
-        BluetoothClass c = new BluetoothClass(b.classOfDevice);
-        switch (profile) {
-            case BluetoothProfile.A2DP:
-                return !b.lowEnergy && c.doesClassMatch(BluetoothClass.PROFILE_A2DP);
-            case BluetoothProfile.HEADSET:
-                return !b.lowEnergy && c.doesClassMatch(BluetoothClass.PROFILE_HEADSET);
-            default:
-                return false;
-        }
+        return switch (profile) {
+            case BluetoothProfile.A2DP -> (b.audio & BluetoothWire.A2DP) != 0;
+            case BluetoothProfile.HEADSET -> (b.audio & BluetoothWire.HEADSET) != 0;
+            default -> false;
+        };
     }
 
-    private static int state(BluetoothWire.Bonded b) {
-        return b.connected ? BluetoothProfile.STATE_CONNECTED : BluetoothProfile.STATE_DISCONNECTED;
+    private static int state(BluetoothWire.Bonded b, int profile) {
+        int up = profile == BluetoothProfile.A2DP ? BluetoothWire.A2DP_CONNECTED
+                : BluetoothWire.HEADSET_CONNECTED;
+        return (b.audio & up) != 0 ? BluetoothProfile.STATE_CONNECTED : BluetoothProfile.STATE_DISCONNECTED;
     }
 
     private List<BluetoothDevice> devices(int profile, int[] states) {
         List<BluetoothDevice> out = new ArrayList<>();
         for (BluetoothWire.Bonded b : mBonded.get()) {
-            if (has(b, profile) && ArrayUtils.contains(states, state(b))) {
+            if (has(b, profile) && ArrayUtils.contains(states, state(b, profile))) {
                 out.add(BluetoothRadio.device(b.address, false));
             }
         }
@@ -94,7 +92,7 @@ final class BluetoothAudioProfiles {
         long address = BluetoothWire.parseAddress(device.getAddress());
         for (BluetoothWire.Bonded b : mBonded.get()) {
             if (b.address == address && has(b, profile)) {
-                return state(b);
+                return state(b, profile);
             }
         }
         return BluetoothProfile.STATE_DISCONNECTED;
