@@ -86,9 +86,11 @@ pub const MAX_FURTHER_WINDOWS: usize = 32;
 /// How many bits of a surface id are the window's own.
 pub const SURFACE_BITS: u32 = 20;
 
-/// The id of the surface `local` of the window `number`.
-pub fn surface_id(number: u32, local: u64) -> u64 {
-    (u64::from(number - FIRST_WINDOW) << SURFACE_BITS) | local
+/// The id of the surface `local` of the window `number`; `None` when it has
+/// no room for one of them and would name another window's.
+pub fn surface_id(number: u32, local: u64) -> Option<u64> {
+    let window = u64::from(number.checked_sub(FIRST_WINDOW)?);
+    (local >> SURFACE_BITS == 0).then_some((window << SURFACE_BITS) | local)
 }
 
 /// The window's number and its own surface in `id`.

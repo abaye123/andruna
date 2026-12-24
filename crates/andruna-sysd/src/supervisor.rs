@@ -1375,10 +1375,16 @@ impl Supervisor {
         w: &WindowRun,
         window: Option<WindowId>,
     ) {
-        let (Some(server), Some(id)) = (server, window) else {
+        let Some(server) = server else {
             if let Some(id) = window {
                 self.windows.close(id);
             }
+            return;
+        };
+        let Some(id) = window else {
+            // It is gone already: the user closed its splash.
+            let _ = server.close_request(w);
+            self.window_ended(server, w, None);
             return;
         };
         // The system server hears of it in any case: a task that has not
@@ -1406,9 +1412,10 @@ impl Supervisor {
     }
 
     /// Closes the window `w` without its app's word, and tells the system
-    /// server, which ends what it has there.
+    /// server, which ends what it has there. The process ends when the others
+    /// closed meanwhile: it had 3 s to end its activities.
     fn window_ended(&self, server: &SystemServer, w: &WindowRun, window: Option<WindowId>) {
-        self.windows.give_up(w);
+        let last = self.windows.give_up(w).last();
         if let Some(id) = window {
             self.windows.close(id);
         }
@@ -1418,6 +1425,12 @@ impl Supervisor {
                 package = w.package(),
                 error = e
             );
+        }
+        if last {
+            let host = self.processes().host_of_run(w);
+            if let Some(h) = host {
+                h.kill(StopCause::WindowClosed);
+            }
         }
     }
 
@@ -1736,7 +1749,7 @@ impl Supervisor {
         let emptied = match &r {
             framework::Request::TaskEmpty { run } => {
                 let emptied = self.windows.give_up(run);
-                if !emptied.others && !emptied.others_closing {
+                if emptied.last() {
                     self.window_given_up(run);
                 }
                 emptied
@@ -1802,7 +1815,7 @@ impl Supervisor {
                             })
                             .ok();
                         if let Some(s) = sup.system_server() {
-                            let _ = s.surface_reply(token, id.map(|id| run.surface_id(id)));
+                            let _ = s.surface_reply(token, id.and_then(|id| run.surface_id(id)));
                         }
                     }
                     framework::Request::SurfaceLayout { run, surface, rect } => {

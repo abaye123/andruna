@@ -2546,6 +2546,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   opens where the second one was last, whatever it shows, and an app's windows
   do not come back together after a restart.
   (crates/andruna-sysd/src/wm/placements.rs)
+- **Windows' own dialogs belong to the window in use** - Windows Hello,
+  passkeys, printing, sharing and the list of saved passwords open over the
+  window of the app the user is in, or was in last, not over the one whose
+  activity asked. Proper: the requests carry the activity's window.
+  (crates/andruna-sysd/src/supervisor.rs, `WindowManager::window_of`)
+- **NFC asks do not name their window** - a foreground dispatch counts for the
+  window whose activity resumes or pauses at the call; an app that asks at
+  another time gets the cards in the window used last. (java/services
+  NfcService.java, `ActivityTaskManagerService.windowCalling`)
 - **A window that the app destroys itself** - native code that calls
   `DestroyWindow` on a task window takes its picture away, and the system
   server goes on counting the window. Proper: sysd treats it as the user's

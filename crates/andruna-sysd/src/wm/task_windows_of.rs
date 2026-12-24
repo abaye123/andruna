@@ -39,6 +39,14 @@ pub struct GivenUp {
     pub others_closing: bool,
 }
 
+impl GivenUp {
+    /// It was the process's last window: none stays, and none is being closed,
+    /// whose end would come after this one's.
+    pub fn last(&self) -> bool {
+        !self.others && !self.others_closing
+    }
+}
+
 impl WindowManager {
     /// The task window `run`, or the one that is open for a run of its
     /// process still starting: it can be that one.
@@ -54,19 +62,19 @@ impl WindowManager {
             .map(|(w, _)| *w)
     }
 
-    /// The slot a window of `spec` takes ([`Task::slot`]).
+    /// The slot a window of `spec` takes ([`Task::slot`]): a further one's
+    /// was chosen when it was reserved.
     pub(super) fn slot_for(&self, spec: &TaskSpec) -> usize {
-        if spec.further.is_none() {
+        let Some((pid, number)) = spec.further else {
             return 0;
-        }
+        };
+        let window = crate::task_windows::WindowKey {
+            key: spec.key(),
+            number,
+        };
         let g = self.state();
-        let taken: Vec<usize> = g
-            .tasks
-            .values()
-            .filter(|t| t.package == spec.package)
-            .map(|t| t.slot)
-            .collect();
-        (1..).find(|s| !taken.contains(s)).unwrap_or(1)
+        let slot = g.reserved.get(&super::window_run(window, Some(pid)));
+        slot.copied().unwrap_or(1)
     }
 
     /// How many further windows all apps have or wait for.
@@ -87,9 +95,22 @@ impl WindowManager {
         let there = g.tasks.values().any(|t| {
             t.process == window.key && t.number == window.number && t.pid == Some(window.pid)
         });
-        if there || !g.reserved.insert(window.clone()) {
+        if there || g.reserved.contains_key(window) {
             return Err("in-use");
         }
+        // The first free one, also of those that did not open yet: two that
+        // open together get places of their own.
+        let open = g.tasks.values().filter(|t| t.package == window.package());
+        let waiting = g
+            .reserved
+            .iter()
+            .filter(|(w, _)| w.package() == window.package());
+        let taken: Vec<usize> = open
+            .map(|t| t.slot)
+            .chain(waiting.map(|(_, slot)| *slot))
+            .collect();
+        let slot = (1..).find(|s| !taken.contains(s)).unwrap_or(1);
+        g.reserved.insert(window.clone(), slot);
         Ok(())
     }
 
@@ -102,7 +123,7 @@ impl WindowManager {
     fn awaits(state: &State, window: &WindowRun) -> bool {
         state
             .reserved
-            .iter()
+            .keys()
             .any(|r| r.run == window.run && r.number != window.number)
     }
 
@@ -272,6 +293,51 @@ mod tests {
         assert_eq!(wm.location_now("org.example.other"), None);
         wm.location_used(APP, LocationUse::Stopped);
         assert_eq!(wm.location_now(APP), None);
+    }
+
+    /// Two that open together: each has a place of its own, whichever opens
+    /// first, and a place is free again when its window does not come.
+    #[test]
+    fn windows_that_open_together_have_places_of_their_own() {
+        let wm = WindowManager::new();
+        for n in [2, 3, 4] {
+            wm.reserve(&run(APP, 7, n)).unwrap();
+        }
+        assert_eq!(wm.reserve(&run(APP, 7, 3)), Err("in-use"));
+        let slot = |n| wm.slot_for(&spec(APP, Some((7, n))));
+        assert_eq!([4, 3, 2].map(slot), [3, 2, 1]);
+        wm.unreserve(&run(APP, 7, 3));
+        wm.reserve(&run(APP, 7, 5)).unwrap();
+        assert_eq!([5, 4].map(slot), [2, 3]);
+        assert_eq!(wm.slot_for(&spec(APP, None)), 0);
+    }
+
+    /// The user closes one window, and the other one empties by itself
+    /// before the first is gone: the last to go is the process's last.
+    #[test]
+    fn the_last_window_to_go_is_the_last() {
+        if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("andruna-wm-last-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let wm = WindowManager::new();
+        wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
+        let first = wm.open_task(&spec(APP, None)).unwrap().window;
+        wm.attach_app_process(first, 7).unwrap();
+        wm.reserve(&run(APP, 7, 2)).unwrap();
+        wm.open_task(&spec(APP, Some((7, 2)))).unwrap();
+        assert!(wm.begin_close(&run(APP, 7, 1)), "the other one stays");
+        assert!(!wm.give_up(&run(APP, 7, 2)).last(), "one is still closing");
+        assert!(wm.give_up(&run(APP, 7, 1)).last());
+
+        // One that was about to open and is refused, too.
+        wm.reserve(&run(APP, 7, 3)).unwrap();
+        assert!(!wm.give_up(&run(APP, 7, 1)).last());
+        wm.unreserve(&run(APP, 7, 3));
+        assert!(wm.give_up(&run(APP, 7, 1)).last());
+        wm.close_package(APP, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Windows of two processes: each line finds its own window, the

@@ -1298,7 +1298,8 @@ pub fn window_line(run: &WindowRun, w: &WindowInfo) -> String {
     format!(
         "window {} {} {} {} {} {} {}\n",
         run.words(),
-        run.surface_id(w.surface),
+        // 0: no surface.
+        run.surface_id(w.surface).unwrap_or(0),
         w.left,
         w.top,
         w.width,
@@ -3154,7 +3155,7 @@ mod tests {
             number,
             ..win("a.b", 42)
         };
-        let id = w(3).surface_id(5);
+        let id = w(3).surface_id(5).unwrap();
         for (line, want) in [
             (
                 "focus a.b a.b 42/3".to_string(),
@@ -3221,7 +3222,10 @@ mod tests {
         };
         assert_eq!(
             window_line(&w(3), &info),
-            format!("window a.b a.b 42/3 {} 0 0 2 3 160\n", w(3).surface_id(1))
+            format!(
+                "window a.b a.b 42/3 {} 0 0 2 3 160\n",
+                w(3).surface_id(1).unwrap()
+            )
         );
     }
 

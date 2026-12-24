@@ -160,7 +160,12 @@ impl WindowManager {
     }
 
     fn window_state_changed(&self, window: WindowId, state: TaskWindowState) {
-        let task = self.state().tasks.get(&window).map(super::Task::run);
+        let task = self.state().tasks.get_mut(&window).map(|t| {
+            if state == TaskWindowState::Focused {
+                t.used = std::time::Instant::now();
+            }
+            t.run()
+        });
         let Some(run) = task else {
             return;
         };

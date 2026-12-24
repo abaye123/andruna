@@ -87,7 +87,8 @@ fn create(parent: u64, width: u32, height: u32, flags: u32) -> u64 {
         return 0;
     };
     c.create_child(parent, width, height, flags & OPAQUE != 0, CREATE_WAIT)
-        .map_or(0, |local| surface_id(number, local))
+        .and_then(|local| surface_id(number, local))
+        .unwrap_or(0)
 }
 
 fn place(g: &GuestChildGeometry) -> i32 {

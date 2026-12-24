@@ -66,7 +66,8 @@ desktop windowing each task has a window.
   windows. When a process of a task ends, its windows go; activities the task
   has in another process stay in theirs.
 - **`FLAG_SECURE`** counts for the process as before (ADR 0261): one secure
-  window keeps pictures of all its windows out of a report.
+  window keeps pictures of all its windows out of a report, from the moment
+  one of them asks for it.
 - **The user's choice.** The app's page in the manager has a switch, "Open
   documents in separate windows". It is on by default. Android shows
   every task of its own in a window in desktop windowing, only apps that ask

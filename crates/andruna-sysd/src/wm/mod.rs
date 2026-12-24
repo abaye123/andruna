@@ -69,7 +69,7 @@
 //! shows sysd's splash, and the foreground goes to the app's window
 //! ([`starting`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::os::windows::io::{AsRawHandle, BorrowedHandle};
 use std::path::PathBuf;
@@ -367,6 +367,8 @@ struct Task {
     layout: Option<WindowLayout>,
     display: Option<TaskDisplay>,
     opened: Instant,
+    /// When the user was in it last; when it opened before that.
+    used: Instant,
     first_frame: Option<Instant>,
     /// Surfaces of the app's other windows (dialogs, popups; ADR 0108).
     children: Vec<SurfaceId>,
@@ -415,8 +417,8 @@ struct State {
     /// The app-owned windows among `tasks` (ADR 0172).
     broker: Broker,
     /// Further windows the system server asked for that are not among
-    /// `tasks` yet ([`WindowManager::reserve`]).
-    reserved: HashSet<WindowRun>,
+    /// `tasks` yet ([`WindowManager::reserve`]), and their slots.
+    reserved: HashMap<WindowRun, usize>,
 }
 
 /// The sysd side of an app-owned window's channel.
@@ -1166,6 +1168,7 @@ impl WindowManager {
                 layout,
                 display: None,
                 opened: t,
+                used: t,
                 first_frame: None,
                 children: Vec::new(),
                 shown: starting.is_none(),
@@ -1541,7 +1544,10 @@ impl WindowManager {
         let focused = all
             .iter()
             .find(|w| front.is_some() && self.native_window(**w) == front);
-        focused.or(all.first()).copied()
+        // A dialog or another program is in front: the one the user was in.
+        let g = self.state();
+        let last = || all.iter().max_by_key(|w| g.tasks.get(w).map(|t| t.used));
+        focused.or_else(last).copied()
     }
 
     /// The package's task windows, the one that opened last first.
@@ -2196,7 +2202,7 @@ impl WindowManager {
                     key: spec.key(),
                     number,
                 };
-                if !g.reserved.remove(&window_run(window, Some(pid))) {
+                if g.reserved.remove(&window_run(window, Some(pid))).is_none() {
                     drop(g);
                     if let Some((s, _)) = splash
                         && let Some(c) = self.running()
@@ -2224,6 +2230,7 @@ impl WindowManager {
                     layout: None,
                     display: None,
                     opened: t,
+                    used: t,
                     first_frame: None,
                     children: Vec::new(),
                     shown: starting.is_none() && splash.is_none(),

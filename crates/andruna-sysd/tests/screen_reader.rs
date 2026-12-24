@@ -202,7 +202,9 @@ fn a_reader_that_left_before_the_app_attached() {
     for on in [true, false] {
         let request = Secret::new(Request::Listen { on }.encode());
         let windows = r.env.supervisor.windows();
-        windows.accessibility().request(APP.into(), r.pid, 1, request);
+        windows
+            .accessibility()
+            .request(APP.into(), r.pid, 1, request);
     }
     std::thread::sleep(Duration::from_secs(3));
     drop(held);

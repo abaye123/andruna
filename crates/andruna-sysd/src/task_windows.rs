@@ -110,7 +110,7 @@ impl WindowRun {
 
     /// The id under which the system server and the app know the surface
     /// `local` of the window's compositor.
-    pub fn surface_id(&self, local: u64) -> u64 {
+    pub fn surface_id(&self, local: u64) -> Option<u64> {
         surface_id(self.number, local)
     }
 
@@ -269,8 +269,10 @@ mod tests {
 
     #[test]
     fn a_surface_id_names_its_window() {
-        assert_eq!(window(1).surface_id(1), 1);
-        let id = window(3).surface_id(9);
+        assert_eq!(window(1).surface_id(1), Some(1));
+        assert_eq!(window(1).surface_id(1 << SURFACE_BITS), None);
+        assert_eq!(surface_id(0, 1), None);
+        let id = window(3).surface_id(9).unwrap();
         assert_eq!(split_surface_id(id), (3, 9));
         assert_eq!(window(3).local_surface(id), Some(9));
         assert_eq!(window(2).local_surface(id), None);
@@ -278,7 +280,7 @@ mod tests {
         assert_eq!(window(3).local_surface(0), Some(0));
         // The window without a surface is no surface of it.
         assert_eq!(window(3).local_surface(2 << SURFACE_BITS), None);
-        let last = surface_id(MAX_NUMBER, (1 << SURFACE_BITS) - 1);
+        let last = surface_id(MAX_NUMBER, (1 << SURFACE_BITS) - 1).unwrap();
         assert!(i32::try_from(last).is_ok());
     }
 
