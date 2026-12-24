@@ -357,9 +357,14 @@ impl<H: Hosted> Processes<H> {
         v
     }
 
+    /// Whether a process of `package` is being started.
+    pub fn is_starting(&self, package: &str) -> bool {
+        self.begun.keys().any(|k| k.package == package)
+    }
+
     /// Whether any process of `package` runs or is being started.
     pub fn is_running(&self, package: &str) -> bool {
-        self.entries_of(package).next().is_some() || self.begun.keys().any(|k| k.package == package)
+        self.entries_of(package).next().is_some() || self.is_starting(package)
     }
 
     /// The running process `key`.

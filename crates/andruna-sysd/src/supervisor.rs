@@ -5096,7 +5096,7 @@ impl Supervisor {
     }
 
     /// Called once per process when it has ended.
-    fn ended(&self, h: &Arc<HostProcess>, r: ExitReport) {
+    fn ended(self: &Arc<Self>, h: &Arc<HostProcess>, r: ExitReport) {
         // First, so that the line is ahead of what follows this end (the
         // package's next start, its `package-reset`).
         if r.start_seq != 0
@@ -5215,17 +5215,16 @@ impl Supervisor {
                 at_once = at_once
             );
             if at_once {
-                self.dialogs.post(
+                self.tell_closed(
                     package,
-                    andruna_ipc::DialogBody::Crash(andruna_ipc::CrashDialog {
+                    andruna_ipc::CrashDialog {
                         pid: r.pid,
                         exit_code: r.exit_code,
                         reason: exits::closed_text(end, r.run_time, shown),
                         closed: true,
                         not_opened: false,
                         details: self.details(&r),
-                    }),
-                    crate::dialogs::CRASH_TTL,
+                    },
                 );
             }
         }
@@ -5287,6 +5286,30 @@ impl Supervisor {
         }
         self.processes().record(r);
         self.exited.notify_all();
+    }
+
+    /// Tells the user that `package` closed, unless it shows itself again
+    /// in a moment or still does: an app that restarts itself ends its
+    /// processes, and the one that starts it anew.
+    fn tell_closed(self: &Arc<Self>, package: &str, dialog: andruna_ipc::CrashDialog) {
+        let me = Arc::downgrade(self);
+        let package = package.to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(exits::RESTART_TIME);
+            let Some(s) = me.upgrade() else { return };
+            if s.stopping.load(Ordering::SeqCst) {
+                return;
+            }
+            if s.processes().is_starting(&package) || !s.windows.windows_of(&package).is_empty() {
+                info!("app_restarted", package = package, pid = dialog.pid);
+                return;
+            }
+            s.dialogs.post(
+                &package,
+                andruna_ipc::DialogBody::Crash(dialog),
+                crate::dialogs::CRASH_TTL,
+            );
+        });
     }
 
     /// What a report about the end `r` has beside its reason: the app's
