@@ -2277,15 +2277,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: a timer in sysd on `while-in-use`, which revokes and ends the
   process as Android does. (crates/andruna-sysd/src/permissions.rs)
 
-## Drags from Windows (ADR 0241)
+## Drags from Windows and in an app (ADR 0241, 0262)
 
-- **No drags out of an app or between apps** - `IWindowSession.performDrag`
-  is not implemented, so `View.startDragAndDrop` returns false, also for a
-  drag inside the app's own window (reordering a list, for example). Proper:
-  the drag's touches from the input path and its shadow as a surface, in the
-  app's window first; then an OLE drag source in sysd, with files from the
-  app's providers. (java/services/src/org/andruna/server/WindowSession.java,
-  DragDrop.java, crates/andruna-sysd/src/drag/)
+- **No drags out of an app or between apps** - what an app drags stays in its
+  windows, also with `DRAG_FLAG_GLOBAL`. Proper: an OLE drag source in sysd
+  that takes over when the pointer leaves the window, with files from the
+  app's providers. (java/services/src/org/andruna/server/DragDrop.java,
+  crates/andruna-sysd/src/drag/)
+- **An app's drag ends without an animation** - the picture goes at once when
+  nobody took the drop; Android moves it back to where it came from, or to
+  the app (`DRAG_FLAG_REQUEST_SURFACE_FOR_RETURN_ANIMATION`). The mouse
+  pointer does not become a grabbing hand. Proper: both in the compositor.
+  (crates/andruna-compositor/src/app_drag.rs, compositor.rs `end_drag`)
+- **No drag by an accessibility action** - `performDrag` without a picture
+  returns null: there is no pointer to follow. Proper: Android's drag that
+  starts and drops where an action says (`dropForAccessibility`).
+  (java/services/src/org/andruna/server/WindowSession.java)
 - **Folders are not taken** - Proper: a tree address with the drop, if apps
   turn out to read one. (crates/andruna-sysd/src/drag/mod.rs `describe`)
 - **Content that is no file on the disk** - a picture dragged out of a web

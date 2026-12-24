@@ -1777,11 +1777,20 @@ impl Supervisor {
         self.package_for_pid(pid)
     }
 
-    /// Drags from Windows onto apps' windows, whoever owns those (ADR
-    /// 0241).
+    /// Drags over apps' windows, whoever owns those: from Windows (ADR
+    /// 0241) and the apps' own (ADR 0262).
     pub fn drags(self: &Arc<Self>) -> &Arc<crate::drag::Drags> {
         self.drags.get_or_init(|| {
             let drags = crate::drag::Drags::new(self.documents.clone());
+            let own = Arc::downgrade(&drags);
+            self.windows
+                .set_drag_handler(Arc::new(move |drag, package, step| {
+                    if let Some(d) = own.upgrade() {
+                        d.own(drag, package, step);
+                    }
+                }));
+            let shown: std::sync::Weak<crate::wm::WindowManager> = Arc::downgrade(&self.windows);
+            drags.set_windows(shown);
             let watched = drags.clone();
             let windows = Arc::downgrade(&self.windows);
             let started = std::thread::Builder::new()

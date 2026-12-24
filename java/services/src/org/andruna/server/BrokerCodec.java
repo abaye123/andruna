@@ -73,6 +73,19 @@ public final class BrokerCodec {
     /** Drags from Windows (ADR 0241): sysd's notice, and what a view under one takes. */
     public static final int DRAG = 0x0351;
     public static final int DRAG_ACCEPT = 0x0352;
+    /**
+     * The caller drags something of its own (ADR 0262): {@link Message#drag} its number,
+     * at least {@link #OWN_DRAG}, {@link Message#device} and {@link Message#pointer} the
+     * pointer that drags, {@link Message#shadow} the surface shown at it (0: none) with
+     * its pixel {@link Message#x}, {@link Message#y} there, {@link Message#perMille} its
+     * opacity. DRAG_STARTED.
+     */
+    public static final int DRAG_START = 0x0355;
+    /** That drag is over. DONE. */
+    public static final int DRAG_FINISH = 0x0356;
+    /** {@link Message#flag}: it started, at {@link Message#x}, {@link Message#y}. */
+    public static final int DRAG_STARTED = 0x03A5;
+    public static final long OWN_DRAG = 1L << 62;
     /** The steps of {@link #DRAG}, in {@code action}. */
     public static final int DRAG_ENTER = 0;
     public static final int DRAG_MOVE = 1;
@@ -607,10 +620,14 @@ public final class BrokerCodec {
         public int failed;
         /** Seconds a 503 asked to wait, 0 without one. */
         public int retryAfter;
-        // DRAG and DRAG_ACCEPT (with name, action and clip).
+        // DRAG and DRAG_ACCEPT (with name, action and clip), DRAG_START.
         public long drag;
         public int x;
         public int y;
+        public int device;
+        public int pointer;
+        public long shadow;
+        public int perMille;
         // Notices.
         public List<Caller> callers;
     }
@@ -787,6 +804,15 @@ public final class BrokerCodec {
             case INSTALL_ABANDON, SHARE_ABANDON -> w.caller(m.caller).u32(m.request);
             case TAKE_PICTURE -> w.caller(m.caller);
             case DRAG_ACCEPT -> w.caller(m.caller).u64(m.drag).bool(m.flag);
+            case DRAG_START -> w.caller(m.caller).u64(m.drag).u64(m.device).u64(m.pointer)
+                    .u64(m.shadow).u64(m.x).u64(m.y).u32(m.perMille);
+            case DRAG_FINISH -> w.caller(m.caller).u64(m.drag);
+            case DRAG_STARTED -> {
+                w.bool(m.flag);
+                if (m.flag) {
+                    w.u64(m.x).u64(m.y);
+                }
+            }
             case DRAG -> {
                 w.u64(m.drag).str(m.name).u8(m.action);
                 if (m.action == DRAG_ENTER || m.action == DRAG_MOVE || m.action == DRAG_DROP) {
@@ -1208,6 +1234,27 @@ public final class BrokerCodec {
                 m.caller = r.caller();
                 m.drag = r.u64();
                 m.flag = r.bool();
+            }
+            case DRAG_START -> {
+                m.caller = r.caller();
+                m.drag = r.u64();
+                m.device = r.pixel();
+                m.pointer = r.pixel();
+                m.shadow = r.u64();
+                m.x = r.pixel();
+                m.y = r.pixel();
+                m.perMille = r.size();
+            }
+            case DRAG_FINISH -> {
+                m.caller = r.caller();
+                m.drag = r.u64();
+            }
+            case DRAG_STARTED -> {
+                m.flag = r.bool();
+                if (m.flag) {
+                    m.x = r.pixel();
+                    m.y = r.pixel();
+                }
             }
             case DRAG -> {
                 m.drag = r.u64();

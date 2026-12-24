@@ -2,23 +2,26 @@ package org.andruna.server;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 
 /**
- * One drag from outside over one app's windows (ADR 0241), by the rules of
- * Android's DragState and DragDropController: which windows hear what, and
- * whose answers count.
+ * One drag over one app's windows, from outside (ADR 0241) or its own (ADR
+ * 0262), by the rules of Android's DragState and DragDropController: which
+ * windows hear what, and whose answers count.
  *
  * <ul>
- * <li>Every shown window hears that a drag started, once, also one that is
- *     shown while the drag goes on; the position is relative to it and may
- *     be outside.</li>
+ * <li>Every shown window that may hear of the drag (an app's own is for its
+ *     source only, unless the app says otherwise) hears that it started,
+ *     once, also one that is shown while the drag goes on; the position is
+ *     relative to it and may be outside.</li>
  * <li>The window touch input at the position would go to hears where the
- *     drag is; when that window changes or the drag leaves, the last one
- *     hears that it left.</li>
+ *     drag is, if it heard of the start; when that window changes or the
+ *     drag leaves, the last one hears that it left.</li>
  * <li>The drop goes to the window at its position, whose answer ends the
  *     drag; without a window, or without an answer in time, nobody took
  *     it.</li>
- * <li>Every window that heard of the start hears the end, once.</li>
+ * <li>Every window that heard of the start hears the end, once, with where
+ *     the drag was last.</li>
  * </ul>
  *
  * Positions are in pixels from the task window's corner. Plain Java, so the
@@ -66,14 +69,19 @@ final class DragTargets<W> {
 
         void dropped(W w, float x, float y);
 
-        void ended(W w, boolean result);
+        void ended(W w, float x, float y, boolean result);
 
         /** A view takes the drop where the drag is now, or none does. */
         void accepting(boolean on);
     }
 
     private final Out<W> mOut;
-    private final List<W> mNotified = new ArrayList<>();
+    private final Predicate<W> mHears;
+    /** The windows that heard of the start, where they were last. */
+    private final List<Window<W>> mNotified = new ArrayList<>();
+    /** Where the drag was last. */
+    private int mX;
+    private int mY;
     /** The window the drag is over. */
     private W mTarget;
     /** The window that has a view that takes the drop. */
@@ -82,27 +90,58 @@ final class DragTargets<W> {
     private W mDropped;
     private boolean mEnded;
 
+    /** A drag every window may hear of. */
     DragTargets(Out<W> out) {
-        mOut = out;
+        this(out, w -> true);
     }
 
+    DragTargets(Out<W> out, Predicate<W> hears) {
+        mOut = out;
+        mHears = hears;
+    }
+
+    private int notified(W id) {
+        for (int i = 0; i < mNotified.size(); i++) {
+            if (mNotified.get(i).id.equals(id)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * The window at the position; null also when it did not hear of the
+     * start: it is in the way of those below it.
+     */
     private Window<W> find(List<Window<W>> shown, int x, int y) {
         for (Window<W> w : shown) {
             if (w.takes(x, y)) {
-                return w;
+                return notified(w.id) >= 0 ? w : null;
             }
         }
         return null;
     }
 
     private void start(List<Window<W>> shown, int x, int y) {
+        mX = x;
+        mY = y;
         // Bottom to top, as DragState's broadcast.
         for (int i = shown.size() - 1; i >= 0; i--) {
             Window<W> w = shown.get(i);
-            if (!mNotified.contains(w.id)) {
-                mNotified.add(w.id);
+            int known = notified(w.id);
+            if (known >= 0) {
+                mNotified.set(known, w);
+            } else if (mHears.test(w.id)) {
+                mNotified.add(w);
                 mOut.started(w.id, x - w.left, y - w.top);
             }
+        }
+    }
+
+    /** The drag starts at {@code x}, {@code y}; it did not move yet. */
+    void begin(List<Window<W>> shown, int x, int y) {
+        if (!mEnded && mNotified.isEmpty()) {
+            start(shown, x, y);
         }
     }
 
@@ -167,7 +206,7 @@ final class DragTargets<W> {
      */
     boolean result(W w, boolean consumed) {
         if (mEnded) {
-            return mNotified.contains(w);
+            return notified(w) >= 0;
         }
         if (!w.equals(mDropped)) {
             return false;
@@ -197,8 +236,8 @@ final class DragTargets<W> {
             return;
         }
         mEnded = true;
-        for (W w : mNotified) {
-            mOut.ended(w, result);
+        for (Window<W> w : mNotified) {
+            mOut.ended(w.id, mX - w.left, mY - w.top, result);
         }
     }
 

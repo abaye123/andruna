@@ -1,5 +1,6 @@
 package org.andruna.server;
 
+import android.content.ClipData;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.os.Binder;
@@ -49,9 +50,9 @@ import java.util.Map;
  *
  * <p>Implemented: addToDisplay, addToDisplayAsUser, relayout, relayoutAsync,
  * finishDrawing, remove, setOnBackInvokedCallbackInfo, onRectangleOnScreenRequested
- * (nothing acts on it), reportDropResult, dragRecipientEntered and
- * dragRecipientExited for drags from Windows (ADR 0241; an app's own drags,
- * performDrag, are not there), getWindowId. Other methods: Android's
+ * (nothing acts on it); for drags from Windows (ADR 0241) and an app's own
+ * (ADR 0262) performDrag, cancelDragAndDrop, reportDropResult,
+ * dragRecipientEntered and dragRecipientExited; getWindowId. Other methods: Android's
  * unsupported path.
  */
 public final class WindowSession extends UnsupportedIWindowSession
@@ -78,7 +79,7 @@ public final class WindowSession extends UnsupportedIWindowSession
     private final Control mControl;
     private final TaskWindows mWindows;
     private final Coverage mCoverage;
-    /** Drags from Windows, or null (none reach this session). */
+    /** Drags over apps' windows, or null (none reach this session). */
     private final DragDrop mDrags;
 
     /** What the session knows of each added window (by its IWindow). */
@@ -277,6 +278,32 @@ public final class WindowSession extends UnsupportedIWindowSession
             throw new IllegalArgumentException("not a window of the caller");
         }
         return s.packageName;
+    }
+
+    /**
+     * The compositor takes over the picture: it stays when the app lets go
+     * of its surface, which View does as soon as this returns. A drag by an
+     * accessibility action has no pointer and no picture; there is none.
+     */
+    @Override
+    public IBinder performDrag(IWindow window, int flags, SurfaceControl surface,
+            int touchSource, int touchDeviceId, int touchPointerId, float touchX, float touchY,
+            float thumbCenterX, float thumbCenterY, ClipData data) {
+        String packageName = ownWindow(window);
+        if (mDrags == null || surface == null) {
+            return null;
+        }
+        int shadow = surface.getLayerId();
+        surface.release();
+        return mDrags.perform(packageName, Binder.getCallingUid(), window.asBinder(), flags,
+                touchDeviceId, touchPointerId, shadow, thumbCenterX, thumbCenterY, data);
+    }
+
+    @Override
+    public void cancelDragAndDrop(IBinder dragToken, boolean skipAnimation) {
+        if (mDrags != null) {
+            mDrags.cancel(callingPackage(), dragToken);
+        }
     }
 
     @Override

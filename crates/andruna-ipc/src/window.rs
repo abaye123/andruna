@@ -53,13 +53,16 @@
 //!    [`FromApp::Captured`], [`ToApp::InputChannel`] with
 //!    [`FromApp::InputChannel`], [`ToApp::ChildInput`] with
 //!    [`FromApp::ChildInput`], [`ToApp::AddSurface`] with
-//!    [`FromApp::SurfaceAdded`].
+//!    [`FromApp::SurfaceAdded`], [`ToApp::StartDrag`] with
+//!    [`FromApp::DragStarted`].
 //! 6. Any time after a child's channel exists: sysd sends
 //!    [`ToApp::BindChildInput`], [`ToApp::UnplaceChildInput`] and
 //!    [`ToApp::RemoveChildInput`] for it. Any time after a further
 //!    window's surface exists (a dialog, a popup; ADR 0108): sysd sends
 //!    [`ToApp::LayoutSurface`], [`ToApp::DimSurface`] and
-//!    [`ToApp::RemoveSurface`] for it.
+//!    [`ToApp::RemoveSurface`] for it. After [`ToApp::StartDrag`] the app
+//!    reports [`FromApp::Drag`], until a drop, a cancellation or a refusal;
+//!    sysd ends the drag with [`ToApp::EndDrag`].
 //! 7. sysd: [`ToApp::Close`]; app: [`FromApp::Destroyed`] when the window
 //!    is gone. The window also ends with the process.
 
@@ -131,6 +134,8 @@ mod kind {
     pub const REMOVE_SURFACE: u16 = 0x0215;
     pub const PASS_FOREGROUND: u16 = 0x0220;
     pub const JOYSTICK: u16 = 0x0221;
+    pub const START_DRAG: u16 = 0x0222;
+    pub const END_DRAG: u16 = 0x0223;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -151,6 +156,8 @@ mod kind {
     pub const SURFACE_ADDED: u16 = 0x0291;
     pub const JOYSTICK_ANCHOR: u16 = 0x0292;
     pub const REPORT_PROBLEM: u16 = 0x0293;
+    pub const DRAG_STARTED: u16 = 0x0294;
+    pub const DRAG: u16 = 0x0295;
 }
 
 // ---------------------------------------------------------------------------
@@ -552,6 +559,40 @@ pub enum ToApp {
     RemoveSurface {
         surface: u64,
     },
+    /// The app starts a drag (`View.startDragAndDrop`, ADR 0262) with the
+    /// pointer `pointer` of the Android device `device`, which is down;
+    /// answered by [`FromApp::DragStarted`]. `shadow` is the child surface
+    /// (ADR 0120) with the picture shown at the pointer (0: none), `hot`
+    /// that picture's pixel at the pointer, `per_mille` its opacity.
+    StartDrag {
+        id: u32,
+        device: i32,
+        pointer: i32,
+        shadow: u64,
+        hot: (i32, i32),
+        per_mille: u16,
+    },
+    /// The drag is over: its picture goes.
+    EndDrag,
+}
+
+/// What the pointer of a drag did ([`FromApp::Drag`]). Positions are in
+/// the app's pixels from its window's corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragMotion {
+    Move {
+        x: i32,
+        y: i32,
+    },
+    /// It left the app's window; a move says that it is back.
+    Leave,
+    /// It let go over the app's window.
+    Drop {
+        x: i32,
+        y: i32,
+    },
+    /// It let go elsewhere, or the pointer is gone.
+    Cancel,
 }
 
 /// The app to sysd. Untrusted: see [`FromApp::decode_untrusted`].
@@ -650,6 +691,15 @@ pub enum FromApp {
         id: u32,
         surface: Option<u64>,
     },
+    /// The answer to [`ToApp::StartDrag`]: where the pointer is, or `None`
+    /// when there is no drag (the pointer is not down).
+    DragStarted {
+        id: u32,
+        at: Option<(i32, i32)>,
+    },
+    /// The app's drag, from [`ToApp::StartDrag`] to its drop or
+    /// cancellation. It may come before the answer to the start.
+    Drag(DragMotion),
 }
 
 // ---------------------------------------------------------------------------
@@ -1171,6 +1221,25 @@ impl ToApp {
                 w.u64(*surface);
                 w.0
             }
+            Self::StartDrag {
+                id,
+                device,
+                pointer,
+                shadow,
+                hot,
+                per_mille,
+            } => {
+                let mut w = W::new(kind::START_DRAG);
+                w.u32(*id);
+                w.i32(*device);
+                w.i32(*pointer);
+                w.u64(*shadow);
+                w.i32(hot.0);
+                w.i32(hot.1);
+                w.u16(*per_mille);
+                w.0
+            }
+            Self::EndDrag => W::new(kind::END_DRAG).0,
         }
     }
 
@@ -1296,6 +1365,15 @@ impl ToApp {
                 per_mille: r.u16()?,
             },
             kind::REMOVE_SURFACE => Self::RemoveSurface { surface: r.u64()? },
+            kind::START_DRAG => Self::StartDrag {
+                id: r.u32()?,
+                device: r.i32()?,
+                pointer: r.i32()?,
+                shadow: r.u64()?,
+                hot: (r.i32()?, r.i32()?),
+                per_mille: r.u16()?,
+            },
+            kind::END_DRAG => Self::EndDrag,
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
@@ -1458,6 +1536,30 @@ impl FromApp {
                 w.opt(*surface, W::u64);
                 w.0
             }
+            Self::DragStarted { id, at } => {
+                let mut w = W::new(kind::DRAG_STARTED);
+                w.u32(*id);
+                w.opt(*at, |w, (x, y)| {
+                    w.i32(x);
+                    w.i32(y);
+                });
+                w.0
+            }
+            Self::Drag(d) => {
+                let mut w = W::new(kind::DRAG);
+                let (what, at) = match d {
+                    DragMotion::Move { x, y } => (1, Some((x, y))),
+                    DragMotion::Leave => (2, None),
+                    DragMotion::Drop { x, y } => (3, Some((x, y))),
+                    DragMotion::Cancel => (4, None),
+                };
+                w.u8(what);
+                if let Some((x, y)) = at {
+                    w.i32(*x);
+                    w.i32(*y);
+                }
+                w.0
+            }
         }
     }
 
@@ -1574,6 +1676,23 @@ impl FromApp {
                 id: r.u32()?,
                 surface: r.opt(R::u64)?,
             },
+            kind::DRAG_STARTED => Self::DragStarted {
+                id: r.u32()?,
+                at: r.opt(|r| Ok((r.i32()?, r.i32()?)))?,
+            },
+            kind::DRAG => Self::Drag(match r.u8()? {
+                1 => DragMotion::Move {
+                    x: r.i32()?,
+                    y: r.i32()?,
+                },
+                2 => DragMotion::Leave,
+                3 => DragMotion::Drop {
+                    x: r.i32()?,
+                    y: r.i32()?,
+                },
+                4 => DragMotion::Cancel,
+                t => return Err(DecodeError::UnknownKind(u16::from(t))),
+            }),
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
@@ -1709,6 +1828,16 @@ impl FromApp {
                 }
                 _ => Ok(()),
             },
+            Self::DragStarted { id: _, at: None }
+            | Self::Drag(DragMotion::Leave | DragMotion::Cancel) => Ok(()),
+            Self::DragStarted {
+                id: _,
+                at: Some((x, y)),
+            }
+            | Self::Drag(DragMotion::Move { x, y } | DragMotion::Drop { x, y }) => {
+                check_coord("x", *x)?;
+                check_coord("y", *y)
+            }
         }
     }
 }
@@ -1923,6 +2052,9 @@ pub struct Session {
     /// The further windows' surfaces the app added and sysd did not
     /// remove.
     surfaces: Vec<u64>,
+    drag_starts: Vec<u32>,
+    /// A drag was asked for, and neither refused nor let go since.
+    dragging: bool,
     commits: u32,
 }
 
@@ -1973,6 +2105,11 @@ impl Session {
                 self.commits = self.commits.saturating_sub(1);
                 return true;
             }
+            ToApp::StartDrag { id, .. } => {
+                // The app may report the drag before it answers.
+                self.dragging = true;
+                (&mut self.drag_starts, *id)
+            }
             _ => return true,
         };
         if list.len() >= MAX_PENDING {
@@ -2011,6 +2148,16 @@ impl Session {
                     }
                     self.surfaces.push(*s);
                 }
+            }
+            FromApp::DragStarted { id, at } => {
+                take(&mut self.drag_starts, *id, "DragStarted")?;
+                self.dragging &= at.is_some();
+            }
+            FromApp::Drag(d) => {
+                if !self.dragging {
+                    return Err(Invalid::OutOfOrder("a drag that was not started"));
+                }
+                self.dragging = !matches!(d, DragMotion::Drop { .. } | DragMotion::Cancel);
             }
             FromApp::ImeCommit { .. } => {
                 if self.commits >= MAX_PENDING_COMMITS {
