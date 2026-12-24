@@ -22,6 +22,8 @@
 //! - Code that is in no object: [`code_became_executable`] looks at memory
 //!   the app makes executable (`mprotect`), and [`enter`] also takes a
 //!   `ud2` that the app copied from a trapped site with the code around it.
+//! - In a library made with Go, whose stacks have no room for an exception,
+//!   [`direct`] makes the call a jump where it can.
 
 use std::collections::BTreeSet;
 use std::sync::RwLock;
@@ -33,6 +35,10 @@ use iced_x86::{Code, Decoder, DecoderOptions, FlowControl, Instruction};
 use crate::elf::{PF_X, STT_FUNC, STT_GNU_IFUNC};
 use crate::image::{PAGE, page_down};
 use crate::object::Object;
+
+mod direct;
+
+pub(crate) use direct::{Gate, is_entry as is_direct_entry};
 
 /// `ud2`, which replaces a `syscall` (`0f 05`) of the same length.
 const UD2: [u8; 2] = [0x0f, 0x0b];
@@ -480,16 +486,25 @@ pub fn trap_sites(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
 
 /// [`trap_sites`] without the record.
 fn replace(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
+    let edits: Vec<_> = sites.iter().map(|&s| (s, UD2.to_vec())).collect();
+    rewrite(&edits, prot)
+}
+
+/// Writes each edit's bytes over the `syscall` at its address and what
+/// follows it, where there still is one; the edits are ascending and
+/// shorter than a page. Returns the addresses written.
+fn rewrite(edits: &[(u64, Vec<u8>)], prot: impl Fn(u64) -> u32) -> Vec<u64> {
     let mut done = vec![];
     let mut i = 0;
-    while i < sites.len() {
-        let page = page_down(sites[i]);
+    while i < edits.len() {
+        let page = page_down(edits[i].0);
         let mut j = i;
-        while j < sites.len() && page_down(sites[j]) == page {
+        while j < edits.len() && page_down(edits[j].0) == page {
             j += 1;
         }
-        // A site may end on the next page.
-        let len = if page_down(sites[j - 1] + 1) != page {
+        // An edit may end on the next page.
+        let (last, bytes) = &edits[j - 1];
+        let len = if page_down(last + bytes.len() as u64 - 1) != page {
             2 * PAGE
         } else {
             PAGE
@@ -501,15 +516,15 @@ fn replace(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
         )
         .is_ok()
         {
-            for &s in &sites[i..j] {
-                let p = s as *mut [u8; 2];
-                // SAFETY: the page was just made writable; `s` is a
+            for (s, bytes) in &edits[i..j] {
+                let p = *s as *mut u8;
+                // SAFETY: the pages were just made writable; `s` is a
                 // `syscall` instruction of an object that no thread runs
                 // yet, or of memory the app is making executable.
                 unsafe {
-                    if p.read_unaligned() == SYSCALL {
-                        p.write_unaligned(UD2);
-                        done.push(s);
+                    if p.cast::<[u8; 2]>().read_unaligned() == SYSCALL {
+                        core::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+                        done.push(*s);
                     }
                 }
             }
@@ -534,6 +549,8 @@ pub fn forget(start: u64, end: u64) {
     for g in gone {
         s.remove(&g);
     }
+    drop(s);
+    direct::forget(start);
 }
 
 /// Whether the object is one of Andruna's own system libraries, whose
@@ -598,14 +615,27 @@ pub fn trap_object(o: &Object, roots: &[u64]) {
     if found.sites.is_empty() && found.high_entropy.is_empty() {
         return;
     }
-    let trapped = trap_sites(&found.sites, |page| o.image.page_prot(&o.headers, page));
+    let prot = |page| o.image.page_prot(&o.headers, page);
+    let mut sites = found.sites;
+    let all = sites.len();
+    let jumps = if direct::made_with_go(o) {
+        // The runtime's stacks lie in memory it maps from now on.
+        andruna_lx::mem::commit_new_mappings_at_once();
+        let library = (o.image.base, o.image.base + o.image.size);
+        direct::install(&direct::plan(&ranges, &sites), library, prot)
+    } else {
+        vec![]
+    };
+    sites.retain(|s| jumps.binary_search(s).is_err());
+    let trapped = trap_sites(&sites, prot);
     crate::debug::report(format_args!(
-        "{}: {} raw system call instructions trapped, {} left in encrypted-looking code, \
-         {} not changed ({} ms, ADR 0213)",
+        "{}: {} raw system call instructions trapped, {} made jumps, {} left in \
+         encrypted-looking code, {} not changed ({} ms, ADR 0213)",
         o.name,
         trapped.len(),
+        jumps.len(),
         found.high_entropy.len(),
-        found.sites.len() - trapped.len(),
+        all - trapped.len() - jumps.len(),
         t0.elapsed().as_millis()
     ));
 }

@@ -199,6 +199,14 @@ fn step(regs: &Regs, first: bool) -> Option<Regs> {
         n.r[SP] += 128;
         return Some(n);
     }
+    #[cfg(target_arch = "x86_64")]
+    if crate::rawsys::is_direct_entry(at) {
+        // The guest code's stack pointer follows the frame record, which is
+        // on another stack.
+        let mut n = by_frame_pointer(regs)?;
+        n.r[SP] = read_u64(regs.r[FP] + 16)?;
+        return Some(n);
+    }
     if crate::syscall::is_entry(at) {
         let mut n = by_frame_pointer(regs)?;
         // The entry's frame has the one other register it changes.

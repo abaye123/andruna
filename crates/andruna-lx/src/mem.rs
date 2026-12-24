@@ -49,7 +49,8 @@
 //!   record of a fault onto the faulting thread's stack and cannot fault
 //!   in a page for that. A stack lx does not hear of (a guest switching
 //!   to memory of a lazy mapping by itself) can end the process on its
-//!   first fault.
+//!   first fault, so for Go's goroutines new mappings are not lazy
+//!   ([`commit_new_mappings_at_once`]).
 //! - A first touch Windows cannot commit (the commit limit is reached)
 //!   raises `SIGBUS`; an I/O buffer that cannot be committed fails the I/O
 //!   with `EFAULT`.
@@ -70,7 +71,7 @@ mod file;
 pub mod lazy;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use windows::Win32::System::Memory::{
@@ -917,6 +918,21 @@ fn wants_lazy(len: usize, flags: u32) -> bool {
     flags & eager == 0 && (len >= lazy::LAZY_MIN || flags & MAP_NORESERVE != 0)
 }
 
+/// Set by [`commit_new_mappings_at_once`].
+static AT_ONCE: AtomicBool = AtomicBool::new(false);
+
+/// From now on a new mapping is committed when it is made, for a process
+/// with code that runs on stacks of its own: Go's goroutines have a few KiB
+/// each in the runtime's heap. A first touch raises an exception, whose
+/// record Windows writes below the stack pointer, and there is no room for
+/// it (ADR 0143). lx cannot tell such a stack from other memory.
+///
+/// Mappings made with `MAP_NORESERVE`, and those Windows has too little
+/// memory for, are still committed on first touch.
+pub fn commit_new_mappings_at_once() {
+    AT_ONCE.store(true, Ordering::Relaxed);
+}
+
 /// What Windows has at `addr` and in the regions next to it, one line
 /// each, for the report of a fault: whether an access ran past the end of
 /// memory, into a hole or against a protection. Takes no lock of the
@@ -1169,12 +1185,19 @@ impl AddressSpace {
         if flags & MAP_HUGETLB != 0 || cfg!(target_arch = "x86_64") && flags & MAP_32BIT != 0 {
             return Err(Errno::ENOMEM);
         }
-        self.map_private(addr, len, prot, flags, Src::Anon)
+        let lazy = wants_lazy(len, flags);
+        let at_once = lazy && flags & MAP_NORESERVE == 0 && AT_ONCE.load(Ordering::Relaxed);
+        match self.map_private(addr, len, prot, flags, Src::Anon, lazy && !at_once) {
+            Err(Errno::ENOMEM) if at_once => {
+                self.map_private(addr, len, prot, flags, Src::Anon, true)
+            }
+            r => r,
+        }
     }
 
     /// Maps `len` (page-rounded) bytes of private memory: at `addr` with
     /// `MAP_FIXED`/`MAP_FIXED_NOREPLACE`, at the hint when it is free, or
-    /// anywhere.
+    /// anywhere. `lazy`: committed on first touch.
     fn map_private(
         &mut self,
         addr: usize,
@@ -1182,9 +1205,9 @@ impl AddressSpace {
         prot: u32,
         flags: u32,
         src: Src,
+        lazy: bool,
     ) -> SysResult<usize> {
         let fixed = flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0;
-        let lazy = src == Src::Anon && wants_lazy(len, flags);
         if fixed {
             let end = check_fixed(addr, len)?;
             let noreplace = flags & MAP_FIXED_NOREPLACE != 0;
