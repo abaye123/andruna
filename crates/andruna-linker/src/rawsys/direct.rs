@@ -1312,10 +1312,12 @@ mod tests {
                 assert_eq!((sig, rsp, rax), (40, s.sp(), 0));
                 assert_eq!([rbp, r12], HELD[..2]);
                 assert_eq!(r11 & 0x203, 0x203);
-                let code = *CODE.lock().unwrap().values().next().unwrap();
+                // Tests that run at the same time have code of their own.
+                let code: Vec<_> = CODE.lock().unwrap().values().copied().collect();
                 assert!(
-                    (code.0..code.0 + code.1).contains(&(rip as usize)),
-                    "{rip:#x} is not in the call's own code {code:x?}"
+                    code.iter()
+                        .any(|c| (c.0..c.0 + c.1).contains(&(rip as usize))),
+                    "{rip:#x} is not in the calls' own code {code:x?}"
                 );
                 let at = HANDLER_SP.load(Ordering::SeqCst);
                 assert!(alternate.contains(&at), "{at:#x} not on {alternate:x?}");

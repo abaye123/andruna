@@ -384,6 +384,31 @@ impl Headers {
         self.phdrs.iter().find(|p| p.p_type == ty)
     }
 
+    /// Whether `[vaddr, vaddr + len)` is in what one `PT_LOAD` segment has
+    /// from the file, readable.
+    pub fn from_file(&self, vaddr: u64, len: u64) -> bool {
+        self.file_end(vaddr, len).is_some()
+    }
+
+    /// Where the file's data of the readable segment that holds
+    /// `[vaddr, vaddr + len)` ends.
+    pub fn file_end(&self, vaddr: u64, len: u64) -> Option<u64> {
+        self.loads()
+            .filter(|p| p.p_flags & PF_R != 0)
+            .find_map(|p| {
+                let end = vaddr.checked_sub(p.p_vaddr)?.checked_add(len)?;
+                (end <= p.p_filesz).then(|| p.p_vaddr.checked_add(p.p_filesz))?
+            })
+    }
+
+    /// The segment of `.eh_frame_hdr`, when it is in the file's data. In a
+    /// packed library the header may lie between the segments, where there
+    /// is nothing until the library unpacks itself.
+    pub fn eh_frame_hdr(&self) -> Option<&Phdr> {
+        self.find(PT_GNU_EH_FRAME)
+            .filter(|p| self.from_file(p.p_vaddr, p.p_memsz))
+    }
+
     pub fn span(&self) -> u64 {
         self.max_vaddr - self.min_vaddr
     }
@@ -591,6 +616,33 @@ pub(crate) mod tests {
         assert_eq!(h.max_vaddr, 0x5000);
         assert_eq!(h.load_file_end, 0x1100);
         assert_eq!(h.loads().count(), 2);
+    }
+
+    #[test]
+    fn an_unwind_table_counts_only_in_a_segment() {
+        let headers = |vaddr: u64, len: u64| Headers {
+            ehdr: Ehdr::default(),
+            phdrs: vec![
+                load(0, 0, 0x1000, 0x1000, PF_R | PF_X),
+                load(0x8000, 0x1000, 0x100, 0x3000, PF_R | PF_W),
+                Phdr {
+                    p_type: PT_GNU_EH_FRAME,
+                    p_vaddr: vaddr,
+                    p_memsz: len,
+                    ..Phdr::default()
+                },
+            ],
+            min_vaddr: 0,
+            max_vaddr: 0xb000,
+            load_file_end: 0x1100,
+        };
+        for (vaddr, len) in [(0, 0x1000), (0xff0, 0x10), (0x8000, 0x100)] {
+            assert!(headers(vaddr, len).eh_frame_hdr().is_some(), "{vaddr:#x}");
+        }
+        // Past a segment's end, in the gap, in .bss, a length that wraps.
+        for (vaddr, len) in [(0xff0, 0x11), (0x4000, 8), (0x8100, 8), (0x10, u64::MAX)] {
+            assert!(headers(vaddr, len).eh_frame_hdr().is_none(), "{vaddr:#x}");
+        }
     }
 
     #[test]

@@ -26,12 +26,12 @@
 //!   [`direct`] makes the call a jump where it can, and [`goroutine`] moves
 //!   the pointer to the running goroutine to where reading it raises none.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLock;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use andruna_lx::linux::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
-use iced_x86::{Code, Decoder, DecoderOptions, FlowControl, Instruction};
+use iced_x86::{Code, Decoder, DecoderOptions, FlowControl, Instruction, Mnemonic, Register};
 
 use crate::elf::{PF_X, STT_FUNC, STT_GNU_IFUNC};
 use crate::image::{PAGE, page_down};
@@ -186,9 +186,15 @@ impl Seen {
 
 /// The `syscall` instructions on the paths from `roots`: direct calls,
 /// jumps and branches are followed; returns, indirect jumps, traps and
-/// invalid encodings end a path.
-fn descend(code: &Text<'_>, roots: impl IntoIterator<Item = u64>) -> BTreeSet<u64> {
+/// invalid encodings end a path. Also those of the byte pairs `cands`
+/// (ascending) that begin inside an instruction of these paths.
+fn descend(
+    code: &Text<'_>,
+    roots: impl IntoIterator<Item = u64>,
+    cands: &[u64],
+) -> (BTreeSet<u64>, BTreeSet<u64>) {
     let mut found = BTreeSet::new();
+    let mut inside = BTreeSet::new();
     let mut seen = Seen::new(code.ranges);
     let mut work: Vec<u64> = roots.into_iter().collect();
     let mut budget = DESCENT_BUDGET;
@@ -201,6 +207,8 @@ fn descend(code: &Text<'_>, roots: impl IntoIterator<Item = u64>) -> BTreeSet<u6
             let Some(i) = decode(code, ip) else {
                 break;
             };
+            let next = cands.partition_point(|&c| c <= ip);
+            inside.extend(cands[next..].iter().take_while(|&&c| c < i.next_ip()));
             if i.code() == Code::Syscall {
                 found.insert(ip);
                 ip = i.next_ip();
@@ -223,7 +231,7 @@ fn descend(code: &Text<'_>, roots: impl IntoIterator<Item = u64>) -> BTreeSet<u6
             ip = i.next_ip();
         }
     }
-    found
+    (found, inside)
 }
 
 /// Shannon entropy of `b`, in bits per byte.
@@ -284,13 +292,19 @@ pub fn scan(ranges: &[Range<'_>], roots: &[u64], functions: &[(u64, u64)]) -> Sc
         }
     }
     if !open.is_empty() {
-        let reached = descend(
+        let (reached, inside) = descend(
             &code,
             roots.iter().copied().chain(funcs.iter().map(|f| f.0)),
+            &open,
         );
+        // What follows a pair says nothing when the pair is part of an
+        // instruction: a call to a function that makes the system call, whose
+        // distance is 0x050f...., has the same comparison after it.
         sites.extend(open.iter().filter(|c| {
             let (before, after) = code.around(**c);
-            reached.contains(c) || is_call_context(before, after)
+            reached.contains(c)
+                || number_reaches(before)
+                || (!inside.contains(c) && is_call_end(after))
         }));
     }
     let mut out = Scan::default();
@@ -305,12 +319,25 @@ pub fn scan(ranges: &[Range<'_>], roots: &[u64], functions: &[(u64, u64)]) -> Sc
 }
 
 /// Trapped sites of every loaded object.
-static SITES: RwLock<BTreeSet<u64>> = RwLock::new(BTreeSet::new());
+static SITES: RwLock<Sites> = RwLock::new(Sites::new());
 
 /// Trapped sites in memory of no object. The app may write other code
 /// there at any time, so each is checked again when it is reached
 /// ([`is_runtime_site`]).
-static RUNTIME_SITES: RwLock<BTreeSet<u64>> = RwLock::new(BTreeSet::new());
+static RUNTIME_SITES: RwLock<Sites> = RwLock::new(Sites::new());
+
+/// Trapped sites by address, each with the bytes around it as they were
+/// when it was trapped ([`context`]): an app that copied its code may have
+/// written other bytes over the site before the copy runs.
+type Sites = BTreeMap<u64, (Vec<u8>, usize)>;
+
+/// `sites` with the bytes that are around them now.
+fn with_contexts(sites: &[u64]) -> Sites {
+    sites
+        .iter()
+        .map(|&s| (s, context(s).unwrap_or_default()))
+        .collect()
+}
 
 /// Bytes looked at on each side of a pair in memory of no object, and
 /// compared between a copied `ud2` and the site it was copied from.
@@ -323,30 +350,83 @@ const RUNTIME_LIMIT: u64 = 64 << 20;
 const NUMBERS: u32 = 600;
 
 /// Whether the bytes around a pair `0f 05` (or the `ud2` that replaced it)
-/// say that it is a system call: an instruction right before it loads the
-/// number, or the comparison with Linux's error range follows it. There is
-/// no entry point to decode generated code from, nor for a function of an
-/// object that is called through a pointer only, so this takes the place of
-/// the scan's decoding. It asks for at least four fixed bytes besides the
-/// pair, which other code or data has by chance about once in 2^31 places.
+/// say that it is a system call: the instructions before it load the number
+/// ([`number_reaches`]), or the comparison with Linux's error range follows
+/// it, perhaps after the result was put elsewhere, or it is the end of an
+/// unpacker. There is no entry point to decode generated code from, nor for
+/// a function of an object that is called through a pointer only, so this
+/// takes the place of the scan's decoding. The shortest forms ask for two
+/// particular bytes besides the pair (`push imm8; pop rax`), the others for
+/// three or more.
 fn is_call_context(before: &[u8], after: &[u8]) -> bool {
+    is_call_end(after) || number_reaches(before)
+}
+
+/// The part of [`is_call_context`] about the bytes after the pair.
+fn is_call_end(after: &[u8]) -> bool {
     // cmp rax, -4095 (or -4096).
-    if after.starts_with(&[0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff])
-        || after.starts_with(&[0x48, 0x3d, 0x00, 0xf0, 0xff, 0xff])
-    {
+    let checks = |b: &[u8]| {
+        b.starts_with(&[0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff])
+            || b.starts_with(&[0x48, 0x3d, 0x00, 0xf0, 0xff, 0xff])
+    };
+    // pop rdi; pop rsi; ret: an unpacker jumps to the call at the end of
+    // the code it unpacked, to unmap itself and return.
+    if checks(after) || after.starts_with(&[0x5f, 0x5e, 0xc3]) {
         return true;
     }
-    // A C library's stub moves the fourth argument in between:
-    // mov r10, rcx.
-    let b = before.strip_suffix(&[0x49, 0x89, 0xca]).unwrap_or(before);
-    let number = |n: &[u8]| u32::from_le_bytes([n[0], n[1], n[2], n[3]]) < NUMBERS;
-    match b {
-        // mov eax, imm32; mov rax, imm32.
-        [.., 0xb8, a, b, c, d] | [.., 0x48, 0xc7, 0xc0, a, b, c, d] => number(&[*a, *b, *c, *d]),
-        // push imm8; pop rax.
-        [.., 0x6a, n, 0x58] => *n < 0x80,
-        _ => false,
-    }
+    // A compiler that writes the call into a function may keep the result
+    // first: mov r/m, rax (or eax).
+    let i = Decoder::new(64, after, DecoderOptions::NONE).decode();
+    let keeps = matches!(i.code(), Code::Mov_rm64_r64 | Code::Mov_rm32_r32)
+        && i.op1_register().full_register() == Register::RAX;
+    keeps && checks(&after[i.len()..])
+}
+
+/// Whether some instructions at the end of `before` load a system call
+/// number into rax and leave it there: the load, then only moves into other
+/// registers, up to the very end.
+fn number_reaches(before: &[u8]) -> bool {
+    (0..before.len()).any(|start| {
+        let code = &before[start..];
+        let mut d = Decoder::new(64, code, DecoderOptions::NONE);
+        let first = d.decode();
+        let number = match first.code() {
+            // mov eax, imm32; mov rax, imm32.
+            Code::Mov_r32_imm32 | Code::Mov_rm64_imm32
+                if first.op0_register().full_register() == Register::RAX =>
+            {
+                first.immediate32()
+            }
+            // push imm8; pop rax. A negative number is above every call's.
+            Code::Pushq_imm8 => {
+                let pop = d.decode();
+                if pop.code() != Code::Pop_r64 || pop.op0_register() != Register::RAX {
+                    return false;
+                }
+                first.immediate8to64() as u32
+            }
+            // xor eax, eax: read, number 0.
+            _ if first.mnemonic() == Mnemonic::Xor
+                && first.op0_register() == first.op1_register()
+                && matches!(first.op0_register(), Register::EAX | Register::RAX) =>
+            {
+                0
+            }
+            _ => return false,
+        };
+        while number < NUMBERS && d.position() < code.len() {
+            let i = d.decode();
+            let moves = matches!(
+                i.mnemonic(),
+                Mnemonic::Mov | Mnemonic::Movsxd | Mnemonic::Lea | Mnemonic::Xor
+            );
+            let to = i.op0_register().full_register();
+            if !moves || to == Register::None || to == Register::RAX {
+                return false;
+            }
+        }
+        number < NUMBERS
+    })
 }
 
 /// The pairs `0f 05` of `bytes` that [`is_call_context`] takes as system
@@ -409,12 +489,27 @@ pub fn code_became_executable(addr: u64, len: u64, prot: u32) {
         return;
     }
     let sites: Vec<u64> = sites.into_iter().collect();
-    // Known before the first can be reached.
-    RUNTIME_SITES
-        .write()
-        .unwrap_or_else(|e| e.into_inner())
-        .extend(sites.iter().copied());
+    // Known before the first can be reached. A site trapped earlier keeps
+    // its bytes: a copy of it may run meanwhile.
+    let mut new = BTreeSet::new();
+    {
+        let mut known = RUNTIME_SITES.write().unwrap_or_else(|e| e.into_inner());
+        for &s in &sites {
+            known.entry(s).or_insert_with(|| {
+                new.insert(s);
+                Default::default()
+            });
+        }
+    }
     let done = replace(&sites, |_| prot);
+    let trapped = with_contexts(&done);
+    {
+        let mut known = RUNTIME_SITES.write().unwrap_or_else(|e| e.into_inner());
+        for s in new.iter().filter(|s| !trapped.contains_key(s)) {
+            known.remove(s);
+        }
+        known.extend(trapped);
+    }
     crate::debug::report(format_args!(
         "{} raw system call instructions trapped in code the app made executable at \
          {start:#x}+{:#x} (ADR 0213)",
@@ -429,7 +524,7 @@ pub(crate) fn context(pc: u64) -> Option<(Vec<u8>, usize)> {
     let far = CONTEXT as u64;
     // The instruction's two bytes may lie on two pages.
     let page_end = page_down(pc.checked_add(1)?).checked_add(PAGE)?;
-    let end = pc.checked_add(far)?;
+    let end = pc.checked_add(2 + far)?;
     [
         pc.saturating_sub(far),
         page_down(pc).max(pc.saturating_sub(far)),
@@ -456,14 +551,14 @@ fn is_runtime_site(pc: u64) -> bool {
     let known = RUNTIME_SITES
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .contains(&pc);
+        .contains_key(&pc);
     // Once the app has written other code over a site, its bytes no longer
     // say that it is a call; the record alone, or the site as a copy of
     // itself, decides nothing.
     if is_call_context(&w[..at], &w[at + 2..]) {
-        known || copied_site(&w, at, crate::debug::read_bytes).is_some()
+        known || copied_site(&w, at).is_some()
     } else {
-        copy_of(&SITES, &w, at, crate::debug::read_bytes).is_some()
+        copy_of(&SITES, &w, at).is_some()
     }
 }
 
@@ -471,7 +566,7 @@ fn is_site(pc: u64) -> bool {
     SITES
         .read()
         .unwrap_or_else(|e| e.into_inner())
-        .contains(&pc)
+        .contains_key(&pc)
 }
 
 /// Replaces each site (a `syscall`) with `ud2` and records it. `prot`:
@@ -479,10 +574,11 @@ fn is_site(pc: u64) -> bool {
 /// as they were; returns the sites trapped.
 pub fn trap_sites(sites: &[u64], prot: impl Fn(u64) -> u32) -> Vec<u64> {
     let done = replace(sites, prot);
+    let trapped = with_contexts(&done);
     SITES
         .write()
         .unwrap_or_else(|e| e.into_inner())
-        .extend(done.iter().copied());
+        .extend(trapped);
     done
 }
 
@@ -561,12 +657,13 @@ fn rewrite(edits: &[Edit], prot: impl Fn(u64) -> u32) -> Vec<u64> {
 
 /// Forgets the sites in `[start, end)` (the object is unloaded).
 pub fn forget(start: u64, end: u64) {
-    let mut s = SITES.write().unwrap_or_else(|e| e.into_inner());
-    let gone: Vec<u64> = s.range(start..end).copied().collect();
-    for g in gone {
-        s.remove(&g);
+    for sites in [&SITES, &RUNTIME_SITES] {
+        let mut s = sites.write().unwrap_or_else(|e| e.into_inner());
+        let gone: Vec<u64> = s.range(start..end).map(|(&a, _)| a).collect();
+        for g in gone {
+            s.remove(&g);
+        }
     }
-    drop(s);
     direct::forget(start);
 }
 
@@ -728,34 +825,54 @@ pub fn recent() -> Vec<[u64; 6]> {
 }
 
 /// The trapped site that the bytes `window` around an illegal instruction
-/// copy: `window[at..at + 2]` is a `ud2`, and the same bytes surround a
-/// recorded site (read with `read(addr, len)`). Code that an app copied
-/// from its own library after the loader trapped a `syscall` there, and
-/// now runs at an address no site is recorded at.
-pub fn copied_site(
-    window: &[u8],
-    at: usize,
-    read: impl Fn(u64, usize) -> Option<Vec<u8>>,
-) -> Option<u64> {
-    if window.get(at..at + 2) != Some(&UD2[..]) {
-        return None;
+/// copy: `window[at..at + 2]` is a `ud2`, and the bytes around it are those
+/// of a recorded site ([`is_copy`]). Code that an app copied from its own
+/// library after the loader trapped a `syscall` there, and now runs at an
+/// address no site is recorded at.
+pub fn copied_site(window: &[u8], at: usize) -> Option<u64> {
+    copy_of(&SITES, window, at).or_else(|| copy_of(&RUNTIME_SITES, window, at))
+}
+
+/// The fewest bytes around a copied `ud2` that must be the site's.
+const COPIED: usize = 16;
+
+/// Whether `copy`, with a `ud2` at `at`, holds the code of `site`, with its
+/// own at `site_at`: the same bytes on each side, up to where the copy ends.
+/// An app copies the piece it needs, which may start or end right by the
+/// instruction; beyond it is memory that nothing was written to. Zeros at
+/// the ends of what is the same do not count: they may be that memory.
+fn is_copy(copy: &[u8], at: usize, site: &[u8], site_at: usize) -> bool {
+    if copy.get(at..at + 2) != Some(&UD2[..]) || site.get(site_at..site_at + 2) != Some(&UD2[..]) {
+        return false;
     }
-    copy_of(&SITES, window, at, &read).or_else(|| copy_of(&RUNTIME_SITES, window, at, &read))
+    // The bytes that are the same from the instruction on, up to the last
+    // one that is not zero, and whether the
+    // copy has nothing where they end.
+    fn side<'a>(
+        copy: impl Iterator<Item = &'a u8>,
+        site: impl Iterator<Item = &'a u8>,
+    ) -> (usize, bool) {
+        let mut pairs = copy.zip(site).peekable();
+        let (mut seen, mut same) = (0, 0);
+        while let Some((&a, _)) = pairs.next_if(|(a, b)| a == b) {
+            seen += 1;
+            if a != 0 {
+                same = seen;
+            }
+        }
+        (same, pairs.all(|(&a, _)| a == 0))
+    }
+    let (before, starts) = side(copy[..at].iter().rev(), site[..site_at].iter().rev());
+    let (after, ends) = side(copy[at + 2..].iter(), site[site_at + 2..].iter());
+    before + after >= COPIED && starts && ends
 }
 
 /// The site of `sites` that `window` copies.
-fn copy_of(
-    sites: &RwLock<BTreeSet<u64>>,
-    window: &[u8],
-    at: usize,
-    read: impl Fn(u64, usize) -> Option<Vec<u8>>,
-) -> Option<u64> {
-    let all: Vec<u64> = {
-        let s = sites.read().unwrap_or_else(|e| e.into_inner());
-        s.iter().copied().collect()
-    };
-    all.into_iter()
-        .find(|&s| s >= at as u64 && read(s - at as u64, window.len()).is_some_and(|b| b == window))
+fn copy_of(sites: &RwLock<Sites>, window: &[u8], at: usize) -> Option<u64> {
+    let s = sites.read().unwrap_or_else(|e| e.into_inner());
+    s.iter()
+        .find(|(_, (site, site_at))| is_copy(window, at, site, *site_at))
+        .map(|(&a, _)| a)
 }
 
 /// Called by the vectored handler for an illegal instruction: at a trapped
@@ -1083,6 +1200,88 @@ mod tests {
         assert!(runtime_scan(&[0x0f]).is_empty());
     }
 
+    /// The forms in the code that report #108's app unpacks, as a compiler
+    /// writes calls into the middle of a function.
+    #[test]
+    fn a_call_a_compiler_wrote_inline_is_a_call() {
+        let calls: [(&[u8], &[u8]); 10] = [
+            // mov eax, 257; mov rdi, -100; mov rsi, r13; xor edx, edx;
+            // mov r10, rbx; syscall; mov rbx, rax; cmp rax, -4095.
+            (
+                &[
+                    0xb8, 1, 1, 0, 0, 0x48, 0xc7, 0xc7, 0x9c, 0xff, 0xff, 0xff, 0x4c, 0x89, 0xee,
+                    0x31, 0xd2, 0x49, 0x89, 0xda,
+                ],
+                &[0x48, 0x89, 0xc3, 0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff],
+            ),
+            // mov rdi, r12; xor eax, eax; syscall; mov r13, rax; cmp.
+            (
+                &[0x4c, 0x89, 0xe7, 0x31, 0xc0],
+                &[0x49, 0x89, 0xc5, 0x48, 0x3d, 0x00, 0xf0, 0xff, 0xff],
+            ),
+            // syscall; mov ebx, eax; cmp.
+            (&[0x90], &[0x89, 0xc3, 0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff]),
+            // syscall; mov [rsp + 32], rax; cmp.
+            (
+                &[0x90],
+                &[
+                    0x48, 0x89, 0x44, 0x24, 0x20, 0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff,
+                ],
+            ),
+            // mov eax, 62; mov esi, 9; syscall; jmp.
+            (&[0xb8, 62, 0, 0, 0, 0xbe, 9, 0, 0, 0], &[0xeb, 0x75]),
+            // mov eax, 62; mov rdi, r14; syscall; jmp.
+            (
+                &[0xb8, 62, 0, 0, 0, 0x4c, 0x89, 0xf7],
+                &[0xe9, 0xf8, 0, 0, 0],
+            ),
+            // mov rax, 56; mov r8, rbx; mov r10, rbx; syscall; test rax, rax.
+            (
+                &[
+                    0x48, 0xc7, 0xc0, 56, 0, 0, 0, 0x49, 0x89, 0xd8, 0x49, 0x89, 0xda,
+                ],
+                &[0x48, 0x85, 0xc0],
+            ),
+            // push 11; pop rax; lea rdi, [rbp + 8]; syscall.
+            (&[0x6a, 11, 0x58, 0x48, 0x8d, 0x7d, 8], &[0xc3]),
+            // The end of an unpacker, jumped to with the number of munmap:
+            // jmp; syscall; pop rdi; pop rsi; ret.
+            (&[0xe9, 0x20, 0xf4, 0xff, 0xff], &[0x5f, 0x5e, 0xc3]),
+            // xor eax, eax; syscall; mov [rsp + 32], eax; ret: read, whose
+            // number is 0.
+            (&[0x31, 0xc0], &[0x89, 0x44, 0x24, 0x20, 0xc3]),
+        ];
+        for (before, after) in calls {
+            let code = [before, &SYSCALL, after].concat();
+            assert_eq!(runtime_scan(&code), vec![before.len()], "{code:x?}");
+        }
+        let others: [(&[u8], &[u8]); 7] = [
+            // The pair is part of an instruction: movzx eax, byte ptr
+            // [rdi + rcx + 5] in a table lookup; mov edi, imm32.
+            (
+                &[0x0f, 0xb6, 0x04, 0x02, 0x88, 0x44],
+                &[0x0f, 0xb6, 0x04, 0x02],
+            ),
+            (&[0xb8, 1, 0, 0, 0, 0xbf, 0x11], &[0x00, 0xb8, 1, 0, 0, 0]),
+            // rax is overwritten in between: mov eax, 9; mov rax, rcx.
+            (&[0xb8, 9, 0, 0, 0, 0x48, 0x89, 0xc8], &[0x90]),
+            // A branch in between.
+            (&[0xb8, 9, 0, 0, 0, 0xeb, 0x00], &[0x90]),
+            // Zeros after a number, as in a table.
+            (&[0xb8, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0], &[0, 0]),
+            // Another register is kept, or compared with another number.
+            (
+                &[0x90],
+                &[0x48, 0x89, 0xcb, 0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff],
+            ),
+            (&[0x90], &[0x48, 0x89, 0xc3, 0x48, 0x3d, 0x01, 0x10, 0, 0]),
+        ];
+        for (before, after) in others {
+            let code = [before, &SYSCALL, after].concat();
+            assert!(runtime_scan(&code).is_empty(), "{code:x?}");
+        }
+    }
+
     /// Code an app writes and makes executable: its system calls reach lx,
     /// more than one and on both sides of a page border, and a `ud2` of the
     /// app's own in the same memory is not taken for one.
@@ -1138,6 +1337,79 @@ mod tests {
         assert!(!is_runtime_site(site));
     }
 
+    /// A call whose distance holds the pair, followed by the comparison that
+    /// follows a system call too: its bytes stay. The same bytes that no path
+    /// reaches are a call by what follows them.
+    #[test]
+    fn a_pair_inside_an_instruction_of_a_path_is_left() {
+        // call +0x050f2010; mov rbx, rax; cmp rax, -4095; ret.
+        let code = [
+            0xe8, 0x10, 0x20, 0x0f, 0x05, 0x48, 0x89, 0xc3, 0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff,
+            0xc3,
+        ];
+        let r = [Range {
+            addr: 0x1000,
+            bytes: &code,
+        }];
+        assert!(scan(&r, &[0x1000], &[]).sites.is_empty());
+        // syscall; mov rbx, rax; cmp rax, -4095, after a ret.
+        let code = [&[0xc3, 0x90, 0x90][..], &code[3..]].concat();
+        let r = [Range {
+            addr: 0x1000,
+            bytes: &code,
+        }];
+        assert_eq!(scan(&r, &[0x1000], &[]).sites, vec![0x1003]);
+    }
+
+    /// What surrounds a site reaches as far behind the pair as the scan
+    /// looked, so that whatever it found is found again.
+    #[test]
+    fn a_site_is_seen_with_all_that_the_scan_saw() {
+        let b = [0x90u8; 64];
+        let pc = b.as_ptr() as u64 + 24;
+        let (w, at) = context(pc).unwrap();
+        assert!(at + 2 + CONTEXT == w.len() || page_down(pc) != page_down(pc + 1 + CONTEXT as u64));
+    }
+
+    /// The unpacking code of report #108's app: it copies itself up to the
+    /// `ret` eight bytes after the call.
+    #[test]
+    fn a_copy_may_end_right_after_the_call() {
+        let before = [
+            0x48, 0x85, 0xc9, 0x74, 0x02, 0xff, 0xd0, 0x59, 0x5f, 0x5e, 0x6a, 0x05, 0x5a, 0x6a,
+            0x0a, 0x58,
+        ];
+        let end = [0x5f, 0x5e, 0x6a, 0x0b, 0x58, 0x5d, 0x5a, 0xc3];
+        let site = [&before[..], &UD2, &end, &[0x41, 0x57, 0x41, 0x56, 1, 2]].concat();
+        let copy = [&before[..], &UD2, &end, &[0; 6]].concat();
+        assert!(is_copy(&site, 16, &site, 16));
+        assert!(is_copy(&copy, 16, &site, 16));
+        // Other code follows: not this site.
+        let mut other = copy.clone();
+        other[31] = 0x90;
+        assert!(!is_copy(&other, 16, &site, 16));
+        // A byte before the call differs, and what is before it is no
+        // empty memory.
+        let mut other = copy.clone();
+        other[15] = 0x59;
+        assert!(!is_copy(&other, 16, &site, 16));
+        // Too little of the site's code.
+        let mut other = copy;
+        other[..12].fill(0);
+        assert!(!is_copy(&other, 16, &site, 16));
+        // Nothing is known around the site.
+        assert!(!is_copy(&site, 16, &[], 0));
+        // The site at a page's start: what is before it is not known.
+        assert!(is_copy(&site, 16, &site[14..], 2));
+        // No site.
+        assert!(!is_copy(&site, 16, &[0x90; 32], 16));
+        // The app's own ud2 in empty memory, and a site that is the last code
+        // before empty memory: zeros are no code they share.
+        let last = [&before[..9], &[0xb8, 231, 0, 0, 0], &UD2, &[0; 16]].concat();
+        let own = [&[0; 16][..], &UD2, &[0; 16]].concat();
+        assert!(!is_copy(&own, 16, &last, 14));
+    }
+
     /// Code with raw `syscall` instructions, in lx memory as an object's
     /// code is, scanned and trapped by the loader's path: each call gets
     /// lx's Linux result, and the registers the instruction keeps are kept.
@@ -1161,6 +1433,8 @@ mod tests {
         // SAFETY: the mapping holds both pieces of code (each is short);
         // the sources are this executable's code.
         unsafe {
+            // Something follows the code, as in a library.
+            core::ptr::write_bytes(m as *mut u8, 0xcc, 256);
             core::ptr::copy_nonoverlapping(raw6 as *const u8, m as *mut u8, raw6_len);
             core::ptr::copy_nonoverlapping(regs as *const u8, (m + 256) as *mut u8, regs_len);
         }
@@ -1199,7 +1473,8 @@ mod tests {
         );
 
         // The trapped code copied elsewhere (as a packer copies its own
-        // code): the copy's ud2 is recognized as the site's.
+        // code), up to its last instruction: the copy's ud2 is recognized
+        // as the site's.
         let copy = andruna_lx::mem::mmap(
             0,
             PAGE as usize,
@@ -1210,28 +1485,32 @@ mod tests {
         )
         .unwrap() as u64;
         // SAFETY: both mappings are a readable page; the copy is writable.
-        unsafe { core::ptr::copy_nonoverlapping(m as *const u8, copy as *mut u8, PAGE as usize) };
-        let read = |a: u64, n: usize| -> Option<Vec<u8>> {
-            let inside = |base: u64| a >= base && a + n as u64 <= base + PAGE;
-            if !inside(m) && !inside(copy) {
-                return None;
-            }
-            // SAFETY: inside one of the two readable mappings (checked).
-            Some(unsafe { core::slice::from_raw_parts(a as *const u8, n) }.to_vec())
-        };
+        unsafe { core::ptr::copy_nonoverlapping(m as *const u8, copy as *mut u8, raw6_len) };
         let site = found.sites[0];
-        let at = ((site - m) as usize).min(16);
-        let copied_pc = copy + (site - m);
-        let window = read(copied_pc - at as u64, 32).unwrap();
-        assert_eq!(copied_site(&window, at, read), Some(site));
+        let (window, at) = context(copy + (site - m)).unwrap();
+        assert_eq!(copied_site(&window, at), Some(site));
         // Not a ud2 at `at`: no site.
-        assert_eq!(copied_site(&window, at + 1, read), None);
+        assert_eq!(copied_site(&window, at + 1), None);
         // And it works there, as the instruction it replaced would.
         andruna_lx::mem::mprotect(copy as usize, PAGE as usize, PROT_READ | PROT_EXEC).unwrap();
         // SAFETY: the copy holds `raw6_code` too.
         let copied: Raw6 = unsafe { core::mem::transmute(copy as usize) };
         // SAFETY: getpid has no arguments.
         assert_eq!(unsafe { copied(39, 0, 0, 0, 0, 0) }, pid, "copied getpid");
+        // Also when the app wrote over the original meanwhile, as a packer
+        // that unpacks a library into its own place does.
+        let original = bytes[..256].to_vec();
+        let write = |b: &[u8]| {
+            andruna_lx::mem::mprotect(m as usize, PAGE as usize, PROT_READ | PROT_WRITE).unwrap();
+            // SAFETY: the page is writable, and nothing runs in it now.
+            unsafe { core::ptr::copy_nonoverlapping(b.as_ptr(), m as *mut u8, b.len()) };
+            andruna_lx::mem::mprotect(m as usize, PAGE as usize, PROT_READ | PROT_EXEC).unwrap();
+        };
+        write(&[0x90; 256]);
+        // SAFETY: getpid has no arguments.
+        let from_copy = unsafe { copied(39, 0, 0, 0, 0, 0) };
+        write(&original);
+        assert_eq!(from_copy, pid, "copied getpid, the original overwritten");
         andruna_lx::mem::munmap(copy as usize, PAGE as usize).unwrap();
 
         // mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE |

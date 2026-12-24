@@ -493,7 +493,7 @@ pub(crate) mod cfi {
         }
         /// A pointer in the DW_EH_PE encoding `enc`.
         fn ptr(&mut self, enc: u8) -> Option<u64> {
-            let here = self.base + self.p as u64;
+            let here = self.base.wrapping_add(self.p as u64);
             let v = match enc & 0x0f {
                 0x00 | 0x04 | 0x0c => self.u64()?,
                 0x01 => self.uleb()?,
@@ -543,7 +543,7 @@ pub(crate) mod cfi {
         let n = r.ptr(count)?;
         let at = hdr + r.p as u64;
         let entry = |i: u64| -> Option<(u64, u64)> {
-            let v = read_u64(at + 8 * i)?;
+            let v = read_u64(at.checked_add(8 * i)?)?;
             let rel = |x: u32| hdr.wrapping_add(x as i32 as u64);
             Some((rel(v as u32), rel((v >> 32) as u32)))
         };
@@ -587,7 +587,7 @@ pub(crate) mod cfi {
         let mut enc = 0u8;
         if aug.first() == Some(&b'z') {
             let len = c.uleb()? as usize;
-            let end = c.p + len;
+            let end = c.p.checked_add(len)?;
             for a in &aug[1..] {
                 match a {
                     b'R' => enc = c.u8()?,
@@ -617,7 +617,7 @@ pub(crate) mod cfi {
         }
         if aug.first() == Some(&b'z') {
             let len = f.uleb()? as usize;
-            f.p += len;
+            f.p = f.p.checked_add(len)?;
         }
 
         let mut row = Row {
@@ -678,7 +678,7 @@ pub(crate) mod cfi {
             match b >> 6 {
                 1 => at += low as u64 * code,
                 2 => {
-                    let o = r.uleb()? as i64 * data;
+                    let o = (r.uleb()? as i64).wrapping_mul(data);
                     set(row, low, Rule::At(o));
                 }
                 3 => {
@@ -697,7 +697,7 @@ pub(crate) mod cfi {
                     // offset_extended, offset_extended_sf
                     0x05 => {
                         let reg = r.reg()?;
-                        let o = r.uleb()? as i64 * data;
+                        let o = (r.uleb()? as i64).wrapping_mul(data);
                         set(row, reg, Rule::At(o));
                     }
                     0x11 => {
@@ -737,7 +737,7 @@ pub(crate) mod cfi {
                     // val_offset, val_offset_sf
                     0x14 => {
                         let reg = r.reg()?;
-                        let o = r.uleb()? as i64 * data;
+                        let o = (r.uleb()? as i64).wrapping_mul(data);
                         set(row, reg, Rule::Value(o));
                     }
                     0x15 => {

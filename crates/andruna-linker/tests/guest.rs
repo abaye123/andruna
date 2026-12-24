@@ -159,6 +159,51 @@ fn raw_syscall_instructions_reach_lx() {
     }
 }
 
+/// A packed library's headers may name an `.eh_frame_hdr` between its
+/// segments, where there is nothing until it unpacks itself (report #108's
+/// app). Android's linker does not read that table, so the object loads.
+#[test]
+fn an_unwind_table_in_no_segment_is_left_alone() {
+    const PT_LOAD: u32 = 1;
+    const PT_GNU_EH_FRAME: u32 = 0x6474_e550;
+    const PT_GNU_STACK: u32 = 0x6474_e551;
+    let Some(exe) = object(arch(), "clock_test") else {
+        return;
+    };
+    let mut elf = std::fs::read(&exe).unwrap();
+    let u64_at = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let phoff = u64_at(&elf, 32) as usize;
+    let phnum = usize::from(u16::from_le_bytes([elf[56], elf[57]]));
+    let mut changed = 0;
+    for ph in elf[phoff..phoff + 56 * phnum].chunks_exact_mut(56) {
+        let ty = u32::from_le_bytes(ph[..4].try_into().unwrap());
+        let mut put = |at: usize, v: u64| ph[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        if ty == PT_GNU_EH_FRAME {
+            put(16, 0x20_0000);
+            changed += 1;
+        } else if ty == PT_GNU_STACK {
+            // One more segment, far above the others: a gap between them.
+            put(0, u64::from(PT_LOAD) | 4 << 32);
+            put(8, 0);
+            for at in [16, 24] {
+                put(at, 0x30_0000);
+            }
+            for at in [32, 40] {
+                put(at, 64);
+            }
+            put(48, 4096);
+            changed += 1;
+        }
+    }
+    assert_eq!(changed, 2);
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("unwind-table-in-a-gap");
+    std::fs::create_dir_all(&dir).unwrap();
+    let packed = dir.join("clock_test");
+    std::fs::write(&packed, elf).unwrap();
+    let (code, out, err) = run(&packed);
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+}
+
 /// The calls that move a file's data or give it space, through bionic.
 #[test]
 fn file_data_on_bionic() {
