@@ -3,6 +3,7 @@ package org.andruna.documents;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.widget.TextView;
 
@@ -14,7 +15,7 @@ abstract class Base extends Activity {
     abstract String name();
 
     void report(String what) {
-        System.out.println("documents: " + name() + " " + what);
+        Log.w("Documents", "documents: " + name() + " " + what);
     }
 
     @Override

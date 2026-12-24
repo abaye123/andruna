@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use andruna_compositor::android::keycode;
 use andruna_compositor::compositor::WindowId;
+use andruna_compositor::drive::Gesture;
 use andruna_compositor::sys::win::{self, Hwnd};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -78,6 +79,16 @@ impl T {
         let from = self.now();
         self.env.key(window, key);
         self.after(from, what)
+    }
+
+    /// Presses a key that closes the window, which may be gone before the
+    /// key is up.
+    fn last_key(&self, window: WindowId, code: i32) {
+        let key = Gesture::Key {
+            code,
+            modifiers: vec![],
+        };
+        let _ = self.env.supervisor.windows().drive(window, &key);
     }
 
     /// Nothing that starts with `what` is reported after `from`, for a while.
@@ -235,9 +246,8 @@ fn each_document_has_a_window() {
     // A document's page is in its window; Back there leaves it alone.
     let from = t.now();
     t.env.key(b, keycode::P);
-    t.after(from, "page resumed");
+    t.after(from, "page focus true");
     assert_eq!(t.windows().len(), 3, "a page got a window of its own");
-    t.env.focus(b);
     let from = t.now();
     t.env.key(b, keycode::BACK);
     t.after(from, "page destroyed");
@@ -275,7 +285,7 @@ fn each_document_has_a_window() {
     t.ask(b, keycode::Q, "document b key KEYCODE_Q");
     // And a document that finishes its task takes its window with it, the
     // last one of the app.
-    t.env.key(b, keycode::C);
+    t.last_key(b, keycode::C);
     t.closes(b, STEP);
     assert!(t.windows().is_empty());
 }
@@ -290,7 +300,7 @@ fn tasks_and_their_windows() {
     let made = t.ask(t.home, keycode::P, "page created ");
     assert!(made.ends_with(" root false"), "{made}");
     assert_eq!(t.windows(), [t.home]);
-    t.env.focus(t.home);
+    t.after(0, "page focus true");
     t.env.key(t.home, keycode::BACK);
     t.after(0, "page destroyed");
 
@@ -428,7 +438,7 @@ fn ends_of_the_process_and_of_a_window() {
     t.env.focus(home);
     let b = t.opens(keycode::B, "document b");
     let from = t.now();
-    t.env.key(b, keycode::X);
+    t.last_key(b, keycode::X);
     t.closes(b, STEP);
     t.closes(home, STEP);
     t.never(from, "home resumed");
@@ -444,14 +454,9 @@ fn a_web_view_is_in_its_document_s_window() {
         let mut n = 0;
         let mut last = None;
         // SAFETY: walks the child windows of a window; a stale one ends it.
-        while let Ok(h) = unsafe {
-            FindWindowExW(
-                Some(t.hwnd(w)),
-                last,
-                w!("Andruna.WebView"),
-                PCWSTR::null(),
-            )
-        } {
+        while let Ok(h) =
+            unsafe { FindWindowExW(Some(t.hwnd(w)), last, w!("Andruna.WebView"), PCWSTR::null()) }
+        {
             n += 1;
             last = Some(h);
         }
