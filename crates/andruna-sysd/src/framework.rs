@@ -126,6 +126,7 @@
 //! @andruna alarms <ms|-> <ms|->                       when the first alarms that start Andruna are due
 //!                                                     (ADR 0234)
 //! @andruna input-channel <token> <run>                the process's window wants its InputChannel
+//! @andruna input-focus <run> <token|->                which of them has the focus and gets the keys (-: they wait)
 //! @andruna activity <run> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|->
 //!                                                     the launched activity's window attributes
 //! @andruna configured <run> <component> <relaunch|configuration-changed> <changes hex>
@@ -527,6 +528,13 @@ pub enum Request {
     ChildInputRemove { run: WindowRun, id: u64 },
     /// Takes such a channel out of input while its window is hidden.
     ChildInputHide { run: WindowRun, id: u64 },
+    /// Which of the window's own channels (the token of its
+    /// [`Request::InputChannel`]) has the focus and gets the keys; `None`:
+    /// they wait.
+    InputFocus {
+        run: WindowRun,
+        channel: Option<u64>,
+    },
     /// The PAC answer for `url` (ADR 0148), answered with
     /// [`SystemServer::proxy_reply`].
     ProxyResolve { token: u64, url: String },
@@ -581,6 +589,7 @@ impl Request {
             | Request::ChildInputBind { run, .. }
             | Request::ChildInputRemove { run, .. }
             | Request::ChildInputHide { run, .. }
+            | Request::InputFocus { run, .. }
             | Request::Caption { run, .. }
             | Request::Keyboard { run, .. }
             | Request::Focus { run }
@@ -898,6 +907,13 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         "child-input-hide" => Reply::Window(Request::ChildInputHide {
             run: parse_window(&mut w)?,
             id: w.next()?.parse().ok()?,
+        }),
+        "input-focus" => Reply::Window(Request::InputFocus {
+            run: parse_window(&mut w)?,
+            channel: match w.next()? {
+                "-" => None,
+                token => Some(token.parse().ok()?),
+            },
         }),
         "views" => {
             let seq = w.next()?.parse().ok()?;
@@ -3009,6 +3025,21 @@ mod tests {
                 run: win("com.example.app", 42),
                 id: 2,
             }))
+        );
+        for (word, channel) in [("7", Some(7)), ("-", None)] {
+            assert_eq!(
+                parse_reply(&format!(
+                    "@andruna input-focus com.example.app com.example.app 42 {word}"
+                )),
+                Some(Reply::Window(Request::InputFocus {
+                    run: win("com.example.app", 42),
+                    channel,
+                }))
+            );
+        }
+        assert_eq!(
+            parse_reply("@andruna input-focus com.example.app com.example.app 42 x"),
+            None
         );
         assert_eq!(child_input_line(5, Some((2, 44))), "child-input 5 2 44\n");
         assert_eq!(child_input_line(5, None), "child-input 5 -\n");

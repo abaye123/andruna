@@ -364,7 +364,9 @@ fn input_and_input_method_services() {
         Ok(task) => {
             // The window session's InputChannel (the framework's
             // addToDisplay): IME text then goes to the input services.
-            let _app_end = wm.input_channel(task.window).expect("input channel");
+            let _app_end = wm.input_channel(task.window, 1).expect("input channel");
+            wm.focus_input_channel(task.window, Some(1))
+                .expect("the focus");
             let hwnd = win::Hwnd(wm.native_window(task.window).expect("window"));
             const WM_CHAR: u32 = 0x102;
             let t = Instant::now();

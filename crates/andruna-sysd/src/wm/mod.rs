@@ -1244,17 +1244,33 @@ impl WindowManager {
     /// focus go there as `InputMessage`s, and IME text goes to the input
     /// services instead of the window channel. For a window the app owns,
     /// the app creates the channel and sysd takes its end ([`app_input`]).
+    /// It gets the focus and the keys when [`Self::focus_input_channel`]
+    /// names its `token`.
     pub fn input_channel(
         self: &Arc<Self>,
         window: WindowId,
+        token: u64,
     ) -> io::Result<andruna_seqpacket::SeqPacket> {
         if !self.state().tasks.contains_key(&window) {
             return Err(io::Error::other("no such task window"));
         }
         if self.brokered(window) {
-            return self.app_input_channel(window);
+            return self.app_input_channel(window, token);
         }
-        self.compositor()?.create_input_channel(window)
+        self.compositor()?.create_input_channel(window, Some(token))
+    }
+
+    /// Which channel from [`WindowManager::input_channel`] has the window's
+    /// focus and gets its keys; `None`: keys wait for the next one.
+    pub fn focus_input_channel(
+        self: &Arc<Self>,
+        window: WindowId,
+        token: Option<u64>,
+    ) -> io::Result<()> {
+        if self.brokered(window) {
+            return self.app_focus_input_channel(window, token);
+        }
+        self.compositor()?.focus_input_channel(window, token)
     }
 
     /// An InputChannel for another window of the task window's app (ADR

@@ -885,6 +885,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   of a new default output with the next volume change, not with the change
   itself. Proper: the audio port events (AudioPortEventHandler) in the
   system server. (java/services MediaRouterService)
+- **Touches while the screen changes** - the pointer goes to the newest
+  activity's window, also while that one is not laid out yet or finishes;
+  only keys and the focus follow the activity in front. Proper: hit testing
+  over the activities' windows that show, as Android's dispatcher.
+  (`crates/andruna-compositor/src/compositor.rs` `deliver_main`, ADR 0086)
 - **WindowId focus observers** - `View.getWindowId` gives the window's
   identity and its focus now; `WindowId.FocusObserver` is accepted and not
   called. Proper: the task window's and its dialogs' focus changes from

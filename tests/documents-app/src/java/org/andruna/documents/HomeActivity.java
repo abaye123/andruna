@@ -59,6 +59,10 @@ public class HomeActivity extends Base {
             case KeyEvent.KEYCODE_P:
                 startActivity(new Intent(this, PageActivity.class));
                 return true;
+            case KeyEvent.KEYCODE_W:
+                startActivity(new Intent(this, PageActivity.class)
+                        .putExtra(PageActivity.SLOW_MS, 1000));
+                return true;
             case KeyEvent.KEYCODE_L: {
                 List<ActivityManager.AppTask> all =
                         getSystemService(ActivityManager.class).getAppTasks();

@@ -157,6 +157,8 @@ fn the_app_creates_its_windows_input_channels() {
         }) => taken(h),
         m => panic!("no InputChannel: {m:?}"),
     };
+    host.apply(ToApp::FocusInputChannel { id: Some(3) })
+        .unwrap();
     c.drive(
         window,
         Step::Key {

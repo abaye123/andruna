@@ -821,6 +821,17 @@ fn an_activity_of_another_process_has_a_window_there() {
     let r = t.after(from, "main page result ");
     assert_eq!(r, format!("main page result 1 5 from {pid}"));
     t.after(from, "main resumed");
+    // The activity that finished above it has its window a while longer:
+    // keys are for the one that is in front now.
+    t.env.key(t.window, keycode::Q);
+    t.after(from, "main who failed ");
+    assert!(
+        !t.env.reports()[from..]
+            .iter()
+            .any(|l| l == "main TopActivity focus true"),
+        "one that finishes got the focus: {:?}",
+        t.env.reports()
+    );
     t.closed(page);
     t.main_lives();
 
