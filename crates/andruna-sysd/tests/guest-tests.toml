@@ -74,6 +74,7 @@ services = [
     "nsd_app",
     "pdf_app",
     "platform_services",
+    "playback",
     "sensors_app",
     "shared_media_app",
     "speech_app",

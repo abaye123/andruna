@@ -288,12 +288,7 @@ fn an_app_decodes_and_plays_audio_and_video() {
 
     // Objects released while another thread is inside a method of them: the
     // process lives on.
-    // A PC without an audio output (CI's) gives no AudioTrack.
-    let silent = std::fs::read_to_string(&log)
-        .unwrap()
-        .contains("cannot open the audio output (error -19");
-    let want = if silent { " without a track" } else { "" };
-    assert_eq!(find("releases "), format!("releases in use ok{want}"));
+    assert_eq!(find("releases "), "releases in use ok");
 
     // MediaPlayer: the size and duration, then the clip at its own pace.
     let p = find("player duration ");
