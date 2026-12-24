@@ -678,7 +678,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `aosp/framework/build.py`. Proper: build the real annotation libraries
   or keep the reproductions under test. (ADR 0075)
 - **HardwareBuffer's limits** (ADR 0278) - YCbCr, BLOB, RAW and gray
-  buffers are in memory: an EGL image of one fails. A buffer cannot go to
+  buffers are in memory: an EGL image of one fails, where Android's GPU
+  samples YCbCr. `isSupported` says so; an allocation for the CPU and the GPU
+  succeeds, for the readers and apps that only use the planes. A buffer cannot go to
   another process (reading its parcel fails). `Transaction.setBuffer`
   does nothing, and an ImageWriter on a window of the screen is refused.
   OpenGL ES into an ImageReader costs a GPU copy per frame. Proper: NV12

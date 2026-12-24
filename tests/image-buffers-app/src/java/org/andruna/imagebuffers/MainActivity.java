@@ -16,15 +16,19 @@ import android.media.ImageWriter;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
+import android.media.MediaPlayer;
+import android.media.PlaybackParams;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Parcel;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 
 import java.io.Closeable;
 import java.nio.ByteBuffer;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
@@ -179,6 +183,8 @@ public class MainActivity extends Activity {
         step("latest", MainActivity::latest);
         step("video in memory", () -> video(false));
         step("video in buffers", () -> video(true));
+        step("player limits", this::playerLimits);
+        step("player held up", this::playerHeldUp);
         step("load", () -> {
             System.loadLibrary("imagebuffers");
             return "ok";
@@ -236,6 +242,8 @@ public class MainActivity extends Activity {
             s += " IllegalStateException";
         }
         return s + ", yuv " + HardwareBuffer.isSupported(W, H, HardwareBuffer.YCBCR_420_888, 1, CPU)
+                + ", yuv for the GPU " + HardwareBuffer.isSupported(W, H, HardwareBuffer.YCBCR_420_888,
+                        1, CPU | HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)
                 + ", protected " + HardwareBuffer.isSupported(W, H, HardwareBuffer.RGBA_8888, 1,
                         HardwareBuffer.USAGE_PROTECTED_CONTENT);
     }
@@ -463,6 +471,83 @@ public class MainActivity extends Activity {
         }
         return frames + " frames, of the size " + size + ", at another time " + late
                 + (off <= 6 ? ", gray" : ", off by " + off);
+    }
+
+    /** A MediaPlayer of the clip, which has no sound. */
+    MediaPlayer player() throws Exception {
+        MediaPlayer p = new MediaPlayer();
+        try (AssetFileDescriptor fd = getAssets().openFd("clip.mp4")) {
+            p.setDataSource(fd.getFileDescriptor(), fd.getStartOffset(), fd.getLength());
+        }
+        return p;
+    }
+
+    /** What the player answers to rates that no sound output has checked. */
+    static String limits(MediaPlayer p) {
+        PlaybackParams[] wrong = {
+            new PlaybackParams().setSpeed(100f),
+            new PlaybackParams().setSpeed(0.001f),
+            new PlaybackParams().setPitch(0.001f),
+            new PlaybackParams().setPitch(300f),
+        };
+        int refused = 0;
+        for (PlaybackParams params : wrong) {
+            try {
+                p.setPlaybackParams(params);
+            } catch (IllegalArgumentException e) {
+                refused++;
+            }
+        }
+        p.setPlaybackParams(new PlaybackParams().setPitch(1.5f));
+        return "refused " + refused + " of " + wrong.length + " pitch "
+                + p.getPlaybackParams().getPitch();
+    }
+
+    /** Before the player is prepared, and after it for a video without sound. */
+    String playerLimits() throws Exception {
+        MediaPlayer p = player();
+        try {
+            String s = limits(p);
+            p.prepare();
+            return s + ", prepared " + limits(p) + " playing " + p.isPlaying();
+        } finally {
+            p.release();
+        }
+    }
+
+    /**
+     * Plays into a reader whose images the app keeps: the pictures without
+     * room are left out, and the player neither takes longer nor keeps the
+     * app waiting for its answers.
+     */
+    String playerHeldUp() throws Exception {
+        ImageReader r = ImageReader.newInstance(160, 120, ImageFormat.YUV_420_888, 2);
+        MediaPlayer p = player();
+        try {
+            p.setSurface(r.getSurface());
+            p.prepare();
+            CountDownLatch completed = new CountDownLatch(1);
+            p.setOnCompletionListener(x -> completed.countDown());
+            long from = SystemClock.uptimeMillis();
+            p.start();
+            long waited = 0;
+            try (Image a = next(r); Image b = next(r)) {
+                while (!completed.await(10, TimeUnit.MILLISECONDS)) {
+                    long at = SystemClock.uptimeMillis();
+                    if (at - from > 20000) return "never completes";
+                    p.getCurrentPosition();
+                    waited += SystemClock.uptimeMillis() - at;
+                }
+            }
+            long took = SystemClock.uptimeMillis() - from;
+            Log.w("ImageBuffers", "waited " + waited + " of " + took + " ms for the player");
+            // A busy PC may be slow at times.
+            return "completes, " + (waited * 4 <= took ? "answers at once"
+                    : "answered after " + waited + " of " + took + " ms");
+        } finally {
+            p.release();
+            r.close();
+        }
     }
 
     static int drawnGray(Image image, ImageReader to) throws Exception {

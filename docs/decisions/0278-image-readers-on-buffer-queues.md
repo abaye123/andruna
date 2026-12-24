@@ -18,7 +18,8 @@ video decoders and `lockCanvas` could fill it: EGL, a hardware canvas and
   (as NV12), NV21, YV12, YCBCR_P010, Y8, Y16, RAW10, RAW12, RAW16,
   RGB_888 and BLOB. They are for the CPU: with GPU usage alone the
   allocation fails, with CPU usage as well it succeeds and an EGL image of
-  the buffer fails. Protected content is refused as before. Several readers
+  the buffer fails. `isSupported` answers no to any GPU usage of theirs, so
+  an app that asks takes another way. Protected content is refused as before. Several readers
   may lock a buffer at a time; one that writes is alone. IMPLEMENTATION_DEFINED
   (`ImageFormat.PRIVATE`) is RGBA_8888. A handle has an eleventh int, the
   size of the pixels in bytes.

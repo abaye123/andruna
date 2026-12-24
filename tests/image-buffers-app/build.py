@@ -1,8 +1,8 @@
 """Builds image_buffers.apk (x86_64) from src/: the Android NDK's clang builds
 the library, and tests/headless-activity/build.py's steps (aapt2, javac, d8,
-zipalign, apksigner with a key made for the run) do the rest, with the clip
-of tests/media-codec-app stored uncompressed (`cargo run -p andruna-media
---bin andruna-audio -- clip <path>`: Windows' own H.264 and AAC encoders, ADR
+zipalign, apksigner with a key made for the run) do the rest, with a clip
+without sound stored uncompressed (`cargo run -p andruna-media
+--bin andruna-audio -- clip <path>`: Windows' own H.264 encoder, ADR
 0150). The APK is committed so crates/andruna-sysd/tests/image_buffers_app.rs
 needs neither SDK nor NDK. Rerun this script only to change the app.
 
@@ -51,7 +51,7 @@ def main():
         clip = os.path.join(work, "clip.mp4")
         subprocess.run(["cargo", "run", "-q", "-p", "andruna-media", "--bin", "andruna-audio",
                         "--", "clip", clip, "--width", "160", "--height", "120", "--fps", "30",
-                        "--frames", "30", "--hz", "1000"], cwd=ROOT, check=True)
+                        "--frames", "30", "--hz", "0"], cwd=ROOT, check=True)
         b.build(os.path.join(HERE, "src"), os.path.join(HERE, "image_buffers.apk"),
                 "image-buffers-app",
                 extra=[("assets/clip.mp4", clip), ("lib/x86_64/libimagebuffers.so", lib)])
