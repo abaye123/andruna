@@ -165,6 +165,15 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   640) and `ANDRUNA_MANAGER_DEBUG_HEIGHT` for the window's size.
   With `ANDRUNA_MANAGER_ROOT` and no `ANDRUNA_REPORT_ENDPOINT` a Debug build
   has no report worker, so tests never reach the real one.
+- **Check with an AI agent**
+  ([ADR 0280](../docs/decisions/0280-an-app-problem-given-to-the-users-own-agent.md)),
+  in the crash dialog and on the report page: `Pages/AgentFolderDialog.cs`
+  shows and makes a folder under `diagnostics\agent` from the redacted
+  payload of the report (`Core/Diagnostics/AgentFolder.cs`) and the
+  instructions in `docs/agents`, which ship in `agents\` beside the manager.
+  Nothing is sent and no agent is started. For screenshots:
+  `ANDRUNA_MANAGER_DEBUG_REPORT_SHOW` `agent`, `agent-preview`,
+  `agent-ready` or `agent-failed`.
 - **Report center** (ADR 0266): the public issues, read through the worker
   (`Core/Reports/ReportService.cs`), the user's own and the followed ones
   (`FollowStore.cs`, `diagnostics\my-reports.json`), and replies.

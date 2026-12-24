@@ -12,7 +12,7 @@ explain in their language, in plain words, and ask when you need something.
 | `description.txt` | What the user wrote, if anything |
 | `crash.txt` | The crash, if there was one |
 | `log.txt` | Crash details, then the app's and the system's log, newest part only |
-| `missing-functions.txt` | Parts of Android the app called that Andruna does not have, most called first |
+| `missing-functions.txt` | How often the app called parts of Android that Andruna does not have, most called first |
 | `pictures/` | Pictures the user added, if any |
 | `diagnose.md` | How to find out what is wrong. **Read it next** |
 

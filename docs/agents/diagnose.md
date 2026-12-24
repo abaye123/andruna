@@ -16,7 +16,7 @@ line (`ts= level= event= package= ...`). Useful events:
 | `launch_failed` | It was not started |
 | `app_output` | A line the app or its Android runtime printed |
 
-In PowerShell:
+In PowerShell (the files are UTF-8: give `Get-Content` `-Encoding utf8`):
 
 ```powershell
 Select-String -Path log.txt -Pattern 'event=(app_crashed|app_exited|app_killed|launch_failed) '
@@ -24,8 +24,8 @@ Select-String -Path log.txt -Pattern 'FATAL EXCEPTION|Caused by:|guest fault'
 ```
 
 The first exception counts, and in it the last `Caused by:`. Frames of a
-native fault name module, offset and the nearest symbol. Exact lines need
-symbols that are not published: give the frames as they are.
+native fault name module, offset and the nearest symbol; "Native frames"
+below turns them into lines.
 
 A missing function is a lead, not a proof: many apps call some and work. A
 name such as `window.setInTouchMode` is a system service and its method. No
@@ -53,7 +53,7 @@ git clone --depth 1 --branch v<version> https://github.com/abaye123/andruna andr
 Search it for the exception's class, the method or the missing function:
 
 ```powershell
-git -C andruna-source grep -n "<name>"
+git -C andruna-source grep -in "<name>"
 ```
 
 - `docs/user/en/status.md`: what is known not to work.
@@ -61,6 +61,55 @@ git -C andruna-source grep -n "<name>"
 - `docs/decisions/`: why something is as it is. Behavior a decision
   describes is not a bug.
 - `docs/spec/03-components.md`: which part does what.
+
+### Native frames
+
+Only when a native frame of Andruna's matters for the verdict, such as
+
+```text
+#1 0x18b40ec03b5 libart.so+0x989ab5 (_ZN3art7Runtime5AbortEPKc+0x5) build-id=b955668f... path=...
+```
+
+The function in parentheses is the nearest symbol and is often enough. For
+the file and line there is a symbol archive for each release and processor,
+beside the installer. **Ask first**: it is about 190 MB, and it is not
+needed for a Java exception.
+
+```powershell
+# x64 or arm64, as "Processor" in facts.md
+$name = 'Andruna-<version>-symbols-<x64|arm64>.zip'
+curl.exe -L --fail -o $name "https://github.com/abaye123/andruna/releases/download/v<version>/$name"
+(Get-FileHash $name).Hash   # as the release's page shows it
+tar.exe -xf $name manifest.tsv
+Select-String -Path manifest.tsv -SimpleMatch '<build-id or pdb-id of the frame>'
+```
+
+Use Windows' own `tar.exe` (`C:\Windows\System32`); it reads zip files. The
+last column of the row is the file to take out of the archive:
+`.build-id/<first 2 digits>/<the rest>.debug` for a library,
+`pe/<name>/<pdb-id>/<name>` for a Windows program of Andruna; `-` means there
+is nothing for it. **The id must match**: with another version's archive the
+lines are wrong. A frame without an id, or one that is only `(host)`, cannot
+be resolved, and neither can the app's own libraries.
+
+```powershell
+tar.exe -xf $name '<archive path>'
+llvm-symbolizer --obj='<archive path>' 0x989ab4                      # library
+llvm-symbolizer --obj='<archive path>' --relative-address 0xfb39     # program
+```
+
+Take the offset after the `+` as it is for `#0`, and **one less for every
+other frame**: that is a return address, and the call is before it. Paths in
+the answer are from the build machine: the part from `crates/` on is
+Andruna's source, the part after `aosp/` Android's, at the tag in
+`aosp/aosp.lock` and with the changes in `patches/`.
+
+`llvm-symbolizer` comes with LLVM and with Android's NDK. If the PC has none,
+do not install one: give the frames as they are, or ask the user for a second
+download, the portable toolchain `xtask/src/toolchain.rs` names, unpacked in
+this folder. At the end offer to delete what was downloaded.
+
+### Known already?
 
 Look for the same problem in the public reports, in Andruna under "Report
 center" or at <https://github.com/abaye123/andruna/issues>.

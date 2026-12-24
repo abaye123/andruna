@@ -2334,6 +2334,60 @@
   <data name="ReportPicturesSave" xml:space="preserve">
     <value>שמירת התמונות</value>
   </data>
+  <data name="AgentButton" xml:space="preserve">
+    <value>בדיקה עם סוכן &#x2066;AI&#x2069;</value>
+  </data>
+  <data name="AgentTitle" xml:space="preserve">
+    <value>בדיקת התקלה עם סוכן &#x2066;AI&#x2069; שלכם</value>
+  </data>
+  <data name="AgentExplain" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; תיצור במחשב שלכם תיקייה עם פרטי התקלה, היומנים והנחיות לסוכן. פותחים אותה עם סוכן &#x2066;AI&#x2069; שכבר יש לכם, למשל &#x2066;Claude Code&#x2069;. הסוכן יכול לעזור למצוא את הסיבה, אבל לא לתקן את &#x2066;Andruna&#x2069; המותקנת.</value>
+  </data>
+  <data name="AgentWarningTitle" xml:space="preserve">
+    <value>הסוכן שולח את מה שהוא קורא לחברה שמפעילה אותו</value>
+  </data>
+  <data name="AgentWarning" xml:space="preserve">
+    <value>&#x200F;&#x2066;Andruna&#x2069; עצמה לא שולחת כלום. פרטים אישיים שהיא מזהה הוחלפו, אבל אפליקציה יכולה לכתוב ביומן גם דברים שלא זוהו. בדקו את התוכן לפני שאתם ממשיכים, ואל תאשרו לסוכן פעולה שאתם לא מבינים.</value>
+  </data>
+  <data name="AgentPreview" xml:space="preserve">
+    <value>לראות בדיוק מה ייכנס לתיקייה</value>
+  </data>
+  <data name="AgentPreparing" xml:space="preserve">
+    <value>מכינים...</value>
+  </data>
+  <data name="AgentCreate" xml:space="preserve">
+    <value>יצירת התיקייה</value>
+  </data>
+  <data name="AgentReady" xml:space="preserve">
+    <value>התיקייה מוכנה. פתחו בה את הסוכן והדביקו את משפט הפתיחה. בסיום הדביקו את הסיכום שלו בתיאור הדיווח ושלחו.</value>
+  </data>
+  <data name="AgentOpeningHeader" xml:space="preserve">
+    <value>משפט הפתיחה</value>
+  </data>
+  <data name="AgentFolderHeader" xml:space="preserve">
+    <value>התיקייה</value>
+  </data>
+  <data name="AgentCopy" xml:space="preserve">
+    <value>העתקת משפט הפתיחה</value>
+  </data>
+  <data name="AgentOpen" xml:space="preserve">
+    <value>פתיחת התיקייה</value>
+  </data>
+  <data name="AgentCopied" xml:space="preserve">
+    <value>משפט הפתיחה הועתק.</value>
+  </data>
+  <data name="AgentCopyFailed" xml:space="preserve">
+    <value>לא ניתן היה להעתיק: &#x2068;{0}&#x2069;. סמנו את המשפט והעתיקו אותו בעצמכם.</value>
+  </data>
+  <data name="AgentOpenFailed" xml:space="preserve">
+    <value>לא ניתן היה לפתוח את התיקייה: &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="AgentFailed" xml:space="preserve">
+    <value>לא ניתן היה ליצור את התיקייה: &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="AgentOpeningText" xml:space="preserve">
+    <value>קרא את &#x2066;AGENTS.md&#x2069; בתיקייה הזו ופעל לפיו. עזור לי להבין למה האפליקציה לא עובדת ב-&#x2066;Andruna&#x2069;. הסבר לי בעברית. אל תשלח שום דבר לשום מקום, ושאל אותי לפני שאתה מריץ פקודה או מוריד משהו.</value>
+  </data>
   <data name="ReportProblemButton" xml:space="preserve">
     <value>דיווח על בעיה</value>
   </data>

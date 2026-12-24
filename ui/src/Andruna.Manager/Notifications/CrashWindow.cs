@@ -48,7 +48,8 @@ internal sealed class CrashPresenter(DispatcherQueue dispatcher) : ICrashPresent
 /// <summary>
 /// The crash dialog (P-23): which app stopped, why in plain language, and
 /// what the user can do: open it again, send a report (the report page,
-/// with that crash), or close. An app that ended itself
+/// with that crash), look into it with an AI agent of their own (the same
+/// page, ADR 0280), or close. An app that ended itself
 /// at once or was not started gets the same window, which then says so (ADR 0190). From sysd's dialog
 /// queue it reports its first frame and the choice through its session.
 /// </summary>
@@ -82,9 +83,13 @@ internal sealed class CrashWindow : Window
             App.Launcher.TryOpen(report.Package, null, out _);
             Close();
         };
-        // Send report: the report page opens with this crash (ADR 0261).
+        // Send report: the report page opens with this crash (ADR 0261), for
+        // an agent with the dialog that makes its folder (ADR 0280).
         var sendButton = new Button { Content = Loc.Get("SendReportButton") };
-        sendButton.Click += (_, _) =>
+        sendButton.Click += (_, _) => OpenReport(agent: false);
+        var agentButton = new Button { Content = Loc.Get("AgentButton") };
+        agentButton.Click += (_, _) => OpenReport(agent: true);
+        void OpenReport(bool agent)
         {
             session?.Finish(DialogChoice.CrashReport);
             App.Instance?.Show(new LaunchRequest("report", report.Package)
@@ -94,9 +99,10 @@ internal sealed class CrashWindow : Window
                 CrashReason = report.Reason,
                 CrashClosed = report.Closed,
                 CrashDetails = report.Details,
+                Agent = agent,
             });
             Close();
-        };
+        }
 
         var close = new Button { Content = Loc.Get("CrashClose") };
         close.Click += (_, _) =>
@@ -158,9 +164,11 @@ internal sealed class CrashWindow : Window
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(reopen);
         buttons.Children.Add(sendButton);
+        buttons.Children.Add(agentButton);
         buttons.Children.Add(close);
         Pages.AutomationHelpers.SetId(reopen, "CrashReopen");
         Pages.AutomationHelpers.SetId(sendButton, "CrashSend");
+        Pages.AutomationHelpers.SetId(agentButton, "CrashAgent");
         Pages.AutomationHelpers.SetId(close, "CrashClose");
         Grid.SetRow(buttons, 2);
         root.Children.Add(buttons);

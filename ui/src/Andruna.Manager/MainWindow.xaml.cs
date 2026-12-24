@@ -149,7 +149,8 @@ public sealed partial class MainWindow : Window
                             ? new CrashToReport(crash, request.CrashExitCode, request.CrashReason, request.CrashClosed, request.CrashDetails)
                             : null,
                         request.Capture,
-                        request.Suggestion));
+                        request.Suggestion,
+                        request.Agent));
                 break;
             case "reports" when HasReports:
                 Navigate(typeof(ReportCenterPage), null);

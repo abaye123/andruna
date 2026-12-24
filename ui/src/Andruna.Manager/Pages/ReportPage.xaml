@@ -100,6 +100,8 @@
                 <StackPanel Orientation="Horizontal" Spacing="8">
                     <Button x:Name="Send" Click="OnSendClick" Style="{StaticResource AccentButtonStyle}" Content="{l:Str Key=SendButton}" MinWidth="120"
                             AutomationProperties.AutomationId="ReportSend" />
+                    <!-- A folder for the user's own agent (ADR 0280). -->
+                    <Button x:Name="Agent" Click="OnAgentClick" Content="{l:Str Key=AgentButton}" AutomationProperties.AutomationId="ReportAgent" />
                     <Button x:Name="Clear" Click="OnClearClick" Content="{l:Str Key=ReportClear}" AutomationProperties.AutomationId="ReportClear" />
                 </StackPanel>
                 <HyperlinkButton x:Name="SaveToFile" Click="OnSaveClick" Content="{l:Str Key=SendFallbackButton}" Padding="0" AutomationProperties.AutomationId="SaveReportToFile" />

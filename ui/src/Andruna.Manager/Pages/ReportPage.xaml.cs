@@ -20,8 +20,8 @@ namespace Andruna.Manager.Pages;
 /// <summary>From the crash dialog's "Send report" (ADR 0161): the crash to report.</summary>
 internal sealed record CrashToReport(string Summary, uint ExitCode = 0, string? Reason = null, bool Closed = false, string? Details = null);
 
-/// <summary>What the report page is opened for: an app, a crash of it, the picture of its window, or an idea.</summary>
-internal sealed record ReportRequest(string? Package = null, CrashToReport? Crash = null, string? Capture = null, bool Suggestion = false);
+/// <summary>What the report page is opened for: an app, a crash of it, the picture of its window, or an idea; with <paramref name="Agent"/> also the folder for the user's agent (ADR 0280).</summary>
+internal sealed record ReportRequest(string? Package = null, CrashToReport? Crash = null, string? Capture = null, bool Suggestion = false, bool Agent = false);
 
 /// <summary>
 /// "Report a problem" (ADR 0261): the one page every report starts from.
@@ -53,6 +53,9 @@ public sealed partial class ReportPage : Page
 
     /// <summary>What the preview shows, while the form is as it was then.</summary>
     private ReportPayload? _previewed;
+
+    /// <summary>The open dialog of <see cref="ShowAgentAsync"/>, which ends when it is closed.</summary>
+    private (AgentFolderDialog Dialog, Task Shown)? _agent;
 
     /// <summary>Pictures being read or blacked out: nothing is sent or saved meanwhile.</summary>
     private int _working;
@@ -114,6 +117,13 @@ public sealed partial class ReportPage : Page
             var request = e.NavigationMode == NavigationMode.Back ? null : e.Parameter as ReportRequest;
             var capture = request?.Capture is { } id ? await Task.Run(() => ReportCapture.Take(App.Paths, id)) : null;
             await WhenLoadedAsync();
+            if (request is not null && _agent is { } open)
+            {
+                // Another app's crash window: a window shows one dialog at a time.
+                open.Dialog.Close();
+                await open.Shown;
+            }
+
             if (request is not null && await MayBeginAsync(request))
             {
                 await BeginAsync(request, capture);
@@ -194,6 +204,12 @@ public sealed partial class ReportPage : Page
             Note("ReportPictureNone");
         }
 
+        if (request.Agent)
+        {
+            // Not after the files: the service that is asked about them may be slow to answer.
+            _ = GuardAsync(ShowAgentAsync);
+        }
+
         await files;
     }
 
@@ -228,14 +244,14 @@ public sealed partial class ReportPage : Page
         DescriptionHint.Text = Loc.Format(kind == SendKind.Crash ? "SendDescriptionOptional" : "SendDescriptionRequired", ReportPayloadBuilder.MinDescription);
         Logs.Visibility = Ui.Hide(idea);
         AppLog.Visibility = Ui.Visible(!string.IsNullOrEmpty(_package));
-        SaveToFile.Visibility = Ui.Hide(idea);
+        SaveToFile.Visibility = Agent.Visibility = Ui.Hide(idea);
         PublicBar.Message = Loc.Get(idea && Pictures.Count == 0 ? "SendPublicMessageSuggestion" : Pictures.Count > 0 ? "ReportPublicMessagePictures" : "SendPublicMessage");
         AddPicture.IsEnabled = PastePicture.IsEnabled = Pictures.Count < ReportPictures.MaxCount;
         PictureList.Visibility = Ui.Visible(Pictures.Count > 0);
         UpdateFiles(idea);
         // Without a report worker (a development build) the file is the only way.
         Send.IsEnabled = !_busy && _working == 0 && Vm.CanSend && ReportPayloadBuilder.DescriptionOk(kind, Description.Text);
-        SaveToFile.IsEnabled = Clear.IsEnabled = !_busy && _working == 0;
+        SaveToFile.IsEnabled = Agent.IsEnabled = Clear.IsEnabled = !_busy && _working == 0;
         Clear.Visibility = Ui.Visible(HasDraft);
         // A preview of the form as it was, also one still being made, is void.
         _previewed = null;
@@ -335,19 +351,58 @@ public sealed partial class ReportPage : Page
     }.Concat(Pictures.Select(p => (object?)p.Sent)).ToArray();
 
     /// <summary>What is sent for the page as it is now.</summary>
-    private Task<ReportPayload> PayloadAsync()
+    private async Task<ReportPayload> PayloadAsync()
     {
-        var (kind, package, text, crash, pictures) = (Kind, _package, Description.Text, _crash, Pictures.Count);
-        var (appLog, systemLog) = (AppLog.IsChecked == true, SystemLog.IsChecked == true);
         _secret.Changed(Written());
         var (secret, files) = (_secret.Value, SendsFiles ? _apkList : null);
-        return Task.Run(() => Vm.BuildSendPayload(
-            kind, package, text, crash?.ExitCode ?? 0, crash?.Reason, appLog, systemLog, crash?.Closed ?? false, crash?.Details, pictures) with
+        return await ContentAsync() with
         {
             Reporter = secret.Hash,
             RequestId = secret.RequestId,
             InstallationFiles = files,
-        });
+        };
+    }
+
+    /// <summary>What the page says and shows, redacted: the report without what only sending it needs.</summary>
+    private Task<ReportPayload> ContentAsync()
+    {
+        var (kind, package, text, crash, pictures) = (Kind, _package, Description.Text, _crash, Pictures.Count);
+        var (appLog, systemLog) = (AppLog.IsChecked == true, SystemLog.IsChecked == true);
+        return Task.Run(() => Vm.BuildSendPayload(
+            kind, package, text, crash?.ExitCode ?? 0, crash?.Reason, appLog, systemLog, crash?.Closed ?? false, crash?.Details, pictures));
+    }
+
+    private async void OnAgentClick(object sender, RoutedEventArgs e) => await GuardAsync(ShowAgentAsync);
+
+    /// <summary>
+    /// "Check with an AI agent" (ADR 0280): what goes into the folder, then
+    /// the folder. Nothing is sent and no program is started but File Explorer.
+    /// </summary>
+    private async Task ShowAgentAsync()
+    {
+        if (_busy || _working > 0 || _agent is not null || Kind == SendKind.Suggestion)
+        {
+            return;
+        }
+
+        var (content, pictures) = (ContentAsync(), Pictures.Select(p => p.Sent).ToList());
+        var vm = new AgentFolderViewModel(
+            async () => await Vm.ComposeAgentFolderAsync(await content, pictures, Path.Combine(AppContext.BaseDirectory, AgentGuidance.FolderName), DateTimeOffset.Now),
+            Vm.AgentDirectory,
+            Loc.Strings,
+            AgentFolderDialog.Copy,
+            AgentFolderDialog.Open);
+        var dialog = new AgentFolderDialog(vm, XamlRoot, ActualTheme);
+        var shown = dialog.ShowAsync();
+        _agent = (dialog, shown);
+        try
+        {
+            await shown;
+        }
+        finally
+        {
+            _agent = null;
+        }
     }
 
     private async Task ShowPreviewAsync()
@@ -796,7 +851,8 @@ public sealed partial class ReportPage : Page
     /// Debug builds only, for screenshots: ANDRUNA_MANAGER_DEBUG_REPORT_TEXT
     /// is the description; ANDRUNA_MANAGER_DEBUG_REPORT_SHOW opens a part of
     /// the page: preview, hide (with a rectangle drawn), end (scrolled down),
-    /// files (ticked), sending (with them) or sent-without-pictures.
+    /// files (ticked), sending (with them), sent-without-pictures, or the
+    /// dialog for an agent: agent, agent-preview, agent-ready, agent-failed.
     /// </summary>
     private async Task DebugShowAsync()
     {
@@ -831,6 +887,14 @@ public sealed partial class ReportPage : Page
                 }
 
                 Scroller.ChangeView(null, Scroller.ScrollableHeight, null, true);
+                break;
+            case "agent" or "agent-preview" or "agent-ready" or "agent-failed":
+                _ = ShowAgentAsync();
+                if (_agent is { } agent)
+                {
+                    await agent.Dialog.DebugShowAsync(Environment.GetEnvironmentVariable("ANDRUNA_MANAGER_DEBUG_REPORT_SHOW")!);
+                }
+
                 break;
             case "sent-without-pictures":
                 ShowSent(new SendOutcome(new SendResult(SendFailure.None, 42, new Uri("https://github.com/")) { Pictures = PicturesResult.NotSupported }, FilesResult.None), Pictures.Select(p => p.Sent).ToList());
