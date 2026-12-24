@@ -491,6 +491,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             String callingFeatureId, Intent intent, String resolvedType, IBinder resultTo,
             String resultWho, int requestCode, int flags, ProfilerInfo profilerInfo,
             Bundle options) {
+        Callers.enforceNotIsolated("startActivity");
         Intent picker = Chooser.picker(intent);
         if (picker != null) {
             intent = picker;
@@ -562,6 +563,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     public int startActivities(IApplicationThread caller, String callingPackage,
             String callingFeatureId, Intent[] intents, String[] resolvedTypes, IBinder resultTo,
             Bundle options, int userId) {
+        Callers.enforceNotIsolated("startActivities");
         int uid = Binder.getCallingUid();
         if (intents == null || intents.length == 0) {
             throw new IllegalArgumentException("intents is empty");
@@ -585,6 +587,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     public int startActivityIntentSender(IApplicationThread caller, IIntentSender target,
             IBinder allowlistToken, Intent fillInIntent, String resolvedType, IBinder resultTo,
             String resultWho, int requestCode, int flagsMask, int flagsValues, Bundle options) {
+        Callers.enforceNotIsolated("startActivityIntentSender");
         IntentSenders.Sender sender = IntentSenders.of(target);
         if (sender == null) {
             throw new IllegalArgumentException("not a pending intent of this system");

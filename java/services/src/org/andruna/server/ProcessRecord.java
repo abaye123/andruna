@@ -15,7 +15,9 @@ public final class ProcessRecord implements ProcessTable.Process {
     private final boolean main;
     /** The start sequence of its launch. */
     final long seq;
+    /** The uid it runs as: its app's, or one of its own when it is isolated. */
     public final int uid;
+    public final int appUid;
     public final int pid;
     public final IApplicationThread thread;
     /**
@@ -36,7 +38,7 @@ public final class ProcessRecord implements ProcessTable.Process {
     /** Its services were looked after when it died. Guarded by {@link AppServices}. */
     boolean dead;
 
-    ProcessRecord(ProcessKey key, boolean main, long seq, int uid, int pid,
+    ProcessRecord(ProcessKey key, boolean main, long seq, int uid, int appUid, int pid,
             IApplicationThread thread) {
         this.key = key;
         this.main = main;
@@ -44,6 +46,7 @@ public final class ProcessRecord implements ProcessTable.Process {
         this.packageName = key.packageName;
         this.processName = key.processName;
         this.uid = uid;
+        this.appUid = appUid;
         this.pid = pid;
         this.thread = thread;
     }
@@ -61,6 +64,11 @@ public final class ProcessRecord implements ProcessTable.Process {
     @Override
     public boolean isMain() {
         return main;
+    }
+
+    /** It runs an isolated service ({@code android:isolatedProcess}). */
+    boolean isolated() {
+        return uid != appUid;
     }
 
     /** This run, for sysd's lines. */

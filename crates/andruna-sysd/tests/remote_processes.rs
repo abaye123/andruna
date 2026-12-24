@@ -276,6 +276,105 @@ fn starts_at_the_same_time_make_one_process() {
     t.main_lives();
 }
 
+/// The services of isolated processes: one for each instance, strangers to
+/// their app, with nothing left of them afterwards.
+#[test]
+fn isolated_services_are_strangers_to_their_app() {
+    const SERVICE: &str = "org.andruna.remote.IsolatedService";
+    let Some(t) = T::new("remote-isolated") else {
+        return;
+    };
+    let box_of = |instance: &str| format!("{APP}:box:{SERVICE}{instance}");
+    let names = [box_of(""), box_of(":one"), box_of(":two")];
+    let running: Vec<&str> = std::iter::once(APP)
+        .chain(names.iter().map(String::as_str))
+        .collect();
+    let app_uid = number(&t.after(0, "main starts in "), "uid");
+    let folders = || -> Vec<PathBuf> {
+        let dir = t.env.layout.root.join("isolated");
+        std::fs::read_dir(dir).map_or(vec![], |d| d.map(|e| e.unwrap().path()).collect())
+    };
+
+    let bind = || {
+        let from = t.now();
+        t.env.key(t.window, keycode::I);
+        t.after(from, "main isolated bind true true true");
+        t.after(
+            from,
+            "main isolated refused Can't use instance name 'one' with non-isolated",
+        );
+        ["first", "one", "two"].map(|n| {
+            let r = t.after(from, &format!("main isolated {n} in "));
+            assert!(r.ends_with(&format!(" isolated 1 as {SERVICE}")), "{r}");
+            let uid = number(&r, "uid");
+            assert!((99_000..=99_999).contains(&uid), "{r}");
+            assert_eq!(number(&r, "seen"), uid, "{r}");
+            (number(&r, "in"), uid)
+        })
+    };
+    let first = bind();
+    t.until(&running, STEP);
+    for ((pid, _), name) in first.iter().zip(&names) {
+        assert_eq!(t.pid(name), *pid);
+    }
+    let uids: std::collections::BTreeSet<u32> = first.iter().map(|(_, u)| *u).collect();
+    assert_eq!(uids.len(), 3, "{first:?}");
+
+    // To Windows too: each has a container of its own.
+    let sids: std::collections::BTreeSet<String> = first
+        .iter()
+        .map(|(pid, _)| *pid)
+        .chain([t.main])
+        .map(|pid| {
+            let sid = andruna_sysd::appcontainer::pid_sid(pid).expect("its token");
+            sid.expect("a container").to_string_sid()
+        })
+        .collect();
+    assert_eq!(sids.len(), 4, "{sids:?}");
+    assert_eq!(folders().len(), 3);
+
+    // The app does not have them among its processes.
+    let l = t.ask(keycode::L, "main others");
+    assert_eq!(l, "main others");
+
+    let from = t.now();
+    t.env.key(t.window, keycode::T);
+    let who = format!(":box:{SERVICE}");
+    t.after(from, &format!("{who} tried"));
+    for (what, answer) in [
+        ("file", "refused FileNotFoundException"),
+        ("write", "refused FileNotFoundException"),
+        ("network", "refused "),
+        (
+            "service",
+            "refused SecurityException Isolated process not allowed to call startService",
+        ),
+        (
+            "provider",
+            "refused SecurityException Isolated process not allowed to call getContentProvider",
+        ),
+        ("permission", "gives -1"),
+        ("connectivity", "gives null"),
+        ("package", &format!("gives {app_uid}")),
+    ] {
+        t.after(from, &format!("{who} tries {what} {answer}"));
+    }
+
+    // Nobody needs them: they end at once, and the next ones are new.
+    t.ask(keycode::N, "main isolated unbound");
+    t.until(&[APP], STEP);
+    let end = Instant::now() + STEP;
+    while !folders().is_empty() {
+        assert!(Instant::now() < end, "left: {:?}", folders());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for ((pid, uid), (_, before)) in bind().iter().zip(&first) {
+        assert_ne!(uid, before);
+        assert!(!first.iter().any(|(p, u)| p == pid || u == uid));
+    }
+    t.main_lives();
+}
+
 /// The end of a process beside the main one: in the middle of a call, by a
 /// signal of its sibling, by a crash.
 #[test]

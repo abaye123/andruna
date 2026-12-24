@@ -168,6 +168,9 @@ pub struct Sandbox {
     pub profile: String,
     /// The AppContainer SID (`S-1-15-2-...`).
     pub sid: Sid,
+    /// The capability by which an isolated process reads its app's code,
+    /// which is open to `sid` in the app's own container.
+    code: Option<Sid>,
 }
 
 /// The identity of an installed package (derived; the profile is not
@@ -182,14 +185,66 @@ pub fn sandbox(package: &str, salt: &Salt) -> Result<Sandbox, SandboxError> {
         package: package.to_string(),
         profile,
         sid,
+        code: None,
     })
 }
 
-/// Install-time hook: records the profile in the ledgers ([`ledger`]),
-/// creates the package's AppContainer profile (an existing one is reused)
-/// and prepares its directories ([`prepare_dirs`]). A profile that cannot
-/// be recorded is not created.
+/// A new container for one run of an isolated process of `package` (ADR
+/// 0262), which nothing on the PC gives access to; [`delete_isolated`] ends
+/// it. Opens the app's code to it, by a capability only such processes have.
+pub fn create_isolated(
+    layout: &Layout,
+    package: &str,
+    salt: &Salt,
+) -> Result<Sandbox, SandboxError> {
+    let code = win::capability_sid(&format!("andrunaCode.{}", profile_name(package, salt)?))
+        .map_err(SandboxError::System)?;
+    let app = app_dir(layout, package);
+    win::add_ace(&app, &code, READ_EXECUTE)
+        .map_err(|source| SandboxError::Access { path: app, source })?;
+    Ok(Sandbox {
+        code: Some(code),
+        ..create_container(layout, package, &Salt::generate()?)?
+    })
+}
+
+/// Deletes the container `profile` that [`create_isolated`] made.
+pub fn delete_isolated(layout: &Layout, profile: &str) -> io::Result<()> {
+    if !ledger::is_profile_name(profile) {
+        return Err(io::Error::other("not a profile of Andruna"));
+    }
+    delete_container(layout, profile)
+}
+
+/// Makes the folder `dir` an isolated process has for its data directory.
+pub fn prepare_isolated(dir: &Path, sb: &Sandbox) -> Result<(), SandboxError> {
+    let user = win::current_user_sid().map_err(SandboxError::Identity)?;
+    ensure_dir(dir, &data_dir_sddl(&user, &sb.sid))?;
+    for d in ["tmp", "data/system", "data/misc"] {
+        let path = dir.join(d);
+        std::fs::create_dir_all(&path).map_err(|source| SandboxError::Access { path, source })?;
+    }
+    Ok(())
+}
+
+/// Install-time hook: creates the package's container
+/// ([`create_container`]) and prepares its directories ([`prepare_dirs`]).
 pub fn install(layout: &Layout, package: &str, salt: &Salt) -> Result<Sandbox, SandboxError> {
+    let sb = create_container(layout, package, salt)?;
+    let started = std::time::Instant::now();
+    prepare_dirs(layout, &sb)?;
+    crate::info!(
+        "appcontainer_dirs",
+        package = package,
+        dirs_ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
+    );
+    Ok(sb)
+}
+
+/// Records the profile of `package` with `salt` in the ledgers ([`ledger`])
+/// and creates it (an existing one is reused). A profile that cannot be
+/// recorded is not created.
+fn create_container(layout: &Layout, package: &str, salt: &Salt) -> Result<Sandbox, SandboxError> {
     let profile = profile_name(package, salt)?;
     record_profile(layout, package, &profile).map_err(|e| SandboxError::Profile {
         package: package.to_string(),
@@ -213,19 +268,12 @@ pub fn install(layout: &Layout, package: &str, salt: &Salt) -> Result<Sandbox, S
         created = created,
         profile_ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
     );
-    let sb = Sandbox {
+    Ok(Sandbox {
         package: package.to_string(),
         profile,
         sid,
-    };
-    let started = std::time::Instant::now();
-    prepare_dirs(layout, &sb)?;
-    crate::info!(
-        "appcontainer_dirs",
-        package = package,
-        dirs_ms = format!("{:.1}", started.elapsed().as_secs_f64() * 1000.0)
-    );
-    Ok(sb)
+        code: None,
+    })
 }
 
 /// Records `profile` in the data directory's ledger, then in the user's
@@ -247,15 +295,21 @@ fn record_profile(layout: &Layout, package: &str, profile: &str) -> io::Result<(
 /// ledger entries. The package's directories are removed by the caller.
 pub fn uninstall(layout: &Layout, package: &str, salt: &Salt) -> Result<(), SandboxError> {
     let profile = profile_name(package, salt)?;
-    win::delete_profile(&profile).map_err(|e| SandboxError::Profile {
+    delete_container(layout, &profile).map_err(|e| SandboxError::Profile {
         package: package.to_string(),
         source: e,
     })?;
-    let _ = ledger::Ledger::local(&layout.root).remove(&profile);
-    if let Ok(user) = ledger::Ledger::user() {
-        let _ = user.remove(&profile);
-    }
     crate::info!("appcontainer_deleted", package = package, profile = profile);
+    Ok(())
+}
+
+/// Deletes the profile (a missing one is fine), then its ledger entries.
+fn delete_container(layout: &Layout, profile: &str) -> io::Result<()> {
+    win::delete_profile(profile)?;
+    let _ = ledger::Ledger::local(&layout.root).remove(profile);
+    if let Ok(user) = ledger::Ledger::user() {
+        let _ = user.remove(profile);
+    }
     Ok(())
 }
 
@@ -1006,12 +1060,13 @@ pub fn spawn_lock() -> std::sync::MutexGuard<'static, ()> {
 pub fn launch(l: &Launch<'_>) -> Result<ContainedProcess, SandboxError> {
     let lpac = l.less_privileged.unwrap_or_else(less_privileged_default);
     let extra: &[Capability] = if lpac { &LPAC_CAPABILITIES } else { &[] };
-    let caps = l
+    let mut caps = l
         .capabilities
         .iter()
         .chain(extra)
         .map(|c| c.sid())
         .collect::<Result<Vec<_>, _>>()?;
+    caps.extend(l.sandbox.code.clone());
     let mut cmd = quote_arg(&l.exe.display().to_string());
     for a in l.args {
         cmd.push(' ');

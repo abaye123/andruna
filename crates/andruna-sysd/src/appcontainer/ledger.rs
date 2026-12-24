@@ -253,7 +253,8 @@ pub enum Live {
 
 /// [`Live`] of the data directory `root`: the packages of
 /// `system\packages.json`, the hand-installed records
-/// (`system\packages\*.txt`) and the system server (`system\android.salt`).
+/// (`system\packages\*.txt`), the system server (`system\android.salt`) and
+/// the isolated processes that run (`isolated\*`).
 pub fn live_profiles(root: &Path) -> Live {
     let sys = root.join("system");
     let mut set = HashSet::new();
@@ -303,6 +304,15 @@ pub fn live_profiles(root: &Path) -> Live {
         Ok(s) => add(crate::framework::SYSTEM_PACKAGE, &s),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Live::Unknown(format!("android.salt: {e}")),
+    }
+    // The isolated processes that run.
+    match std::fs::read_dir(root.join(crate::apps::isolated::FOLDER)) {
+        Ok(rd) => set.extend(
+            rd.flatten()
+                .map(|f| f.file_name().to_string_lossy().into_owned()),
+        ),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Live::Unknown(format!("isolated: {e}")),
     }
     Live::Known(set)
 }
@@ -934,6 +944,26 @@ mod tests {
         });
         assert_eq!(r.failed.len(), 2);
         assert_eq!(user.entries().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_isolated_process_keeps_its_profile_while_it_runs() {
+        let d = temp("isolated");
+        let user = Ledger::at(d.join("user"));
+        let own = Salt::parse("00112233445566778899aabbccddeeff").unwrap();
+        let run = Salt::parse("ffeeddccbbaa99887766554433221100").unwrap();
+        let root = data_root(&d, "com.example.a", &own);
+        let e = rec(&user, "com.example.a", &run, &root, true);
+        let folder = root.join(crate::apps::isolated::FOLDER).join(&e.profile);
+        std::fs::create_dir_all(&folder).unwrap();
+        let r = reconcile(&user, None, GRACE, &|_| true, &mut |_: &str| {
+            panic!("nothing may be deleted")
+        });
+        assert_eq!(r.kept, 1);
+        std::fs::remove_dir(&folder).unwrap();
+        let r = reconcile(&user, None, GRACE, &|_| true, &mut |_: &str| Ok(()));
+        assert_eq!(r.deleted.len(), 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 

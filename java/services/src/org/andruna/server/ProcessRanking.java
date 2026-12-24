@@ -119,12 +119,14 @@ final class ProcessRanking {
         boolean working;
         /** A service of it is started. */
         boolean service;
+        /** It ran an isolated service, which is gone: nothing can use it again. */
+        boolean over;
         final List<Client> clients = new ArrayList<>();
     }
 
     /** One process to end and why. */
     static final class End {
-        enum Why { TOO_MANY, TOO_LARGE, TOO_OLD, LOW_MEMORY }
+        enum Why { TOO_MANY, TOO_LARGE, TOO_OLD, LOW_MEMORY, OVER }
 
         final int pid;
         final Why why;
@@ -150,6 +152,8 @@ final class ProcessRanking {
         long order;
         /** It was told to end: not counted and not ended again. */
         boolean ending;
+        /** {@link Facts#over}. */
+        boolean over;
         /** Its app and whether it is the main process of it. */
         App app;
         boolean main;
@@ -317,6 +321,7 @@ final class ProcessRanking {
             e.app = mApps.computeIfAbsent(appOf(pid, f), a -> new App());
             e.app.foreground |= !background(state);
             e.main = f.main;
+            e.over = f.over;
             e.ranked = true;
             // Needed again before it ended: whoever ends it looks again.
             e.ending &= state >= e.state;
@@ -339,7 +344,9 @@ final class ProcessRanking {
         List<End> ends = new ArrayList<>();
         List<Entry> cached = new ArrayList<>();
         for (Entry e : mEntries.values()) {
-            if (cached(e.state) && !e.ending) {
+            if (e.over && !e.ending) {
+                end(e, End.Why.OVER, ends);
+            } else if (cached(e.state) && !e.ending) {
                 cached.add(e);
             }
         }

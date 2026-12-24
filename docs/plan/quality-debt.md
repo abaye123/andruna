@@ -1286,10 +1286,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   moment is not told later when it is brought up, as Android's pending
   start would. Proper: a pending task-removed
   start in ServiceRestart. (AppServices.taskRemoved)
-- **Isolated services** - isolated instances (`instanceName`,
-  `isolatedProcess`) answer 0, counted as
-  `activity.bindServiceInstance.instanceName`. Proper: stage 10 of
-  [activity-process-model.md](activity-process-model.md). (AppServices)
 - **Background start rules, the rest** - `startService` by an app that was
   in the background for a minute throws (API 26, ADR 0187 stage 8); a
   location, camera or microphone foreground service needs the type's
@@ -2405,8 +2401,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   so the binding to a text to speech engine is held for the app's main
   process. Proper: find the process by the callback the app sends.
   (java/services ActivityManagerService.java `bindSpeechEngine`)
-- **Isolated services run in the main process**, until stage 5.
-  (java/services Packages.java `process`)
+- **Isolated services, the rest** - `BIND_EXTERNAL_SERVICE` runs the service
+  as its own package's, not the caller's; `BIND_SHARED_ISOLATED_PROCESS` and
+  `allowSharedIsolatedProcess` give each service its own process; with
+  `useAppZygote` the process starts as any other and
+  `android:zygotePreloadName` is not called. (java/services Packages.java
+  `process`, AppServices.java)
+- **An isolated process has a small folder it can write to** - its root, with
+  `/data/system` and `/data/misc`, is its own for the run; on Android it can
+  write nowhere. Proper: a container that only reads it.
+  (crates/andruna-sysd/src/apps/isolated.rs)
+- **A process named like an isolated one** - `android:process=":a.b.Service"`
+  and the isolated service `a.b.Service` of the main process have the same
+  key; Android keeps the two apart. (java/services ServiceNames.java)
 - **A futex wake does not reach other processes** - a wait on shared memory
   looks at the word every 10 ms instead (every millisecond at first), and
   `FUTEX_WAKE` does not count waiters elsewhere. A wake without a change of
