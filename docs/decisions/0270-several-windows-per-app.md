@@ -29,14 +29,20 @@ desktop windowing each task has a window.
   the activity that started it: nothing would be behind it in its own, and
   apps use such tasks for steps the user does not see. With one window per
   app, at a limit, or when the new window does not come, the task is shown in
-  a window the process has, as before this decision.
+  a window the process has, as before this decision. So is a task that starts
+  in the background, whose window would come up over what the user does.
 - **Opening.** The system server says `open-window <run>`. sysd opens the
   window, gives it to the process (host protocol, `ToHost::Window` with the
   number), and answers with `window` and `window-opened`, or with
   `window-refused`. The activity is not launched before, so it starts with its
   window's configuration; after 15 s without an answer it is shown in another
-  window. The app process runs one compositor for each window.
-- **Limits.** 8 windows per process and 32 in all. Android has no limit of
+  window. The app process runs one compositor for each window. sysd counts
+  the window from the moment it reads the line, in the order of the lines, so
+  a `task-empty` after it finds the window even while it opens. A thread has
+  one Choreographer for all its windows; it runs at the fastest rate of the
+  displays they are on.
+- **Limits.** 8 windows per process, and 32 further ones (beside each
+  process's first) in all apps together. Android has no limit of
   its own; each window costs a swap chain and a compositor thread.
 - **Title, icon, place.** The title is `<label> - <app>` with the label of the
   task's `TaskDescription`, the icon is the description's, else the app's. The
@@ -54,7 +60,7 @@ desktop windowing each task has a window.
   `task-empty` closes one window, and the process is without a window (ADR
   0187, stage 6) only after its last one. An app that does not answer a close
   is ended only when that was its last window; otherwise the window alone goes
-  after the same 3 s.
+  after the same 3 s, and `window-closed` tells the system server.
 - **Ending.** Stopping, updating or uninstalling an app closes all its
   windows. When a process of a task ends, its windows go; activities the task
   has in another process stay in theirs.

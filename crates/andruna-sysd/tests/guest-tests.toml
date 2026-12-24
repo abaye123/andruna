@@ -33,6 +33,7 @@ apps = [
     "remote_processes",
     "server",
     "servicemanager",
+    "several_windows",
     "shortcuts",
     "special_access",
     "local_network",

@@ -1,0 +1,483 @@
+//! Several windows of one app (ADR 0270), through the production path with
+//! a real app (`tests/documents-app`, `org.andruna.documents`): a home
+//! screen that opens documents (`FLAG_ACTIVITY_NEW_DOCUMENT`), each with a
+//! title and an icon of its own, a `documentLaunchMode="always"` and a
+//! `singleInstance` activity, and a page that stays in the task that opens
+//! it.
+//!
+//! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
+//! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
+
+#![cfg(windows)]
+
+use std::time::{Duration, Instant};
+
+use andruna_compositor::android::keycode;
+use andruna_compositor::compositor::WindowId;
+use andruna_compositor::sys::win::{self, Hwnd};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, GetWindowTextW, ICON_BIG, SMTO_ABORTIFHUNG, SW_SHOWMINNOACTIVE,
+    SendMessageTimeoutW, ShowWindowAsync, WM_GETICON,
+};
+use windows::core::{PCWSTR, w};
+
+#[allow(dead_code)]
+#[path = "common/apps.rs"]
+mod apps;
+mod common;
+
+use apps::{Env, STEP};
+
+const APP: &str = "org.andruna.documents";
+/// How long a window may stay open after its last activity finished.
+const CLOSE_LIMIT: Duration = Duration::from_secs(2);
+/// How long what must not happen is watched for.
+const QUIET: Duration = Duration::from_secs(1);
+
+struct T {
+    env: Env,
+    home: WindowId,
+    pid: u32,
+}
+
+impl T {
+    /// The app's home screen is open; `one`: the user chose one window for
+    /// the app.
+    fn new(test: &str, one: bool) -> Option<T> {
+        let apk = common::repo().join(r"tests\documents-app\documents.apk");
+        let env = Env::new(test, "app", &[apk], "documents: ")?;
+        env.store
+            .update_runtime(APP, |s| {
+                s.grant(andruna_pkg::permissions::POST_NOTIFICATIONS, false);
+                true
+            })
+            .expect("allow notifications");
+        if one {
+            let file = env.layout.root.join(r"system\window-settings.txt");
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, format!("{text}windows.{APP}=one\n")).unwrap();
+        }
+        let (home, pid) = env.open(APP);
+        env.focus(home);
+        env.wait_for(0, "home focus true", STEP);
+        Some(T { env, home, pid })
+    }
+
+    fn now(&self) -> usize {
+        self.env.reports().len()
+    }
+
+    fn after(&self, from: usize, what: &str) -> String {
+        self.env.wait_for(from, what, STEP).0
+    }
+
+    /// Presses `key` in `window` and waits for a report that starts with
+    /// `what`.
+    fn ask(&self, window: WindowId, key: i32, what: &str) -> String {
+        let from = self.now();
+        self.env.key(window, key);
+        self.after(from, what)
+    }
+
+    /// Nothing that starts with `what` is reported after `from`, for a while.
+    fn never(&self, from: usize, what: &str) {
+        std::thread::sleep(QUIET);
+        let all = self.env.reports();
+        assert!(
+            !all[from..].iter().any(|l| l.starts_with(what)),
+            "`{what}` in {:?}",
+            &all[from..]
+        );
+    }
+
+    fn windows(&self) -> Vec<WindowId> {
+        let mut all = self.env.supervisor.windows().windows_of(APP);
+        all.sort_by_key(|w| w.0);
+        all
+    }
+
+    /// Presses `key` in the home window, which opens another window; that
+    /// one, shown and with Android's focus.
+    fn opens(&self, key: i32, who: &str) -> WindowId {
+        let before = self.windows();
+        let from = self.now();
+        self.env.key(self.home, key);
+        let made = self.after(from, &format!("{who} created "));
+        assert!(made.ends_with(" root true"), "{made}");
+        self.after(from, &format!("{who} resumed"));
+        let new: Vec<WindowId> = self
+            .windows()
+            .into_iter()
+            .filter(|w| !before.contains(w))
+            .collect();
+        assert_eq!(new.len(), 1, "{who}: {new:?} beside {before:?}");
+        let wm = self.env.supervisor.windows();
+        wm.first_frame(new[0], STEP).expect("its first frame");
+        assert_eq!(
+            wm.windows_of_process(APP, self.pid).len(),
+            before.len() + 1,
+            "in the same process"
+        );
+        self.env.focus(new[0]);
+        self.after(from, &format!("{who} focus true"));
+        new[0]
+    }
+
+    fn hwnd(&self, window: WindowId) -> HWND {
+        let wm = self.env.supervisor.windows();
+        HWND(wm.native_window(window).expect("a native window") as *mut _)
+    }
+
+    fn title(&self, window: WindowId) -> String {
+        let mut text = [0u16; 256];
+        // SAFETY: reads a window's title into a buffer of this frame.
+        let n = unsafe { GetWindowTextW(self.hwnd(window), &mut text) };
+        String::from_utf16_lossy(&text[..n as usize])
+    }
+
+    fn wait_title(&self, window: WindowId, want: &str) {
+        let end = Instant::now() + STEP;
+        while self.title(window) != want {
+            assert!(
+                Instant::now() < end,
+                "the title is `{}`, not `{want}`",
+                self.title(window)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The window's own icon (`WM_GETICON`), 0 without one.
+    fn icon(&self, window: WindowId) -> usize {
+        let mut icon = 0;
+        // SAFETY: a query of a window, with an out value of this frame.
+        unsafe {
+            SendMessageTimeoutW(
+                self.hwnd(window),
+                WM_GETICON,
+                WPARAM(ICON_BIG as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                5000,
+                Some(&mut icon),
+            );
+        }
+        icon
+    }
+
+    fn minimize(&self, window: WindowId) {
+        // SAFETY: shows a window by handle; a stale handle only fails.
+        let _ = unsafe { ShowWindowAsync(self.hwnd(window), SW_SHOWMINNOACTIVE) };
+        self.minimized(window, true);
+    }
+
+    fn minimized(&self, window: WindowId, want: bool) {
+        let end = Instant::now() + STEP;
+        while win::is_minimized(Hwnd(self.hwnd(window).0 as isize)) != want {
+            assert!(Instant::now() < end, "minimized is not {want}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// The user's click on the window's close button.
+    fn click_close(&self, window: WindowId) {
+        win::post(
+            Hwnd(self.hwnd(window).0 as isize),
+            0x0010, /* WM_CLOSE */
+        );
+    }
+
+    fn closes(&self, window: WindowId, limit: Duration) {
+        assert!(
+            self.env.supervisor.windows().wait_closed(window, limit),
+            "the window stays"
+        );
+    }
+
+    fn lives(&self) {
+        assert_eq!(self.env.supervisor.host_pid(APP), Some(self.pid));
+    }
+}
+
+/// Two documents side by side: each window has its own title, icon, focus,
+/// input and back stack, and closing one leaves the others.
+#[test]
+fn each_document_has_a_window() {
+    let Some(t) = T::new("several-documents", false) else {
+        return;
+    };
+    let own_icon = t.icon(t.home);
+    let a = t.opens(keycode::A, "document a");
+    let b = t.opens(keycode::B, "document b");
+    assert_eq!(t.windows().len(), 3);
+    t.wait_title(t.home, "Documents");
+    t.wait_title(a, "Document a - Documents");
+    t.wait_title(b, "Document b - Documents");
+    let end = Instant::now() + STEP;
+    while t.icon(a) == own_icon || t.icon(b) == own_icon {
+        assert!(Instant::now() < end, "no icon of its own");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(t.icon(t.home), own_icon);
+
+    // A key goes to the window it is pressed in, and to no other.
+    for (window, who) in [(a, "document a"), (t.home, "home"), (b, "document b")] {
+        t.env.focus(window);
+        let from = t.now();
+        t.ask(window, keycode::Q, &format!("{who} key KEYCODE_Q"));
+        std::thread::sleep(Duration::from_millis(200));
+        let keys: Vec<String> = t.env.reports().split_off(from);
+        let heard = keys.iter().filter(|l| l.contains(" key ")).count();
+        assert_eq!(heard, 1, "{keys:?}");
+    }
+
+    // A document's page is in its window; Back there leaves it alone.
+    let from = t.now();
+    t.env.key(b, keycode::P);
+    t.after(from, "page resumed");
+    assert_eq!(t.windows().len(), 3, "a page got a window of its own");
+    t.env.focus(b);
+    let from = t.now();
+    t.env.key(b, keycode::BACK);
+    t.after(from, "page destroyed");
+    t.after(from, "document b resumed");
+    t.never(from, "document a");
+
+    // The same document again: its own window comes back, no other opens.
+    t.minimize(a);
+    t.after(0, "document a stopped");
+    let from = t.now();
+    t.env.key(t.home, keycode::A);
+    t.after(from, "document a again");
+    t.minimized(a, false);
+    t.after(from, "document a resumed");
+    assert_eq!(t.windows().len(), 3);
+
+    // The close button closes that one.
+    let from = t.now();
+    t.click_close(a);
+    t.closes(a, STEP);
+    t.after(from, "document a destroyed");
+    t.never(from, "document b destroyed");
+    assert_eq!(t.windows().len(), 2);
+    t.lives();
+    t.env.focus(b);
+    t.ask(b, keycode::Q, "document b key KEYCODE_Q");
+
+    // The home window closes, the document stays.
+    let from = t.now();
+    t.click_close(t.home);
+    t.closes(t.home, STEP);
+    t.after(from, "home destroyed");
+    t.lives();
+    t.env.focus(b);
+    t.ask(b, keycode::Q, "document b key KEYCODE_Q");
+    // And a document that finishes its task takes its window with it, the
+    // last one of the app.
+    t.env.key(b, keycode::C);
+    t.closes(b, STEP);
+    assert!(t.windows().is_empty());
+}
+
+/// Which starts make a window, and what the app does to its tasks.
+#[test]
+fn tasks_and_their_windows() {
+    let Some(t) = T::new("several-tasks", false) else {
+        return;
+    };
+    // In the task of who starts it: no window.
+    let made = t.ask(t.home, keycode::P, "page created ");
+    assert!(made.ends_with(" root false"), "{made}");
+    assert_eq!(t.windows(), [t.home]);
+    t.env.focus(t.home);
+    t.env.key(t.home, keycode::BACK);
+    t.after(0, "page destroyed");
+
+    let a = t.opens(keycode::A, "document a");
+    let b = t.opens(keycode::B, "document b");
+    let tasks = |want: &str| {
+        t.env.focus(t.home);
+        let l = t.ask(t.home, keycode::L, "home tasks");
+        let mut words: Vec<&str> = l.split(' ').skip(2).collect();
+        words.sort_unstable();
+        assert_eq!(words.join(" "), want);
+    };
+    tasks("a=1 b=1 home=1");
+
+    // AppTask.moveToFront and finishAndRemoveTask reach the right window.
+    t.minimize(a);
+    t.env.key(t.home, keycode::F);
+    t.minimized(a, false);
+    let from = t.now();
+    t.env.key(t.home, keycode::X);
+    t.after(from, "document b destroyed");
+    t.closes(b, CLOSE_LIMIT);
+    tasks("a=1 home=1");
+
+    // Another window of the same document, and an activity that is always a
+    // new document.
+    let again = t.opens(keycode::M, "document a");
+    assert_ne!(again, a);
+    let always = t.opens(keycode::D, "always");
+    let always2 = t.opens(keycode::D, "always");
+    assert_ne!(always, always2);
+
+    // singleInstance: one, in its own window.
+    let only = t.opens(keycode::O, "only");
+    let count = t.windows().len();
+    let from = t.now();
+    t.env.key(t.home, keycode::O);
+    t.after(from, "only again");
+    t.never(from, "only created");
+    assert_eq!(t.windows().len(), count);
+    assert_ne!(only, always2);
+
+    // Seven beside the first one: the eighth further task shares a window.
+    let from = t.now();
+    while t.windows().len() < 8 {
+        t.opens(keycode::D, "always");
+    }
+    let shared = t.now();
+    t.env.key(t.home, keycode::D);
+    t.after(shared, "always resumed");
+    assert_eq!(t.windows().len(), 8, "{:?}", &t.env.reports()[from..]);
+    t.lives();
+}
+
+/// A notification of a document opens it in its window.
+#[test]
+fn a_notification_opens_the_window_of_its_document() {
+    let Some(t) = T::new("several-notification", false) else {
+        return;
+    };
+    let a = t.opens(keycode::A, "document a");
+    t.env.focus(t.home);
+    t.ask(t.home, keycode::N, "home notified");
+    t.minimize(a);
+    let from = t.now();
+    let click = || {
+        t.env
+            .supervisor
+            .click_notification(APP, 7, "doc", None)
+            .expect("click")
+    };
+    click();
+    t.after(from, "document a again");
+    t.minimized(a, false);
+    assert_eq!(t.windows().len(), 2);
+
+    // Its window is gone: the click opens another.
+    t.click_close(a);
+    t.closes(a, STEP);
+    let from = t.now();
+    click();
+    t.after(from, "document a resumed");
+    assert_eq!(t.windows().len(), 2);
+    t.lives();
+}
+
+/// The user chose one window: documents are tasks in it, as before.
+#[test]
+fn with_one_window_documents_share_it() {
+    let Some(t) = T::new("several-off", true) else {
+        return;
+    };
+    let from = t.now();
+    t.env.key(t.home, keycode::A);
+    let made = t.after(from, "document a created ");
+    assert!(made.ends_with(" root true"), "{made}");
+    t.after(from, "document a resumed");
+    t.after(from, "home stopped");
+    assert_eq!(t.windows(), [t.home]);
+    t.wait_title(t.home, "Documents");
+    t.env.focus(t.home);
+    t.ask(t.home, keycode::Q, "document a key KEYCODE_Q");
+    // Finishing it shows what was below.
+    let from = t.now();
+    t.env.key(t.home, keycode::C);
+    t.after(from, "home resumed");
+    t.after(from, "document a destroyed");
+    assert_eq!(t.windows(), [t.home]);
+    t.lives();
+}
+
+/// The end of the process closes all its windows; a document that does not
+/// answer loses its window only.
+#[test]
+fn ends_of_the_process_and_of_a_window() {
+    let Some(mut t) = T::new("several-ends", false) else {
+        return;
+    };
+    // The main thread hangs while the user closes one of the windows: that
+    // one closes after 3 s, and the process stays for the other.
+    let a = t.opens(keycode::A, "document a");
+    t.ask(a, keycode::H, "document a key KEYCODE_H");
+    let start = Instant::now();
+    t.click_close(a);
+    t.closes(a, Duration::from_secs(10));
+    assert!(start.elapsed() > Duration::from_secs(2), "it did not hang");
+    t.lives();
+    assert_eq!(t.windows(), [t.home]);
+
+    // The process ends: no window of it stays, and the app opens again.
+    t.env.kill(t.pid);
+    t.closes(t.home, STEP);
+    let (home, pid) = t.env.open(APP);
+    (t.home, t.pid) = (home, pid);
+    t.env.focus(home);
+    let b = t.opens(keycode::B, "document b");
+    let from = t.now();
+    t.env.key(b, keycode::X);
+    t.closes(b, STEP);
+    t.closes(home, STEP);
+    t.never(from, "home resumed");
+}
+
+/// A WebView is in the window of the document that has it.
+#[test]
+fn a_web_view_is_in_its_document_s_window() {
+    let Some(t) = T::new("several-web", false) else {
+        return;
+    };
+    let views = |w: WindowId| {
+        let mut n = 0;
+        let mut last = None;
+        // SAFETY: walks the child windows of a window; a stale one ends it.
+        while let Ok(h) = unsafe {
+            FindWindowExW(
+                Some(t.hwnd(w)),
+                last,
+                w!("Andruna.WebView"),
+                PCWSTR::null(),
+            )
+        } {
+            n += 1;
+            last = Some(h);
+        }
+        n
+    };
+    let until = |w: WindowId, want: usize| {
+        let end = Instant::now() + STEP;
+        while views(w) != want {
+            assert!(Instant::now() < end, "{} views, not {want}", views(w));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    let a = t.opens(keycode::A, "document a");
+    let b = t.opens(keycode::B, "document b");
+    let shown = Duration::from_secs(60);
+    for (w, who) in [(a, "document a page shown"), (b, "document b page shown")] {
+        let from = t.now();
+        t.env.focus(w);
+        t.env.key(w, keycode::W);
+        t.env.wait_for(from, who, shown);
+        until(w, 1);
+    }
+    assert_eq!((views(t.home), views(a), views(b)), (0, 1, 1));
+    // Closing one leaves the other's view.
+    t.click_close(a);
+    t.closes(a, STEP);
+    until(b, 1);
+    t.lives();
+}
