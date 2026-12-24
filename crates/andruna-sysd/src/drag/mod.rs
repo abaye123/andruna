@@ -36,6 +36,7 @@ use andruna_ipc::broker::{Clip, ClipItem, DragStep, Notice, OWN_DRAG};
 
 use crate::clipboard::{Content, clip_of};
 use crate::documents::{Documents, mime};
+use crate::task_windows::WindowKey;
 use crate::{info, warn};
 
 /// The package that holds the grants of dropped files: the system. No app
@@ -149,10 +150,10 @@ pub struct OwnDrag {
 
 /// The windows apps drag in: the window manager's.
 pub trait Windows: Send + Sync {
-    /// The pointer that is down in `package`'s window drags from now on;
+    /// The pointer that is down in `window` drags from now on;
     /// returns where it is, or `None` when there is no drag. The drag's
     /// steps go to [`Drags::own`], also before this returns.
-    fn start_drag(&self, package: &str, drag: u64, d: &OwnDrag) -> Option<(i32, i32)>;
+    fn start_drag(&self, window: &WindowKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)>;
     /// The drag is over: its picture goes.
     fn end_drag(&self, drag: u64);
     /// Every drag is over.
@@ -164,7 +165,7 @@ pub type Sink = Arc<dyn Fn(Notice) + Send + Sync>;
 
 /// The window the drag is over.
 struct Over {
-    package: String,
+    window: WindowKey,
     since: Instant,
     /// Whether a view takes the drop, once the app answered.
     answer: Option<bool>,
@@ -181,8 +182,8 @@ impl Over {
 /// One drag, from when it first came over an app's window.
 struct Current {
     id: u64,
-    /// The packages that were told of it and not yet of its end.
-    told: Vec<String>,
+    /// The windows that were told of it and not yet of its end.
+    told: Vec<WindowKey>,
     over: Option<Over>,
 }
 
@@ -257,14 +258,14 @@ impl Drags {
             .upgrade()
     }
 
-    /// `package` drags something of its own, which the system server calls
+    /// The app of `window` drags something of its own, which the system server calls
     /// `drag`. Returns where the pointer is, or `None` when there is no
     /// drag.
-    pub fn start(&self, package: &str, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
+    pub fn start(&self, window: &WindowKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
         if drag < OWN_DRAG {
             return None;
         }
-        self.windows()?.start_drag(package, drag, d)
+        self.windows()?.start_drag(window, drag, d)
     }
 
     /// The system server ended the drag `drag`, or its app did.
@@ -274,32 +275,34 @@ impl Drags {
         }
     }
 
-    /// The pointer of `package`'s own drag `drag` did `step`.
-    pub fn own(&self, drag: u64, package: &str, step: DragStep) {
-        self.send(drag, package, step);
+    /// The pointer of the own drag of `window`'s app, `drag` did `step`.
+    pub fn own(&self, drag: u64, window: &WindowKey, step: DragStep) {
+        self.send(drag, window, step);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn send(&self, drag: u64, package: &str, step: DragStep) {
+    fn send(&self, drag: u64, window: &WindowKey, step: DragStep) {
         let _ = self
             .queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .send(Notice::Drag {
                 drag,
-                package: package.to_string(),
+                package: window.package.clone(),
+                process: window.process.clone(),
+                window: window.number,
                 step,
             });
     }
 
-    /// The drag came over `package`'s window at `at` (the app's pixels).
+    /// The drag came over `window` at `at` (the app's pixels).
     /// Returns whether it is taken there.
     pub fn enter(
         &self,
-        package: &str,
+        window: &WindowKey,
         source: Option<Source>,
         offer: &Offer,
         at: (i32, i32),
@@ -308,7 +311,7 @@ impl Drags {
         let clip = match check(source, offer) {
             Ok(c) => c,
             Err(why) => {
-                info!("drag_refused", package = package, reason = why);
+                info!("drag_refused", package = window.package, reason = why);
                 return false;
             }
         };
@@ -331,11 +334,11 @@ impl Drags {
         let Some(c) = &mut s.current else {
             return false;
         };
-        if !c.told.iter().any(|p| p == package) {
-            c.told.push(package.to_string());
+        if !c.told.iter().any(|p| p == window) {
+            c.told.push(window.clone());
         }
         c.over = Some(Over {
-            package: package.to_string(),
+            window: window.clone(),
             since: Instant::now(),
             answer: None,
             at,
@@ -343,19 +346,19 @@ impl Drags {
         let id = c.id;
         drop(s);
         let (x, y) = at;
-        self.send(id, package, DragStep::Enter { x, y, clip });
+        self.send(id, window, DragStep::Enter { x, y, clip });
         true
     }
 
-    /// The drag is at `at` over `package`'s window, which it entered.
+    /// The drag is at `at` over `window`, which it entered.
     /// Returns whether a view there takes it.
-    pub fn over(&self, package: &str, at: (i32, i32)) -> bool {
+    pub fn over(&self, window: &WindowKey, at: (i32, i32)) -> bool {
         let mut s = self.lock();
         let Some((id, o)) = s
             .current
             .as_mut()
             .and_then(|c| c.over.as_mut().map(|o| (c.id, o)))
-            .filter(|(_, o)| o.package == package)
+            .filter(|(_, o)| o.window == *window)
         else {
             return false;
         };
@@ -363,34 +366,34 @@ impl Drags {
         if o.at != at {
             o.at = at;
             drop(s);
-            self.send(id, package, DragStep::Move { x: at.0, y: at.1 });
+            self.send(id, window, DragStep::Move { x: at.0, y: at.1 });
         }
         taken
     }
 
-    /// The drag left `package`'s window.
-    pub fn leave(&self, package: &str) {
-        self.left(Some(package));
+    /// The drag left `window`.
+    pub fn leave(&self, window: &WindowKey) {
+        self.left(Some(window));
     }
 
-    /// It left the window it was over, when that is `package`'s or any.
-    fn left(&self, package: Option<&str>) {
+    /// It left the window it was over, when that is `window` or any.
+    fn left(&self, window: Option<&WindowKey>) {
         let mut s = self.lock();
         if let Some(c) = &mut s.current
-            && let Some(o) = c.over.take_if(|o| package.is_none_or(|p| o.package == p))
+            && let Some(o) = c.over.take_if(|o| window.is_none_or(|w| o.window == *w))
         {
             let id = c.id;
             drop(s);
-            self.send(id, &o.package, DragStep::Leave);
+            self.send(id, &o.window, DragStep::Leave);
         }
     }
 
-    /// The drop, at `at` over `package`'s window, which the drag entered:
+    /// The drop, at `at` over `window`, which the drag entered:
     /// `offer` is what the program gives now (one that packs files makes
     /// them only here). Returns whether the app got it.
     pub fn drop_at(
         &self,
-        package: &str,
+        window: &WindowKey,
         source: Option<Source>,
         offer: &Offer,
         at: (i32, i32),
@@ -400,27 +403,27 @@ impl Drags {
             let Some(c) = &mut s.current else {
                 return false;
             };
-            if c.over.take_if(|o| o.package == package).is_none() {
+            if c.over.take_if(|o| o.window == *window).is_none() {
                 return false;
             }
-            c.told.retain(|p| p != package);
+            c.told.retain(|p| p != window);
             c.id
         };
         match self.dropped_clip(source, offer) {
             Ok(clip) => {
                 info!(
                     "drag_dropped",
-                    package = package,
+                    package = window.package,
                     files = offer.files.len(),
                     items = clip.items.len()
                 );
                 let (x, y) = at;
-                self.send(id, package, DragStep::Drop { x, y, clip });
+                self.send(id, window, DragStep::Drop { x, y, clip });
                 true
             }
             Err(why) => {
-                warn!("drop_failed", package = package, error = why);
-                self.send(id, package, DragStep::End);
+                warn!("drop_failed", package = window.package, error = why);
+                self.send(id, window, DragStep::End);
                 false
             }
         }
@@ -472,7 +475,7 @@ impl Drags {
         if let Some(c) = &mut self.lock().current
             && c.id == drag
             && let Some(o) = &mut c.over
-            && o.package == package
+            && o.window.package == package
         {
             o.answer = Some(on);
         }
@@ -490,14 +493,16 @@ fn check(source: Option<Source>, offer: &Offer) -> Result<Clip, &'static str> {
 /// The next notice to send: of a drag's moves in a row over one app only
 /// the last. `ahead` keeps the one read after them.
 fn next(rx: &Receiver<Notice>, ahead: &mut Option<Notice>) -> Option<Notice> {
-    /// The drag and the package, of a move.
-    fn moves(n: &Notice) -> Option<(u64, &str)> {
+    /// The drag, the process and its window, of a move.
+    fn moves(n: &Notice) -> Option<(u64, &str, &str, u32)> {
         match n {
             Notice::Drag {
                 drag,
                 package,
+                process,
+                window,
                 step: DragStep::Move { .. },
-            } => Some((*drag, package)),
+            } => Some((*drag, package, process, *window)),
             _ => None,
         }
     }

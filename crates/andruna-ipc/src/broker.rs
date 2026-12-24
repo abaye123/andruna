@@ -38,7 +38,7 @@ use std::fmt;
 pub use crate::account::Secret;
 
 /// Version of the broker channel.
-pub const BROKER_VERSION: u16 = 2;
+pub const BROKER_VERSION: u16 = 3;
 
 /// Header bytes of each part.
 pub const PART_HEADER: usize = 9;
@@ -128,6 +128,7 @@ mod kind {
     pub const PASSWORDS: u16 = 0x037B;
     pub const CONTACTS: u16 = 0x037F;
     pub const SPEECH: u16 = 0x0343;
+    pub const ACCESSIBILITY_UPDATE: u16 = 0x0344;
 
     pub const DONE: u16 = 0x0381;
     pub const CLIP: u16 = 0x0382;
@@ -172,6 +173,8 @@ mod kind {
     pub const PASSWORDS_CHANGED: u16 = 0x03C5;
     pub const CONTACTS_CHANGED: u16 = 0x03C6;
     pub const MEDIA_CHANGED: u16 = 0x03C7;
+    pub const ACCESSIBILITY: u16 = 0x03C8;
+    pub const SCREEN_READER: u16 = 0x03C9;
 }
 
 /// Why a message could not be decoded.
@@ -811,6 +814,15 @@ pub enum Call {
     /// [`Reply::Speech`]. The text spoken is the app's: it is a
     /// [`Secret`], never shown by `Debug`.
     Speech { caller: Caller, request: Secret },
+    /// An encoded [`crate::accessibility::Update`] for the task window
+    /// `window` (its number, ADR 0270) of the app process `caller` (ADR
+    /// 0269). It has no reply, and updates are
+    /// passed on in the order they come.
+    AccessibilityUpdate {
+        caller: Caller,
+        window: u32,
+        update: Secret,
+    },
     /// A file of the caller's install `session` (ADR 0211): sysd creates
     /// `name` in the session's staging directory unless it is there, and
     /// answers [`Reply::Handle`] opened for writing. The system server hands
@@ -940,9 +952,12 @@ pub enum Call {
     /// at least [`OWN_DRAG`]): [`Notice::Drag`] tells of it from here on,
     /// also before the answer. `shadow` is the app's surface with the
     /// picture shown at the pointer (0: none), `hot` that picture's pixel
-    /// at the pointer, `per_mille` its opacity.
+    /// at the pointer, `per_mille` its opacity. `process` is the name of the
+    /// caller's process whose window `window` drags (ADR 0262, ADR 0270).
     DragStart {
         caller: Caller,
+        process: String,
+        window: u32,
         drag: u64,
         device: i32,
         pointer: i32,
@@ -1255,11 +1270,13 @@ pub enum Notice {
     /// 0136, ADR 0153). Empty: every app's. The location service asks
     /// again for the package's registrations at once.
     LocationChanged { package: String },
-    /// A drag from Windows over `package`'s window (ADR 0241); `drag` is
-    /// the same number for all of one drag.
+    /// A drag from Windows over the window `window` of `package`'s process
+    /// `process` (ADR 0241, ADR 0270); `drag` is the same number for all of one drag.
     Drag {
         drag: u64,
         package: String,
+        process: String,
+        window: u32,
         step: DragStep,
     },
     /// The accounts sysd keeps changed without a call of the system
@@ -1275,6 +1292,18 @@ pub enum Notice {
     /// Files in the apps' folders came, went or changed (ADR 0256): the
     /// media store asks what, and tells the apps that observe it.
     MediaChanged,
+    /// An encoded [`crate::accessibility::Request`] of the process that
+    /// owns `package`'s window (ADR 0269), which came from its task window
+    /// `window` (ADR 0270); sysd checked that it decodes.
+    Accessibility {
+        package: String,
+        pid: u32,
+        window: u32,
+        request: Secret,
+    },
+    /// A screen reader started or ended in Windows (ADR 0269); told once
+    /// at the start when one runs.
+    ScreenReader { on: bool },
 }
 
 /// Anything on the channel.
@@ -1822,6 +1851,16 @@ impl Message {
                     w.bytes(request.expose());
                     kind::SPEECH
                 }
+                Call::AccessibilityUpdate {
+                    caller,
+                    window,
+                    update,
+                } => {
+                    w.caller(caller);
+                    w.u32(*window);
+                    w.bytes(update.expose());
+                    kind::ACCESSIBILITY_UPDATE
+                }
                 Call::InstallWrite {
                     caller,
                     session,
@@ -1915,6 +1954,8 @@ impl Message {
                 }
                 Call::DragStart {
                     caller,
+                    process,
+                    window,
                     drag,
                     device,
                     pointer,
@@ -1923,6 +1964,8 @@ impl Message {
                     per_mille,
                 } => {
                     w.caller(caller);
+                    w.str(process);
+                    w.u32(*window);
                     w.u64(*drag);
                     w.i64(i64::from(*device));
                     w.i64(i64::from(*pointer));
@@ -2271,10 +2314,14 @@ impl Message {
             Message::Notice(Notice::Drag {
                 drag,
                 package,
+                process,
+                window,
                 step,
             }) => {
                 w.u64(*drag);
                 w.str(package);
+                w.str(process);
+                w.u32(*window);
                 let (what, at, clip) = match step {
                     DragStep::Enter { x, y, clip } => (0, Some((x, y)), Some(clip)),
                     DragStep::Move { x, y } => (1, Some((x, y)), None),
@@ -2296,6 +2343,22 @@ impl Message {
             Message::Notice(Notice::PasswordsChanged) => kind::PASSWORDS_CHANGED,
             Message::Notice(Notice::ContactsChanged) => kind::CONTACTS_CHANGED,
             Message::Notice(Notice::MediaChanged) => kind::MEDIA_CHANGED,
+            Message::Notice(Notice::Accessibility {
+                package,
+                pid,
+                window,
+                request,
+            }) => {
+                w.str(package);
+                w.u32(*pid);
+                w.u32(*window);
+                w.bytes(request.expose());
+                kind::ACCESSIBILITY
+            }
+            Message::Notice(Notice::ScreenReader { on }) => {
+                w.bool(*on);
+                kind::SCREEN_READER
+            }
         };
         (k, w.0)
     }
@@ -2510,6 +2573,18 @@ impl Message {
             }),
             kind::PASSWORDS_REPLY => Message::Reply(Reply::Passwords(Secret::new(r.bytes()?))),
             kind::PASSWORDS_CHANGED => Message::Notice(Notice::PasswordsChanged),
+            kind::ACCESSIBILITY_UPDATE => Message::Call(Call::AccessibilityUpdate {
+                caller: r.caller()?,
+                window: r.u32()?,
+                update: Secret::new(r.bytes()?),
+            }),
+            kind::ACCESSIBILITY => Message::Notice(Notice::Accessibility {
+                package: r.str()?,
+                pid: r.u32()?,
+                window: r.u32()?,
+                request: Secret::new(r.bytes()?),
+            }),
+            kind::SCREEN_READER => Message::Notice(Notice::ScreenReader { on: r.bool()? }),
             kind::SPEECH => Message::Call(Call::Speech {
                 caller: r.caller()?,
                 request: Secret::new(r.bytes()?),
@@ -2585,6 +2660,8 @@ impl Message {
             }),
             kind::DRAG_START => Message::Call(Call::DragStart {
                 caller: r.caller()?,
+                process: r.str()?,
+                window: r.u32()?,
                 drag: r.u64()?,
                 device: r.pixel()?,
                 pointer: r.pixel()?,
@@ -2599,6 +2676,8 @@ impl Message {
             kind::DRAG => {
                 let drag = r.u64()?;
                 let package = r.str()?;
+                let process = r.str()?;
+                let window = r.u32()?;
                 let what = r.u8()?;
                 let (mut x, mut y) = (0, 0);
                 if matches!(what, 0 | 1 | 3) {
@@ -2624,6 +2703,8 @@ impl Message {
                 Message::Notice(Notice::Drag {
                     drag,
                     package,
+                    process,
+                    window,
                     step,
                 })
             }

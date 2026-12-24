@@ -5,6 +5,7 @@
 use std::io::{BufRead, BufReader};
 use std::os::windows::io::AsHandle;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use andruna_sysd::Layout;
 use andruna_sysd::appcontainer::{self, Capability, ContainedProcess, Launch, Salt};
@@ -26,17 +27,24 @@ pub struct Pkg {
 
 impl Pkg {
     pub fn new() -> Self {
+        // A process may have several.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let id = format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
         let root = std::env::current_exe()
             .unwrap()
             .parent()
             .unwrap()
-            .join(format!("drag-probe-{}", std::process::id()));
+            .join(format!("drag-probe-{id}"));
         let install = root.join("install");
         std::fs::create_dir_all(&install).unwrap();
         let exe = install.join("drag_probe.exe");
         std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
         appcontainer::grant_runtime(&install).unwrap();
-        let name = format!("org.andruna.dragprobe.p{}", std::process::id());
+        let name = format!("org.andruna.dragprobe.p{}", id.replace('-', "n"));
         let salt = Salt::generate().unwrap();
         let sandbox = appcontainer::install(&Layout::new(root.clone()), &name, &salt).unwrap();
         Self {

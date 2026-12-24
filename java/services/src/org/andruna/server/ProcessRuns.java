@@ -39,4 +39,10 @@ final class ProcessRuns {
         Entry e = mByPid.get(pid);
         return e != null ? e.run : null;
     }
+
+    /** Whether a process of {@code packageName} runs. */
+    synchronized boolean runs(String packageName) {
+        return mByPid.values().stream()
+                .anyMatch(e -> e.run.key.packageName.equals(packageName));
+    }
 }

@@ -776,7 +776,11 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
         if (!s.manual && (s.closed || !value(s, id).isEmpty())) {
             return;
         }
-        TaskWindows.Window w = TaskWindows.INSTANCE.of(s.caller.pid);
+        ProcessRun run = mAtm.windowOf(s.activity);
+        TaskWindows.Window w = run != null ? TaskWindows.INSTANCE.get(run) : null;
+        if (w == null) {
+            w = TaskWindows.INSTANCE.of(s.caller.pid);
+        }
         float density = w == null ? 1 : w.density / 160f;
         int rows = (int) Math.min(MAX_ROWS, s.state.count);
         int height = Math.round((rows * ROW_DP + HEADING_DP) * density);
@@ -841,7 +845,10 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
             String pkg = mSession.caller.packageName;
             // Relative to the app's window, from the window of the field.
             Rect frame = p.token == null ? null : WindowSession.frameOf(p.token, pkg);
-            TaskWindows.Window w = TaskWindows.INSTANCE.of(mSession.caller.pid);
+            TaskWindows.Window w = p.token == null ? null : WindowSession.taskOf(p.token);
+            if (w == null) {
+                w = TaskWindows.INSTANCE.of(mSession.caller.pid);
+            }
             int left = p.x + (frame != null && w != null ? frame.left - w.left : 0);
             int top = p.y + (frame != null && w != null ? frame.top - w.top : 0);
             // Not larger than asked for, whatever the app answers.

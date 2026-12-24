@@ -194,7 +194,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stage says nothing about typing there. Proper: the background driver's
   focus, tap, keys and text, as `crates/andruna-sysd/tests/common/
   keyboard.rs` does. (xtask/src/app_sweep.rs, ADR 0164, ADR 0172)
-- **App-owned windows: one window per app** - the broker keeps one
+- **App-owned windows: only task windows** - the broker keeps one
   checked window handle per task window; the dialogs and WebView hosts an
   app creates are not reported, so sysd's list of an app's windows (for
   toasts, focus and the window watcher) has only the task window.
@@ -785,19 +785,20 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`java/services/src/org/andruna/server/PictureCapture.java`,
   `ui/src/Andruna.Manager/Notifications/TakePictureWindow.cs`)
 - **Bluetooth gaps** - on the PC's radio (ADR 0135) these are not done:
-  classic discovery (`startDiscovery` false), RFCOMM and L2CAP sockets
-  (`createRfcommSocketToServiceRecord` has no socket manager), pairing
-  from an app (`createBond` false), LE advertising and the GATT server
+  L2CAP sockets (Windows has none for apps), Bluetooth LE devices in
+  classic discovery (`startDiscovery` finds only classic ones), the reason
+  of a failed pairing, removing a pairing, `createBond` for an LE device
+  with a random address, `ACTION_ACL_CONNECTED` and
+  `ACTION_ACL_DISCONNECTED`, LE advertising and the GATT server
   role, scans for a PendingIntent, `CALLBACK_TYPE_MATCH_LOST`, periodic
   advertising, profiles other than A2DP and headset, and of these two all
   but the devices and their state (no broadcast when one connects, no
   codec, no active device: Windows uses them itself), the remote RSSI of a
   connection, PHY and connection priority
-  choices, the remote device's SDP UUIDs and battery level, turning the
-  radio on or off from an app (Android's enable dialog). Proper: classic
-  discovery on `DeviceWatcher` and RFCOMM on `StreamSocket` first (serial
-  apps), then advertising on `BluetoothLEAdvertisementPublisher`. (ADR
-  0135)
+  choices, battery level, turning the radio on or off from an app
+  (Android's enable dialog). Proper: advertising on
+  `BluetoothLEAdvertisementPublisher`, a watcher of connections for the
+  broadcasts. (ADR 0135, ADR 0268)
 - **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
   AudioTrack playback rate and parameters other than the track's own,
   volume shapers, aux effects, `AudioEffect` and `Visualizer` (no effect is
@@ -1308,10 +1309,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   moment is not told later when it is brought up, as Android's pending
   start would. Proper: a pending task-removed
   start in ServiceRestart. (AppServices.taskRemoved)
-- **Isolated services** - isolated instances (`instanceName`,
-  `isolatedProcess`) answer 0, counted as
-  `activity.bindServiceInstance.instanceName`. Proper: stage 10 of
-  [activity-process-model.md](activity-process-model.md). (AppServices)
 - **Background start rules, the rest** - `startService` by an app that was
   in the background for a minute throws (API 26, ADR 0187 stage 8); a
   location, camera or microphone foreground service needs the type's
@@ -1710,10 +1707,38 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Socket pairs between apps** - Binder passes pipes and
   sequenced-packet socket pairs (ADR 0260), but refuses an end of a stream
   or datagram pair (`ParcelFileDescriptor.createSocketPair`), and
-  descriptors sent over a passed socket (`SCM_RIGHTS`) are dropped. Proper:
-  a framed channel with half-close and handles, shared with named sockets
-  between an app's processes. (crates/andruna-lx/src/hostsock.rs,
-  crates/andruna-binder-device)
+  descriptors sent over a passed socket (`SCM_RIGHTS`) are dropped. Only
+  sysd can be the other end of a stream, and pass descriptors on it
+  (ADR 0268). Proper: bridge them over the framed channel of named sockets
+  (ADR 0272), which has half-close and handles. (crates/andruna-lx/src/hostsock.rs,
+  crates/andruna-lx/src/socket/channel.rs, crates/andruna-binder-device)
+- **Kinds of descriptors between an app's processes** - over a named local
+  socket (ADR 0272) internet, stream and datagram sockets, directories,
+  eventfds, epoll and timers are `EOPNOTSUPP`, and a file's position is not
+  shared after it was passed. Proper: duplicated Winsock sockets
+  (`WSADuplicateSocket`), directories by handle, eventfds on a shared section,
+  and socket ends over a channel of their own.
+  (crates/andruna-lx/src/passed.rs)
+- **A descriptor sent to a socket that closes just then** (ADR 0272) - its
+  handle stays open in that process until it ends, when the message came after
+  the last look into the pipe. Proper: the receiver fetches a handle from the
+  sender when it takes the message. (crates/andruna-lx/src/socket/channel.rs)
+- **A process killed while it sends a descriptor** (ADR 0272) - between the
+  duplicate in the receiver and the message that tells of it, the handle stays
+  open there until the receiver ends; when it is the write end of a pipe, its
+  reader never sees the end. Proper: the receiver fetches the handle, with a
+  fallback for a sender that is gone.
+  (crates/andruna-lx/src/socket/channel.rs)
+- **Threads of named local sockets** (ADR 0272) - each name has a thread that
+  waits at its door, and each connection one per side. Proper: one completion
+  port per process. (crates/andruna-lx/src/socket/names.rs, channel.rs)
+- **A caller asks a full socket again** - when the queue of a listening or
+  datagram socket in another process is full, `connect` and a first `sendto`
+  look again every 5 to 40 ms. Proper: the door keeps the caller and answers
+  when there is room. (crates/andruna-lx/src/socket/names.rs)
+- **Datagram sockets that are connected** hear every sender, and a stream
+  whose peer closed with unread data ends without `ECONNRESET`, within a
+  process and between two. (crates/andruna-lx/src/socket.rs)
 - **Window size before the manifest** - a task window opens before the
   system server reports the activity's orientation and resizability, so a
   window at its preset size can resize once when they arrive. Proper: read
@@ -1833,7 +1858,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
   (no media.metrics service runs);
-  Windows' assistive technology is not bridged to accessibility;
   `ACTION_BATTERY_CHANGED` is current when read but
   not sent on changes; the form of address an app sets for itself
   (`GrammaticalInflectionManager`) is not kept and changes no
@@ -2336,6 +2360,35 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   not answer, the drag stops for that time. Proper: ask on another thread and
   answer when it is known. (crates/andruna-sysd/src/drag/mod.rs)
 
+## Windows' touch keyboard (ADR 0271)
+
+- **A window the keyboard covers wholly stays there** - its insets are its
+  whole height; Android moves a freeform window up. Proper: move the task
+  window while the keyboard shows and back after it.
+  (crates/andruna-compositor/src/touch_keyboard.rs)
+- **No animation of the insets** - they change at once, and an app gets no
+  control over them (`controlWindowInsetsAnimation` for `ime()`,
+  `WindowInsetsAnimation` callbacks). Proper: an insets control with a leash
+  that follows Windows' animation. (java/services WindowSession.java `fill`)
+- **The keyboard does not suit the field** - a number or an address field gets
+  the usual layout. Proper: `EditorInfo.inputType` as a TSF input scope.
+  (aosp/guest/input/inputd/inputd.cpp, crates/andruna-compositor/src/sys/ime.rs)
+- **It does not come back with its window** - Android opens the keyboard again
+  for a window that had it when a dialog over it closes or the app returns.
+  Proper: `shouldRestoreImeVisibility`.
+  (aosp/guest/input/inputd/soft_input.h)
+- **Its place is asked for every 300 ms** while it shows - Windows says nothing
+  when the user moves or docks it. Proper: an event, if Windows gets one.
+  (crates/andruna-compositor/src/compositor.rs `KEYBOARD_PLACE_MS`)
+- **The user's "Never" is read from an undocumented value** - Proper: an
+  interface of Windows, if one comes.
+  (crates/andruna-compositor/src/sys/touch_keyboard.rs `never_shown`)
+- **The insets of an app-owned window are not tested with a keyboard** - the
+  guest test's stand-in reaches sysd's compositor only; for the app's process
+  the refusal, the messages and sysd's side are tested. Proper: a stand-in the
+  test can put into the app's process.
+  (crates/andruna-sysd/tests/touch_keyboard.rs)
+
 ## An app's own proxy and adapter (ADR 0250)
 
 - **What passes a chosen adapter by** - programs an app starts, Windows'
@@ -2423,17 +2476,96 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   ends with the last process of its app instead of the one that asked. Proper:
   take the process from the token the call carries. (java/services Broker.java
   `caller`, InstallRequests.java)
-- **Speech bindings count as the main process's** - `createSession` is oneway,
-  so the binding to a text to speech engine is held for the app's main
-  process. Proper: find the process by the callback the app sends.
-  (java/services ActivityManagerService.java `bindSpeechEngine`)
-- **Idle is asked by process** - whether an app may start a service from the
-  background follows the calling process; Android asks about the app's uid.
-  Right while an app has one process. (java/services
-  ActivityManagerService.java `refusedInBackground`)
-- **Results of ordered broadcasts go to the main process** of the sender, not
-  to the one that sent it. Right while there is no other.
-  (java/services Broadcasts.java `done`)
+- **Speech bindings count for all processes of the app** - `createSession` is
+  oneway, so the engine is as important as the app's most important process,
+  not as the one that speaks. Proper: find the process by the callback the
+  app sends. (java/services ActivityManagerService.java `bindSpeechEngine`)
+- **Isolated services, the rest** - `BIND_EXTERNAL_SERVICE` runs the service
+  as its own package's, not the caller's; `BIND_SHARED_ISOLATED_PROCESS` and
+  `allowSharedIsolatedProcess` give each service its own process; with
+  `useAppZygote` the process starts as any other and
+  `android:zygotePreloadName` is not called. (java/services Packages.java
+  `process`, AppServices.java)
+- **An isolated process has a small folder it can write to** - its root, with
+  `/data/system` and `/data/misc`, is its own for the run; on Android it can
+  write nowhere. Proper: a container that only reads it.
+  (crates/andruna-sysd/src/apps/isolated.rs)
+- **A process named like an isolated one** - `android:process=":a.b.Service"`
+  and the isolated service `a.b.Service` of the main process have the same
+  key, and the service is not started; Android keeps the two apart.
+  (java/services Packages.java `isIsolated`)
+- **A hung browser stays while its app runs** - WebView2's processes that an
+  ended process started are left alone as long as any process of the app
+  runs, also when none of them uses them. Proper: ask who holds the data
+  directory. (crates/andruna-sysd/src/hardening/job.rs `end_browser`)
+- **Programs of an app without a job** - the programs an app started end
+  with its process, found in the app's job. With `window_owner=sysd` an app
+  has none, and they go on until sysd ends. Proper: a job in every case.
+  (crates/andruna-sysd/src/apps/mod.rs)
+- **A futex wake does not reach other processes** - a wait on shared memory
+  looks at the word every 10 ms instead (every millisecond at first), and
+  `FUTEX_WAKE` does not count waiters elsewhere. A wake without a change of
+  the word is missed. PI futexes know their own process only. Proper: a queue
+  of waiters in the siblings' table, by a key that travels with the shared
+  memory. (crates/andruna-lx/src/futex.rs)
+- **Memory of a cached process is read once**, when it becomes cached; one
+  that grows while it is cached counts with the old figure.
+  (crates/andruna-sysd/src/supervisor.rs `set_cached`)
+- **killBackgroundProcesses spares a process with a window**, also a
+  minimized one: Android ends it and keeps its task, which a window on the PC
+  cannot show. (java/services ActivityManagerService.java)
+
+## Screen readers (ADR 0269)
+
+- **Scrolling has no numbers** - Android says that a view can scroll further
+  and not how far, so the scroll position is told as 0, 50 or 100 percent.
+  Proper: `CollectionInfo` and the scroll events' positions where apps fill
+  them. (crates/andruna-compositor sys/uia_app.rs)
+- **Text without its layout** - a line is a paragraph, and no text range has
+  rectangles, so a reader's highlight frames the whole field. Proper: ask
+  with `EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY`. (a11y/text.rs, uia_app.rs)
+- **Every heading is of level 1** - Android has no levels.
+- **A long list without recycling is read slowly** - each of its rows is a
+  request once it is older than a second; about 1,000 rows took 4.5 to 11 s
+  in a debug build on a busy PC. Proper: ask for a row's neighbors with it.
+  (AccessibilityBridge.java `FETCH`)
+- **Containers named by their children** raise no name event when a child's
+  text changes. (a11y/mod.rs `changes`)
+- **Windows that sysd owns are not read** (`window_owner=sysd`). Proper: the
+  same provider over sysd's own windows, or the end of that owner.
+- **Narrator that crashed** leaves its running flag in the registry, and
+  accessibility stays on until it starts and ends again. Proper: look for its
+  process. (crates/andruna-sysd/src/wm/accessibility.rs)
+
+## Several windows per app (ADR 0270)
+
+- **A task's icon only as a picture** - `TaskDescription` with a resource id or
+  an icon file shows the app's icon. Proper: load it from the app's resources
+  in the system server. (java/services TaskTitles.java)
+- **The user's choice is read at a start** - turning several windows on counts
+  from the app's next start, as sysd sends `task-windows` with it. Proper: send
+  the line when the settings file changes.
+  (crates/andruna-sysd/src/supervisor.rs)
+- **A document's place is not its own** - the second window open at a time
+  opens where the second one was last, whatever it shows, and an app's windows
+  do not come back together after a restart.
+  (crates/andruna-sysd/src/wm/placements.rs)
+- **Windows' own dialogs belong to the window in use** - Windows Hello,
+  passkeys, printing, sharing and the list of saved passwords open over the
+  window of the app the user is in, or was in last, not over the one whose
+  activity asked. Proper: the requests carry the activity's window.
+  (crates/andruna-sysd/src/supervisor.rs, `WindowManager::window_of`)
+- **NFC asks do not name their window** - a foreground dispatch counts for the
+  window whose activity resumes or pauses at the call; an app that asks at
+  another time gets the cards in the window used last. (java/services
+  NfcService.java, `ActivityTaskManagerService.windowCalling`)
+- **A window that the app destroys itself** - native code that calls
+  `DestroyWindow` on a task window takes its picture away, and the system
+  server goes on counting the window. Proper: sysd treats it as the user's
+  close. (crates/andruna-sysd/src/wm/mod.rs `Event::Destroyed`)
+- **`setLaunchBounds` is ignored** - a new window opens at the app's size, not
+  at the bounds the app asked for. (java/services
+  ActivityTaskManagerService.java)
 
 ## Google services
 

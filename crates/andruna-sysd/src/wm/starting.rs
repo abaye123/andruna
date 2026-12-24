@@ -232,15 +232,11 @@ impl WindowManager {
         let Some(task) = self.splashes.task_of(window) else {
             return false;
         };
-        let t = self
-            .state()
-            .tasks
-            .get(&task)
-            .map(|t| (t.package.clone(), t.pid));
-        if let Some((package, pid)) = t {
+        let t = self.state().tasks.get(&task).map(super::Task::run);
+        if let Some(run) = t {
             info!(
                 "task_window_close_requested",
-                package = package,
+                package = run.package(),
                 window = task.0,
                 splash = window.0
             );
@@ -253,7 +249,7 @@ impl WindowManager {
                 // The handler may wait for the app to end.
                 let _ = std::thread::Builder::new()
                     .name("task-close".into())
-                    .spawn(move || h(&package, pid));
+                    .spawn(move || h(&run));
             }
         }
         self.close(task);
@@ -275,6 +271,7 @@ mod tests {
     use super::super::broker::{ScriptedLink, to_proto};
     use super::super::{WindowOwner, WindowSettings};
     use super::*;
+    use crate::task_windows::WindowRun;
 
     /// A window manager whose next windows the app owns; `None` when the
     /// environment chooses sysd's windows for the whole run.
@@ -486,8 +483,8 @@ mod tests {
         let package = "org.example.cancelled";
         let (tx, rx) = mpsc::channel();
         let tx = Mutex::new(tx);
-        wm.set_close_handler(Box::new(move |p: &str, pid| {
-            let _ = tx.lock().unwrap().send((p.to_string(), pid));
+        wm.set_close_handler(Box::new(move |w: &WindowRun| {
+            let _ = tx.lock().unwrap().send((w.key.package.clone(), w.pid));
         }));
         let w = wm.open_task(&task(package)).unwrap().window;
         let splash = wm.splash_of(w).expect("no splash");
@@ -503,7 +500,7 @@ mod tests {
         wm.handle(Event::CloseRequested { window: splash });
         assert_eq!(
             rx.recv_timeout(Duration::from_secs(5)).unwrap(),
-            (package.to_string(), Some(me))
+            (package.to_string(), me)
         );
         assert_eq!(link.take(), vec![ToApp::Close]);
         assert_eq!(wm.window_of(package), None);

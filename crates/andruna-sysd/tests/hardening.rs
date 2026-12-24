@@ -201,12 +201,10 @@ fn the_watcher_runs() {
         Default::default(),
     );
     // Not a window at all.
-    assert!(
-        h.window_created("org.andruna.test.watcher", 0x1234)
-            .is_err()
-    );
+    let me = std::process::id();
+    assert!(h.window_created(me, 1, 0x1234).is_err());
     // Not started.
-    assert!(h.window_created("org.andruna.test.other", 0x1234).is_err());
+    assert!(h.window_created(me ^ 0x4000_0000, 1, 0x1234).is_err());
     assert_eq!(h.indicator("org.andruna.test.watcher"), None);
-    h.app_exited("org.andruna.test.watcher");
+    h.app_exited(me);
 }

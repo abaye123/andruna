@@ -20,7 +20,10 @@ use std::sync::Once;
 use std::time::Duration;
 
 use andruna_compositor::wire::ChildGeometry;
+use andruna_ipc::window::surface_id;
 use andruna_lx::errno::Errno;
+
+use crate::task_windows::connection_of;
 
 /// How long a child surface request waits for the compositor.
 const CREATE_WAIT: Duration = Duration::from_secs(5);
@@ -80,25 +83,30 @@ impl GuestChildGeometry {
 }
 
 fn create(parent: u64, width: u32, height: u32, flags: u32) -> u64 {
-    let Some(c) = crate::compositor_connection() else {
+    let Some((number, c, parent)) = connection_of(parent) else {
         return 0;
     };
     c.create_child(parent, width, height, flags & OPAQUE != 0, CREATE_WAIT)
+        .and_then(|local| surface_id(number, local))
         .unwrap_or(0)
 }
 
 fn place(g: &GuestChildGeometry) -> i32 {
-    let Some(c) = crate::compositor_connection() else {
+    let Some((_, c, surface)) = connection_of(g.surface) else {
         return -Errno::ENODEV.0;
     };
-    match c.place_child(g.to_wire()) {
+    let g = ChildGeometry {
+        surface,
+        ..g.to_wire()
+    };
+    match c.place_child(g) {
         Ok(()) => 0,
         Err(_) => -Errno::EIO.0,
     }
 }
 
 fn remove(surface: u64) -> i32 {
-    let Some(c) = crate::compositor_connection() else {
+    let Some((_, c, surface)) = connection_of(surface) else {
         return -Errno::ENODEV.0;
     };
     match c.remove_child(surface) {

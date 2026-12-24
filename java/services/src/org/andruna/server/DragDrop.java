@@ -58,17 +58,20 @@ final class DragDrop {
     /** How long a window has to answer a drop (DragDropController). */
     private static final long DROP_TIMEOUT_MS = 5000;
 
-    /** The shown windows of a process, top first, relative to its task window. */
+    /** The shown windows in a task window, top first, relative to it. */
     interface Windows {
-        List<DragTargets.Window<IBinder>> shown(ProcessKey process);
+        List<DragTargets.Window<IBinder>> shown(ProcessRun window);
     }
 
     private final Packages mPackages;
     private final UriGrants mGrants;
     private final Function<IBinder, ActivityTaskManagerService.ActivityRecord> mActivities;
     private final Windows mWindows;
-    /** The drags by package; the lock of their state too. */
-    private final Map<String, Drag> mDrags = new HashMap<>();
+    /**
+     * The drags by the task window they are over, whichever run of its
+     * process that is of; the lock of their state too.
+     */
+    private final Map<ProcessRun, Drag> mDrags = new HashMap<>();
     /** The last own drag's number: none an earlier system server used. */
     private long mLastOwn = BrokerCodec.OWN_DRAG + System.currentTimeMillis();
     /** Calls to sysd, in order, and the timeouts. */
@@ -88,9 +91,10 @@ final class DragDrop {
         });
     }
 
-    /** One drag over one app. */
+    /** One drag over one window. */
     private final class Drag implements DragTargets.Out<IBinder> {
         final long id;
+        final ProcessRun key;
         final String packageName;
         final int uid;
         final int flags;
@@ -111,14 +115,15 @@ final class DragDrop {
         BrokerCodec.Message next;
 
         /** A drag from Windows. */
-        Drag(long id, String packageName, int uid) {
-            this(id, packageName, uid, FLAGS, null, 0);
+        Drag(long id, ProcessRun key, int uid) {
+            this(id, key, uid, FLAGS, null, 0);
         }
 
         /** With a {@code source}, one of the app's own. */
-        Drag(long id, String packageName, int uid, int flags, IBinder source, int targetSdk) {
+        Drag(long id, ProcessRun key, int uid, int flags, IBinder source, int targetSdk) {
             this.id = id;
-            this.packageName = packageName;
+            this.key = key;
+            this.packageName = key.key.packageName;
             this.uid = uid;
             this.flags = flags;
             this.source = source;
@@ -203,8 +208,9 @@ final class DragDrop {
         if (m.kind != BrokerCodec.DRAG) {
             return;
         }
+        ProcessRun key = new ProcessRun(new ProcessKey(m.name, m.process), 0, m.window);
         synchronized (mDrags) {
-            Drag d = mDrags.get(m.name);
+            Drag d = mDrags.get(key);
             if (m.drag >= BrokerCodec.OWN_DRAG) {
                 if (d != null && d.id == m.drag) {
                     own(d, m);
@@ -214,7 +220,7 @@ final class DragDrop {
             if (d != null && d.source != null) {
                 // One drag at a time: the app's own goes on.
                 if (m.action == BrokerCodec.DRAG_ENTER) {
-                    new Drag(m.drag, m.name, d.uid).accepting(false);
+                    new Drag(m.drag, key, d.uid).accepting(false);
                 }
                 return;
             }
@@ -227,7 +233,7 @@ final class DragDrop {
             }
             if (d != null && (d.id != m.drag || d.targets.ended())) {
                 d.targets.end(false);
-                mDrags.remove(m.name);
+                mDrags.remove(key);
                 d = null;
             }
             if (d == null) {
@@ -239,7 +245,7 @@ final class DragDrop {
                 if (ai == null) {
                     return;
                 }
-                d = new Drag(m.drag, m.name, mPackages.uid(m.name));
+                d = new Drag(m.drag, key, mPackages.uid(m.name));
                 if (ai.targetSdkVersion < Build.VERSION_CODES.N) {
                     // Drags between apps came with Android 7: an app for an
                     // older one hears of none (targetWindowSupportsGlobalDrag).
@@ -247,11 +253,11 @@ final class DragDrop {
                     return;
                 }
                 d.description = ClipboardService.description(m.clip);
-                mDrags.put(m.name, d);
+                mDrags.put(key, d);
             }
             switch (m.action) {
                 case BrokerCodec.DRAG_ENTER, BrokerCodec.DRAG_MOVE ->
-                        d.targets.at(shown(m.name), m.x, m.y);
+                        d.targets.at(mWindows.shown(key), m.x, m.y);
                 case BrokerCodec.DRAG_LEAVE -> d.targets.leave();
                 case BrokerCodec.DRAG_DROP -> {
                     d.data = ClipboardService.fromBroker(m.clip, true);
@@ -260,22 +266,17 @@ final class DragDrop {
                 }
                 default -> {
                     d.targets.end(false);
-                    mDrags.remove(m.name);
+                    mDrags.remove(key);
                 }
             }
         }
-    }
-
-    /** The shown windows of the app's task window, which its main process has. */
-    private List<DragTargets.Window<IBinder>> shown(String packageName) {
-        return mWindows.shown(mPackages.mainProcess(packageName));
     }
 
     /** What the pointer of the app's own drag {@code d} did. */
     private void own(Drag d, BrokerCodec.Message m) {
         switch (m.action) {
             case BrokerCodec.DRAG_MOVE ->
-                    d.targets.at(shown(d.packageName), m.x, m.y);
+                    d.targets.at(mWindows.shown(d.key), m.x, m.y);
             case BrokerCodec.DRAG_LEAVE -> d.targets.leave();
             case BrokerCodec.DRAG_DROP -> drop(d, m.x, m.y);
             case BrokerCodec.DRAG_END -> {
@@ -287,7 +288,7 @@ final class DragDrop {
     }
 
     private void drop(Drag d, int x, int y) {
-        if (d.targets.drop(shown(d.packageName), x, y)) {
+        if (d.targets.drop(mWindows.shown(d.key), x, y)) {
             mWork.schedule(() -> timeout(d), DROP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } else {
             done(d);
@@ -295,35 +296,39 @@ final class DragDrop {
     }
 
     /**
-     * IWindowSession.performDrag: {@code window} drags {@code data}, with
+     * IWindowSession.performDrag: {@code window} in {@code task} drags {@code data}, with
      * the pointer {@code pointer} of the device {@code device} that is down
      * in it. {@code shadow} is the app's surface with the picture shown at
      * the pointer. Returns the drag's token, or null when there is no drag.
      */
-    IBinder perform(String packageName, int uid, IBinder window, int flags, int device,
+    IBinder perform(ProcessRun task, int uid, IBinder window, int flags, int device,
             int pointer, int shadow, float thumbX, float thumbY, ClipData data) {
+        ProcessRun process = task.anyRun();
+        String packageName = process.key.packageName;
         Drag d;
         synchronized (mDrags) {
-            if (mDrags.containsKey(packageName)) {
+            if (mDrags.containsKey(process)) {
                 Slog.w(TAG, "Drag already in progress in " + packageName);
                 return null;
             }
-            if (!touchable(packageName, window)) {
+            if (!touchable(process, window)) {
                 Slog.w(TAG, "a window of " + packageName + " that takes no touches cannot drag");
                 return null;
             }
             ApplicationInfo ai = mPackages.applicationInfo(packageName, 0);
-            d = new Drag(++mLastOwn, packageName, uid, flags, window,
+            d = new Drag(++mLastOwn, process, uid, flags, window,
                     ai != null ? ai.targetSdkVersion : 0);
             d.offsetX = thumbX;
             d.offsetY = thumbY;
             d.data = data;
             d.description = data != null ? data.getDescription() : null;
             // From here on: the first steps may come before sysd's answer.
-            mDrags.put(packageName, d);
+            mDrags.put(process, d);
         }
         BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.DRAG_START,
                 new BrokerCodec.Caller(uid, packageName));
+        m.process = process.key.processName;
+        m.window = process.window;
         m.drag = d.id;
         m.device = device;
         m.pointer = pointer;
@@ -350,13 +355,13 @@ final class DragDrop {
                 done(d);
                 return null;
             }
-            d.targets.begin(shown(packageName), started.x, started.y);
+            d.targets.begin(mWindows.shown(process), started.x, started.y);
         }
         return d.token;
     }
 
-    private boolean touchable(String packageName, IBinder window) {
-        for (DragTargets.Window<IBinder> w : shown(packageName)) {
+    private boolean touchable(ProcessRun process, IBinder window) {
+        for (DragTargets.Window<IBinder> w : mWindows.shown(process)) {
             if (w.id.equals(window)) {
                 return !w.untouchable;
             }
@@ -382,7 +387,7 @@ final class DragDrop {
         switch (m.action) {
             case BrokerCodec.DRAG_ENTER -> {
                 d.next = m;
-                new Drag(m.drag, m.name, d.uid).accepting(false);
+                new Drag(m.drag, d.key, d.uid).accepting(false);
             }
             case BrokerCodec.DRAG_MOVE -> {
                 if (d.next != null) {
@@ -400,7 +405,7 @@ final class DragDrop {
 
     /** {@code d} has ended. */
     private void done(Drag d) {
-        if (!mDrags.remove(d.packageName, d)) {
+        if (!mDrags.remove(d.key, d)) {
             return;
         }
         if (d.source != null) {
@@ -438,9 +443,9 @@ final class DragDrop {
     }
 
     /** IWindowSession.dragRecipientEntered and dragRecipientExited. */
-    void recipient(String packageName, IBinder window, boolean entered) {
+    void recipient(ProcessRun task, IBinder window, boolean entered) {
         synchronized (mDrags) {
-            Drag d = mDrags.get(packageName);
+            Drag d = mDrags.get(task.anyRun());
             if (d != null) {
                 d.targets.recipient(window, entered);
             }
@@ -448,12 +453,12 @@ final class DragDrop {
     }
 
     /** IWindowSession.reportDropResult. */
-    void dropResult(String packageName, IBinder window, boolean consumed) {
+    void dropResult(ProcessRun task, IBinder window, boolean consumed) {
         synchronized (mDrags) {
-            Drag d = mDrags.get(packageName);
+            Drag d = mDrags.get(task.anyRun());
             if (d == null) {
                 // Too late: the drag ended without it.
-                Slog.w(TAG, "a drop result of " + packageName + " with no drag");
+                Slog.w(TAG, "a drop result of " + task + " with no drag");
                 return;
             }
             if (!d.targets.result(window, consumed)) {

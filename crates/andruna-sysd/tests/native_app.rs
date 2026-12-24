@@ -613,25 +613,15 @@ fn run_case(
     for e in &seen {
         println!("  {e}");
     }
-    // Bluetooth follows this PC's radio (ADR 0131 without one, 0135 with
-    // one).
+    // The PC played here has no Bluetooth radio (ADR 0131).
     if let Some(bt) = seen
         .iter()
         .find(|e| e.starts_with("native-app: bluetooth default adapter "))
     {
-        match andruna_bluetooth::adapter().ok().flatten() {
-            None => assert_eq!(
-                bt,
-                "native-app: bluetooth default adapter null manager true adapter null feature false le false"
-            ),
-            Some(a) => {
-                assert!(!bt.contains("adapter null"), "{bt}");
-                assert!(
-                    bt.ends_with(&format!(" feature {} le {}", a.classic, a.low_energy)),
-                    "{bt}"
-                );
-            }
-        }
+        assert_eq!(
+            bt,
+            "native-app: bluetooth default adapter null manager true adapter null feature false le false"
+        );
     }
     println!(
         "{name}: start to all events {:.0} ms",

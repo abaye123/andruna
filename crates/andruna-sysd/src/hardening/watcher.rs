@@ -177,12 +177,14 @@ pub struct Seen {
 }
 
 struct Watched {
-    pid: u32,
+    package: String,
     job: Option<Arc<PackageJob>>,
     /// The process and those in its job, as of the last refresh.
     pids: Vec<u32>,
-    task_window: Option<isize>,
-    /// When the watch started ([`awaited`]).
+    /// Its task windows: one, or several (ADR 0270).
+    task_windows: Vec<isize>,
+    /// The app is to report one more ([`awaited`]), since then.
+    awaits: bool,
     since: Instant,
 }
 
@@ -194,14 +196,16 @@ struct Owner {
     /// The window belongs to the app's own process, not to another
     /// process of its job.
     app_process: bool,
-    /// The app has reported a task window.
+    /// The app has reported every task window it is to have.
     reported: bool,
     watched_for: Duration,
 }
 
 #[derive(Default)]
 struct Shared {
-    apps: Mutex<HashMap<String, Watched>>,
+    /// By the process that has a task window. Those of one package share its
+    /// job (ADR 0262).
+    apps: Mutex<HashMap<u32, Watched>>,
     /// Windows already logged.
     logged: Mutex<HashSet<isize>>,
     seen: Mutex<VecDeque<Seen>>,
@@ -216,20 +220,20 @@ const SEEN_KEPT: usize = 256;
 const REFRESH_AFTER: Duration = Duration::from_millis(250);
 
 impl Shared {
-    fn apps(&self) -> std::sync::MutexGuard<'_, HashMap<String, Watched>> {
+    fn apps(&self) -> std::sync::MutexGuard<'_, HashMap<u32, Watched>> {
         self.apps.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Reads the process lists of the watched jobs again.
     fn refresh(&self) {
-        for w in self.apps().values_mut() {
+        for (pid, w) in self.apps().iter_mut() {
             let mut pids = w
                 .job
                 .as_ref()
                 .and_then(|j| j.pids().ok())
                 .unwrap_or_default();
-            if !pids.contains(&w.pid) {
-                pids.push(w.pid);
+            if !pids.contains(pid) {
+                pids.push(*pid);
             }
             w.pids = pids;
         }
@@ -238,14 +242,14 @@ impl Shared {
     /// The app of a watched process, and whether `hwnd` is its task
     /// window.
     fn owner(&self, pid: u32, hwnd: isize) -> Option<Owner> {
-        self.apps()
-            .iter()
-            .find(|(_, w)| w.pids.contains(&pid))
-            .map(|(name, w)| Owner {
-                package: name.clone(),
-                task_window: w.task_window == Some(hwnd),
-                app_process: w.pid == pid,
-                reported: w.task_window.is_some(),
+        let apps = self.apps();
+        let own = apps.get(&pid);
+        own.or_else(|| apps.values().find(|w| w.pids.contains(&pid)))
+            .map(|w| Owner {
+                package: w.package.clone(),
+                task_window: w.task_windows.contains(&hwnd),
+                app_process: own.is_some(),
+                reported: !w.awaits,
                 watched_for: w.since.elapsed(),
             })
     }
@@ -377,34 +381,46 @@ impl Watcher {
     /// Watches the windows of `pid` and of the processes in `job`.
     pub fn watch(&self, package: &str, pid: u32, job: Option<Arc<PackageJob>>) {
         self.shared.apps().insert(
-            package.to_string(),
+            pid,
             Watched {
-                pid,
+                package: package.to_string(),
                 job,
                 pids: vec![pid],
-                task_window: None,
+                task_windows: Vec::new(),
+                awaits: true,
                 since: Instant::now(),
             },
         );
         self.shared.refresh();
     }
 
-    /// The package's task window, which the watcher leaves alone.
-    pub fn sanction(&self, package: &str, hwnd: isize) {
-        if let Some(w) = self.shared.apps().get_mut(package) {
-            w.task_window = Some(hwnd);
+    /// The process is to have one more task window.
+    pub fn expect(&self, pid: u32) {
+        if let Some(w) = self.shared.apps().get_mut(&pid) {
+            w.awaits = true;
+            w.since = Instant::now();
         }
     }
 
-    /// The package has no task window any more.
-    pub fn unsanction(&self, package: &str) {
-        if let Some(w) = self.shared.apps().get_mut(package) {
-            w.task_window = None;
+    /// A task window of the process, which the watcher leaves alone.
+    pub fn sanction(&self, pid: u32, hwnd: isize) {
+        if let Some(w) = self.shared.apps().get_mut(&pid) {
+            w.awaits = false;
+            if !w.task_windows.contains(&hwnd) {
+                w.task_windows.push(hwnd);
+            }
         }
     }
 
-    pub fn unwatch(&self, package: &str) {
-        self.shared.apps().remove(package);
+    /// `hwnd` is no task window of the process any more.
+    pub fn unsanction(&self, pid: u32, hwnd: isize) {
+        if let Some(w) = self.shared.apps().get_mut(&pid) {
+            w.task_windows.retain(|h| *h != hwnd);
+        }
+    }
+
+    pub fn unwatch(&self, pid: u32) {
+        self.shared.apps().remove(&pid);
     }
 
     /// The windows the watcher acted on, oldest first (the last

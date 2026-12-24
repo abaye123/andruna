@@ -92,6 +92,7 @@ INTERFACES = [
     "android.bluetooth.IBluetoothGatt",
     "android.bluetooth.IBluetoothA2dp",
     "android.bluetooth.IBluetoothHeadset",
+    "android.bluetooth.IBluetoothSocketManager",
     # The services apps ask for by name (ADR 0138).
     "android.app.IUiModeManager",
     "android.app.ILocaleManager",
@@ -245,6 +246,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.BiometricRulesTest",
                ["org/andruna/server/BiometricRules.java", "org/andruna/server/BrokerCodec.java"],
                os.environ.get("ANDRUNA_HELLO_STATE")),
+              ("org.andruna.server.AccessibilityWireTest",
+               ["org/andruna/server/AccessibilityWire.java"],
+               ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-accessibility.txt"),
               ("org.andruna.server.PasswordsWireTest", ["org/andruna/server/PasswordsWire.java"],
                ROOT / "crates" / "andruna-ipc" / "tests" / "golden" / "v1-passwords-broker.txt"),
               ("org.andruna.server.SignInFormTest", ["org/andruna/server/SignInForm.java"], None),
@@ -261,6 +265,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                None),
               ("org.andruna.server.CaptionColorsTest", ["org/andruna/server/CaptionColors.java"],
                None),
+              ("org.andruna.server.TouchKeyboardTest",
+               ["org/andruna/server/TouchKeyboard.java", "org/andruna/server/ProcessRun.java",
+                "org/andruna/server/ProcessKey.java"], None),
               ("org.andruna.server.SecureWindowsTest", ["org/andruna/server/SecureWindows.java"],
                None),
               ("org.andruna.server.BroadcastRulesTest", ["org/andruna/server/BroadcastRules.java"],
@@ -277,12 +284,23 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ["org/andruna/server/ProcessKey.java", "org/andruna/server/ProcessRun.java",
                 "org/andruna/server/ProcessTable.java", "org/andruna/server/ProcessRuns.java"],
                None),
+              ("org.andruna.server.EarlyListenersTest",
+               ["org/andruna/server/ProcessKey.java", "org/andruna/server/ProcessRun.java",
+                "org/andruna/server/EarlyListeners.java"],
+               None),
+              ("org.andruna.server.ProviderPlaceTest",
+               ["org/andruna/server/ProcessKey.java", "org/andruna/server/ProviderPlace.java"],
+               None),
               ("org.andruna.server.BroadcastQueuesTest",
                ["org/andruna/server/BroadcastQueues.java"], None),
               ("org.andruna.server.ReceiverIndexTest",
                [*STATE, "org/andruna/server/ReceiverIndex.java"], "receivers"),
               ("org.andruna.server.ServiceRestartTest",
                ["org/andruna/server/ServiceRestart.java"], None),
+              ("org.andruna.server.ServiceNamesTest", ["org/andruna/server/ServiceNames.java"],
+               None),
+              ("org.andruna.server.ServiceStopsTest", ["org/andruna/server/ServiceStops.java"],
+               None),
               ("org.andruna.server.ServiceRulesTest", ["org/andruna/server/ServiceRules.java"],
                None),
               ("org.andruna.server.JobsTest", ["org/andruna/server/JobConstraints.java",
@@ -305,7 +323,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.LifecycleTest",
                ["org/andruna/server/Lifecycle.java", "org/andruna/server/ActivityLife.java"], None),
               ("org.andruna.server.TasksTest",
-               ["org/andruna/server/Tasks.java", "org/andruna/server/ActivityStarts.java"], None),
+               ["org/andruna/server/Tasks.java", "org/andruna/server/ActivityStarts.java",
+                "org/andruna/server/AppWindows.java"], None),
               ("org.andruna.server.ShareRulesTest", ["org/andruna/server/ShareRules.java"], ""),
               ("org.andruna.server.ChooserRulesTest", ["org/andruna/server/ChooserRules.java"],
                None),
@@ -316,7 +335,13 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.PermissionRulesTest",
                ["org/andruna/server/PermissionRules.java"], None),
               ("org.andruna.server.ActivityStartsTest",
-               ["org/andruna/server/ActivityStarts.java", "org/andruna/server/Tasks.java"], None),
+               ["org/andruna/server/ActivityStarts.java", "org/andruna/server/Tasks.java",
+                "org/andruna/server/AppWindows.java"], None),
+              ("org.andruna.server.AppWindowsTest",
+               ["org/andruna/server/AppWindows.java", "org/andruna/server/ActivityStarts.java",
+                "org/andruna/server/Tasks.java", "org/andruna/server/TaskTitles.java",
+                "org/andruna/server/ProcessKey.java", "org/andruna/server/ProcessRun.java"],
+               None),
               ("org.andruna.server.LaunchesTest", ["org/andruna/server/Launches.java"], None),
               ("org.andruna.server.AppStoragePathsTest",
                ["org/andruna/server/AppStoragePaths.java"], None),
@@ -505,6 +530,10 @@ def main():
     listing.write_text("\n".join(f'"{s.as_posix()}"' for s in sources), encoding="utf-8")
     run(["javac", *opts, "-proc:none", "-nowarn", "-XDstringConcat=inline", "-classpath",
          os.pathsep.join(str(c) for c in cp), "-d", classes, f"@{listing}"])
+    import check_oneway  # noqa: E402
+    problems = check_oneway.check(classes, cp)
+    if problems:
+        sys.exit("\n".join(problems))
     cj = out / "andruna-services-classes.jar"
     with zipfile.ZipFile(cj, "w") as z:
         for f in sorted(classes.rglob("*.class")):

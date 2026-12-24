@@ -1,4 +1,4 @@
-//! Writes the windows' placements (`window-sizes\<package>.txt`,
+//! Writes the windows' placements (`window-sizes\<package>[@<n>].txt`,
 //! [`super::settings`]) on a thread of its own.
 //!
 //! A window's events arrive on the thread that reads its app's channel (or
@@ -19,12 +19,15 @@ use crate::{info, warn};
 /// How the placement of a package is written; false: it is not kept.
 type Write = Box<dyn FnOnce() -> io::Result<bool> + Send>;
 
+/// A package and which of its windows, 0 the first ([`super::Task::slot`]).
+type Window = (String, usize);
+
 #[derive(Default)]
 struct State {
-    /// The last placement of each package that is not written yet.
-    waiting: HashMap<String, (Placement, Write)>,
+    /// The last placement of each window that is not written yet.
+    waiting: HashMap<Window, (Placement, Write)>,
     /// The one being written.
-    writing: Option<(String, Placement)>,
+    writing: Option<(Window, Placement)>,
     running: bool,
 }
 
@@ -53,15 +56,16 @@ impl std::fmt::Debug for Placements {
 }
 
 impl Placements {
-    /// Saves where the user left `package`'s window.
-    pub fn save(&self, settings: WindowSettings, package: &str, p: Placement) {
+    /// Saves where the user left `package`'s window in `slot`.
+    pub fn save(&self, settings: WindowSettings, package: &str, slot: usize, p: Placement) {
         let name = package.to_string();
-        self.save_with(package, p, Box::new(move || settings.remember(&name, &p)));
+        let write = Box::new(move || settings.remember_at(&name, slot, &p));
+        self.save_with(package, slot, p, write);
     }
 
-    fn save_with(&self, package: &str, p: Placement, write: Write) {
+    fn save_with(&self, package: &str, slot: usize, p: Placement, write: Write) {
         let mut g = self.0.state();
-        g.waiting.insert(package.to_string(), (p, write));
+        g.waiting.insert((package.to_string(), slot), (p, write));
         if g.running {
             return;
         }
@@ -78,24 +82,25 @@ impl Placements {
         }
     }
 
-    /// The placement of `package` that is not on disk yet.
-    pub fn unwritten(&self, package: &str) -> Option<Placement> {
+    /// The placement of `package`'s window in `slot` that is not on disk yet.
+    pub fn unwritten(&self, package: &str, slot: usize) -> Option<Placement> {
+        let window = (package.to_string(), slot);
         let g = self.0.state();
-        if let Some((p, _)) = g.waiting.get(package) {
+        if let Some((p, _)) = g.waiting.get(&window) {
             return Some(*p);
         }
         g.writing
             .as_ref()
-            .filter(|(name, _)| name == package)
+            .filter(|(w, _)| *w == window)
             .map(|(_, p)| *p)
     }
 
-    /// Drops the placement of `package` that waits, and returns when none
-    /// is being written: its file can be deleted for good.
+    /// Drops the placements of `package` that wait, and returns when none is
+    /// being written: their files can be deleted for good.
     pub fn forget(&self, package: &str) {
         let mut g = self.0.state();
-        g.waiting.remove(package);
-        while g.writing.as_ref().is_some_and(|(p, _)| p == package) {
+        g.waiting.retain(|(p, _), _| p != package);
+        while g.writing.as_ref().is_some_and(|((p, _), _)| p == package) {
             g = self.0.changed.wait(g).unwrap_or_else(|e| e.into_inner());
         }
     }
@@ -122,22 +127,23 @@ impl Placements {
 
 fn run(shared: &Shared) {
     loop {
-        let (package, p, write) = {
+        let ((package, slot), p, write) = {
             let mut g = shared.state();
             g.writing = None;
             shared.changed.notify_all();
             let next = g.waiting.keys().next().cloned();
-            let Some((package, (p, write))) = next.and_then(|k| g.waiting.remove_entry(&k)) else {
+            let Some((window, (p, write))) = next.and_then(|k| g.waiting.remove_entry(&k)) else {
                 g.running = false;
                 return;
             };
-            g.writing = Some((package.clone(), p));
-            (package, p, write)
+            g.writing = Some((window.clone(), p));
+            (window, p, write)
         };
         match write() {
             Ok(true) => info!(
                 "window_placement_saved",
                 package = package,
+                window = slot + 1,
                 left = p.left,
                 top = p.top,
                 width_dip = p.width_dip,
@@ -176,6 +182,7 @@ mod tests {
         let log = written.clone();
         p.save_with(
             "org.a",
+            0,
             at(1),
             Box::new(move || {
                 started.send(()).unwrap();
@@ -185,11 +192,12 @@ mod tests {
             }),
         );
         has_started.recv_timeout(STEP).unwrap();
-        assert_eq!(p.unwritten("org.a"), Some(at(1)));
+        assert_eq!(p.unwritten("org.a", 0), Some(at(1)));
         for left in 2..=5 {
             let log = written.clone();
             p.save_with(
                 "org.a",
+                0,
                 at(left),
                 Box::new(move || {
                     log.lock().unwrap().push(left);
@@ -197,13 +205,13 @@ mod tests {
                 }),
             );
         }
-        assert_eq!(p.unwritten("org.a"), Some(at(5)));
-        assert_eq!(p.unwritten("org.b"), None);
+        assert_eq!(p.unwritten("org.a", 0), Some(at(5)));
+        assert_eq!(p.unwritten("org.b", 0), None);
         assert!(!p.flush(Duration::from_millis(20)));
         go_on.send(()).unwrap();
         assert!(p.flush(STEP));
         assert_eq!(*written.lock().unwrap(), [1, 5]);
-        assert_eq!(p.unwritten("org.a"), None);
+        assert_eq!(p.unwritten("org.a", 0), None);
     }
 
     /// After `forget` nothing of the package is written any more: what
@@ -217,6 +225,7 @@ mod tests {
         let log = written.clone();
         p.save_with(
             "org.a",
+            0,
             at(1),
             Box::new(move || {
                 started.send(()).unwrap();
@@ -230,6 +239,7 @@ mod tests {
             let log = written.clone();
             p.save_with(
                 package,
+                0,
                 at(2),
                 Box::new(move || {
                     log.lock().unwrap().push(what);

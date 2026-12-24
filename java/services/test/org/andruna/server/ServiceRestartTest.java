@@ -140,6 +140,13 @@ public final class ServiceRestartTest {
         for (String[] w : words) {
             same(ServiceRestart.Cause.of(w[0]).name(), w[1], w[0]);
         }
+        for (String word : new String[] {"stopped", "data-cleared"}) {
+            same(ServiceRestart.jobsGoOn(word), false, "jobs after " + word);
+        }
+        for (String word : new String[] {"permission-revoked", "microphone-blocked",
+                "requested", "replaced", "window-closed", "crash", "killed", "shutdown"}) {
+            same(ServiceRestart.jobsGoOn(word), true, "jobs after " + word);
+        }
         same(end(started(ServiceRestart.START_STICKY), ServiceRestart.Cause.CLOSED, false, 0),
                 NEVER, "the user closed the app");
         ServiceRestart<String> s = started(ServiceRestart.START_STICKY);

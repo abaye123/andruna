@@ -21,13 +21,15 @@
 //!    status if it sent one, the process exit code, and a crash report
 //!    from standard error ([`crash`]) when it did not end cleanly.
 //!
-//! The supervisor ([`crate::supervisor`]) keeps one process per package
-//! and publishes crashes as events.
+//! The supervisor ([`crate::supervisor`]) keeps the processes of the
+//! packages, one for each process name (ADR 0262), and publishes crashes as
+//! events.
 
 mod artfix;
 pub mod bootimage;
 pub mod crash;
 pub mod in_use;
+pub mod isolated;
 pub mod store;
 mod win;
 
@@ -48,6 +50,7 @@ use crate::Layout;
 use crate::appcontainer::{self, ContainedProcess, Launch, SandboxError};
 use crate::dialogs::asking_for;
 use crate::exits::StopCause;
+use crate::hardening::browser::Browser;
 use crate::processes::ProcessKey;
 use crate::{error, info, warn};
 
@@ -216,6 +219,8 @@ pub struct HostProcess {
     /// ([`StartContext::package_job`]).
     package_job: Option<Arc<crate::hardening::job::PackageJob>>,
     private_network: bool,
+    /// It runs an isolated service ([`isolated`]).
+    pub isolated: bool,
     /// Whether its token gives it the internet.
     internet: bool,
     /// [`StartContext::in_use`].
@@ -367,7 +372,11 @@ impl HostProcess {
         let process = self.process().as_raw_handle();
         let read = crate::documents::duplicate_into(read.as_raw_handle(), process)?;
         let write = crate::documents::duplicate_into(write.as_raw_handle(), process)?;
-        self.send(&ToHost::Window { read, write })?;
+        self.send(&ToHost::Window {
+            number: task.number,
+            read,
+            write,
+        })?;
         task.hardened(self.pid, self.package_job.clone());
         task.set_app_uid(uid);
         task.app_started(self.pid);
@@ -511,6 +520,12 @@ pub struct StartContext<'a> {
     /// `job` ([`crate::hardening::job::launch`]; app-owned windows, ADR
     /// 0172). Else it is directly in `job`.
     pub package_job: bool,
+    /// Whether a process of the app runs that may use WebView2's processes
+    /// which another one started; asked after that one ended.
+    pub needs_browser: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Set for the process of an isolated service, which has nothing of its
+    /// app's but the code.
+    pub isolated: Option<&'a isolated::IsolatedRun>,
 }
 
 /// Answers what a process asks about files of other apps; the second
@@ -719,10 +734,30 @@ pub struct FrameworkStart<'a> {
     pub google_sign_in: Option<SignInSink>,
 }
 
-/// The data directory's guest tree and temporary directory.
-fn data_dirs(layout: &Layout, package: &str) -> (PathBuf, PathBuf) {
-    let data = appcontainer::data_dir(layout, package);
-    (data.clone(), data.join("tmp"))
+/// The container and the data directory of the package itself, ready for a
+/// process.
+fn own_sandbox(
+    ctx: &StartContext<'_>,
+    pkg: &InstalledPackage,
+) -> Result<(appcontainer::Sandbox, PathBuf), StartError> {
+    let layout = ctx.layout;
+    let data = appcontainer::data_dir(layout, &pkg.name);
+    // The package's profile and directories: created at install; made here
+    // when missing (a hand-installed package), which is idempotent.
+    let sandbox = if data.is_dir() {
+        appcontainer::sandbox(&pkg.name, &pkg.salt).map_err(launch_error)?
+    } else {
+        appcontainer::install(layout, &pkg.name, &pkg.salt).map_err(launch_error)?
+    };
+    // The directories the guest needs, made by sysd with the package's
+    // access (and an older layout upgraded), not by the contained process.
+    let guest_dirs = if ctx.framework.is_some() {
+        framework_guest_dirs(&pkg.name, matches!(pkg.launch, Launchable::System))
+    } else {
+        vec![]
+    };
+    appcontainer::prepare_for_start(layout, &sandbox, &guest_dirs).map_err(launch_error)?;
+    Ok((sandbox, data))
 }
 
 fn launch_error(e: SandboxError) -> StartError {
@@ -734,6 +769,7 @@ fn launch_error(e: SandboxError) -> StartError {
 fn attach_for(
     pkg: &InstalledPackage,
     layout: &Layout,
+    data: &Path,
     cfg: &HostConfig,
     boot: Option<&BootImage>,
     activity: Option<&str>,
@@ -759,7 +795,7 @@ fn attach_for(
     };
     Attach {
         package: pkg.name.clone(),
-        data_dir: data_dirs(layout, &pkg.name).0.display().to_string(),
+        data_dir: data.display().to_string(),
         art_root: cfg.art_root.display().to_string(),
         entry,
         mode: pkg.mode.clone(),
@@ -821,26 +857,17 @@ pub fn start_host(
 ) -> Result<Arc<HostProcess>, StartError> {
     let t0 = Instant::now();
     let layout = ctx.layout;
-    let data = appcontainer::data_dir(layout, &pkg.name);
-    // The package's profile and directories: created at install; made here
-    // when missing (a hand-installed package), which is idempotent.
-    let sandbox = if data.is_dir() {
-        appcontainer::sandbox(&pkg.name, &pkg.salt).map_err(launch_error)?
-    } else {
-        appcontainer::install(layout, &pkg.name, &pkg.salt).map_err(launch_error)?
+    let (sandbox, data) = match ctx.isolated {
+        Some(run) => (run.sandbox.clone(), run.dir.clone()),
+        None => own_sandbox(ctx, pkg)?,
     };
-    // The directories the guest needs, made by sysd with the package's
-    // access (and an older layout upgraded), not by the contained process.
-    let guest_dirs = if ctx.framework.is_some() {
-        framework_guest_dirs(&pkg.name, matches!(pkg.launch, Launchable::System))
-    } else {
-        vec![]
-    };
-    appcontainer::prepare_for_start(layout, &sandbox, &guest_dirs).map_err(launch_error)?;
-    let (_, temp) = data_dirs(layout, &pkg.name);
+    let temp = data.join("tmp");
     std::fs::create_dir_all(&temp)
         .map_err(|e| StartError::Launch(format!("cannot create {}: {e}", temp.display())))?;
-    let caps = appcontainer::capabilities_for(&pkg.permissions);
+    let caps = match ctx.isolated {
+        Some(_) => vec![appcontainer::Capability::Runtime],
+        None => appcontainer::capabilities_for(&pkg.permissions),
+    };
     let mut env = appcontainer::container_environment(&temp);
     env.extend(ctx.config.environment.iter().cloned());
     if ctx.vulkan {
@@ -928,7 +955,8 @@ pub fn start_host(
         suspended: true,
         less_privileged: None,
     };
-    let (p, package_job) = if ctx.package_job {
+    // An isolated process always has one: nothing of it may outlive it.
+    let (p, package_job) = if ctx.package_job || ctx.isolated.is_some() {
         let (p, job) = crate::hardening::job::launch(&launch).map_err(launch_error)?;
         (p, Some(Arc::new(job)))
     } else {
@@ -1060,6 +1088,7 @@ pub fn start_host(
         process: p,
         package_job,
         private_network: caps.contains(&appcontainer::Capability::PrivateNetworkClientServer),
+        isolated: ctx.isolated.is_some(),
         internet: caps.contains(&appcontainer::Capability::InternetClient),
         in_use: ctx.in_use.clone(),
         asking_local: AtomicBool::new(false),
@@ -1093,6 +1122,7 @@ pub fn start_host(
     let mut attach = attach_for(
         pkg,
         layout,
+        &data,
         ctx.config,
         ctx.boot_image,
         activity,
@@ -1115,6 +1145,7 @@ pub fn start_host(
     let out = spawn_output(h.clone(), "stdout", out_r, on_stdout);
     let err = spawn_output(h.clone(), "stderr", err_r, None);
     let waiter = h.clone();
+    let needs_browser = ctx.needs_browser.clone();
     thread::Builder::new()
         .name(format!("host-wait-{}", h.pid))
         .spawn(move || {
@@ -1129,18 +1160,49 @@ pub fn start_host(
                 }
             };
             let ended = Instant::now();
-            // The readers end with the process's pipe ends; their last
-            // lines are in the tail then.
-            for t in [channel, out, err].into_iter().flatten() {
-                let _ = t.join();
+            // The programs it started end with it, as Android kills the
+            // process group: they may hold the pipes, and an isolated one's
+            // user id and container are given up next. WebView2's processes
+            // of an app have time to save what they have (below).
+            let browser = Browser::installed();
+            let job = waiter.package_job.clone();
+            if let Some(job) = &job {
+                let done = if waiter.isolated {
+                    job.end_all()
+                } else {
+                    job.end_others(|i| browser.is(i), PROGRAMS_LIMIT)
+                };
+                if let Err(e) = done {
+                    warn!("programs_not_ended", pid = waiter.pid, error = e);
+                }
             }
+            // The readers end with the process's pipe ends; their last
+            // lines are in the tail then. A process outside the job may
+            // have one too.
+            join_readers([channel, out, err].into_iter().flatten(), waiter.pid);
+            info!(
+                "host_cleaned",
+                pid = waiter.pid,
+                ms = ended.elapsed().as_millis(),
+                browser_processes = job.as_ref().map_or(0, |j| j.active().unwrap_or(0))
+            );
             {
                 let mut p = waiter.progress.lock().unwrap_or_else(|e| e.into_inner());
                 p.closed = true;
                 waiter.changed.notify_all();
             }
             let report = exit_report(&waiter, code, ended);
+            let pid = waiter.pid;
             on_exit(&waiter, report);
+            drop(waiter);
+            // Nobody waits for this. Processes of an app that share a data
+            // directory share the browser that the first one started: it is
+            // left alone while any process of the app runs.
+            if let Some(job) = job
+                && let Err(e) = job.end_browser(|i| browser.is(i), || needs_browser(), BROWSER_TIME)
+            {
+                warn!("browser_not_ended", pid = pid, error = e);
+            }
         })
         .map_err(|e| {
             h.kill(StopCause::StartFailed);
@@ -1149,6 +1211,39 @@ pub fn start_host(
     h.wait_running(ATTACH_TIMEOUT)
         .inspect_err(|_| h.kill(StopCause::StartFailed))?;
     Ok(h)
+}
+
+/// How long the programs of a process that ended may take to end one by one.
+const PROGRAMS_LIMIT: Duration = Duration::from_secs(5);
+
+/// How long WebView2's processes get to end by themselves when no process of
+/// their app is left.
+const BROWSER_TIME: Duration = Duration::from_secs(5);
+
+/// How long the readers of a process that ended may take to read the rest.
+const READERS_LIMIT: Duration = Duration::from_secs(1);
+
+/// Waits for the readers of a process that ended. One that still waits for
+/// more after [`READERS_LIMIT`] has its read cancelled; one that does not
+/// end then either is left behind.
+fn join_readers(readers: impl Iterator<Item = thread::JoinHandle<()>>, pid: u32) {
+    let start = Instant::now();
+    for t in readers {
+        while !t.is_finished() {
+            let late = start.elapsed();
+            if late > READERS_LIMIT * 2 {
+                warn!("host_reader_left", pid = pid);
+                break;
+            }
+            if late > READERS_LIMIT {
+                crate::hardening::win::cancel_io(t.as_handle());
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        if t.is_finished() {
+            let _ = t.join();
+        }
+    }
 }
 
 fn exit_report(h: &HostProcess, code: u32, ended: Instant) -> ExitReport {
@@ -1540,6 +1635,25 @@ fn spawn_output(
 mod connect_tests {
     use super::*;
     use std::sync::mpsc;
+
+    /// A pipe that something else keeps open does not hold up the end.
+    #[test]
+    fn readers_of_an_open_pipe_are_not_waited_for() {
+        let (mut r, w) = io::pipe().unwrap();
+        let (tx, ended) = mpsc::channel();
+        let reads = thread::spawn(move || {
+            let n = r.read(&mut [0; 8]).unwrap_or(0);
+            tx.send(n).unwrap();
+        });
+        let (go, wait) = mpsc::channel::<()>();
+        let stuck = thread::spawn(move || wait.recv().unwrap_or_default());
+        let done = thread::spawn(|| {});
+        let at = Instant::now();
+        join_readers([done, reads, stuck].into_iter(), 0);
+        assert!(at.elapsed() < READERS_LIMIT * 3, "{:?}", at.elapsed());
+        assert_eq!(ended.try_recv(), Ok(0), "the read was not cancelled");
+        drop((go, w));
+    }
 
     fn on_a_thread(work: Box<dyn FnOnce() + Send>) -> io::Result<()> {
         thread::Builder::new().spawn(work).map(drop)

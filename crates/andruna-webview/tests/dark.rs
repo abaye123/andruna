@@ -268,6 +268,7 @@ fn pages_are_darkened_as_the_apps_theme_and_settings_say() {
     std::fs::create_dir_all(&root).unwrap();
     assert!(configure(Config {
         user_data: root.join("app_webview"),
+        suffixes: true,
         parent: Parent::None,
         proxy: Default::default(),
     }));
@@ -288,6 +289,7 @@ fn pages_are_darkened_as_the_apps_theme_and_settings_say() {
                 clip: None,
                 main: true,
                 holes: Vec::new(),
+                window: 0,
             },
             settings: settings(false, false),
             language: None,
@@ -354,6 +356,7 @@ fn pages_are_darkened_as_the_apps_theme_and_settings_say() {
                 clip: None,
                 main: true,
                 holes: Vec::new(),
+                window: 0,
             },
             settings: settings(true, true),
             language: None,

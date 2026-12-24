@@ -20,9 +20,14 @@
 //!
 //! # Deviations
 //!
-//! - Non-private futexes work within the process only. Shared memory
-//!   mappings do not exist yet; cross-process futexes on them need a
-//!   different mechanism (TODO with shared mappings).
+//! - A wake does not reach waiters in other processes. A wait on a word in
+//!   memory that another process may have mapped too (without
+//!   `FUTEX_PRIVATE_FLAG`) therefore looks at the word again every
+//!   [`LOOK_MS`] and returns 0, as after a wake, when it changed: whoever
+//!   wakes changes the word first, in bionic's process-shared mutexes,
+//!   conditions, semaphores and barriers too. `FUTEX_WAKE` returns how many
+//!   waiters it woke in its own process. PI futexes know the threads of
+//!   their own process only (`ESRCH` for another owner).
 //! - An unmapped `uaddr` faults instead of returning `EFAULT`.
 //! - Waits time out with millisecond granularity (rounded up). A queued
 //!   signal makes a wait return `EINTR` ([`crate::signal`]), also with
@@ -50,6 +55,12 @@ use crate::time::clock_gettime;
 use crate::util::lock;
 
 const SHARDS: usize = 64;
+
+/// How often a wait on shared memory looks at the word: as often as a wait
+/// for another process's file lock ([`crate::fs::locks`]).
+const LOOK_MS: u32 = 10;
+/// It looks every millisecond this many times first: most waits are short.
+const QUICK_LOOKS: u32 = 10;
 
 /// A thread waiting on a futex word.
 struct Waiter {
@@ -143,17 +154,19 @@ impl Deadline {
 /// thread, `EAGAIN` if the value differed, `ETIMEDOUT`, or `EINTR` for a
 /// signal.
 pub fn wait(word: &AtomicU32, val: u32, deadline: Option<Deadline>) -> SysResult<()> {
-    sleep(word, val, deadline, FUTEX_BITSET_MATCH_ANY, true)
+    sleep(word, val, deadline, FUTEX_BITSET_MATCH_ANY, true, false)
 }
 
 /// Joins the queue of `word` if it still holds `val` and sleeps until a
-/// wake takes the thread, `deadline`, or (with `signals`) a signal.
+/// wake takes the thread, `deadline`, or (with `signals`) a signal; with
+/// `shared` also until the word changes.
 fn sleep(
     word: &AtomicU32,
     val: u32,
     deadline: Option<Deadline>,
     bitset: u32,
     signals: bool,
+    shared: bool,
 ) -> SysResult<()> {
     // Read before the lock is taken: an unmapped word faults here.
     if word.load(Ordering::SeqCst) != val {
@@ -180,8 +193,14 @@ fn sleep(
             word: &mine,
         });
     }
+    let mut looks = 0;
     let e = loop {
         if mine.load(Ordering::SeqCst) != 0 {
+            return Ok(());
+        }
+        if shared && word.load(Ordering::SeqCst) != val {
+            // Another process changed it: as if its wake had come.
+            leave(addr, &mine);
             return Ok(());
         }
         if interruptible.is_some() && crate::signal::interrupted() {
@@ -197,6 +216,13 @@ fn sleep(
         };
         let ms = if interruptible.is_some() {
             Some(ms.unwrap_or(1000).min(1000))
+        } else {
+            ms
+        };
+        let ms = if shared {
+            looks += 1;
+            let look = if looks <= QUICK_LOOKS { 1 } else { LOOK_MS };
+            Some(ms.unwrap_or(look).min(look))
         } else {
             ms
         };
@@ -309,7 +335,14 @@ pub fn lock_pi(word: &AtomicU32, deadline: Option<Deadline>, try_only: bool) -> 
             Some(d) if d.remaining_ms()?.is_none_or(|ms| ms < 1000) => d,
             _ => bound,
         };
-        let _ = sleep(word, want, Some(until), FUTEX_BITSET_MATCH_ANY, false);
+        let _ = sleep(
+            word,
+            want,
+            Some(until),
+            FUTEX_BITSET_MATCH_ANY,
+            false,
+            false,
+        );
     }
 }
 
@@ -336,10 +369,11 @@ pub fn futex(
     val3: u32,
 ) -> SysResult<i64> {
     let realtime = op & FUTEX_CLOCK_REALTIME != 0;
+    let shared = || op & FUTEX_PRIVATE_FLAG == 0 && crate::mem::is_shared(word.as_ptr() as usize);
     match op & FUTEX_CMD_MASK {
         FUTEX_WAIT => {
             let d = timeout.map(Deadline::relative).transpose()?;
-            wait(word, val, d).map(|()| 0)
+            sleep(word, val, d, FUTEX_BITSET_MATCH_ANY, true, shared()).map(|()| 0)
         }
         FUTEX_WAIT_BITSET => {
             if val3 == 0 {
@@ -348,7 +382,7 @@ pub fn futex(
             let d = timeout
                 .map(|t| Deadline::absolute(t, realtime))
                 .transpose()?;
-            sleep(word, val, d, val3, true).map(|()| 0)
+            sleep(word, val, d, val3, true, shared()).map(|()| 0)
         }
         FUTEX_WAKE | FUTEX_WAKE_BITSET => {
             if realtime {
@@ -528,6 +562,50 @@ mod tests {
             futex(&word, op(FUTEX_LOCK_PI), 0, None, 0),
             Err(Errno::ESRCH)
         );
+    }
+
+    /// A word in shared memory that another mapping of it changes, as
+    /// another process would: no wake comes.
+    #[test]
+    fn a_wait_on_shared_memory_sees_the_word_change() {
+        use crate::linux::mman::{MAP_SHARED, PROT_READ, PROT_WRITE};
+        let fd = crate::shm::memfd_create(b"futex", 0).unwrap();
+        let f = crate::fd::FDS.get(fd).unwrap();
+        f.downcast::<crate::shm::Shm>()
+            .unwrap()
+            .set_size(4096)
+            .unwrap();
+        let map = || crate::mem::mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0).unwrap();
+        let (a, b) = (map(), map());
+        // SAFETY: two live mappings of the same page, unmapped at the end.
+        let (wa, wb) = unsafe { (&*(a as *const AtomicU32), &*(b as *const AtomicU32)) };
+        assert!(crate::mem::is_shared(a));
+        let t = std::thread::spawn(move || futex(wa, FUTEX_WAIT, 0, None, 0));
+        let start = Instant::now();
+        while waiters(a) < 1 {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+        wb.store(1, Ordering::SeqCst);
+        // Its waiters are those of another address.
+        assert_eq!(futex(wb, FUTEX_WAKE, 1, None, 0), Ok(0));
+        assert_eq!(t.join().unwrap(), Ok(0));
+        assert_eq!(waiters(a), 0);
+        // Without a change it still waits its whole time.
+        let ms = Timespec {
+            tv_sec: 0,
+            tv_nsec: 60_000_000,
+        };
+        let start = Instant::now();
+        assert_eq!(
+            futex(wa, FUTEX_WAIT, 1, Some(&ms), 0),
+            Err(Errno::ETIMEDOUT)
+        );
+        assert!(start.elapsed() >= Duration::from_millis(60));
+        for m in [a, b] {
+            crate::mem::munmap(m, 4096).unwrap();
+        }
+        crate::fd::FDS.close(fd).unwrap();
     }
 
     #[test]

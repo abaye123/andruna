@@ -75,6 +75,8 @@ which device is connected (`getProfileProxy`, `getProfileConnectionState`)
 and go on when they are told. Nothing answered: the listener was never
 called and every profile read as disconnected, with the headphones playing.
 
+- (Which profile is connected is told by Windows' audio endpoints since
+  ADR 0268.)
 - **A2DP and headset** have a service each (`BluetoothAudioProfiles`): the
   paired devices with the profile, and which are connected. Windows tells
   that a device is connected, not with which profile, so a connected device

@@ -45,10 +45,11 @@
 //!   Windows image) is left to Windows' own exception handling.
 //! - `SIGCONT` sent inside the process cannot continue it (every thread is
 //!   stopped); only another process can resume a stopped one.
-//! - `kill` knows this process and its child processes (ADR 0225); any
-//!   other pid is `ESRCH`. A signal sent to a child takes its default
-//!   action there (it ends, stops or continues the child), whatever
-//!   handler the child's program set.
+//! - `kill` knows this process, its child processes (ADR 0225) and the
+//!   app's other processes ([`crate::sibling`]); any other pid is `ESRCH`.
+//!   A signal sent to a child takes its default action there (it ends,
+//!   stops or continues the child), whatever handler the child's program
+//!   set.
 //! - A signal that becomes deliverable through `rt_sigreturn`'s mask
 //!   restore is delivered at the thread's next system call, not at once.
 //! - `rt_sigreturn` as a system call needs the `ucontext_t` address as its
@@ -767,8 +768,9 @@ pub fn tgkill(tgid: Option<i32>, tid: i32, sig: i32, info: Option<SigInfo>) -> S
     Ok(())
 }
 
-/// `kill`. lx knows this process and its child processes
-/// ([`crate::child`]): a pid, a process group or `-1` selects among them.
+/// `kill`. lx knows this process, its child processes ([`crate::child`])
+/// and the app's other processes ([`crate::sibling`]): a pid, a process
+/// group or `-1` selects among them.
 pub fn kill(pid: i32, sig: i32, info: Option<SigInfo>) -> SysResult<()> {
     use crate::child::Selector;
     if sig != 0 {
@@ -785,11 +787,25 @@ pub fn kill(pid: i32, sig: i32, info: Option<SigInfo>) -> SysResult<()> {
         i32::MIN => return Err(Errno::ESRCH),
         p => (Some(Selector::Group(-p)), -p == group),
     };
-    // The children first: this process may end on its own signal.
-    let reached = match children {
+    let info = info.unwrap_or_else(|| sender_info(sig, SI_USER));
+    let info = SigInfo {
+        si_signo: sig,
+        ..info
+    };
+    // The others first: this process may end on its own signal.
+    let mut reached = match children {
         Some(sel) => crate::child::kill(sel, sig)?,
         None => 0,
     };
+    match children {
+        Some(Selector::Pid(p)) if reached == 0 => {
+            reached = crate::sibling::kill(Some(p as u32), info)?;
+        }
+        // It reached this process anyway, so what a sibling answers is no
+        // failure.
+        Some(Selector::Any) => drop(crate::sibling::kill(None, info)),
+        _ => {}
+    }
     if !me_too {
         return if reached > 0 {
             Ok(())
@@ -800,26 +816,13 @@ pub fn kill(pid: i32, sig: i32, info: Option<SigInfo>) -> SysResult<()> {
     if sig == 0 {
         return Ok(());
     }
-    let info = info.unwrap_or_else(|| sender_info(sig, SI_USER));
     // Linux prefers the calling thread for a process signal it does not
     // block, which makes kill(getpid(), sig) synchronous for it.
     let t = current();
     if t.blocked() & sigbit(sig) == 0 {
-        queue(
-            Some(&t),
-            SigInfo {
-                si_signo: sig,
-                ..info
-            },
-        );
+        queue(Some(&t), info);
     } else {
-        queue(
-            None,
-            SigInfo {
-                si_signo: sig,
-                ..info
-            },
-        );
+        queue(None, info);
     }
     Ok(())
 }
@@ -946,7 +949,7 @@ pub(crate) fn deliver_at_syscall_exit() {
 }
 
 /// Queues a process-directed signal from outside any guest thread (a
-/// child's end, `SIGCHLD`, ADR 0225). A signal whose action ignores it is
+/// child's end, `SIGCHLD`, ADR 0225; one a sibling sent). A signal whose action ignores it is
 /// dropped unless a thread blocks it (it may wait for it).
 pub(crate) fn queue_process(info: SigInfo) {
     let sig = info.si_signo;

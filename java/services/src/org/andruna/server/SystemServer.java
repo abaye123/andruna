@@ -39,7 +39,6 @@ public final class SystemServer {
         }
         Packages packages = new Packages(control);
         control.setPackageFilesListener(packages::forget);
-        control.setMainProcess(packages::mainProcess);
         // Component enabled states apps set, kept across runs in the
         // system server's data, forgotten when the package is uninstalled.
         packages.setComponentStates(new ComponentStates(new java.io.File(
@@ -117,7 +116,7 @@ public final class SystemServer {
         });
         control.addPackageListener(locales::forgetPackage);
         s.put(LocaleManagerService.NAME, locales);
-        s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
+        s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService(control));
         s.put(TextServicesService.NAME, new TextServicesService());
         EmptyServices.addTo(s, control, packages);
         s.put(LegacyPermissionService.NAME, new LegacyPermissionService(control, packages));
@@ -150,6 +149,7 @@ public final class SystemServer {
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control, uriGrants));
         atm.setUriGrants(uriGrants);
         // Files and text dragged from Windows onto apps' windows (ADR 0241).
+        WindowSession.setActivityWindows(atm::windowOf);
         DragDrop drags = new DragDrop(packages, uriGrants, atm::record,
                 WindowSession::dropWindows);
         drags.start();
@@ -245,12 +245,49 @@ public final class SystemServer {
 
             @Override
             public void onWindowOpened(ProcessRun run, String activity) {
-                atm.inOrder(() -> am.windowOpened(run, activity));
+                atm.inOrder(() -> {
+                    // One the activities asked for, or a process's first.
+                    if (run.window != AppWindows.FIRST) {
+                        atm.windowOpened(run);
+                    } else {
+                        am.windowOpened(run, activity);
+                    }
+                });
+            }
+
+            @Override
+            public void onWindowRefused(ProcessRun run, String reason) {
+                atm.inOrder(() -> atm.windowRefused(run, reason));
+            }
+
+            @Override
+            public void onWindowClosed(ProcessRun run) {
+                atm.inOrder(() -> atm.windowClosed(run));
+            }
+
+            @Override
+            public void onTaskWindows(String packageName, boolean several) {
+                atm.setSeveralWindows(packageName, several);
             }
 
             @Override
             public void onLowMemory(boolean low) {
                 am.states().lowMemory(low);
+            }
+
+            @Override
+            public void onProcessLimits(ProcessRanking.Limits limits) {
+                am.states().setLimits(limits);
+            }
+
+            @Override
+            public void onOwnWindows(boolean own) {
+                packages.setOwnWindows(own);
+            }
+
+            @Override
+            public void onProcessMemory(ProcessRun run, long bytes) {
+                am.states().setMemory(run.pid, bytes);
             }
         });
         control.addRemovalListener(pkg -> java.util.Map.of("exits", exits.forgetPackage(pkg)));
@@ -266,7 +303,7 @@ public final class SystemServer {
             public void broadcast(android.content.Intent intent,
                     java.util.Collection<String> onlyPackages) {
                 am.broadcasts().send(intent, null, null, 0, null, null, null, false,
-                        Process.SYSTEM_UID, Packages.FRAMEWORK, onlyPackages,
+                        Process.SYSTEM_UID, Packages.FRAMEWORK, null, onlyPackages,
                         Integer.MAX_VALUE, null);
             }
         });
@@ -303,7 +340,7 @@ public final class SystemServer {
         JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices,
                 new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "jobs.bin")));
-        jobs.setProcessStarter(pkg -> am.startProcess(packages.mainProcess(pkg), "job",
+        jobs.setProcessStarter(key -> am.startProcess(key, "job",
                 Broadcasts.START_TIMEOUT_MS) != null);
         control.addPackageListener(jobs::forgetPackage);
         s.put(JobSchedulerService.NAME, jobs);
@@ -384,8 +421,9 @@ public final class SystemServer {
         if (radio.present()) {
             BluetoothScanService scan = new BluetoothScanService(radio);
             BluetoothGattClientService gatt = new BluetoothGattClientService(radio);
-            BluetoothManagerService bluetooth = new BluetoothManagerService(radio,
-                    new BluetoothAdapterService(radio, scan, gatt));
+            BluetoothAdapterService adapter = new BluetoothAdapterService(radio, scan, gatt);
+            adapter.setBroadcaster(am.broadcasts()::sendTo);
+            BluetoothManagerService bluetooth = new BluetoothManagerService(radio, adapter);
             bluetooth.setBroadcaster(am::sendSystemBroadcast);
             s.put(BluetoothManagerService.NAME, bluetooth);
         }
@@ -400,6 +438,7 @@ public final class SystemServer {
                 ? new NfcService(control) : null;
         if (nfc != null) {
             nfc.setBroadcaster(am::sendSystemBroadcast);
+            nfc.setWindows(atm::windowCalling);
             s.put(NfcService.NAME, nfc);
         }
         am.setProcessDeaths(pid -> {
@@ -518,6 +557,10 @@ public final class SystemServer {
         Slog.i(TAG, "system locales " + LocaleList.getDefault().toLanguageTags());
     }
 
+    /** What an isolated service's process finds, as on Android. */
+    private static final java.util.Set<String> FOR_ISOLATED =
+            java.util.Set.of("activity", "display", "webviewupdate");
+
     public static void main(String[] args) {
         // An uncaught exception ends the process, as Android's
         // KillApplicationHandler does: the Binder threads would otherwise
@@ -548,8 +591,9 @@ public final class SystemServer {
                 Slog.i(TAG, e.getKey() + " is provided by andruna_inputd");
                 continue;
             }
-            // allowIsolated false; the default dump priority.
-            ServiceManager.addService(e.getKey(), (IBinder) e.getValue());
+            // The default dump priority.
+            ServiceManager.addService(e.getKey(), (IBinder) e.getValue(),
+                    FOR_ISOLATED.contains(e.getKey()));
             registered++;
         }
         whenRegistered.forEach(Runnable::run);

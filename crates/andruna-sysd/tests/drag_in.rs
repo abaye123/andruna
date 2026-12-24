@@ -48,7 +48,6 @@ fn apk(name: &str) -> PathBuf {
 /// The user's drags over one app's window.
 struct Hand<'a> {
     env: &'a Env,
-    package: &'static str,
     window: Target,
 }
 
@@ -59,14 +58,10 @@ impl<'a> Hand<'a> {
             .windows()
             .drop_targets()
             .into_iter()
-            .find(|t| t.package == package)
+            .find(|t| t.window.package == package)
             .expect("the app's window takes drags");
         assert_ne!(window.hwnd, 0);
-        Self {
-            env,
-            package,
-            window,
-        }
+        Self { env, window }
     }
 
     /// The app's pixel at the thousandths of its content.
@@ -78,7 +73,7 @@ impl<'a> Hand<'a> {
     fn take_by(&self, data: Data, source: Source) -> Dragged {
         let target = target_for_test(
             self.env.supervisor.drags().clone(),
-            self.package,
+            &self.window.window,
             (100, 200),
             self.window.scale,
             source,

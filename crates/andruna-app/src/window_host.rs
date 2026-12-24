@@ -48,6 +48,8 @@ use andruna_compositor::input::{ImeEvent, InputEvent};
 use andruna_compositor::producer::Connection;
 use andruna_compositor::sys::gfx::Image;
 use andruna_compositor::sys::shm::Section;
+use andruna_compositor::sys::uia_app;
+use andruna_ipc::account::Secret;
 use andruna_ipc::window::{self as w, FromApp, ToApp};
 
 /// Who owns an app's task window (sysd's `window_owner` setting).
@@ -327,6 +329,9 @@ pub struct WindowHost {
     /// The further windows' surfaces sysd added on the window channel
     /// (`crate::window_surface`).
     surfaces: Mutex<Vec<SurfaceId>>,
+    /// The window among those whose displays the vsyncs follow
+    /// (`crate::display`).
+    display: u64,
 }
 
 /// The main surface's id. sysd names it to the window service without
@@ -392,9 +397,10 @@ impl WindowHost {
         let replacing = Arc::new(AtomicBool::new(spec.starting_window.is_some()));
         let weak = Arc::downgrade(&compositor);
         let r = replacing.clone();
+        let display = crate::display::new_window();
         let thread = std::thread::Builder::new()
             .name("window-events".into())
-            .spawn(move || forward(rx, weak, window, main, r, events))?;
+            .spawn(move || forward(rx, weak, window, main, r, display, events))?;
         Ok((
             WindowHost {
                 compositor: Some(compositor),
@@ -408,6 +414,7 @@ impl WindowHost {
                 replacing,
                 events: Some(thread),
                 surfaces: Mutex::new(Vec::new()),
+                display,
             },
             connection,
         ))
@@ -466,6 +473,7 @@ impl WindowHost {
             // is laid out again (size compatibility, the letterbox).
             ToApp::Activity(a) => c.set_activity(w, activity(&a))?,
             ToApp::SetTitle(t) => c.set_title(w, &t)?,
+            ToApp::SetIcon(ico) => c.set_icon(w, &ico)?,
             ToApp::SetCaptionColor(rgb) => self.set_caption(|g| g.app = rgb)?,
             ToApp::Settings(s) => self.set_caption(|g| g.settings = s)?,
             ToApp::LocationUsed(u) => c.location_used(w, location_use(u))?,
@@ -505,10 +513,17 @@ impl WindowHost {
             }
             ToApp::Close => {
                 // The app's WebViews may outlive the window.
-                crate::withdraw_webviews();
+                crate::task_windows::withdraw_webviews(self.hwnd);
                 c.close(w)?
             }
             ToApp::ImeCommitted { id } => c.ime_committed(id)?,
+            // What the app's views are, for UI Automation (ADR 0269).
+            ToApp::Accessibility(b) => {
+                match andruna_ipc::accessibility::Update::decode(b.expose()) {
+                    Ok(u) => uia_app::update(self.hwnd, u),
+                    Err(e) => eprintln!("andruna-app: accessibility update dropped: {e}"),
+                }
+            }
             // What the app drags itself (ADR 0274).
             ToApp::StartDrag {
                 id,
@@ -531,6 +546,8 @@ impl WindowHost {
                 return Ok(Some(FromApp::DragStarted { id, at }));
             }
             ToApp::EndDrag => c.end_drag(w)?,
+            // Windows' touch keyboard (ADR 0271).
+            ToApp::Keyboard { asked, show } => c.show_touch_keyboard(w, asked, show)?,
             // The window's InputChannels, created here (task T5,
             // `crate::window_input`).
             ToApp::InputChannel { .. }
@@ -552,7 +569,7 @@ impl WindowHost {
 impl Drop for WindowHost {
     fn drop(&mut self) {
         // sysd may be gone without a Close.
-        crate::withdraw_webviews();
+        crate::task_windows::withdraw_webviews(self.hwnd);
         // The last strong reference: the compositor thread ends, its
         // windows with it, and the event thread sees its channel close.
         drop(self.compositor.take());
@@ -560,7 +577,7 @@ impl Drop for WindowHost {
             let _ = t.join();
         }
         // After the last event of the window, which may name its display.
-        crate::display::window_gone();
+        crate::display::window_gone(self.display);
     }
 }
 
@@ -630,6 +647,11 @@ fn report_of(e: Event, display: &mut w::Display, first_frame: &mut bool) -> Opti
         Event::ReportProblem { .. } => FromApp::ReportProblem,
         Event::JoystickAnchor { x, y, .. } => FromApp::JoystickAnchor { x, y },
         Event::Drag { motion, .. } => FromApp::Drag(drag_motion(motion)),
+        Event::TouchKeyboard { asked, cover, .. } => FromApp::Keyboard {
+            asked,
+            visible: cover.visible,
+            bottom: cover.bottom,
+        },
         Event::Shown { .. } => FromApp::Shown,
         Event::Destroyed { .. } => FromApp::Destroyed,
         Event::SurfacePresented { at_ns, .. } if !*first_frame => {
@@ -654,6 +676,7 @@ fn forward(
     window: WindowId,
     main: SurfaceId,
     replacing: Arc<AtomicBool>,
+    followed: u64,
     events: impl WindowEvents,
 ) {
     let mut display = w::Display::default();
@@ -681,7 +704,7 @@ fn forward(
             ..
         } = &e
         {
-            crate::display::follow_window(*target, *refresh_period_ns);
+            crate::display::follow_window(followed, *target, *refresh_period_ns);
         }
         let Some(m) = report_of(e, &mut display, &mut first_frame) else {
             continue;
@@ -724,6 +747,10 @@ pub fn serve<R: Read, W: Write + Send + 'static>(
         }
     };
     let (host, connection) = WindowHost::open(&spec, send.clone())?;
+    let ask = send.clone();
+    uia_app::attach(host.hwnd(), move |r| {
+        ask(FromApp::Accessibility(Secret::new(r.encode())));
+    });
     opened(connection, host.hwnd());
     while let Some(m) = w::recv_to_app(&mut from_sysd)? {
         match host.apply(m) {
@@ -948,6 +975,49 @@ mod tests {
                 Some(FromApp::Drag(want))
             );
         }
+    }
+
+    /// Nobody touched the window: the keyboard does not open, and sysd
+    /// hears that, with the number of its request.
+    #[test]
+    fn a_keyboard_nobody_tapped_for_is_refused() {
+        let s = w::Spec {
+            starting_window: None,
+            icon: Vec::new(),
+            placement: None,
+            client_size: Some((400, 600)),
+            no_activate: true,
+            ..spec()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (host, connection) = WindowHost::open(&s, move |m: FromApp| {
+            let _ = tx.send(m);
+        })
+        .unwrap();
+        let ask = ToApp::Keyboard {
+            asked: 9,
+            show: true,
+        };
+        assert!(matches!(host.apply(ask), Ok(None)));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let answer = loop {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            let m = rx.recv_timeout(left).expect("an answer");
+            if matches!(m, FromApp::Keyboard { .. }) {
+                break m;
+            }
+        };
+        assert_eq!(
+            answer,
+            FromApp::Keyboard {
+                asked: 9,
+                visible: false,
+                bottom: 0
+            }
+        );
+        host.apply(ToApp::Close).unwrap();
+        drop(connection);
+        drop(host);
     }
 
     /// Without a pointer down there is nothing to drag with: the answer

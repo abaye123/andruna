@@ -1,7 +1,7 @@
 //! Validation of the window channel's app messages (ADR 0172) and a
 //! mutation fuzz test of both decoders.
 //!
-//! The fuzz test takes the golden payloads (`tests/golden/window-v2.txt`)
+//! The fuzz test takes the golden payloads (`tests/golden/window-v3.txt`)
 //! as seeds and decodes many mutated copies of them (bit flips, byte
 //! changes, truncation, insertion, length fields set to extremes). It
 //! checks that the decoders never panic, and that whatever an untrusted
@@ -586,7 +586,7 @@ impl Rng {
 }
 
 fn seeds() -> Vec<Vec<u8>> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/window-v2.txt");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/window-v3.txt");
     let text = std::fs::read_to_string(path).unwrap();
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
@@ -698,6 +698,26 @@ fn joystick_anchors_are_fractions_of_the_window() {
         },
         "y",
     );
+}
+
+#[test]
+fn a_keyboard_covers_a_part_of_a_window_or_nothing() {
+    let k = |visible, bottom| FromApp::Keyboard {
+        asked: 1,
+        visible,
+        bottom,
+    };
+    for ok in [k(true, 0), k(true, 300), k(false, 0)] {
+        assert!(FromApp::decode_untrusted(&ok.encode()).is_ok(), "{ok:?}");
+    }
+    for bad in [
+        k(true, -1),
+        k(true, i32::MAX),
+        k(false, 1),
+        k(true, i32::MIN),
+    ] {
+        refused(&bad, "bottom");
+    }
 }
 
 #[test]

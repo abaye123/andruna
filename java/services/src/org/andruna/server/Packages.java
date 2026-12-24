@@ -309,6 +309,80 @@ public final class Packages {
         }
     }
 
+    /**
+     * The process the component {@code info} runs in (ADR 0262): the one its
+     * manifest names, by default the main one; an isolated service has one
+     * of its own ({@link ServiceNames}). Activities run in the main one
+     * while sysd's own process has the windows ({@link #setOwnWindows}).
+     */
+    ProcessKey process(ComponentInfo info) {
+        return process(info, null);
+    }
+
+    /** {@link #process(ComponentInfo)} for the {@code instance} of an isolated service, or null. */
+    ProcessKey process(ComponentInfo info, String instance) {
+        ProcessKey main = mainProcess(info.packageName);
+        boolean noWindow = info instanceof ActivityInfo && !mOwnWindows
+                && !isReceiver((ActivityInfo) info);
+        ProcessKey named = info.processName == null || noWindow ? main
+                : new ProcessKey(info.packageName, info.processName);
+        return isolated(info) ? new ProcessKey(info.packageName,
+                ServiceNames.process(named.processName, info.name, instance)) : named;
+    }
+
+    /** Whether {@code info} is a service that runs isolated from its app. */
+    static boolean isolated(ComponentInfo info) {
+        return info instanceof android.content.pm.ServiceInfo
+                && (((android.content.pm.ServiceInfo) info).flags
+                        & android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
+    }
+
+    /**
+     * Whether {@code process} is that of an isolated service of its package,
+     * and no other component is to run there: a manifest can give an
+     * activity the name such a process has, and the service must not run
+     * beside it, with the app's uid and data.
+     */
+    boolean isIsolated(ProcessKey process) {
+        PackageParser.Package p = get(process.packageName);
+        return p != null && p.services.stream().anyMatch(s -> isolated(s.info)
+                && ServiceNames.isProcess(process(s.info).processName, process.processName))
+                && !process.equals(mainProcess(process.packageName))
+                && p.activities.stream().noneMatch(a -> process.equals(process(a.info)))
+                && p.receivers.stream().noneMatch(a -> process.equals(process(a.info)))
+                && p.providers.stream().noneMatch(a -> process.equals(process(a.info)))
+                && p.services.stream().noneMatch(
+                        s -> !isolated(s.info) && process.equals(process(s.info)));
+    }
+
+    /** Whether {@code info}, of an activity or a receiver, is a receiver's. */
+    private boolean isReceiver(ActivityInfo info) {
+        PackageParser.Package p = get(info.packageName);
+        return p != null && p.receivers.stream().anyMatch(r -> r.info.name.equals(info.name));
+    }
+
+    /** Whether each app process has a window of its own (ADR 0172). */
+    private volatile boolean mOwnWindows = true;
+
+    void setOwnWindows(boolean own) {
+        mOwnWindows = own;
+    }
+
+    /**
+     * Whether a component of the package runs in {@code process}, which is
+     * not its main one.
+     */
+    boolean hasProcess(ProcessKey process) {
+        PackageParser.Package p = get(process.packageName);
+        if (p == null) {
+            return false;
+        }
+        return p.activities.stream().anyMatch(a -> process.equals(process(a.info)))
+                || p.services.stream().anyMatch(s -> process.equals(process(s.info)))
+                || p.receivers.stream().anyMatch(r -> process.equals(process(r.info)))
+                || p.providers.stream().anyMatch(r -> process.equals(process(r.info)));
+    }
+
     /** Waits until every installed package is known; before, {@link #uid} has some missing. */
     void awaitKnown() {
         mControl.awaitPackages();
@@ -830,13 +904,15 @@ public final class Packages {
     }
 
     /**
-     * The providers of {@code ai}'s package that run in its process, which
-     * bindApplication installs before Application.onCreate (as
+     * The providers of {@code ai}'s package that run in its process
+     * {@code processName}, which bindApplication installs before
+     * Application.onCreate (as
      * ActivityManagerService's generateApplicationProvidersLocked), highest
      * {@code initOrder} first as the package manager sorts them
      * ({@link ProviderOrder}).
      */
-    public List<ProviderInfo> processProviders(ApplicationInfo ai, int flags) {
+    public List<ProviderInfo> processProviders(ApplicationInfo ai, String processName,
+            int flags) {
         List<ProviderInfo> out = new ArrayList<>();
         PackageParser.Package p = get(ai.packageName);
         if (p == null) {
@@ -844,7 +920,7 @@ public final class Packages {
         }
         for (PackageParser.Provider pr : p.providers) {
             String proc = pr.info.processName != null ? pr.info.processName : ai.processName;
-            if (proc.equals(ai.processName) && enabled(ai.packageName, pr.info, flags)) {
+            if (proc.equals(processName) && enabled(ai.packageName, pr.info, flags)) {
                 ProviderInfo pi = provider(pr, flags, ai);
                 if (pi != null) {
                     out.add(pi);

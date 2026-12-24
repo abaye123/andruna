@@ -232,8 +232,8 @@ pub struct Store {
     framework: std::sync::OnceLock<Option<ResTable>>,
 }
 
-/// The end of [`Store::replace_files`].
-struct Replacing<'a>(&'a Store, String);
+/// The end of [`Store::replace_files`] or [`Store::hold_starts`].
+pub struct Replacing<'a>(&'a Store, String);
 
 /// A package nothing changes until this is dropped ([`Store::hold`]).
 pub struct Hold<'a> {
@@ -245,7 +245,12 @@ pub struct Hold<'a> {
 
 impl Drop for Replacing<'_> {
     fn drop(&mut self) {
-        self.0.replacing().retain(|p| *p != self.1);
+        let mut all = self.0.replacing();
+        // One entry: another change of the package may go on.
+        if let Some(i) = all.iter().position(|p| *p == self.1) {
+            all.swap_remove(i);
+        }
+        drop(all);
         self.0.settled.notify_all();
     }
 }
@@ -645,7 +650,7 @@ impl Store {
         if g.iter().any(|p| p == package) {
             return Err(Error::new(
                 Code::Busy,
-                format!("the data of {package} is being saved or put back"),
+                format!("the data of {package} is being cleared, saved or put back"),
             ));
         }
         g.push(package.to_string());
@@ -679,7 +684,17 @@ impl Store {
         })
     }
 
-    /// Whether an install, update or uninstall of `package` goes on.
+    /// Until the answer is dropped, no process of `package` starts, as
+    /// during an update: its data is being cleared. A change that began
+    /// before goes on, one that comes meanwhile fails with [`Code::Busy`].
+    #[must_use]
+    pub fn hold_starts(&self, package: &str) -> Replacing<'_> {
+        self.replacing().push(package.to_string());
+        Replacing(self, package.to_string())
+    }
+
+    /// Whether an install, update or uninstall of `package` goes on, or its
+    /// starts are held.
     pub fn is_changing(&self, package: &str) -> bool {
         self.replacing().iter().any(|p| p == package)
     }

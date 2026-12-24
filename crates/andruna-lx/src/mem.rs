@@ -879,6 +879,28 @@ pub fn is_mapped(addr: usize) -> Option<bool> {
     ))
 }
 
+/// Whether `addr` lies in memory that another process may have mapped too:
+/// a shared mapping of a file or a shared memory object. A shared anonymous
+/// mapping is this process's alone (there is no `fork`).
+pub fn is_shared(addr: usize) -> bool {
+    let s = lock(&SPACE);
+    let Some((_, span)) = s.spans.range(..=addr).next_back() else {
+        return false;
+    };
+    span.end > addr
+        && span.kind.is_mapping()
+        && span
+            .kind
+            .file()
+            .and_then(|f| s.files.get(&f))
+            .is_some_and(|f| {
+                f.shared
+                    && f.file
+                        .downcast::<crate::shm::Shm>()
+                        .is_none_or(|m| m.kind() != crate::shm::Kind::Anon)
+            })
+}
+
 /// Whether every page of `[start, end)` is mapped (for `mincore`): an lx
 /// mapping, or memory lx does not own that is not free (one query per
 /// Windows region, not per page).

@@ -899,7 +899,6 @@ const _: () = {
 };
 
 const CMSG_HDR: usize = 16;
-const SCM_MAX_FD: usize = 253;
 const UIO_MAXIOV: u64 = 1024;
 /// A hint for polled disks; the other `RWF_*` flags are refused.
 const RWF_HIPRI: i32 = 0x1;
@@ -965,7 +964,7 @@ unsafe fn sys_sendmsg(fd: i32, msg: usize, flags: i32) -> SysResult<i64> {
                         let fd = i32::from_ne_bytes(c.try_into().map_err(|_| Errno::EINVAL)?);
                         anc.fds.push(FDS.get(fd)?);
                     }
-                    if anc.fds.len() > SCM_MAX_FD {
+                    if anc.fds.len() > sock::SCM_MAX_FD {
                         return Err(Errno::EINVAL);
                     }
                 }

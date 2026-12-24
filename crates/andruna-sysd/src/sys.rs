@@ -1335,6 +1335,10 @@ pub struct OwnProcess {
 }
 
 impl OwnProcess {
+    pub(crate) fn process(&self) -> std::os::windows::io::BorrowedHandle<'_> {
+        std::os::windows::io::AsHandle::as_handle(&self.handle)
+    }
+
     /// Ends the process and waits up to `ms` for it to be gone; whether it
     /// is.
     pub fn terminate(&self, ms: u32) -> bool {
@@ -1412,51 +1416,58 @@ fn process_ids() -> io::Result<Vec<u32>> {
 /// opened. A process that this user cannot even look at is in no container
 /// of Andruna, which run as this user.
 pub fn processes_in_container(sid: &crate::appcontainer::Sid) -> io::Result<Vec<OwnProcess>> {
-    use windows::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        PROCESS_TERMINATE, QueryFullProcessImageNameW,
-    };
-    use windows::core::PWSTR;
     let mut out = Vec::new();
     for pid in process_ids()? {
         if pid == 0 || crate::appcontainer::pid_sid(pid).ok().flatten().as_ref() != Some(sid) {
             continue;
         }
-        // SAFETY: no memory preconditions; the handle is owned at once.
-        let handle = unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
-                false,
-                pid,
-            )
-        };
-        let handle = match handle {
-            // SAFETY: a fresh process handle owned by nothing else.
-            Ok(h) => unsafe { OwnedHandle::from_raw_handle(h.0) },
+        match open_process(pid) {
+            Ok(p) => out.push(p),
             // It ended meanwhile.
-            Err(_) if crate::appcontainer::pid_sid(pid).is_err() => continue,
-            Err(e) => return Err(to_io(e)),
-        };
-        let mut buf = vec![0u16; 32768];
-        let mut len = buf.len() as u32;
-        // SAFETY: `buf` holds `len` characters; the call writes the path and
-        // its length. A failure leaves the name empty.
-        let named = unsafe {
-            QueryFullProcessImageNameW(
-                HANDLE(handle.as_raw_handle()),
-                PROCESS_NAME_WIN32,
-                PWSTR(buf.as_mut_ptr()),
-                &mut len,
-            )
-        };
-        let len = if named.is_ok() { len as usize } else { 0 };
-        out.push(OwnProcess {
-            pid,
-            image: PathBuf::from(String::from_utf16_lossy(&buf[..len])),
-            handle,
-        });
+            Err(_) if crate::appcontainer::pid_sid(pid).is_err() => {}
+            Err(e) => return Err(e),
+        }
     }
     Ok(out)
+}
+
+/// The process `pid`, open so it can be ended; its image is empty when
+/// Windows does not tell it.
+pub(crate) fn open_process(pid: u32) -> io::Result<OwnProcess> {
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    };
+    use windows::core::PWSTR;
+    // SAFETY: no memory preconditions; the handle is fresh and owned at
+    // once.
+    let handle = unsafe {
+        let h = OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+            false,
+            pid,
+        )
+        .map_err(to_io)?;
+        OwnedHandle::from_raw_handle(h.0)
+    };
+    let mut buf = vec![0u16; 32768];
+    let mut len = buf.len() as u32;
+    // SAFETY: `buf` holds `len` characters; the call writes the path and
+    // its length. A failure leaves the name empty.
+    let named = unsafe {
+        QueryFullProcessImageNameW(
+            HANDLE(handle.as_raw_handle()),
+            PROCESS_NAME_WIN32,
+            PWSTR(buf.as_mut_ptr()),
+            &mut len,
+        )
+    };
+    let len = if named.is_ok() { len as usize } else { 0 };
+    Ok(OwnProcess {
+        pid,
+        image: PathBuf::from(String::from_utf16_lossy(&buf[..len])),
+        handle,
+    })
 }
 
 /// The processes of this user, other than this one, whose executable is

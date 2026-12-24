@@ -34,7 +34,8 @@ as a device without the hardware where the PC lacks it:
   change of its running activities, announced to the app with
   `ACTION_LOCALE_CHANGED` (amended 2026-12-03).
 - `accessibility`: no accessibility service installed or enabled; clients
-  register; events go nowhere.
+  register; events go nowhere. Superseded by
+  [ADR 0269](0269-screen-readers-read-apps.md): Windows' screen readers.
 - `print`: no print services, no print jobs.
 - `vibrator_manager`: no vibrator (`hasVibrator()` false), vibrations
   accepted and dropped.

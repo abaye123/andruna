@@ -124,6 +124,91 @@ public final class ProcessRankingTest {
         same(r.update(m, 60 * MIN), List.of("4 TOO_OLD", "1 TOO_OLD", "5 TOO_OLD"), "all old");
     }
 
+    /** Several processes of one app: its own limit, and one on their memory. */
+    private static void limitsOfAnApp() {
+        ProcessRanking r = new ProcessRanking();
+        Map<Integer, ProcessRanking.Facts> m = new HashMap<>();
+        for (int i = 1; i <= 3; i++) {
+            boolean main = i == 1;
+            m.put(i, facts(f -> {
+                f.app = 10;
+                f.main = main;
+            }));
+            same(r.update(m, i), i < 3 ? List.of() : List.of("1 TOO_MANY"), "of one app: " + i);
+        }
+        m.remove(1);
+        // Another app is not concerned.
+        m.put(4, facts(f -> f.app = 11));
+        same(r.update(m, 4), List.of(), "of two apps");
+
+        r = new ProcessRanking();
+        r.setLimits(new ProcessRanking.Limits(10, 5, 100));
+        m.clear();
+        m.put(1, facts(f -> f.app = 10));
+        m.put(2, facts(f -> {
+            f.app = 10;
+            f.main = false;
+        }));
+        r.update(m, 1);
+        r.setMemory(1, 1000);
+        r.setMemory(2, 60);
+        same(r.update(m, 2), List.of(), "a main process does not count");
+        m.put(3, facts(f -> {
+            f.app = 11;
+            f.main = false;
+        }));
+        same(r.update(m, 3), List.of(), "its memory is not known yet");
+        r.setMemory(3, 50);
+        same(r.update(m, 4), List.of("2 TOO_LARGE"), "the older one of the two");
+        r.setMemory(9, 50);
+    }
+
+    /** An app is idle when none of its processes is in use. */
+    private static void idleByApp() {
+        ProcessRanking r = new ProcessRanking();
+        Map<Integer, ProcessRanking.Facts> m = new HashMap<>();
+        m.put(1, facts(f -> {
+            f.app = 10;
+            f.activities = ProcessRanking.TOP;
+        }));
+        m.put(2, facts(f -> {
+            f.app = 10;
+            f.main = false;
+            f.service = true;
+        }));
+        m.put(3, facts(f -> {
+            f.app = 11;
+            f.service = true;
+        }));
+        r.update(m, 0);
+        same(r.idle(2), false, "the user uses its main process");
+        same(r.idle(3), true, "another app");
+        same(ProcessRanking.appState(m, 2), ProcessRanking.TOP, "the app's state");
+        same(ProcessRanking.appState(m, 3), ProcessRanking.SERVICE, "another app's state");
+        same(ProcessRanking.appState(m, 9), ProcessRanking.CACHED_EMPTY, "does not run");
+        m.remove(1);
+        r.update(m, 1000);
+        same(r.idle(2), false, "the main process just ended");
+        r.update(m, 61_000);
+        same(r.idle(2), true, "a minute later");
+        // A process started now belongs to the idle app.
+        m.put(4, facts(f -> {
+            f.app = 10;
+            f.main = false;
+        }));
+        r.update(m, 61_001);
+        same(r.idle(4), true, "of an idle app");
+    }
+
+    private static void endsOnRequest() {
+        same(ProcessRanking.endsOnRequest(ProcessRanking.TOP), false, "in use");
+        same(ProcessRanking.endsOnRequest(ProcessRanking.FOREGROUND_SERVICE), false, "playing");
+        same(ProcessRanking.endsOnRequest(ProcessRanking.TRANSIENT_BACKGROUND), false, "heard");
+        same(ProcessRanking.endsOnRequest(ProcessRanking.RECEIVER), false, "receives");
+        same(ProcessRanking.endsOnRequest(ProcessRanking.SERVICE), true, "a started service");
+        same(ProcessRanking.endsOnRequest(ProcessRanking.CACHED_EMPTY), true, "cached");
+    }
+
     private static void idle() {
         ProcessRanking r = new ProcessRanking();
         Map<Integer, ProcessRanking.Facts> m = new HashMap<>();
@@ -236,10 +321,34 @@ public final class ProcessRankingTest {
         same(r.lowMemory(), false, "memory is back");
     }
 
+    /** An isolated process without its service ends at once, once. */
+    private static void over() {
+        ProcessRanking r = new ProcessRanking();
+        Map<Integer, ProcessRanking.Facts> m = new HashMap<>();
+        m.put(1, facts(f -> f.activities = ProcessRanking.TOP));
+        m.put(2, facts(f -> {
+            f.app = 1;
+            f.main = false;
+            f.clients.add(new ProcessRanking.Client(1, false));
+        }));
+        same(r.update(m, 0), List.of(), "bound");
+        m.put(2, facts(f -> {
+            f.app = 1;
+            f.main = false;
+            f.over = true;
+        }));
+        same(r.update(m, 1), List.of("2 OVER"), "over");
+        same(r.update(m, 2), List.of(), "told once");
+    }
+
     public static void main(String[] args) {
+        over();
         states();
         limits();
+        limitsOfAnApp();
         idle();
+        idleByApp();
+        endsOnRequest();
         backgroundStarts();
         memory();
         System.out.println("ProcessRankingTest: ok");

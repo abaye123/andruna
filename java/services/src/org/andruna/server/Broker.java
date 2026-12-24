@@ -44,6 +44,12 @@ public final class Broker {
     private final java.util.concurrent.CopyOnWriteArrayList<Consumer<BrokerCodec.Message>>
             mNotices = new java.util.concurrent.CopyOnWriteArrayList<>();
 
+    /** Listeners of every channel, whenever it connects. */
+    private static final java.util.concurrent.CopyOnWriteArrayList<Consumer<BrokerCodec.Message>>
+            sStanding = new java.util.concurrent.CopyOnWriteArrayList<>();
+    /** The last SCREEN_READER notice, which can come before its listener. */
+    private static BrokerCodec.Message sScreenReader;
+
     private Broker(FileDescriptor fd) {
         mFd = fd;
     }
@@ -105,6 +111,21 @@ public final class Broker {
         }
     }
 
+    /**
+     * Opens a pipe end that is a stream to the app it goes to (a Bluetooth
+     * socket, ADR 0268), only to be passed on.
+     */
+    static FileDescriptor openStream(long handle) throws IOException {
+        if (handle <= 0) {
+            throw new IOException("no handle");
+        }
+        try {
+            return Os.open(HANDLE_DIR + "stream-" + handle, O_PATH | OsConstants.O_CLOEXEC, 0);
+        } catch (ErrnoException e) {
+            throw new IOException("cannot hold handle " + handle + ": " + e.getMessage(), e);
+        }
+    }
+
     /** Closes a handle sysd duplicated into this process that nobody opened. */
     private static void closeHandle(long handle) {
         try {
@@ -137,6 +158,46 @@ public final class Broker {
         mNotices.addIfAbsent(l);
     }
 
+    /**
+     * Adds a listener of the notices of every channel, also one that is not
+     * connected yet; it is told at once whether a screen reader runs.
+     */
+    static void addStandingListener(Consumer<BrokerCodec.Message> l) {
+        BrokerCodec.Message last;
+        synchronized (sStanding) {
+            sStanding.add(l);
+            last = sScreenReader;
+        }
+        if (last != null) {
+            l.accept(last);
+        }
+    }
+
+    private void notice(BrokerCodec.Message m) {
+        List<Consumer<BrokerCodec.Message>> all;
+        synchronized (sStanding) {
+            if (m.kind == BrokerCodec.SCREEN_READER) {
+                sScreenReader = m;
+            }
+            all = new java.util.ArrayList<>(sStanding);
+        }
+        all.addAll(mNotices);
+        for (Consumer<BrokerCodec.Message> l : all) {
+            try {
+                l.accept(m);
+            } catch (RuntimeException e) {
+                Slog.w(TAG, "notice listener failed", e);
+            }
+        }
+    }
+
+    /** Sends {@code call}, a kind sysd does not answer. */
+    void post(BrokerCodec.Message call) throws IOException {
+        long seq = mPending.add();
+        mPending.remove(seq);
+        write(BrokerCodec.parts(call.kind, seq, BrokerCodec.body(call)));
+    }
+
     /** The caller of the current Binder call, for a call to sysd. */
     public static BrokerCodec.Caller caller(Control control, String callingPackage) {
         int uid = Binder.getCallingUid();
@@ -150,10 +211,17 @@ public final class Broker {
             // As Android's services: a package the caller does not run as.
             throw new SecurityException("uid " + uid + " is not " + callingPackage);
         }
+        return new BrokerCodec.Caller(uid, callingPackage(control), Binder.getCallingPid());
+    }
+
+    /** The package of the current Binder call, also of a one-way one (which has no pid). */
+    static String callingPackage(Control control) {
+        int uid = Binder.getCallingUid();
+        List<Control.Pkg> pkgs = control.packagesForUid(uid);
         if (pkgs.isEmpty()) {
             throw new SecurityException("uid " + uid + " has no package");
         }
-        return new BrokerCodec.Caller(uid, pkgs.get(0).name, Binder.getCallingPid());
+        return pkgs.get(0).name;
     }
 
     /**
@@ -245,13 +313,7 @@ public final class Broker {
                 continue;
             }
             if (m.seq == 0) {
-                for (Consumer<BrokerCodec.Message> l : mNotices) {
-                    try {
-                        l.accept(m);
-                    } catch (RuntimeException e) {
-                        Slog.w(TAG, "notice listener failed", e);
-                    }
-                }
+                notice(m);
                 continue;
             }
             if (!mPending.offer(m)) {

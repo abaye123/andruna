@@ -28,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::{BSTR, HRESULT, IUnknown, Interface, Result};
 use windows_core::{IUnknownImpl as _, implement};
 
+use super::uia_app;
 use super::win::{Hwnd, Msg};
 use crate::chrome::{Button, ChromeText};
 use crate::geom::Rect;
@@ -79,6 +80,7 @@ pub fn remove(hwnd: Hwnd) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&hwnd.0);
+    uia_app::remove(hwnd.0);
 }
 
 /// The button with a [`Button::index`].
@@ -133,16 +135,32 @@ fn button_provider(h: isize, b: Button) -> IRawElementProviderFragment {
     ButtonElement { hwnd: h, button: b }.into()
 }
 
-fn root_fragment(h: isize) -> IRawElementProviderFragment {
+pub(super) fn root(h: isize) -> IRawElementProviderFragmentRoot {
     Root { hwnd: h }.into()
 }
 
-/// The window's element: Windows' own, with the chrome's buttons as
-/// children.
+pub(super) fn root_simple(h: isize) -> IRawElementProviderSimple {
+    Root { hwnd: h }.into()
+}
+
+/// The last of the chrome's buttons, the element before the app's.
+pub(super) fn last_button(h: isize) -> Option<IRawElementProviderFragment> {
+    buttons(h).last().map(|(b, _)| button_provider(h, *b))
+}
+
+pub(super) fn root_fragment(h: isize) -> IRawElementProviderFragment {
+    Root { hwnd: h }.into()
+}
+
+/// The window's element: Windows' own, with the chrome's buttons and the
+/// app's windows ([`uia_app`]) as children. UI Automation calls it on its
+/// own threads, never on the compositor's: a look at the app's views waits
+/// for the app.
 #[implement(
     IRawElementProviderSimple,
     IRawElementProviderFragment,
-    IRawElementProviderFragmentRoot
+    IRawElementProviderFragmentRoot,
+    IRawElementProviderAdviseEvents
 )]
 struct Root {
     hwnd: isize,
@@ -150,7 +168,7 @@ struct Root {
 
 impl IRawElementProviderSimple_Impl for Root_Impl {
     fn ProviderOptions(&self) -> Result<ProviderOptions> {
-        Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+        Ok(ProviderOptions_ServerSideProvider)
     }
 
     fn GetPatternProvider(&self, _id: UIA_PATTERN_ID) -> Result<IUnknown> {
@@ -171,13 +189,18 @@ impl IRawElementProviderSimple_Impl for Root_Impl {
 impl IRawElementProviderFragment_Impl for Root_Impl {
     fn Navigate(&self, direction: NavigateDirection) -> Result<IRawElementProviderFragment> {
         let b = buttons(self.hwnd);
-        let pick = match direction {
-            NavigateDirection_FirstChild => b.first(),
-            NavigateDirection_LastChild => b.last(),
+        let button = |b: &(Button, Rect)| button_provider(self.hwnd, b.0);
+        match direction {
+            NavigateDirection_FirstChild => b
+                .first()
+                .map(button)
+                .or_else(|| uia_app::first_window(self.hwnd)),
+            NavigateDirection_LastChild => {
+                uia_app::last_window(self.hwnd).or_else(|| b.last().map(button))
+            }
             _ => None,
-        };
-        pick.map(|(b, _)| button_provider(self.hwnd, *b))
-            .ok_or_else(not_found)
+        }
+        .ok_or_else(not_found)
     }
 
     fn GetRuntimeId(&self) -> Result<*mut SAFEARRAY> {
@@ -220,13 +243,28 @@ impl IRawElementProviderFragmentRoot_Impl for Root_Impl {
             .flatten();
         Ok(match hit {
             Some((b, _)) => button_provider(self.hwnd, b),
-            None => self.to_interface(),
+            None => ok
+                .then(|| uia_app::at_point(self.hwnd, p.x, p.y))
+                .flatten()
+                .unwrap_or_else(|| self.to_interface()),
         })
     }
 
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
         // The buttons never take the keyboard focus (ADR 0145).
-        Err(not_found())
+        uia_app::focused(self.hwnd).ok_or_else(not_found)
+    }
+}
+
+impl IRawElementProviderAdviseEvents_Impl for Root_Impl {
+    fn AdviseEventAdded(&self, event: UIA_EVENT_ID, _properties: *const SAFEARRAY) -> Result<()> {
+        uia_app::advise(self.hwnd, event, true);
+        Ok(())
+    }
+
+    fn AdviseEventRemoved(&self, event: UIA_EVENT_ID, _properties: *const SAFEARRAY) -> Result<()> {
+        uia_app::advise(self.hwnd, event, false);
+        Ok(())
     }
 }
 
@@ -252,7 +290,7 @@ impl ButtonElement_Impl {
 
 impl IRawElementProviderSimple_Impl for ButtonElement_Impl {
     fn ProviderOptions(&self) -> Result<ProviderOptions> {
-        Ok(ProviderOptions_ServerSideProvider | ProviderOptions_UseComThreading)
+        Ok(ProviderOptions_ServerSideProvider)
     }
 
     fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
@@ -304,6 +342,11 @@ impl IRawElementProviderFragment_Impl for ButtonElement_Impl {
         };
         j.and_then(|j| b.get(j))
             .map(|(x, _)| button_provider(self.hwnd, *x))
+            .or_else(|| {
+                (direction == NavigateDirection_NextSibling)
+                    .then(|| uia_app::first_window(self.hwnd))
+                    .flatten()
+            })
             .ok_or_else(not_found)
     }
 

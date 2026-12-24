@@ -843,6 +843,9 @@ mod tests {
     }
 
     impl PackageStore for Fake {
+        fn processes(&self, package: &str) -> io::Result<Arc<andruna_pkg::process::Processes>> {
+            Ok(Arc::new(andruna_pkg::process::Processes::only(package)))
+        }
         fn get(&self, package: &str) -> io::Result<Option<InstalledPackage>> {
             Ok(Some(InstalledPackage {
                 name: package.into(),

@@ -26,7 +26,8 @@ client area starts below its title bar; Android apps should get the same.
   orientation and screen layout are computed from that area, for every
   target SDK (there is no decor inset left to subtract for older apps).
 - **No insets.** The window service reports no inset sources for a task
-  window: no `captionBar`, no `statusBars`, no `navigationBars`. Edge to
+  window: no `captionBar`, no `statusBars`, no `navigationBars` (the touch
+  keyboard over the window is one: ADR 0271). Edge to
   edge and inset layouts look the same, and no padding choice can put an
   app's content under the title bar.
 - **Bottom bar.** Unchanged: it was already outside the app's window and

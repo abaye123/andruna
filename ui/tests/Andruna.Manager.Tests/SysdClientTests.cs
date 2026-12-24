@@ -36,23 +36,30 @@ public class SysdClientTests
     public async Task CancelledRequest_DoesNotLeaveItsAnswerForTheNextRequest()
     {
         await using var sysd = FakeSysd.Running();
-        var slow = true;
+        // The first answer waits until its request was cancelled.
+        var asked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancelled = new ManualResetEventSlim();
+        var first = true;
         var answer = sysd.Handler;
         sysd.Handler = (id, req) =>
         {
-            if (slow)
+            if (first)
             {
-                slow = false;
-                Thread.Sleep(300);
+                first = false;
+                asked.SetResult();
+                cancelled.Wait(TimeSpan.FromSeconds(30));
             }
 
             return answer(id, req);
         };
         using var client = sysd.Client();
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(50));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.GetStatusAsync(cts.Token));
-        await Task.Delay(400);
+        using var cts = new CancellationTokenSource();
+        var request = client.GetStatusAsync(cts.Token);
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => request);
+        cancelled.Set();
 
         var status = await client.GetStatusAsync();
 

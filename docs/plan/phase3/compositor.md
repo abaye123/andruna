@@ -121,8 +121,8 @@ editor's state that the app reports through `InputConnection`
 3. Edits from the IME (`SetText`, `InsertTextAtSelection`) as
    `InputConnection` operations, with the app's acknowledgements as the
    text store's lock grants.
-4. The touch keyboard (`InputPane`) shown when an editable view gets focus
-   on a tablet, with `EditorInfo.inputType` mapped to input scopes.
+4. `EditorInfo.inputType` mapped to input scopes, for the touch keyboard
+   (`InputPane`, ADR 0271) and input methods.
 5. Right-to-left: the text store reports the editor's direction so
    Hebrew and Arabic input methods place their UI correctly.
 

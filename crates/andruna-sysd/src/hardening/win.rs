@@ -24,13 +24,18 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromWindow, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor,
     TRANSPARENT,
 };
+use windows::Win32::System::IO::CancelSynchronousIo;
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
-    JOB_OBJECT_UILIMIT, JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_UILIMIT, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_BASIC_UI_RESTRICTIONS,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
     JobObjectBasicProcessIdList, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::HiDpi::{
@@ -155,6 +160,70 @@ pub fn assign_to_job(job: BorrowedHandle<'_>, process: BorrowedHandle<'_>) -> io
     unsafe { AssignProcessToJobObject(raw(job), raw(process)) }.map_err(to_io)
 }
 
+/// Ends every process in the job.
+pub fn terminate_job(job: BorrowedHandle<'_>) -> io::Result<()> {
+    // SAFETY: the job is open.
+    unsafe { TerminateJobObject(raw(job), 1) }.map_err(to_io)
+}
+
+/// How many processes run in the job, however many there are.
+pub fn job_active(job: BorrowedHandle<'_>) -> io::Result<u32> {
+    let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    // SAFETY: the job is open; `info` is a valid out structure of the size
+    // passed.
+    unsafe {
+        QueryInformationJobObject(
+            Some(raw(job)),
+            JobObjectBasicAccountingInformation,
+            &mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION as *mut c_void,
+            size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+            None,
+        )
+    }
+    .map_err(to_io)?;
+    Ok(info.ActiveProcesses)
+}
+
+/// Makes the read or write that `thread` waits in fail; nothing when it is
+/// in none.
+pub fn cancel_io(thread: BorrowedHandle<'_>) {
+    // SAFETY: a thread's handle that is open for the call.
+    let _ = unsafe { CancelSynchronousIo(raw(thread)) };
+}
+
+/// Where the registry says the WebView2 runtime is installed: for the PC
+/// and for the user.
+pub fn webview2_locations() -> Vec<std::path::PathBuf> {
+    const PC: PCWSTR = w!(
+        r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+    );
+    const USER: PCWSTR =
+        w!(r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}");
+    let mut out = Vec::new();
+    for (root, key) in [(HKEY_LOCAL_MACHINE, PC), (HKEY_CURRENT_USER, USER)] {
+        let mut buf = [0u16; 1024];
+        let mut size = size_of_val(&buf) as u32;
+        // SAFETY: a string value into `buf`, `size` its size in bytes; the
+        // names are constants.
+        let r = unsafe {
+            RegGetValueW(
+                root,
+                key,
+                w!("location"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(buf.as_mut_ptr().cast()),
+                Some(&mut size),
+            )
+        };
+        if r.is_ok() {
+            let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+            out.push(String::from_utf16_lossy(&buf[..n]).into());
+        }
+    }
+    out
+}
+
 /// The job's UI limits.
 pub fn job_ui_limits(job: BorrowedHandle<'_>) -> io::Result<u32> {
     let mut info = JOBOBJECT_BASIC_UI_RESTRICTIONS::default();
@@ -173,39 +242,26 @@ pub fn job_ui_limits(job: BorrowedHandle<'_>) -> io::Result<u32> {
     Ok(info.UIRestrictionsClass.0)
 }
 
-/// The most process ids [`job_pids`] reads.
-const MAX_JOB_PIDS: usize = 1024;
-
-/// `JOBOBJECT_BASIC_PROCESS_ID_LIST` with room for [`MAX_JOB_PIDS`] ids.
-#[repr(C)]
-struct ProcessIdList {
-    assigned: u32,
-    in_list: u32,
-    ids: [usize; MAX_JOB_PIDS],
-}
-
-/// The ids of the processes in the job.
-pub fn job_pids(job: BorrowedHandle<'_>) -> io::Result<Vec<u32>> {
-    let mut list = Box::new(ProcessIdList {
-        assigned: 0,
-        in_list: 0,
-        ids: [0; MAX_JOB_PIDS],
-    });
-    // SAFETY: the job is open; `list` has the layout of
-    // JOBOBJECT_BASIC_PROCESS_ID_LIST (two counts, then the ids) and the
-    // size passed.
+/// The ids of the processes in the job; an error when there are more than
+/// `most`.
+pub fn job_pids(job: BorrowedHandle<'_>, most: usize) -> io::Result<Vec<u32>> {
+    // JOBOBJECT_BASIC_PROCESS_ID_LIST: two u32 counts (the processes in the
+    // job and those in the list), then the ids.
+    let mut list = vec![0u64; 1 + most];
+    // SAFETY: the job is open; `list` is aligned for the structure and has
+    // the size passed.
     unsafe {
         QueryInformationJobObject(
             Some(raw(job)),
             JobObjectBasicProcessIdList,
-            &mut *list as *mut ProcessIdList as *mut c_void,
-            size_of::<ProcessIdList>() as u32,
+            list.as_mut_ptr().cast(),
+            size_of_val(&list[..]) as u32,
             None,
         )
     }
     .map_err(to_io)?;
-    let n = (list.in_list as usize).min(MAX_JOB_PIDS);
-    Ok(list.ids[..n].iter().map(|id| *id as u32).collect())
+    let n = ((list[0] >> 32) as usize).min(most);
+    Ok(list[1..=n].iter().map(|id| *id as u32).collect())
 }
 
 /// Whether `process` runs in `job` or in a job nested in it.

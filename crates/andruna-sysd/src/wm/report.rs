@@ -26,6 +26,7 @@ use andruna_compositor::sys::gfx::Image;
 use andruna_compositor::sys::{capture, win};
 
 use super::{WindowId, WindowManager};
+use crate::processes::Run;
 use crate::{info, warn};
 
 /// Called with the package and its window, on a thread of its own.
@@ -51,7 +52,8 @@ const STALE: Duration = Duration::from_secs(5 * 60);
 struct Secure {
     /// Counts the system servers: a late line of an ended one is void.
     server: u64,
-    packages: HashMap<String, bool>,
+    /// By process: whether one of its windows is secure.
+    processes: HashMap<Run, bool>,
 }
 
 /// What the window manager keeps for this.
@@ -81,12 +83,12 @@ impl WindowManager {
         *lock(&self.reports.handler) = Some(Arc::new(h));
     }
 
-    /// The word of system server `server` on `package`'s windows and
-    /// `FLAG_SECURE`. Called in the order of its lines.
-    pub fn set_secure(&self, server: u64, package: &str, secure: bool) {
+    /// The word of system server `server` on the windows of the process
+    /// `run` and `FLAG_SECURE`. Called in the order of its lines.
+    pub fn set_secure(&self, server: u64, run: &Run, secure: bool) {
         let mut s = lock(&self.reports.secure);
         if s.server == server {
-            s.packages.insert(package.to_string(), secure);
+            s.processes.insert(run.clone(), secure);
         }
     }
 
@@ -95,18 +97,27 @@ impl WindowManager {
     pub fn forget_secure(&self) -> u64 {
         let mut s = lock(&self.reports.secure);
         s.server += 1;
-        s.packages.clear();
+        s.processes.clear();
         s.server
     }
 
-    /// The last process of `package` ended: what it said of its windows is
-    /// not the next one's.
-    pub fn forget_secure_of(&self, package: &str) {
-        lock(&self.reports.secure).packages.remove(package);
+    /// The process `run` ended: what it said of its windows is not the next
+    /// one's.
+    pub fn forget_secure_of(&self, run: &Run) {
+        lock(&self.reports.secure).processes.remove(run);
     }
 
+    /// Known of the package, and none of its processes has a secure window:
+    /// the picture is of the screen, where those windows can be together.
     fn may_capture(&self, package: &str) -> bool {
-        lock(&self.reports.secure).packages.get(package) == Some(&false)
+        let s = lock(&self.reports.secure);
+        let mut mine = s
+            .processes
+            .iter()
+            .filter(|(r, _)| r.package() == package)
+            .map(|(_, secure)| *secure)
+            .peekable();
+        mine.peek().is_some() && !mine.any(|secure| secure)
     }
 
     /// The window as it is on the screen. Not
@@ -272,20 +283,26 @@ mod tests {
         let wm = WindowManager::new();
         let dir = std::env::temp_dir().join(format!("andruna-report-{}", std::process::id()));
         let w = WindowId(1);
+        let (main, other) = (Run::new("a.b", "a.b", 1), Run::new("a.b", "a.b:o", 2));
         assert_eq!(wm.report_capture("a.b", w, &dir), "protected");
         let server = wm.forget_secure();
-        wm.set_secure(server, "a.b", true);
+        wm.set_secure(server, &main, true);
         assert_eq!(wm.report_capture("a.b", w, &dir), "protected");
         // Allowed, but there is no such window: no picture, and it says so.
-        wm.set_secure(server, "a.b", false);
+        wm.set_secure(server, &main, false);
         assert_eq!(wm.report_capture("a.b", w, &dir), "none");
         assert_eq!(wm.report_capture("c.d", w, &dir), "protected");
+        // A secure window of another process of the app counts too.
+        wm.set_secure(server, &other, true);
+        assert_eq!(wm.report_capture("a.b", w, &dir), "protected");
+        wm.forget_secure_of(&other);
+        assert_eq!(wm.report_capture("a.b", w, &dir), "none");
         // The app's next process has not said anything yet.
-        wm.forget_secure_of("a.b");
+        wm.forget_secure_of(&main);
         assert_eq!(wm.report_capture("a.b", w, &dir), "protected");
         // The next system server; a late line of the last one changes nothing.
         wm.forget_secure();
-        wm.set_secure(server, "a.b", false);
+        wm.set_secure(server, &main, false);
         assert_eq!(wm.report_capture("a.b", w, &dir), "protected");
         assert!(!dir.exists());
     }

@@ -67,6 +67,7 @@ fn a_page_becomes_a_pdf_for_the_paper() {
     std::fs::create_dir_all(&root).unwrap();
     assert!(configure(Config {
         user_data: root.join("app_webview"),
+        suffixes: true,
         parent: Parent::None,
         proxy: Default::default(),
     }));
@@ -82,6 +83,7 @@ fn a_page_becomes_a_pdf_for_the_paper() {
                 clip: None,
                 main: true,
                 holes: Vec::new(),
+                window: 0,
             },
             settings: Settings {
                 javascript: true,

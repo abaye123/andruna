@@ -38,6 +38,17 @@
 //!   The passed one closing does not close that, and messages for a passed
 //!   end that nobody used come back.
 //!
+//! # Streams from sysd
+//!
+//! A Bluetooth socket (ADR 0268) is a stream, and one that listens passes
+//! the connections it takes as descriptors. sysd holds the other end of such
+//! a pipe ([`Kind::Stream`]). What it sends starts with a byte: [`BYTES`] of
+//! the stream, or [`PASSED`], the number under which it keeps a handle for
+//! this process and then the bytes that the descriptor comes with. The
+//! handle is fetched through the Binder device ([`set_taker`]); a number
+//! alone gives nothing to who makes one up. What the guest sends has no such
+//! byte.
+//!
 //! # Deviations from a socket pair
 //!
 //! - Descriptors cannot be sent over such a socket (`SCM_RIGHTS` data is
@@ -57,7 +68,7 @@ use crate::fd::{FDS, OpenFile};
 use crate::linux::fcntl::O_RDWR;
 use crate::linux::poll::POLLRDHUP;
 use crate::socket::{
-    MSG_NOSIGNAL, SHUT_RDWR, SHUT_WR, SOCK_SEQPACKET, SendAnc, Socket, pair_objects,
+    MSG_NOSIGNAL, SHUT_RDWR, SHUT_WR, SOCK_SEQPACKET, SOCK_STREAM, SendAnc, Socket, pair_objects,
 };
 use crate::util::lock;
 use crate::waitq;
@@ -70,6 +81,22 @@ pub enum Kind {
     Plain,
     /// The frames of [`Framed`].
     Framed,
+    /// A stream whose other end is sysd's.
+    Stream,
+}
+
+/// First byte of a message of a [`Kind::Stream`].
+pub const BYTES: u8 = 0;
+pub const PASSED: u8 = 1;
+
+/// Gets the handle that sysd keeps for this process under a number, once.
+pub type Taker = fn(u128) -> Option<(OwnedHandle, Kind)>;
+
+static TAKER: std::sync::OnceLock<Taker> = std::sync::OnceLock::new();
+
+/// Set by the Binder device, which has the way to sysd.
+pub fn set_taker(t: Taker) {
+    let _ = TAKER.set(t);
 }
 
 /// The pipe behind a guest's socket until it is used.
@@ -98,7 +125,7 @@ impl HostEnd {
                 return;
             };
             match kind {
-                Kind::Plain => start_plain(Arc::new(pipe), bridge),
+                Kind::Plain | Kind::Stream => start_plain(Arc::new(pipe), bridge, kind),
                 Kind::Framed => {
                     let f = Framed::new(pipe, &bridge, true);
                     // It may be gone already, and what it sent still be here.
@@ -155,12 +182,21 @@ pub fn adopt_handle(
     cloexec: bool,
     min_fd: usize,
 ) -> SysResult<i32> {
-    let (guest, bridge) = pair_objects(SOCK_SEQPACKET);
+    FDS.insert(adopt_file(handle, kind), cloexec, min_fd)
+}
+
+/// [`adopt_handle`] without a descriptor number yet.
+pub(crate) fn adopt_file(handle: OwnedHandle, kind: Kind) -> Arc<OpenFile> {
+    let ty = if kind == Kind::Stream {
+        SOCK_STREAM
+    } else {
+        SOCK_SEQPACKET
+    };
+    let (guest, bridge) = pair_objects(ty);
     let guest = guest.with_host(HostEnd {
         unused: Mutex::new(Some((handle, kind, Box::new(bridge)))),
     });
-    let file = Arc::new(OpenFile::new(Box::new(guest), O_RDWR));
-    FDS.insert(file, cloexec, min_fd)
+    Arc::new(OpenFile::new(Box::new(guest), O_RDWR))
 }
 
 /// Whether a handle this process was given by one it trusts is a
@@ -204,21 +240,43 @@ fn spawn(name: &str, f: impl FnOnce() + std::marker::Send + 'static) -> SysResul
 
 /// Moves messages between `pipe` and the socket `bridge`, with one more
 /// thread, until one of them closes.
-fn start_plain(pipe: Arc<SeqPacket>, bridge: Arc<OpenFile>) {
+fn start_plain(pipe: Arc<SeqPacket>, bridge: Arc<OpenFile>, kind: Kind) {
     let (p, b) = (pipe.clone(), bridge.clone());
-    if spawn("lx-hostsock-rd", move || read_loop(&p, &b)).is_ok() {
+    if spawn("lx-hostsock-rd", move || read_loop(&p, &b, kind)).is_ok() {
         write_loop(&pipe, &bridge);
     }
 }
 
-fn read_loop(pipe: &SeqPacket, bridge: &OpenFile) {
+/// The bytes and the descriptor of a message of a [`Kind::Stream`]; `None`
+/// for one that brings nothing.
+fn of_stream(m: &[u8]) -> Option<(&[u8], SendAnc)> {
+    match m.split_first()? {
+        (&BYTES, rest) => Some((rest, SendAnc::default())),
+        (&PASSED, rest) => {
+            let (number, bytes) = rest.split_first_chunk::<16>()?;
+            let (handle, kind) = TAKER.get()?(u128::from_le_bytes(*number))?;
+            let fds = vec![adopt_file(handle, kind)];
+            Some((bytes, SendAnc { fds }))
+        }
+        _ => None,
+    }
+}
+
+fn read_loop(pipe: &SeqPacket, bridge: &OpenFile, kind: Kind) {
     let s = bridge_socket(bridge);
     loop {
         match pipe.recv(None) {
             Ok(m) => {
-                if s.send(bridge, &m, SendAnc::default(), None, MSG_NOSIGNAL)
-                    .is_err()
-                {
+                let (bytes, anc) = if kind == Kind::Stream {
+                    match of_stream(&m) {
+                        Some(([], _)) => continue,
+                        Some(p) => p,
+                        None => continue,
+                    }
+                } else {
+                    (&m[..], SendAnc::default())
+                };
+                if s.send(bridge, bytes, anc, None, MSG_NOSIGNAL).is_err() {
                     // The guest closed its end.
                     break;
                 }
@@ -685,6 +743,72 @@ mod tests {
         until(b, crate::linux::poll::POLLHUP);
         assert_eq!(recv(b).unwrap(), b"");
         FDS.close(b).unwrap();
+    }
+
+    static KEPT: Mutex<Option<OwnedHandle>> = Mutex::new(None);
+
+    #[test]
+    fn a_stream_from_sysd_and_what_it_passes() {
+        set_taker(|n| {
+            (n == 7)
+                .then(|| lock(&KEPT).take())?
+                .map(|h| (h, Kind::Stream))
+        });
+        let (host, remote) = SeqPacket::pair().unwrap();
+        let fd = adopt_handle(remote.into_handle(), Kind::Stream, true, 0).unwrap();
+        assert_eq!(export(&FDS.get(fd).unwrap()).unwrap().1, Kind::Stream);
+        host.send(b"\0\x01\0\0\0", Send::Block).unwrap();
+        host.send(b"\0hello world", Send::Block).unwrap();
+        // A stream: read in pieces of any size, over messages.
+        let mut got = Vec::new();
+        while got.len() < 15 {
+            let f = FDS.get(fd).unwrap();
+            let s = f.downcast::<Socket>().unwrap();
+            let r = s.recv(&f, 3, 0).unwrap();
+            assert!(!r.data.is_empty() && r.data.len() <= 3);
+            got.extend(r.data);
+        }
+        assert_eq!(got, b"\x01\0\0\0hello world");
+        send(fd, b"answer").unwrap();
+        let wait = Some(Duration::from_secs(2));
+        assert_eq!(host.recv(wait).unwrap(), b"answer");
+        // A connection it took, with the bytes that tell of it; a number
+        // that is not known (or was used) brings nothing.
+        let (far, near) = SeqPacket::pair().unwrap();
+        *lock(&KEPT) = Some(near.into_handle());
+        for n in [9u128, 7, 7] {
+            let mut m = vec![PASSED];
+            m.extend(n.to_le_bytes());
+            m.extend([n as u8; 28]);
+            host.send(&m, Send::Block).unwrap();
+        }
+        host.send(&[BYTES, 5], Send::Block).unwrap();
+        let f = FDS.get(fd).unwrap();
+        let s = f.downcast::<Socket>().unwrap();
+        let r = s.recv(&f, 64, 0).unwrap();
+        assert_eq!((r.data, r.fds.len()), (vec![7; 28], 1));
+        assert_eq!(s.recv(&f, 64, 0).unwrap().data, [5]);
+        let conn = FDS.insert(r.fds[0].clone(), true, 0).unwrap();
+        drop(r.fds);
+        far.send(b"\0from afar", Send::Block).unwrap();
+        assert_eq!(recv(conn).unwrap(), b"from afar");
+        // The listening one closes; the connection stays.
+        drop(f);
+        FDS.close(fd).unwrap();
+        assert!(host.recv(wait).is_err());
+        send(conn, b"still here").unwrap();
+        assert_eq!(far.recv(wait).unwrap(), b"still here");
+        // Closing from here wakes a reader.
+        let f = FDS.get(conn).unwrap();
+        std::thread::scope(|t| {
+            let r = t.spawn(|| recv(conn));
+            std::thread::sleep(Duration::from_millis(50));
+            f.downcast::<Socket>().unwrap().shutdown(SHUT_RDWR).unwrap();
+            assert_eq!(r.join().unwrap().unwrap(), b"");
+        });
+        assert!(far.recv(wait).is_err());
+        drop(f);
+        FDS.close(conn).unwrap();
     }
 
     fn queue(fd: i32, n: usize) {

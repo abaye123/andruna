@@ -157,6 +157,7 @@ fn main() {
     }
     configure(Config {
         user_data: args[1].clone().into(),
+        suffixes: true,
         parent,
         proxy: Default::default(),
     });
@@ -173,6 +174,7 @@ fn main() {
                 clip: None,
                 main: true,
                 holes: Vec::new(),
+                window: 0,
             },
             settings: Settings {
                 javascript: true,

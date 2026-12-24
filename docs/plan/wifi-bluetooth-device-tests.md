@@ -1,4 +1,6 @@
-# Tests with real devices: Wi-Fi
+# Tests with real devices: Wi-Fi and Bluetooth
+
+Two parts, each on its own: Wi-Fi first, then [Bluetooth](#bluetooth).
 
 What only a real adapter and a real device can show (ADR 0267). About 15
 minutes. Do it when the PC's connection may stop for a while. Write down for
@@ -44,3 +46,54 @@ setup mode, with its Android app installed in Andruna.
 ## Without Wi-Fi
 14. Turn Wi-Fi off in Windows: the app says that Wi-Fi is off, and a setup
     fails with a message, without a window.
+
+# Bluetooth
+
+What only a real radio and real devices can show (ADR 0268). About 20
+minutes. Pairings that you make here can be removed in Windows' settings.
+
+You need: a PC with Bluetooth, an Android phone, headphones already paired
+with Windows, and if there is one a serial device (a scale, a printer, an
+OBD adapter, a board with an HC-05). Install an app for serial Bluetooth
+("Bluetooth terminal") in Andruna, and the same one on the phone.
+
+## Finding and pairing
+1. Open the app in Andruna and start a search. Android's question about
+   nearby devices comes; choose "Don't allow": nothing is found.
+2. Allow it on the app's page. Make the phone or the device visible and
+   search again: it appears with its name, and the search ends by itself
+   within about 15 seconds.
+3. Choose it to pair. Windows' own window opens; cancel: the app says it is
+   not paired. Again, and confirm (some devices want 0000 or 1234): the app
+   shows it as paired, and so do Windows' settings.
+
+## As a client
+4. Connect to the serial device, or to the phone with its app waiting for a
+   connection. Send text both ways; all of it arrives.
+5. Send a long text (a page or more): complete and in order.
+6. Disconnect in the app: the other side shows it. Connect again: it works
+   at once.
+7. Turn the device off, or walk away with it, while connected: within about
+   half a minute the app says the connection ended.
+8. Connect while the device is off: an error within about half a minute.
+   Again, and press Back while it tries: the app does not hang.
+
+## As a server
+9. Let the app in Andruna wait for connections and connect from the phone.
+   **Note whether the phone finds the service.** Send text both ways.
+10. Close the app's window. The phone shows that the connection ended, and
+    cannot connect again.
+
+## Headphones
+11. With the headphones off, open an app that shows them (or a player that
+    says what it plays on): not connected.
+12. Turn them on, wait until Windows plays through them, and look again
+    after 10 seconds: connected. **Note whether the headset (calls) profile
+    also shows as connected**, before and during a call or recording.
+13. Turn on a paired phone that is no headset: it does not show as
+    headphones.
+
+## The radio
+14. While connected, turn Bluetooth off in Windows: the connection ends, the
+    app says Bluetooth is off, and a new connection fails at once. Turn it on
+    and connect again.

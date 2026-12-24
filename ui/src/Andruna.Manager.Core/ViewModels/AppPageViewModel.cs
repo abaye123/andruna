@@ -36,6 +36,7 @@ public sealed class AppPageViewModel : ObservableObject
     private bool _clearing;
     private readonly WindowSizeStore _windows;
     private readonly JoystickStore _joystick;
+    private readonly TaskWindowsStore _taskWindows;
     private readonly OpenByDefaultStore _defaults;
     private LocationSettings? _location;
     private bool _requestsLocation;
@@ -65,6 +66,7 @@ public sealed class AppPageViewModel : ObservableObject
         _permissionsNote = strings.Get("AppPermissionsLoading");
         _windows = new WindowSizeStore(services.Paths.System);
         _joystick = new JoystickStore(services.Paths.System);
+        _taskWindows = new TaskWindowsStore(services.Paths.System);
         _defaults = new OpenByDefaultStore(services.Paths.System);
     }
 
@@ -399,6 +401,25 @@ public sealed class AppPageViewModel : ObservableObject
     {
         Try(() => _windows.ResetSaved(PackageName));
         RaiseSavedSize();
+    }
+
+    /// <summary>
+    /// The app's documents open in windows of their own (ADR 0270), as they do by default; false:
+    /// in the app's one window. The app takes a change when it starts next.
+    /// </summary>
+    public bool SeveralWindows
+    {
+        get => _taskWindows.Several(PackageName);
+        set
+        {
+            if (value == SeveralWindows)
+            {
+                return;
+            }
+
+            Try(() => _taskWindows.Save(PackageName, value), "AppSeveralWindowsFailedTitle");
+            OnPropertyChanged();
+        }
     }
 
     /// <summary>
@@ -1201,7 +1222,7 @@ public sealed class AppPageViewModel : ObservableObject
                      nameof(Title), nameof(VersionText), nameof(SizeText), nameof(InstalledText), nameof(IconPath), nameof(HasIcon),
                      nameof(IsInstalled), nameof(CanOpen), nameof(CanPin), nameof(CanUninstall), nameof(CanClearData),
                      nameof(WindowSizeIndex), nameof(HasSavedWindowSize), nameof(SavedWindowSizeText),
-                     nameof(HasDefaults), nameof(DefaultsText),
+                     nameof(SeveralWindows), nameof(HasDefaults), nameof(DefaultsText),
                      nameof(JoystickOn), nameof(JoystickWasd), nameof(JoystickRadius), nameof(HasJoystickAnchor),
                      nameof(JoystickAnchorText),
                  })

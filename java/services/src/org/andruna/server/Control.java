@@ -19,7 +19,7 @@ import java.util.Map;
  * standard output through {@link #reply}.
  *
  * <pre>
- * andruna-system 3
+ * andruna-system 4
  * display &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * package &lt;name&gt; &lt;uid&gt; &lt;permission,...|-&gt; [&lt;rationale,...|-&gt; [&lt;app op,...&gt;]]
  * launch &lt;seq&gt; &lt;package&gt; &lt;process&gt; &lt;uid&gt; &lt;activity|-&gt; [background]
@@ -37,6 +37,10 @@ import java.util.Map;
  * package-reset &lt;package&gt; cleared|removed
  * process-exit &lt;run&gt; &lt;seq&gt; &lt;code&gt; &lt;cause&gt; &lt;text...|-&gt;
  * start-failed &lt;package&gt; &lt;process&gt; &lt;reason...&gt;
+ * process-limits &lt;cached&gt; &lt;cached per app&gt; &lt;cached memory&gt;
+ * process-windows own|main (whether activities of another process than the
+ *     main one run in it, in a window of its own, ADR 0262)
+ * process-memory &lt;run&gt; &lt;bytes&gt;
  * window-opened &lt;run&gt; &lt;activity|-&gt;
  * package-changed &lt;package&gt;
  * </pre>
@@ -92,7 +96,7 @@ import java.util.Map;
  */
 public final class Control {
     private static final String TAG = "AndrunaControl";
-    public static final int VERSION = 3;
+    public static final int VERSION = 4;
     public static final String REPLY_PREFIX = "@andruna ";
 
     /** The networks apps have (sysd's {@code network} line); null before it. */
@@ -568,8 +572,26 @@ public final class Control {
         /** {@code activity} is null for the launcher activity. */
         void onWindowOpened(ProcessRun run, String activity);
 
+        /** The further window {@code run}, which the system server asked for, does not come. */
+        void onWindowRefused(ProcessRun run, String reason);
+
+        /** The window {@code run} is gone. */
+        void onWindowClosed(ProcessRun run);
+
+        /** Whether tasks of {@code packageName} have windows of their own (ADR 0270). */
+        void onTaskWindows(String packageName, boolean several);
+
         /** Windows is short of memory, or not any more. */
         void onLowMemory(boolean low);
+
+        /** How many processes nobody needs are kept (ADR 0262). */
+        void onProcessLimits(ProcessRanking.Limits limits);
+
+        /** Whether each process shows its activities in a window of its own (ADR 0262). */
+        void onOwnWindows(boolean own);
+
+        /** The private memory of {@code run}, which became cached. */
+        void onProcessMemory(ProcessRun run, long bytes);
     }
 
     /** The app processes that attached and did not end, by process id. */
@@ -579,24 +601,25 @@ public final class Control {
         return mRuns;
     }
 
-    /** The key of a package's main process ({@link Packages#mainProcess}). */
-    private volatile java.util.function.Function<String, ProcessKey> mMainProcess =
-            pkg -> new ProcessKey(pkg, pkg);
-
-    /** {@code f} reads the package, which can ask this object under a lock of its own. */
-    void setMainProcess(java.util.function.Function<String, ProcessKey> f) {
-        mMainProcess = f;
-    }
-
-    /** Not with this object locked: see {@link #setMainProcess}. */
-    private ProcessKey mainProcess(String packageName) {
-        return packageName != null ? mMainProcess.apply(packageName) : null;
-    }
-
     private volatile ProcessListener mProcessListener;
 
     void setProcessListener(ProcessListener l) {
         mProcessListener = l;
+    }
+
+    private volatile java.util.function.IntConsumer mExitListener;
+
+    /** Hears the id of every app process that ended, also of one that never attached. */
+    void setExitListener(java.util.function.IntConsumer l) {
+        mExitListener = l;
+    }
+
+    private final List<java.util.function.Consumer<ProcessRun>> mWindowClosedListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** {@code l} hears of every task window that is gone, with this object locked. */
+    void addWindowClosedListener(java.util.function.Consumer<ProcessRun> l) {
+        mWindowClosedListeners.add(l);
     }
 
     /** Where {@code process-exit} lines go; written out when the channel closes. */
@@ -631,6 +654,10 @@ public final class Control {
             l.onProcessExit(run, w[6], attached);
         }
         mRuns.ended(run.pid, seq);
+        java.util.function.IntConsumer ended = mExitListener;
+        if (ended != null) {
+            ended.accept(run.pid);
+        }
         return true;
     }
 
@@ -833,12 +860,13 @@ public final class Control {
     private boolean mFeaturesKnown;
     private DisplaySpec mDisplay;
     private boolean mHello;
-    private final Map<ProcessKey, DisplaySpec> mTaskDisplays = new HashMap<>();
-    private final Map<ProcessKey, TaskConfig> mTaskConfigs = new HashMap<>();
-    /** Task configuration lines received per process ("none" included). */
-    private final Map<ProcessKey, Integer> mTaskConfigCount = new HashMap<>();
+    // By window, whichever run of its process it is of (ProcessRun.anyRun).
+    private final Map<ProcessRun, DisplaySpec> mTaskDisplays = new HashMap<>();
+    private final Map<ProcessRun, TaskConfig> mTaskConfigs = new HashMap<>();
+    /** Task configuration lines received per window ("none" included). */
+    private final Map<ProcessRun, Integer> mTaskConfigCount = new HashMap<>();
     /** How Windows shows the task windows. */
-    private final Map<ProcessKey, Shown> mWindowStates = new HashMap<>();
+    private final Map<ProcessRun, Shown> mWindowStates = new HashMap<>();
 
     /** How Windows shows the task window of the process {@code pid}, 0 before it has one. */
     private static final class Shown {
@@ -1063,7 +1091,7 @@ public final class Control {
                 } catch (NumberFormatException e) {
                     return false;
                 }
-                mTaskDisplays.put(run.key, d);
+                mTaskDisplays.put(run.anyRun(), d);
             }
             for (TaskListener l : listeners()) {
                 l.onTaskDisplay(run, d);
@@ -1115,6 +1143,65 @@ public final class Control {
             }
             return true;
         }
+        if (w.length > 0 && w[0].equals("process-limits")) {
+            ProcessListener l = mProcessListener;
+            if (w.length != 4) {
+                return false;
+            }
+            ProcessRanking.Limits limits = new ProcessRanking.Limits(Integer.parseInt(w[1]),
+                    Integer.parseInt(w[2]), Long.parseLong(w[3]));
+            if (l != null) {
+                l.onProcessLimits(limits);
+            }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("process-windows")) {
+            ProcessListener l = mProcessListener;
+            if (w.length != 2 || !(w[1].equals("own") || w[1].equals("main"))) {
+                return false;
+            }
+            if (l != null) {
+                l.onOwnWindows(w[1].equals("own"));
+            }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("task-windows")) {
+            ProcessListener l = mProcessListener;
+            if (w.length != 3 || !(w[2].equals("one") || w[2].equals("several"))) {
+                return false;
+            }
+            if (l != null) {
+                l.onTaskWindows(w[1], w[2].equals("several"));
+            }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("window-refused")) {
+            ProcessListener l = mProcessListener;
+            if (w.length != 5) {
+                return false;
+            }
+            try {
+                ProcessRun run = ProcessRun.parse(w, 1);
+                if (l != null) {
+                    l.onWindowRefused(run, w[4]);
+                }
+            } catch (NumberFormatException e) {
+                return false;
+            }
+            return true;
+        }
+        if (w.length > 0 && w[0].equals("process-memory")) {
+            ProcessListener l = mProcessListener;
+            if (w.length != 5) {
+                return false;
+            }
+            ProcessRun run = new ProcessRun(new ProcessKey(w[1], w[2]), Integer.parseInt(w[3]));
+            long bytes = Long.parseLong(w[4]);
+            if (l != null) {
+                l.onProcessMemory(run, bytes);
+            }
+            return true;
+        }
         if (w.length > 0 && w[0].equals("window-opened")) {
             ProcessListener l = mProcessListener;
             if (w.length != 5) {
@@ -1141,12 +1228,12 @@ public final class Control {
                     run = ProcessRun.parse(w, 1);
                     if (!(w.length == 5 && w[4].equals("none"))) {
                         c = TaskConfig.parse(w, 4);
-                        mTaskConfigs.put(run.key, c);
+                        mTaskConfigs.put(run.anyRun(), c);
                     }
                 } catch (NumberFormatException e) {
                     return false;
                 }
-                mTaskConfigCount.merge(run.key, 1, Integer::sum);
+                mTaskConfigCount.merge(run.anyRun(), 1, Integer::sum);
             }
             for (TaskListener l : listeners()) {
                 if (c != null) {
@@ -1161,7 +1248,7 @@ public final class Control {
             return applyWindowState(w);
         }
         if (w.length > 0 && w[0].equals("close-request")) {
-            if (w.length != 5) {
+            if (w.length != 4) {
                 return false;
             }
             ProcessRun run;
@@ -1296,7 +1383,7 @@ public final class Control {
     private boolean applyWindowState(String[] w) {
         Lifecycle.Window state = null;
         for (Lifecycle.Window s : Lifecycle.Window.values()) {
-            if (w.length == 6 && s.name().toLowerCase(java.util.Locale.ROOT).equals(w[5])) {
+            if (w.length == 5 && s.name().toLowerCase(java.util.Locale.ROOT).equals(w[4])) {
                 state = s;
             }
         }
@@ -1310,7 +1397,7 @@ public final class Control {
             return false;
         }
         synchronized (this) {
-            mWindowStates.put(run.key, new Shown(run.pid, state));
+            mWindowStates.put(run.anyRun(), new Shown(run.pid, state));
         }
         for (TaskListener l : listeners()) {
             l.onWindowState(run, state);
@@ -1517,7 +1604,8 @@ public final class Control {
                     long seq = Long.parseLong(w[1]);
                     String activity = w[5].equals("-") ? null : w[5];
                     int uid = Integer.parseInt(w[4]);
-                    if (!mPackages.containsKey(w[2])) {
+                    if (!mPackages.containsKey(w[2])
+                            && !android.os.Process.isIsolatedUid(uid)) {
                         mPackages.put(w[2], new Pkg(w[2], uid, new ArrayList<>()));
                     }
                     mLaunches.add(seq, uid,
@@ -1590,13 +1678,32 @@ public final class Control {
                 }
                 case "window-closed": {
                     ProcessRun run = ProcessRun.parse(w, 1);
-                    Shown shown = mWindowStates.get(run.key);
+                    ProcessRun window = run.anyRun();
+                    Shown shown = mWindowStates.get(window);
                     // Not that of the next process's window.
                     if (shown != null && (shown.pid == 0 || shown.pid == run.pid)) {
-                        mWindowStates.remove(run.key);
+                        mWindowStates.remove(window);
                     }
-                    return TaskWindows.INSTANCE.apply(w);
+                    WindowSession.KEYBOARD.closed(run);
+                    for (java.util.function.Consumer<ProcessRun> l : mWindowClosedListeners) {
+                        l.accept(run);
+                    }
+                    if (run.window != AppWindows.FIRST) {
+                        // Its number is not used again.
+                        mTaskDisplays.remove(window);
+                        mTaskConfigs.remove(window);
+                        mTaskConfigCount.remove(window);
+                    }
+                    boolean taken = TaskWindows.INSTANCE.apply(w);
+                    ProcessListener l = mProcessListener;
+                    if (taken && l != null) {
+                        l.onWindowClosed(run);
+                    }
+                    return taken;
                 }
+                case "keyboard":
+                    // Windows' touch keyboard (ADR 0271).
+                    return WindowSession.KEYBOARD.apply(w);
                 case "window":
                 case "input-channel":
                 case "surface":
@@ -1740,44 +1847,65 @@ public final class Control {
         return mDisplay;
     }
 
-    /** The monitor of the main process's task window, else the primary display. */
-    public DisplaySpec displayFor(String packageName) {
-        return displayFor(mainProcess(packageName));
+    /** What {@code all} has for the first window of the process {@code key} that is in it. */
+    private static <V> V firstOf(Map<ProcessRun, V> all, ProcessKey key) {
+        V first = null;
+        int number = Integer.MAX_VALUE;
+        for (Map.Entry<ProcessRun, V> e : all.entrySet()) {
+            if (e.getKey().key.equals(key) && e.getKey().window < number) {
+                number = e.getKey().window;
+                first = e.getValue();
+            }
+        }
+        return first;
     }
 
-    /** The monitor of the process's task window, else the primary display. */
+    /** The monitor of the process's first task window, else the primary display. */
     synchronized DisplaySpec displayFor(ProcessKey key) {
-        DisplaySpec d = key != null ? mTaskDisplays.get(key) : null;
+        DisplaySpec d = key != null ? firstOf(mTaskDisplays, key) : null;
         return d != null ? d : mDisplay;
     }
 
-    /** The configuration of the main process's task window, or null when it has none. */
-    public TaskConfig taskConfig(String packageName) {
-        return taskConfig(mainProcess(packageName));
+    /** The monitor of the task window {@code run}, else the primary display. */
+    synchronized DisplaySpec displayFor(ProcessRun run) {
+        DisplaySpec d = mTaskDisplays.get(run.anyRun());
+        return d != null ? d : displayFor(run.key);
     }
 
-    /** The configuration of the process's task window, or null when it has none. */
+    /** The configuration of the process's first task window, or null when it has none. */
     synchronized TaskConfig taskConfig(ProcessKey key) {
-        return mTaskConfigs.get(key);
+        return key != null ? firstOf(mTaskConfigs, key) : null;
     }
 
-    /** How many task configuration lines arrived for the process. */
-    synchronized int taskConfigCount(ProcessKey key) {
-        return mTaskConfigCount.getOrDefault(key, 0);
+    /** The configuration of the task window {@code run}, or null when it has none. */
+    synchronized TaskConfig taskConfig(ProcessRun run) {
+        return mTaskConfigs.get(run.anyRun());
+    }
+
+    /** How many task configuration lines arrived for the window {@code run}. */
+    synchronized int taskConfigCount(ProcessRun run) {
+        return mTaskConfigCount.getOrDefault(run.anyRun(), 0);
     }
 
     /**
-     * How Windows shows the task window of the package's main process;
-     * visible until sysd said so, and without a window.
+     * How Windows shows the task window {@code run}; visible until sysd said
+     * so, and without a window.
      */
-    Lifecycle.Window windowState(String packageName) {
-        return windowState(mainProcess(packageName));
+    synchronized Lifecycle.Window windowState(ProcessRun run) {
+        Shown s = mWindowStates.get(run.anyRun());
+        return s != null ? s.state : Lifecycle.Window.VISIBLE;
     }
 
-    /** {@link #windowState(String)} of one process. */
+    /** The most visible state of the windows of the process {@code key}. */
     synchronized Lifecycle.Window windowState(ProcessKey key) {
-        Shown s = mWindowStates.get(key);
-        return s != null ? s.state : Lifecycle.Window.VISIBLE;
+        Lifecycle.Window best = null;
+        for (Map.Entry<ProcessRun, Shown> e : mWindowStates.entrySet()) {
+            Lifecycle.Window w = e.getValue().state;
+            if (e.getKey().key.equals(key) && (best == null || w.compareTo(best) < 0)) {
+                best = w;
+            }
+        }
+        return best != null ? best : Lifecycle.Window.VISIBLE;
     }
 
     /** How long {@link #end} waits for the disk; less than sysd waits (SERVER_WAIT). */

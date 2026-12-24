@@ -38,6 +38,10 @@ pub struct Bounds {
     /// they show, as the view's window is above all composed content.
     #[serde(default)]
     pub holes: Vec<[i32; 4]>,
+    /// The number of the process's task window the view is in (ADR 0270);
+    /// 0 when no window shows it.
+    #[serde(default)]
+    pub window: u32,
 }
 
 fn yes() -> bool {
@@ -180,6 +184,10 @@ impl Default for Settings {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Command {
+    /// The data directory suffix of this process, before its first view.
+    Profile {
+        suffix: String,
+    },
     /// A new view. `language` is the app's locale (BCP 47), used for the
     /// environment when this is the first view.
     #[serde(rename_all = "camelCase")]
@@ -643,6 +651,7 @@ mod tests {
                     clip: None,
                     main: true,
                     holes: Vec::new(),
+                    window: 0,
                 },
                 settings: Settings {
                     javascript: true,

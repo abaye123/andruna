@@ -146,6 +146,11 @@ protected:
     }
 };
 
+// The last setImeVisibility the client got: 1 show, 0 hide, -1 none.
+static std::atomic<int> gKeyboard{-1};
+// The startInputSeq of its last onStartInputResult.
+static std::atomic<int> gStarted{0};
+
 // InputMethodManager's IInputMethodClient, as its stub reads the calls.
 class FakeClient : public BBinder {
 protected:
@@ -180,6 +185,13 @@ protected:
                    "channel=%d id=%s sequence=%d suppress=%d startInputSeq=%d rest=%zu\n",
                    f, nonNull, result, method ? "set" : "null", a11y, channel,
                    id ? id : "null", sequence, suppress, seq, data.dataAvail());
+            gStarted = seq;
+        } else if (code == TRANSACTION_setImeVisibility) {
+            const bool visible = data.readBool();
+            const int32_t token = data.readInt32();  // ImeTracker.Token
+            printf("CLIENT setImeVisibility flags=%s visible=%d token=%d rest=%zu\n", f, visible,
+                   token, data.dataAvail());
+            gKeyboard = visible ? 1 : 0;
         } else {
             printf("CLIENT code%u\n", code);
         }
@@ -392,29 +404,69 @@ int main(int argc, char** argv) {
         d.writeInt32(0);
         if (!call(imm, input_method_manager::TRANSACTION_addClient, d, &r)) return 1;
     }
-    {
-        // startInputOrWindowGainedFocus, as InputMethodManager calls it for
-        // a focused editor (EditorInfo left null here).
+    // startInputOrWindowGainedFocus, as InputMethodManager calls it for
+    // a focused editor (EditorInfo left null here).
+    int32_t seq = 0;
+    auto startInput = [&](const sp<IBinder>& window, int32_t flags, int32_t mode,
+                          int32_t windowFlags, int32_t sdk, bool requested) {
         Parcel d, r;
         d.writeInterfaceToken(String16(kImm));
         d.writeInt32(1);                    // startInputReason
         d.writeStrongBinder(client);        // client
-        d.writeStrongBinder(sp<BBinder>::make());  // windowToken
-        d.writeInt32(0);                    // startInputFlags
-        d.writeInt32(0);                    // softInputMode
-        d.writeInt32(0);                    // windowFlags
+        d.writeStrongBinder(window);        // windowToken
+        d.writeInt32(flags);                // startInputFlags
+        d.writeInt32(mode);                 // softInputMode
+        d.writeInt32(windowFlags);          // windowFlags
         d.writeInt32(0);                    // editorInfo: null
         d.writeStrongBinder(editor);        // inputConnection
         d.writeStrongBinder(nullptr);       // accessibility connection
         d.writeStrongBinder(nullptr);       // computer control connection
-        d.writeInt32(36);                   // targetSdkVersion
+        d.writeInt32(sdk);                  // targetSdkVersion
         d.writeInt32(0);                    // userId
         d.writeInt32(1);                    // ResultReceiver, non-null
         d.writeStrongBinder(sp<BBinder>::make());
-        d.writeInt32(0);                    // imeRequestedVisible
-        d.writeInt32(1);                    // startInputSeq
-        if (!call(imm, input_method_manager::TRANSACTION_startInputOrWindowGainedFocus, d, &r)) {
-            return 1;
+        d.writeInt32(requested ? 1 : 0);    // imeRequestedVisible
+        d.writeInt32(++seq);                // startInputSeq
+        return call(imm, input_method_manager::TRANSACTION_startInputOrWindowGainedFocus, d, &r);
+    };
+    // Flags that do not focus: the keyboard stays as it is.
+    sp<IBinder> first = sp<BBinder>::make();
+    if (!startInput(first, 2, 0, 0, 36, false)) return 1;
+    {
+        // What softInputMode says of the on-screen keyboard (ADR 0271):
+        // the client hears it before the result of the same start.
+        const int32_t kFocus = 1 | 2 | 8;  // VIEW_HAS_FOCUS, IS_TEXT_EDITOR, WINDOW_GAINED_FOCUS
+        const int32_t kNoEditor = 1 | 8, kForward = 0x100;
+        const int32_t kResize = 0x10, kAltFocusable = 0x20000;
+        const struct {
+            const char* name;
+            bool other;  // another window than the last
+            int32_t flags, mode, windowFlags, sdk;
+            bool requested;
+        } cases[] = {
+                {"visible-forward", true, kFocus, 4 | kForward, 0, 36, false},
+                {"visible-back", true, kFocus, 4, 0, 36, false},
+                {"visible-no-editor", true, kNoEditor, 4 | kForward, 0, 36, false},
+                {"visible-no-editor-old-app", true, kNoEditor, 4 | kForward, 0, 27, false},
+                {"always-visible-back", true, kFocus, 5, 0, 36, false},
+                {"always-visible-same-window", false, kFocus, 5, 0, 36, false},
+                {"hidden-forward", true, kFocus, 2 | kForward, 0, 36, false},
+                {"always-hidden", true, kFocus, 3 | kForward | kResize, 0, 36, false},
+                {"unspecified-forward", true, kFocus, kForward | kResize, 0, 36, false},
+                {"unspecified-back", true, kFocus, kResize, 0, 36, false},
+                {"unspecified-no-editor", true, kNoEditor, kForward, 0, 36, false},
+                {"unspecified-popup", true, kNoEditor, 0, kAltFocusable, 36, false},
+                {"same-window-no-editor", false, kNoEditor, 1, 0, 36, false},
+                {"unchanged-no-editor-requested", true, kNoEditor, 1, 0, 36, true},
+        };
+        sp<IBinder> window = first;
+        for (const auto& c : cases) {
+            if (c.other) window = sp<BBinder>::make();
+            gKeyboard = -1;
+            if (!startInput(window, c.flags, c.mode, c.windowFlags, c.sdk, c.requested)) return 1;
+            for (int i = 0; i < 500 && gStarted.load() != seq; i++) usleep(10000);
+            const int k = gKeyboard.load();
+            printf("SOFT_INPUT %s=%s\n", c.name, k < 0 ? "nothing" : k ? "show" : "hide");
         }
     }
     {

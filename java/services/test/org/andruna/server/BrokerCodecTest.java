@@ -63,7 +63,8 @@ public final class BrokerCodecTest {
                         name + ": fields");
             }
             if (name.equals("call.drag_start")) {
-                check(m.kind == BrokerCodec.DRAG_START && m.drag == BrokerCodec.OWN_DRAG + 1
+                check(m.kind == BrokerCodec.DRAG_START
+                        && m.process.equals("com.example.notes:mail") && m.drag == BrokerCodec.OWN_DRAG + 1
                         && m.device == 4 && m.pointer == 1 && m.shadow == 9 && m.x == -3
                         && m.y == 40 && m.perMille == 707, name + ": fields");
             }
@@ -76,7 +77,8 @@ public final class BrokerCodecTest {
             }
             if (name.equals("notice.drag_enter")) {
                 check(m.kind == BrokerCodec.DRAG && m.action == BrokerCodec.DRAG_ENTER
-                        && m.name.equals("com.example.notes") && m.x == -3 && m.y == 640
+                        && m.name.equals("com.example.notes")
+                        && m.process.equals("com.example.notes:mail") && m.x == -3 && m.y == 640
                         && m.clip.items.isEmpty() && m.clip.mimeTypes.size() == 1,
                         name + ": fields");
             }

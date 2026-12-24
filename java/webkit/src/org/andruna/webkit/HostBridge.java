@@ -154,6 +154,19 @@ final class HostBridge {
 
     private static synchronized void start() {
         if (sReader != null) return;
+        // The suffix cannot change any more: WebView refuses it once a
+        // provider is there.
+        String suffix = Provider.dataDirectorySuffix();
+        DataDirLock.take(suffix);
+        if (suffix != null) {
+            JSONObject c = op("profile");
+            try {
+                c.put("suffix", suffix);
+            } catch (JSONException e) {
+                throw new IllegalStateException(e);
+            }
+            nativeCall(c.toString().getBytes(StandardCharsets.UTF_8), null);
+        }
         sMain = new Handler(Looper.getMainLooper());
         HandlerThread bridge = new HandlerThread("JavaBridge");
         bridge.start();

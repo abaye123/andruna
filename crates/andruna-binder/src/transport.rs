@@ -50,6 +50,10 @@ pub mod op {
     pub const THREAD_EXIT: u32 = 7;
     /// `a`: thread id. Reply `x`: 1 if the thread has work.
     pub const HAS_WORK: u32 = 8;
+    /// `a`, `b`: the number (low and high half) under which sysd keeps a
+    /// handle for this process's uid. Reply: `x` the handle, `y` its kind.
+    /// Once.
+    pub const TAKE: u32 = 9;
 }
 
 /// The control protocol version.

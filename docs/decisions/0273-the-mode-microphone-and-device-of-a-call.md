@@ -30,7 +30,8 @@ on Android.
   offers ways to notice that; Andruna shows no sign of a mute yet (quality
   debt), so a user whose calling app crashed would have a silent microphone
   in every other app and nothing to find the reason by. When two apps muted
-  it, it stays until both ended. It ends with the system server too.
+  it, it stays until both ended; of an app with several processes, until the
+  last of them ended (ADR 0262). It ends with the system server too.
 - **The mode** is that of the process that set one last. A process that ends
   or sets the normal mode gives it back to the one before. Apps can set
   ringing and communication; the modes of a phone call, of its redirection

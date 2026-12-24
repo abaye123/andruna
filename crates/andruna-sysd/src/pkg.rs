@@ -447,11 +447,10 @@ pub(crate) fn stop_and_wait_on(
     what: &str,
     cause: StopCause,
 ) -> Option<Response> {
-    if !supervisor.is_running(package) {
+    if supervisor.stop_for(package, cause).is_err() {
         // Nothing to stop.
         return None;
     }
-    let _ = supervisor.stop_for(package, cause);
     let until = Instant::now() + STOP_WAIT;
     while supervisor.is_running(package) {
         if Instant::now() > until {
@@ -619,6 +618,9 @@ pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
         }
         all
     } else {
+        // From before the stop until the data is gone: a process that
+        // started in between would keep some of it (ADR 0262).
+        let _held = ctx.store.hold_starts(package);
         if let Some(r) = stop_and_wait(ctx, package, "cleared", StopCause::DataCleared) {
             return r;
         }

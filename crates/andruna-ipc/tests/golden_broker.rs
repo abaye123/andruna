@@ -5,6 +5,7 @@
 //! `ANDRUNA_BLESS=1 cargo test -p andruna-ipc --test golden_broker`
 //! rewrites it after an intended change.
 
+use andruna_ipc::accessibility;
 use andruna_ipc::account;
 use andruna_ipc::broker::{
     Call, Caller, ChooseTarget, Clip, ClipImage, ClipItem, DocumentInfo, DownloadArea,
@@ -928,6 +929,30 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::MediaChanged),
         ),
         (
+            "call.accessibility_update",
+            64,
+            Message::Call(Call::AccessibilityUpdate {
+                caller: c.clone(),
+                window: 2,
+                update: Secret::new(accessibility::Update::Acted { seq: 5, done: true }.encode()),
+            }),
+        ),
+        (
+            "notice.accessibility",
+            0,
+            Message::Notice(Notice::Accessibility {
+                package: c.package.clone(),
+                pid: 4242,
+                window: 2,
+                request: Secret::new(accessibility::Request::Windows { seq: 1 }.encode()),
+            }),
+        ),
+        (
+            "notice.screen_reader",
+            0,
+            Message::Notice(Notice::ScreenReader { on: true }),
+        ),
+        (
             "call.drag_accept",
             170,
             Message::Call(Call::DragAccept {
@@ -941,6 +966,8 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             171,
             Message::Call(Call::DragStart {
                 caller: c.clone(),
+                process: "com.example.notes:mail".into(),
+                window: 1,
                 drag: OWN_DRAG + 1,
                 device: 4,
                 pointer: 1,
@@ -973,6 +1000,8 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Drag {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
+                process: format!("{}:mail", c.package),
+                window: 2,
                 step: DragStep::Enter {
                     x: -3,
                     y: 640,
@@ -989,6 +1018,8 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Drag {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
+                process: format!("{}:mail", c.package),
+                window: 2,
                 step: DragStep::Move { x: 12, y: 13 },
             }),
         ),
@@ -998,6 +1029,8 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Drag {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
+                process: format!("{}:mail", c.package),
+                window: 2,
                 step: DragStep::Leave,
             }),
         ),
@@ -1007,6 +1040,8 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Drag {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
+                process: format!("{}:mail", c.package),
+                window: 2,
                 step: DragStep::Drop {
                     x: 14,
                     y: 15,
@@ -1020,6 +1055,8 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             Message::Notice(Notice::Drag {
                 drag: 0x1_0000_0002,
                 package: c.package.clone(),
+                process: format!("{}:mail", c.package),
+                window: 2,
                 step: DragStep::End,
             }),
         ),

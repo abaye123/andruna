@@ -137,7 +137,7 @@ one Windows window per task, one DirectComposition visual per surface.
 - Vsync for Choreographer from the compositor clock of the monitor the
   window is on.
 - Freeform windowing config: window bounds (the client area below the
-  title bar, no insets: ADR 0163), density per monitor,
+  title bar, no insets: ADR 0163, but for the touch keyboard: ADR 0271), density per monitor,
   `resizeableActivity` and minimum sizes.
 - Splash, letterboxing, back button and title bar color (D-2 to D-4).
 
@@ -205,7 +205,7 @@ On WoA this crate is not used: arm64 code runs natively.
 | Location | `Windows.Devices.Geolocation` |
 | Sensors | `Windows.Devices.Sensors` (only sensors the PC really has) |
 | Wi-Fi networks | Windows' WLAN API, with temporary profiles ([ADR 0267](../decisions/0267-wifi-networks-for-apps.md)) |
-| Bluetooth | WinRT Bluetooth LE and RFCOMM APIs |
+| Bluetooth | WinRT for LE, discovery and paired devices; Winsock for RFCOMM and service records ([ADR 0268](../decisions/0268-classic-bluetooth-for-apps.md)) |
 | Biometrics | Windows Hello |
 | Passkeys / Credential Manager | Windows WebAuthn |
 | WebView | WebView2, behind Android's WebView API |

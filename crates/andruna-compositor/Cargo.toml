@@ -21,6 +21,8 @@ path = "src/bin/host.rs"
 version = "0.62"
 features = [
     "Foundation_Numerics",
+    # The touch keyboard's pane (src/sys/touch_keyboard.rs).
+    "UI_ViewManagement",
     "Win32_Devices_Display",
     "Win32_Foundation",
     "Win32_Globalization",
@@ -48,6 +50,7 @@ features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Variant",
+    "Win32_System_WinRT",
     "Win32_System_WindowsProgramming",
     "Win32_UI_Accessibility",
     "Win32_UI_Controls",
@@ -66,6 +69,8 @@ features = [
 windows-core = "0.62"
 # Matrix types of DirectComposition transforms.
 windows-numerics = "0.3"
+# The accessibility messages of the window channel (ADR 0269).
+andruna-ipc = { path = "../andruna-ipc" }
 # InputChannel ends (ADR 0053).
 andruna-seqpacket = { path = "../andruna-seqpacket" }
 # `producer::RemoteSurface` as an EGL window target (app processes).

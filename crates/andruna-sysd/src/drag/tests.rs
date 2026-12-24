@@ -4,8 +4,13 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::dialogs::Dialogs;
+use crate::processes::ProcessKey;
 
 const APP: &str = "com.example.notes";
+fn app() -> WindowKey {
+    WindowKey::first(ProcessKey::new(APP, APP))
+}
+
 const USER: Option<Source> = Some(Source {
     app_container: false,
     integrity: 0x2000,
@@ -34,6 +39,7 @@ impl Fixture {
                 drag,
                 package,
                 step,
+                ..
             } = n
             {
                 let _ = tx.lock().unwrap().send((drag, package, step));
@@ -102,13 +108,13 @@ fn only_a_program_with_the_users_rights_may_name_files() {
     let f = Fixture::new("source");
     let file = f.file("a.txt", "a");
     for who in [Some(s(true, 0x1000)), Some(s(false, 0x1000)), None] {
-        assert!(!f.drags.enter(APP, who, &of(&[&file]), (1, 1)));
-        assert!(!f.drags.drop_at(APP, who, &of(&[&file]), (1, 1)));
+        assert!(!f.drags.enter(&app(), who, &of(&[&file]), (1, 1)));
+        assert!(!f.drags.drop_at(&app(), who, &of(&[&file]), (1, 1)));
     }
     f.quiet();
     // One program enters, another drops.
-    assert!(f.drags.enter(APP, USER, &of(&[&file]), (1, 1)));
-    assert!(!f.drags.drop_at(APP, None, &of(&[&file]), (1, 1)));
+    assert!(f.drags.enter(&app(), USER, &of(&[&file]), (1, 1)));
+    assert!(!f.drags.drop_at(&app(), None, &of(&[&file]), (1, 1)));
     assert!(matches!(f.step(), DragStep::Enter { .. }));
     assert_eq!(f.step(), DragStep::End);
     f.quiet();
@@ -123,7 +129,7 @@ fn nothing_but_the_types_is_told_before_the_drop() {
         f.file("three.txt", "3"),
     ];
     let offer = of(&[&files[0], &files[1], &files[2]]);
-    assert!(f.drags.enter(APP, USER, &offer, (3, 4)));
+    assert!(f.drags.enter(&app(), USER, &offer, (3, 4)));
     let (id, package, step) = f.next();
     assert_eq!(package, APP);
     let DragStep::Enter { x: 3, y: 4, clip } = step else {
@@ -132,7 +138,7 @@ fn nothing_but_the_types_is_told_before_the_drop() {
     assert_eq!(clip.mime_types, ["image/png", "text/plain"]);
     assert!(clip.items.is_empty() && clip.label.is_empty() && clip.source.is_empty());
 
-    assert!(f.drags.drop_at(APP, USER, &offer, (5, 6)));
+    assert!(f.drags.drop_at(&app(), USER, &offer, (5, 6)));
     let (dropped, _, step) = f.next();
     let DragStep::Drop { x: 5, y: 6, clip } = step else {
         panic!("{step:?}");
@@ -163,13 +169,13 @@ fn text_and_html() {
         html: Some(crate::clipboard::html::encode("<b>bold</b>")),
         ..Offer::default()
     };
-    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    assert!(f.drags.enter(&app(), USER, &offer, (0, 0)));
     let DragStep::Enter { clip, .. } = f.step() else {
         panic!()
     };
     assert_eq!(clip.mime_types, ["text/plain", "text/html"]);
     assert!(clip.items.is_empty());
-    assert!(f.drags.drop_at(APP, USER, &offer, (0, 0)));
+    assert!(f.drags.drop_at(&app(), USER, &offer, (0, 0)));
     let DragStep::Drop { clip, .. } = f.step() else {
         panic!()
     };
@@ -202,17 +208,17 @@ fn what_is_not_taken() {
         (many, "too many files"),
         (text(&"x".repeat(MAX_TEXT + 1)), "too long a text"),
     ] {
-        assert!(!f.drags.enter(APP, USER, &offer, (0, 0)), "{why}");
+        assert!(!f.drags.enter(&app(), USER, &offer, (0, 0)), "{why}");
     }
     f.quiet();
     assert!(
         f.drags
-            .enter(APP, USER, &text(&"x".repeat(MAX_TEXT)), (0, 0))
+            .enter(&app(), USER, &text(&"x".repeat(MAX_TEXT)), (0, 0))
     );
     // A file that is gone at the drop fails it whole.
-    assert!(f.drags.enter(APP, USER, &of(&[&file]), (0, 0)));
+    assert!(f.drags.enter(&app(), USER, &of(&[&file]), (0, 0)));
     let gone = f.dir.join("gone.txt");
-    assert!(!f.drags.drop_at(APP, USER, &of(&[&file, &gone]), (0, 0)));
+    assert!(!f.drags.drop_at(&app(), USER, &of(&[&file, &gone]), (0, 0)));
     f.drags.end();
     let steps: Vec<DragStep> = std::iter::from_fn(|| {
         f.notices
@@ -232,43 +238,44 @@ fn what_is_not_taken() {
 fn the_views_answer_decides_what_windows_shows() {
     let f = Fixture::new("answer");
     let offer = text("t");
-    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    assert!(f.drags.enter(&app(), USER, &offer, (0, 0)));
     let id = f.next().0;
     assert!(
-        f.drags.over(APP, (0, 0)),
+        f.drags.over(&app(), (0, 0)),
         "taken until the app can have answered"
     );
     f.quiet();
     f.drags.accept(APP, id, false);
-    assert!(!f.drags.over(APP, (1, 0)));
+    assert!(!f.drags.over(&app(), (1, 0)));
     assert_eq!(f.step(), DragStep::Move { x: 1, y: 0 });
     f.drags.accept(APP, id, true);
-    assert!(f.drags.over(APP, (1, 0)));
+    assert!(f.drags.over(&app(), (1, 0)));
     // Another app, or another drag, does not answer for it.
-    f.drags.accept("com.example.other", id, false);
+    f.drags.accept("com.example.notes:mail", id, false);
     f.drags.accept(APP, id + 1, false);
-    assert!(f.drags.over(APP, (1, 0)));
+    assert!(f.drags.over(&app(), (1, 0)));
     // The answer goes with the window: back over it, the views are asked
     // again; and no answer in time is none.
-    f.drags.leave(APP);
-    assert!(!f.drags.over(APP, (1, 0)));
-    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    f.drags.leave(&app());
+    assert!(!f.drags.over(&app(), (1, 0)));
+    assert!(f.drags.enter(&app(), USER, &offer, (0, 0)));
     std::thread::sleep(ANSWER + Duration::from_millis(50));
-    assert!(!f.drags.over(APP, (0, 0)));
+    assert!(!f.drags.over(&app(), (0, 0)));
 }
 
 #[test]
 fn every_app_the_drag_came_over_hears_its_end_once() {
     let f = Fixture::new("apps");
     let offer = text("t");
-    let other = "com.example.other";
+    let other = "com.example.notes:mail";
+    let second = WindowKey::first(ProcessKey::new(other, other));
     assert!(!f.drags.is_over());
-    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    assert!(f.drags.enter(&app(), USER, &offer, (0, 0)));
     assert!(f.drags.is_over());
     // Without a leave in between.
-    assert!(f.drags.enter(other, USER, &offer, (0, 0)));
-    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
-    f.drags.leave(APP);
+    assert!(f.drags.enter(&second, USER, &offer, (0, 0)));
+    assert!(f.drags.enter(&app(), USER, &offer, (0, 0)));
+    f.drags.leave(&app());
     f.drags.end();
     f.drags.end();
     let id = f.next();
@@ -288,24 +295,25 @@ fn every_app_the_drag_came_over_hears_its_end_once() {
     let leaves = heard.iter().filter(|(_, s)| *s == DragStep::Leave).count();
     assert_eq!(leaves, 3);
     // The next one has another number.
-    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    assert!(f.drags.enter(&app(), USER, &offer, (0, 0)));
     assert!(f.next().0 > id.0);
 }
 
 #[test]
-fn what_is_over_one_app_does_not_reach_another() {
+fn what_is_over_one_window_does_not_reach_another() {
     let f = Fixture::new("other");
     let file = f.file("a.txt", "a");
     let offer = of(&[&file]);
-    let other = "com.example.other";
-    assert!(f.drags.enter(APP, USER, &offer, (0, 0)));
+    // Another window of the same app (ADR 0262).
+    let second = WindowKey::first(ProcessKey::new(APP, "com.example.notes:mail"));
+    assert!(f.drags.enter(&app(), USER, &offer, (0, 0)));
     assert!(matches!(f.step(), DragStep::Enter { .. }));
     // A late call of another window's drop target.
-    assert!(!f.drags.over(other, (1, 1)));
-    assert!(!f.drags.drop_at(other, USER, &offer, (1, 1)));
-    f.drags.leave(other);
+    assert!(!f.drags.over(&second, (1, 1)));
+    assert!(!f.drags.drop_at(&second, USER, &offer, (1, 1)));
+    f.drags.leave(&second);
     f.quiet();
-    assert!(f.drags.drop_at(APP, USER, &offer, (0, 0)));
+    assert!(f.drags.drop_at(&app(), USER, &offer, (0, 0)));
     let (_, package, step) = f.next();
     assert_eq!(package, APP);
     assert!(matches!(step, DragStep::Drop { .. }));
@@ -315,9 +323,9 @@ fn what_is_over_one_app_does_not_reach_another() {
 fn without_a_system_server_nothing_is_taken() {
     let f = Fixture::new("none");
     f.drags.set_sink(None);
-    assert!(!f.drags.enter(APP, USER, &text("t"), (0, 0)));
-    assert!(!f.drags.over(APP, (0, 0)));
-    assert!(!f.drags.drop_at(APP, USER, &text("t"), (0, 0)));
+    assert!(!f.drags.enter(&app(), USER, &text("t"), (0, 0)));
+    assert!(!f.drags.over(&app(), (0, 0)));
+    assert!(!f.drags.drop_at(&app(), USER, &text("t"), (0, 0)));
 }
 
 #[test]
@@ -326,6 +334,8 @@ fn of_moves_in_a_row_the_last_is_sent() {
     let n = |step| Notice::Drag {
         drag: 1,
         package: APP.into(),
+        process: APP.into(),
+        window: 1,
         step,
     };
     for s in [
@@ -361,9 +371,9 @@ impl Dragging {
 }
 
 impl Windows for Dragging {
-    fn start_drag(&self, package: &str, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
+    fn start_drag(&self, process: &WindowKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
         let n = drag - OWN_DRAG;
-        self.0.lock().unwrap().push(format!("{package} starts {n}"));
+        self.0.lock().unwrap().push(format!("{process} starts {n}"));
         (d.device != 9).then_some(d.hot)
     }
 
@@ -388,24 +398,24 @@ fn an_apps_own_drag_is_started_in_its_window_and_told_of_by_its_number() {
         per_mille: 707,
     };
     // Without windows there is no drag.
-    assert_eq!(f.drags.start(APP, OWN_DRAG + 1, &own(2)), None);
+    assert_eq!(f.drags.start(&app(), OWN_DRAG + 1, &own(2)), None);
     let windows = Arc::new(Dragging::default());
     let weak: Weak<Dragging> = Arc::downgrade(&windows);
     f.drags.set_windows(weak);
     // A number of a drag from Windows.
-    assert_eq!(f.drags.start(APP, 7, &own(2)), None);
+    assert_eq!(f.drags.start(&app(), 7, &own(2)), None);
     assert!(windows.log().is_empty());
-    assert_eq!(f.drags.start(APP, OWN_DRAG + 1, &own(9)), None);
-    assert_eq!(f.drags.start(APP, OWN_DRAG + 2, &own(2)), Some((4, 5)));
+    assert_eq!(f.drags.start(&app(), OWN_DRAG + 1, &own(9)), None);
+    assert_eq!(f.drags.start(&app(), OWN_DRAG + 2, &own(2)), Some((4, 5)));
     f.drags
-        .own(OWN_DRAG + 2, APP, DragStep::Move { x: 1, y: 2 });
-    f.drags.own(OWN_DRAG + 2, APP, DragStep::End);
-    let app = APP.to_string();
+        .own(OWN_DRAG + 2, &app(), DragStep::Move { x: 1, y: 2 });
+    f.drags.own(OWN_DRAG + 2, &app(), DragStep::End);
+    let package = APP.to_string();
     assert_eq!(
         f.next(),
-        (OWN_DRAG + 2, app.clone(), DragStep::Move { x: 1, y: 2 })
+        (OWN_DRAG + 2, package.clone(), DragStep::Move { x: 1, y: 2 })
     );
-    assert_eq!(f.next(), (OWN_DRAG + 2, app, DragStep::End));
+    assert_eq!(f.next(), (OWN_DRAG + 2, package, DragStep::End));
     f.drags.finish(OWN_DRAG + 2);
     assert_eq!(
         windows.log(),
@@ -423,9 +433,11 @@ fn an_apps_own_drag_is_started_in_its_window_and_told_of_by_its_number() {
 #[test]
 fn moves_are_joined_within_one_drag_only() {
     let (tx, rx) = channel();
-    let n = |drag, package: &str, step| Notice::Drag {
+    let n = |drag, process: &str, step| Notice::Drag {
         drag,
-        package: package.into(),
+        package: APP.into(),
+        process: process.into(),
+        window: 1,
         step,
     };
     let at = |x| DragStep::Move { x, y: 0 };
@@ -433,10 +445,10 @@ fn moves_are_joined_within_one_drag_only() {
         n(1, APP, at(1)),
         n(1, APP, at(2)),
         n(2, APP, at(3)),
-        n(2, "com.example.other", at(4)),
-        n(2, "com.example.other", at(5)),
-        n(2, "com.example.other", DragStep::Leave),
-        n(2, "com.example.other", at(6)),
+        n(2, "com.example.notes:mail", at(4)),
+        n(2, "com.example.notes:mail", at(5)),
+        n(2, "com.example.notes:mail", DragStep::Leave),
+        n(2, "com.example.notes:mail", at(6)),
     ] {
         tx.send(m).unwrap();
     }
@@ -451,9 +463,9 @@ fn moves_are_joined_within_one_drag_only() {
         [
             n(1, APP, at(2)),
             n(2, APP, at(3)),
-            n(2, "com.example.other", at(5)),
-            n(2, "com.example.other", DragStep::Leave),
-            n(2, "com.example.other", at(6)),
+            n(2, "com.example.notes:mail", at(5)),
+            n(2, "com.example.notes:mail", DragStep::Leave),
+            n(2, "com.example.notes:mail", at(6)),
         ]
     );
 }

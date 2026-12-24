@@ -8,6 +8,10 @@ use crate::uapi::*;
 
 const OBJ_SIZE: usize = core::mem::size_of::<flat_binder_object>();
 
+/// The most data and offsets of one transaction: the largest receive
+/// buffer libbinder maps. More fits in no receiver.
+const MAX_TRANSACTION: usize = 1 << 20;
+
 /// A packed write stream.
 #[derive(Debug, Default)]
 pub struct Packed {
@@ -68,6 +72,23 @@ pub unsafe fn pack(
             let os = usize::try_from(tr.offsets_size).map_err(|_| (EINVAL, start))?;
             if ds > 0x4000_0000 || os > 0x4000_0000 {
                 return Err((EINVAL, start));
+            }
+            if ds.saturating_add(os) > MAX_TRANSACTION {
+                // The driver fails such a transaction, not the call that
+                // writes it: the sender reads BR_FAILED_REPLY, and one that
+                // waits for this reply is told too. An offsets size that is
+                // no whole number of offsets has the broker do the same,
+                // without the data.
+                let bad = binder_transaction_data {
+                    data_size: 0,
+                    offsets_size: 1,
+                    ..tr
+                };
+                let at = out.bytes.len() - size;
+                write_at(&mut out.bytes, at, &bad);
+                out.bytes.resize(at + size + 8, 0);
+                out.ends.push((out.bytes.len(), pos));
+                continue;
             }
             let at = out.bytes.len();
             let dlen = align8(ds).unwrap();

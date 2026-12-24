@@ -559,7 +559,7 @@ fn an_app_process_owns_and_draws_its_task_window() {
     let watcher =
         andruna_sysd::hardening::watcher::Watcher::start(Some(Duration::from_millis(50))).unwrap();
     watcher.watch(&pkg.name, process.pid, None);
-    watcher.sanction(&pkg.name, h.0);
+    watcher.sanction(process.pid, h.0);
     post_syscommand(h, 0xF020); // SC_MINIMIZE
     let end = Instant::now() + Duration::from_secs(5);
     while !win::is_minimized(h) && Instant::now() < end {

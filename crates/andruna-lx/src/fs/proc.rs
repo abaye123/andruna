@@ -4,7 +4,8 @@
 //! ([`crate::properties`]).
 //!
 //! Present: `/proc/self` and `/proc/<pid>` (this process; for its child
-//! processes a small directory, [`child_node`]),
+//! processes and the app's other processes a small directory,
+//! [`other_node`]),
 //! `/proc/thread-self`, `/proc/<tid>` for each thread (not listed, as on
 //! Linux), and in them `exe`, `cmdline`, `comm`, `cwd`, `stat`, `statm`,
 //! `status`, `maps`, `smaps`, `smaps_rollup`, `mounts`, `mountinfo` ([`super::mounts`]), `fd/`
@@ -198,6 +199,12 @@ pub fn lookup(p: &LinuxPath) -> SysResult<Node> {
                 .iter()
                 .map(|c| entry(&c.to_string(), DT_DIR)),
         );
+        // So do the app's other processes (ADR 0262).
+        v.extend(
+            crate::sibling::views()
+                .iter()
+                .map(|s| entry(&s.pid.to_string(), DT_DIR)),
+        );
         return Ok(Node::Dir(v));
     };
     let file = |content: Vec<u8>| {
@@ -288,30 +295,88 @@ pub fn lookup(p: &LinuxPath) -> SysResult<Node> {
             process_node(pid, num(n).unwrap_or(pid), rest)
         }
         n => match num(n).and_then(|c| crate::child::view(c as i32)) {
-            Some(v) => child_node(&v, pid, rest),
-            None => Err(Errno::ENOENT),
+            Some(v) => other_node(&Other::child(&v, pid), rest),
+            None => match num(n).and_then(crate::sibling::view) {
+                Some(v) => other_node(&Other::sibling(v), rest),
+                None => Err(Errno::ENOENT),
+            },
         },
     }
 }
 
-/// `/proc/<pid>` of a child process (ADR 0225): what its parent knows of
-/// it, `cmdline`, `comm`, `stat` and `status`. Its other files are its
-/// own process's business and are `EACCES`, as Linux answers for files
-/// of another process that need more than the same user.
-fn child_node(v: &crate::child::View, ppid: u32, rest: &[&[u8]]) -> SysResult<Node> {
+/// What this process knows of another one that runs as the same user.
+struct Other {
+    pid: u32,
+    ppid: u32,
+    pgid: u32,
+    sid: u32,
+    uid: u32,
+    gid: u32,
+    comm: Vec<u8>,
+    cmdline: Vec<u8>,
+    ended: bool,
+}
+
+impl Other {
+    /// A child process (ADR 0225).
+    fn child(v: &crate::child::View, ppid: u32) -> Self {
+        let mut comm = v
+            .exe
+            .rsplit(|&b| b == b'/')
+            .next()
+            .unwrap_or_default()
+            .to_vec();
+        comm.truncate(15);
+        // A zombie's command line is empty, as on Linux.
+        let mut cmdline = Vec::new();
+        if !v.ended {
+            for a in &v.argv {
+                cmdline.extend_from_slice(a);
+                cmdline.push(0);
+            }
+        }
+        Self {
+            pid: v.pid as u32,
+            ppid,
+            pgid: v.pgid as u32,
+            sid: v.sid as u32,
+            uid: crate::process::uid(),
+            gid: crate::process::gid(),
+            comm,
+            cmdline,
+            ended: v.ended,
+        }
+    }
+
+    /// Another process of the app (ADR 0262). Its parent is outside what
+    /// an app sees, as this process's own is.
+    fn sibling(v: crate::sibling::View) -> Self {
+        Self {
+            pid: v.pid,
+            ppid: 0,
+            pgid: v.pid,
+            sid: v.pid,
+            uid: v.uid,
+            gid: v.gid,
+            comm: v.comm,
+            cmdline: v.cmdline,
+            ended: false,
+        }
+    }
+}
+
+/// `/proc/<pid>` of another process: `cmdline`, `comm`, `stat` and
+/// `status`. Its other files are its own process's business and are
+/// `EACCES`, as Linux answers for files of another process that need more
+/// than the same user.
+fn other_node(v: &Other, rest: &[&[u8]]) -> SysResult<Node> {
     let file = |content: Vec<u8>| {
         Ok(Node::File {
             content,
             comm_of: None,
         })
     };
-    let mut comm = v
-        .exe
-        .rsplit(|&b| b == b'/')
-        .next()
-        .unwrap_or_default()
-        .to_vec();
-    comm.truncate(15);
+    let comm = String::from_utf8_lossy(&v.comm);
     let state = if v.ended { 'Z' } else { 'S' };
     match rest {
         [] => Ok(Node::Dir(vec![
@@ -322,28 +387,18 @@ fn child_node(v: &crate::child::View, ppid: u32, rest: &[&[u8]]) -> SysResult<No
             entry("stat", DT_REG),
             entry("status", DT_REG),
         ])),
-        [b"cmdline"] => {
-            // A zombie's command line is empty, as on Linux.
-            let mut out = Vec::new();
-            if !v.ended {
-                for a in &v.argv {
-                    out.extend_from_slice(a);
-                    out.push(0);
-                }
-            }
-            file(out)
-        }
+        [b"cmdline"] => file(v.cmdline.clone()),
         [b"comm"] => {
-            let mut c = comm;
+            let mut c = v.comm.clone();
             c.push(b'\n');
             file(c)
         }
         [b"stat"] => {
             let mut f: Vec<String> = vec!["0".into(); 52];
             f[0] = v.pid.to_string();
-            f[1] = format!("({})", String::from_utf8_lossy(&comm));
+            f[1] = format!("({comm})");
             f[2] = state.to_string();
-            f[3] = ppid.to_string();
+            f[3] = v.ppid.to_string();
             f[4] = v.pgid.to_string();
             f[5] = v.sid.to_string();
             f[7] = "-1".into();
@@ -355,7 +410,7 @@ fn child_node(v: &crate::child::View, ppid: u32, rest: &[&[u8]]) -> SysResult<No
             file(s.into_bytes())
         }
         [b"status"] => {
-            let (uid, gid) = (crate::process::uid(), crate::process::gid());
+            let (uid, gid) = (v.uid, v.gid);
             let state = if v.ended {
                 "Z (zombie)"
             } else {
@@ -363,10 +418,10 @@ fn child_node(v: &crate::child::View, ppid: u32, rest: &[&[u8]]) -> SysResult<No
             };
             file(
                 format!(
-                    "Name:\t{}\nState:\t{state}\nTgid:\t{p}\nNgid:\t0\nPid:\t{p}\nPPid:\t{ppid}\n\
+                    "Name:\t{comm}\nState:\t{state}\nTgid:\t{p}\nNgid:\t0\nPid:\t{p}\nPPid:\t{ppid}\n\
                      TracerPid:\t0\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n",
-                    String::from_utf8_lossy(&comm),
                     p = v.pid,
+                    ppid = v.ppid,
                 )
                 .into_bytes(),
             )

@@ -14,16 +14,23 @@ import java.util.Map;
  * The content providers app processes published, and who gets them (ADR
  * 0196), as Android's ContentProviderHelper: a caller that may not use the
  * provider at all gets Android's SecurityException, and a provider whose
- * app does not run has its process started, without a window.
+ * process does not run has it started, without a window. A provider lives in
+ * the process its manifest names, once: another process of the same app gets
+ * it through Binder like any other caller. Only {@code android:multiprocess}
+ * lets each process of the app make its own.
  */
 final class Providers {
     private static final String TAG = "AndrunaProviders";
     /** How long a provider's process may take (ContentResolver's timeout). */
     static final long PUBLISH_TIMEOUT_MS = 20_000;
 
-    /** Starts the process of a package; false when it did not come in time. */
-    interface Starter {
-        boolean start(ProcessKey process, long timeoutMs);
+    /** The app processes. */
+    interface Processes {
+        /** The process, started when it does not run; null when it did not come in time. */
+        ProcessRecord start(ProcessKey process, long timeoutMs);
+
+        /** The attached process {@code pid}, or null. */
+        ProcessRecord of(int pid);
     }
 
     /** A provider and the process that published it. */
@@ -39,7 +46,7 @@ final class Providers {
 
     private final Packages mPackages;
     private final UriGrants mGrants;
-    private final Starter mStarter;
+    private final Processes mProcesses;
     /** By authority; also the lock the waiting callers wait on. */
     private final Map<String, Published> mPublished = new HashMap<>();
 
@@ -48,10 +55,10 @@ final class Providers {
     private final Runnable mUsesChanged;
 
     /** {@code usesChanged} runs when a process uses a provider that it did not, or no more. */
-    Providers(Packages packages, UriGrants grants, Starter starter, Runnable usesChanged) {
+    Providers(Packages packages, UriGrants grants, Processes processes, Runnable usesChanged) {
         mPackages = packages;
         mGrants = grants;
-        mStarter = starter;
+        mProcesses = processes;
         mUsesChanged = usesChanged;
     }
 
@@ -104,29 +111,34 @@ final class Providers {
             Slog.w(TAG, denied);
             throw new SecurityException(denied);
         }
-        ContentProviderHolder h = published(authority);
-        if (h != null) {
-            return h;
-        }
-        if (pi.applicationInfo.uid == uid) {
-            // Its own process has not installed it yet: it makes the
-            // instance itself (ContentProviderRecord.canRunHere).
-            return new ContentProviderHolder(pi);
-        }
-        if (!pi.applicationInfo.processName.equals(pi.processName)) {
-            // An app has one process here; what is declared for another
-            // one is never published.
-            Slog.w(TAG, authority + " belongs to the process " + pi.processName
-                    + ", which is not started");
-            return null;
+        ProcessKey home = mPackages.process(pi);
+        ProcessRecord caller = mProcesses.of(pid);
+        synchronized (mPublished) {
+            Published p = mPublished.get(authority);
+            if (p != null && p.pid == pid) {
+                return p.holder;
+            }
+            if (caller != null && ProviderPlace.runsIn(home, pi.multiprocess, caller.key)) {
+                // The caller makes the instance itself: its own process has
+                // not installed it yet, or each process has one.
+                return new ContentProviderHolder(pi);
+            }
+            if (p != null) {
+                return p.holder;
+            }
         }
         long end = System.currentTimeMillis() + PUBLISH_TIMEOUT_MS;
-        if (!mStarter.start(new ProcessKey(pi.packageName, pi.processName), PUBLISH_TIMEOUT_MS)) {
+        ProcessRecord process = mProcesses.start(home, PUBLISH_TIMEOUT_MS);
+        if (process == null) {
             return null;
         }
         synchronized (mPublished) {
             Published p;
             while ((p = mPublished.get(authority)) == null) {
+                if (process.ended.get()) {
+                    Slog.w(TAG, "the process of the provider " + authority + " ended");
+                    return null;
+                }
                 long left = end - System.currentTimeMillis();
                 if (left <= 0) {
                     Slog.w(TAG, "timeout waiting for provider " + authority);
@@ -143,20 +155,17 @@ final class Providers {
         }
     }
 
-    private ContentProviderHolder published(String authority) {
-        synchronized (mPublished) {
-            Published p = mPublished.get(authority);
-            return p != null ? p.holder : null;
-        }
-    }
-
     /**
      * The process {@code pid} of {@code uid} installed its providers. Only
-     * authorities its own package declares count, with what the system
-     * knows of them, not what the process says.
+     * authorities its own package declares for this process count, with what
+     * the system knows of them, not what the process says.
      */
     void publish(List<ContentProviderHolder> providers, int uid, int pid) {
         if (providers == null) {
+            return;
+        }
+        ProcessRecord publisher = mProcesses.of(pid);
+        if (publisher == null) {
             return;
         }
         Map<String, Published> ok = new HashMap<>();
@@ -171,6 +180,11 @@ final class Providers {
                             + ", which is not a provider of its package");
                     continue;
                 }
+                if (!mPackages.process(pi).equals(publisher.key)) {
+                    Slog.w(TAG, publisher + " published " + a + ", which belongs to the process "
+                            + pi.processName);
+                    continue;
+                }
                 ContentProviderHolder own = new ContentProviderHolder(pi);
                 own.provider = h.provider;
                 own.connection = h.connection;
@@ -179,6 +193,9 @@ final class Providers {
             }
         }
         synchronized (mPublished) {
+            if (publisher.ended.get()) {
+                return;
+            }
             mPublished.putAll(ok);
             mPublished.notifyAll();
         }
@@ -187,6 +204,8 @@ final class Providers {
     void processDied(int pid) {
         synchronized (mPublished) {
             mPublished.values().removeIf(p -> p.pid == pid);
+            // Who waits for a provider of it gets none.
+            mPublished.notifyAll();
         }
         mUses.processDied(pid);
     }

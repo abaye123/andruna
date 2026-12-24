@@ -31,6 +31,8 @@ use crate::clipboard::{ClipError, Clipboard};
 use crate::dialogs::{self, RequestError};
 use crate::documents::{self, DocError, Documents};
 use crate::keystore::KeystoreService;
+use crate::processes::ProcessKey;
+use crate::task_windows::WindowKey;
 use crate::{info, warn};
 
 /// The process handles are duplicated into: the system server.
@@ -71,6 +73,8 @@ pub struct Broker {
     location_changes: Option<LocationWatch>,
     /// The Bluetooth service of the channel being served (ADR 0135).
     bluetooth: Mutex<Option<Arc<andruna_bluetooth::service::Service>>>,
+    /// What it is made of (ADR 0268).
+    bluetooth_parts: Option<andruna_bluetooth::service::Parts>,
     /// The sensor service of the channel being served (ADR 0167).
     sensors: Mutex<Option<Arc<andruna_sensors::service::Service>>>,
     /// The network service discovery of the channel being served (ADR
@@ -117,6 +121,8 @@ pub struct Broker {
     /// Drags over apps' windows: from Windows (ADR 0241) and the apps' own
     /// (ADR 0274).
     drags: Option<Arc<crate::drag::Drags>>,
+    /// The apps' windows, for their accessibility trees (ADR 0269).
+    windows: Option<Arc<crate::wm::WindowManager>>,
     /// The channel served now: the last one opened.
     current: Mutex<Option<Arc<SeqPacket>>>,
 }
@@ -225,6 +231,7 @@ impl Broker {
             location: None,
             location_changes: None,
             bluetooth: Mutex::new(None),
+            bluetooth_parts: None,
             sensors: Mutex::new(None),
             nsd: Mutex::new(None),
             nfc: Mutex::new(None),
@@ -248,6 +255,7 @@ impl Broker {
             print: None,
             pictures: None,
             drags: None,
+            windows: None,
             current: Mutex::new(None),
         }
     }
@@ -262,6 +270,29 @@ impl Broker {
     /// run withdraws those a crash left (ADR 0212).
     pub fn with_nsd_ledger(mut self, ledger: std::path::PathBuf) -> Self {
         self.nsd_ledger = Some(ledger);
+        self
+    }
+
+    /// Serves the PC's Bluetooth (ADR 0135, ADR 0268). `binder` passes the
+    /// connections that a listening socket takes to the app; without it
+    /// they are refused.
+    pub fn with_bluetooth(
+        mut self,
+        classic: Arc<dyn andruna_bluetooth::classic::Classic>,
+        binder: Option<Arc<andruna_binder::host::Server>>,
+    ) -> Self {
+        struct Kept(Arc<andruna_binder::host::Server>, u128);
+        impl Drop for Kept {
+            fn drop(&mut self) {
+                self.0.forget(self.1);
+            }
+        }
+        let keep: andruna_bluetooth::sockets::Keep = Arc::new(move |handle, uid| {
+            let b = binder.as_ref().ok_or(std::io::ErrorKind::Unsupported)?;
+            let number = b.keep(handle, uid, andruna_binder::host::STREAM)?;
+            Ok((number, Box::new(Kept(b.clone(), number))))
+        });
+        self.bluetooth_parts = Some(andruna_bluetooth::service::Parts { classic, keep });
         self
     }
 
@@ -375,6 +406,13 @@ impl Broker {
         self
     }
 
+    /// Passes the accessibility trees of the apps' windows between them and
+    /// the system server (ADR 0269).
+    pub fn with_windows(mut self, windows: Arc<crate::wm::WindowManager>) -> Self {
+        self.windows = Some(windows);
+        self
+    }
+
     /// Tells the system server of drags from Windows (ADR 0241) and starts
     /// the apps' own (ADR 0274).
     pub fn with_drags(mut self, drags: Arc<crate::drag::Drags>) -> Self {
@@ -446,6 +484,7 @@ impl Broker {
             | Call::Wifi { caller, .. }
             | Call::Contacts { caller, .. }
             | Call::Media { caller, .. }
+            | Call::AccessibilityUpdate { caller, .. }
             | Call::Speech { caller, .. } => caller,
             Call::InstallWrite { caller, .. }
             | Call::InstallCopy { caller, .. }
@@ -670,14 +709,18 @@ impl Broker {
                 Some(h) => h(&caller, mode, satellite, max_age_ms, timeout_ms),
                 None => Reply::error(ErrorCode::Unsupported, "no location service"),
             },
-            Call::Bluetooth { caller: _, request } => {
+            Call::Bluetooth { caller, request } => {
                 let bt = self
                     .bluetooth
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .clone();
                 match bt {
-                    Some(bt) => Reply::Bluetooth(bt.handle(&request)),
+                    Some(bt) => Reply::Bluetooth(bt.handle(caller.uid, &request, &|p| {
+                        // The app's end of a socket goes to the system
+                        // server, which hands it to the app.
+                        p.duplicate_into(peer.raw(), false).map(|h| h as u64)
+                    })),
                     None => Reply::error(ErrorCode::Unsupported, "no Bluetooth service"),
                 }
             }
@@ -935,6 +978,10 @@ impl Broker {
                 },
                 None => Reply::error(ErrorCode::Unsupported, "no camera window in this sysd"),
             },
+            // Served by the channel's reader ([`Broker::serve`]).
+            Call::AccessibilityUpdate { .. } => {
+                Reply::error(ErrorCode::Unsupported, "an update is not a call")
+            }
             Call::DragAccept { caller, drag, on } => match &self.drags {
                 Some(d) => {
                     d.accept(&caller.package, drag, on);
@@ -944,6 +991,8 @@ impl Broker {
             },
             Call::DragStart {
                 caller,
+                process,
+                window,
                 drag,
                 device,
                 pointer,
@@ -952,7 +1001,10 @@ impl Broker {
                 per_mille,
             } => match &self.drags {
                 Some(d) => Reply::DragStarted(d.start(
-                    &caller.package,
+                    &WindowKey {
+                        key: ProcessKey::new(&caller.package, &process),
+                        number: window,
+                    },
                     drag,
                     &crate::drag::OwnDrag {
                         device,
@@ -1002,6 +1054,9 @@ impl Broker {
         if let Some(d) = &self.drags {
             d.set_sink(None);
         }
+        if let Some(w) = &self.windows {
+            w.accessibility().set_sink(None);
+        }
         if let Some(p) = &self.print {
             p.reset();
         }
@@ -1036,10 +1091,12 @@ impl Broker {
         // The radio for this system server; its scans and connections end
         // with the channel.
         let s3 = sender.clone();
-        let bt = andruna_bluetooth::service::Service::new(move |event| {
-            s3.send(0, &Message::Notice(Notice::Bluetooth(event)));
-        });
-        *self.bluetooth.lock().unwrap_or_else(|e| e.into_inner()) = Some(bt);
+        *self.bluetooth.lock().unwrap_or_else(|e| e.into_inner()) =
+            self.bluetooth_parts.clone().map(|parts| {
+                andruna_bluetooth::service::Service::new(parts, move |event| {
+                    s3.send(0, &Message::Notice(Notice::Bluetooth(event)));
+                })
+            });
         // The PC's sensors for this system server; its connections end
         // with the channel.
         *self.sensors.lock().unwrap_or_else(|e| e.into_inner()) =
@@ -1091,6 +1148,14 @@ impl Broker {
                 s10.send(0, &Message::Notice(notice));
             })));
         }
+        if let Some(windows) = &self.windows {
+            let s12 = sender.clone();
+            windows
+                .accessibility()
+                .set_sink(Some(Arc::new(move |notice| {
+                    s12.send(0, &Message::Notice(notice));
+                })));
+        }
         if let Some(watch) = &self.contacts_changes {
             let s9 = sender.clone();
             watch(Arc::new(move || {
@@ -1129,6 +1194,20 @@ impl Broker {
                 };
                 match asm.push(&part) {
                     Ok(None) => {}
+                    // Here and not on a thread of its own: updates keep
+                    // their order, and nothing in it waits.
+                    Ok(Some((
+                        _,
+                        Message::Call(Call::AccessibilityUpdate {
+                            caller,
+                            window,
+                            update,
+                        }),
+                    ))) => {
+                        if let Some(w) = &me.windows {
+                            w.accessibility_update(&caller.package, caller.pid, window, &update);
+                        }
+                    }
                     Ok(Some((seq, Message::Call(call)))) => {
                         let me = me.clone();
                         let peer = peer.clone();

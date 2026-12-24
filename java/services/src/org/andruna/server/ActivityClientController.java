@@ -93,7 +93,7 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
         if (r == null) {
             return;
         }
-        Control.reply("resumed " + r.run().words() + " "
+        Control.reply("resumed " + r.run().process().words() + " "
                 + r.component.flattenToShortString());
         // The title bar follows the resumed activity's colors (ADR 0166).
         mAtm.reportCaption(r);

@@ -17,8 +17,11 @@
 //! send keeps at most one write in flight and reports [`Error::WouldBlock`]
 //! while the pipe's buffer is full, so messages stay in order.
 //!
-//! All `unsafe` code of the crate is in this file, around the Windows
-//! calls.
+//! [`named`] has pipes that another process finds by their name (local
+//! sockets, ADR 0272).
+//!
+//! All `unsafe` code of the crate is in this file and in `named.rs`, around
+//! the Windows calls.
 
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
@@ -48,6 +51,8 @@ use windows::Win32::System::Threading::{
     WaitForMultipleObjects,
 };
 use windows::core::PCWSTR;
+
+pub mod named;
 
 /// The pipe's buffer in each direction, as `InputChannel`'s socket buffer
 /// (`SOCKET_BUFFER_SIZE`, 32 KiB): about 70 motion events with one
@@ -134,6 +139,9 @@ pub struct SeqPacket {
     /// `None` only after [`SeqPacket::into_handle`].
     handle: Option<OwnedHandle>,
     read_event: Mutex<OwnedHandle>,
+    /// [`SeqPacket::wait_message`] has its own: one thread may wait while
+    /// another receives.
+    wait_event: Mutex<OwnedHandle>,
     writer: Mutex<Writer>,
     shut: AtomicBool,
     /// Set by [`SeqPacket::shutdown`] and never reset: every wait for a
@@ -318,6 +326,7 @@ impl SeqPacket {
         Ok(SeqPacket {
             handle: Some(handle),
             read_event: Mutex::new(event()?),
+            wait_event: Mutex::new(event()?),
             writer: Mutex::new(Writer {
                 event: event()?,
                 pending: None,
@@ -562,13 +571,14 @@ impl SeqPacket {
         }
     }
 
-    /// Waits until a message can be received, and takes nothing.
+    /// Waits until a message can be received, and takes nothing. Another
+    /// thread may receive meanwhile, and be quicker.
     /// `Err(Closed)` when the peer is gone or this end was shut down.
     pub fn wait_message(&self) -> Result<(), Error> {
         if self.shut.load(Ordering::Acquire) {
             return Err(Error::Closed);
         }
-        let ev = self.read_event.lock().unwrap_or_else(|e| e.into_inner());
+        let ev = self.wait_event.lock().unwrap_or_else(|e| e.into_inner());
         let mut ov = OVERLAPPED {
             hEvent: raw(&ev),
             ..Default::default()

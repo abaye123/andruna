@@ -160,21 +160,22 @@ impl WindowManager {
     }
 
     fn window_state_changed(&self, window: WindowId, state: TaskWindowState) {
-        let task = self
-            .state()
-            .tasks
-            .get(&window)
-            .map(|t| (t.package.clone(), t.pid));
-        let Some((package, pid)) = task else {
+        let task = self.state().tasks.get_mut(&window).map(|t| {
+            if state == TaskWindowState::Focused {
+                t.used = std::time::Instant::now();
+            }
+            t.run()
+        });
+        let Some(run) = task else {
             return;
         };
         info!(
             "task_window_state",
-            package = package,
+            package = run.package(),
             window = window.0,
             state = state.word()
         );
-        self.task_changed(&package, pid, TaskChange::State(state));
+        self.task_changed(&run, TaskChange::State(state));
     }
 
     /// Starts watching, with the first task window.

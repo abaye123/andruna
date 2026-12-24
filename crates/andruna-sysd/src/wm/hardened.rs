@@ -24,6 +24,7 @@ use super::{OpenedTask, WindowId, WindowManager, WindowOwner};
 use crate::hardening::indicator::{Look, Snapshot};
 use crate::hardening::job::PackageJob;
 use crate::hardening::{Hardening, LocationClick};
+use crate::task_windows::FIRST_WINDOW;
 use crate::{info, warn};
 
 impl OpenedTask {
@@ -112,15 +113,25 @@ impl WindowManager {
         let Some(h) = self.running_hardening() else {
             return;
         };
-        let Some(package) = self.state().tasks.get(&window).map(|t| t.package.clone()) else {
+        let task = {
+            let g = self.state();
+            g.tasks
+                .get(&window)
+                .map(|t| (t.package.clone(), g.broker.pid(window), t.number))
+        };
+        let Some((package, Some(pid), number)) = task else {
             return;
         };
         // Checked again: still a window of the app's process.
         let Some(hwnd) = self.state().broker.hwnd(window, &Win32) else {
             return;
         };
-        if let Err(e) = h.window_created(&package, hwnd) {
+        if let Err(e) = h.window_created(pid, window.0, hwnd) {
             warn!("app_window_not_hardened", package = package, error = e);
+        } else if number > FIRST_WINDOW
+            && let Some(u) = self.location_now(&package)
+        {
+            h.location_used(&package, u);
         }
     }
 
@@ -131,17 +142,17 @@ impl WindowManager {
         }
     }
 
-    /// The app-owned task window of `package` is gone.
-    pub(super) fn hardening_window_gone(&self, package: &str) {
+    /// The app-owned task window `window` of the process `pid` is gone.
+    pub(super) fn hardening_window_gone(&self, window: WindowId, pid: u32) {
         if let Some(h) = self.running_hardening() {
-            h.window_destroyed(package);
+            h.window_destroyed(pid, window.0);
         }
     }
 
-    /// The process of `package` ended: its windows are no longer watched.
-    pub fn app_exited(&self, package: &str) {
+    /// The app process `pid` ended: its windows are no longer watched.
+    pub fn app_exited(&self, pid: u32) {
         if let Some(h) = self.running_hardening() {
-            h.app_exited(package);
+            h.app_exited(pid);
         }
     }
 
@@ -289,7 +300,7 @@ mod tests {
         send(&mut to_sysd, FromApp::Destroyed);
         assert!(wm.wait_closed(w, Duration::from_secs(5)));
         assert_eq!(wm.location_indicator(package), None);
-        wm.app_exited(package);
+        wm.app_exited(me);
         drop(own);
         let _ = std::fs::remove_dir_all(&dir);
     }

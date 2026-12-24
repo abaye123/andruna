@@ -71,9 +71,11 @@ public final class NfcService extends UnsupportedINfcAdapter {
     /** What an app asked for: reader mode or foreground dispatch. */
     private static final class Ask {
         final int uid;
-        final int pid;
+        /** The task window of the activity that asked (ADR 0270): it gets the cards. */
+        final ProcessRun window;
         final String packageName;
-        /** Reader mode. */
+        /** Reader mode: the activity's token of it. */
+        IBinder token;
         IAppCallback callback;
         int flags;
         /** Foreground dispatch. */
@@ -81,9 +83,9 @@ public final class NfcService extends UnsupportedINfcAdapter {
         IntentFilter[] filters;
         String[][] techLists;
 
-        Ask(int uid, int pid, String packageName) {
+        Ask(int uid, ProcessRun window, String packageName) {
             this.uid = uid;
-            this.pid = pid;
+            this.window = window;
             this.packageName = packageName;
         }
     }
@@ -111,9 +113,9 @@ public final class NfcService extends UnsupportedINfcAdapter {
         return t;
     });
     private final Object mLock = new Object();
-    /** By uid. */
-    private final Map<Integer, Ask> mReaders = new HashMap<>();
-    private final Map<Integer, Ask> mDispatches = new HashMap<>();
+    /** By task window. */
+    private final Map<ProcessRun, Ask> mReaders = new HashMap<>();
+    private final Map<ProcessRun, Ask> mDispatches = new HashMap<>();
     /** The app sysd looks for cards for; null: it does not look. */
     private Ask mTarget;
     private Card mCard;
@@ -122,6 +124,17 @@ public final class NfcService extends UnsupportedINfcAdapter {
     private volatile int mReaderCount = 1;
     private Broker mNoticeSource;
     private volatile Consumer<Intent> mBroadcaster;
+
+    /** The number of the task window whose activity calls from a process. */
+    interface Windows {
+        int calling(int pid, boolean asks);
+    }
+
+    private volatile Windows mWindows = (pid, asks) -> ProcessRun.FIRST_WINDOW;
+
+    void setWindows(Windows w) {
+        mWindows = w;
+    }
 
     public NfcService(Control control) {
         mControl = control;
@@ -140,6 +153,7 @@ public final class NfcService extends UnsupportedINfcAdapter {
                 }
             }
         });
+        control.addWindowClosedListener(window -> gone(window::equals));
         // The readers as they are, and their events from now on.
         mWork.execute(() -> {
             NfcWire.Response r = ask(null, NfcWire.OP_INFO, NfcWire.info(), 0);
@@ -227,10 +241,11 @@ public final class NfcService extends UnsupportedINfcAdapter {
     // --- who gets cards --------------------------------------------------------
 
     private boolean hasFocus(Ask a) {
-        return mControl.windowState(a.packageName) == Lifecycle.Window.FOCUSED;
+        return mControl.runs().of(a.window.pid) != null
+                && mControl.windowState(a.window) == Lifecycle.Window.FOCUSED;
     }
 
-    /** What the app with the focus asked for: its reader mode first. */
+    /** What was asked for in the window with the focus: its reader mode first. */
     private Ask wanted() {
         List<Ask> all = new ArrayList<>(mReaders.values());
         all.addAll(mDispatches.values());
@@ -263,11 +278,29 @@ public final class NfcService extends UnsupportedINfcAdapter {
         }
     }
 
-    /** {@code uid} asks for {@code now} ({@code null}: no more). */
-    private void asked(Map<Integer, Ask> map, int uid, Ask now) {
+    /** The window asks for {@code now}. */
+    private void asked(Map<ProcessRun, Ask> map, Ask now) {
+        Ask old;
+        synchronized (mLock) {
+            old = map.put(now.window, now);
+        }
+        changed(old);
+    }
+
+    /** {@code old} is not asked for any more. */
+    private void dropped(Map<ProcessRun, Ask> map, Ask old) {
+        synchronized (mLock) {
+            if (old == null || !map.remove(old.window, old)) {
+                return;
+            }
+        }
+        changed(old);
+    }
+
+    /** What is asked for changed; {@code old}, or null, is no more. */
+    private void changed(Ask old) {
         Ask next;
         synchronized (mLock) {
-            Ask old = now != null ? map.put(uid, now) : map.remove(uid);
             next = wanted();
             // An app without the focus changes nothing, unless cards were
             // looked for on its behalf.
@@ -422,18 +455,23 @@ public final class NfcService extends UnsupportedINfcAdapter {
 
     /** The process {@code pid} ended: what it asked for ends with it. */
     void processDied(int pid) {
+        gone(window -> window.pid == pid);
+    }
+
+    /** The windows are gone, and what was asked for in them. */
+    private void gone(java.util.function.Predicate<ProcessRun> which) {
         mWork.execute(() -> {
-            for (Map<Integer, Ask> m : List.of(mReaders, mDispatches)) {
+            for (Map<ProcessRun, Ask> m : List.of(mReaders, mDispatches)) {
                 List<Ask> gone = new ArrayList<>();
                 synchronized (mLock) {
                     for (Ask a : m.values()) {
-                        if (a.pid == pid) {
+                        if (which.test(a.window)) {
                             gone.add(a);
                         }
                     }
                 }
                 for (Ask a : gone) {
-                    asked(m, a.uid, null);
+                    dropped(m, a);
                 }
             }
         });
@@ -486,6 +524,13 @@ public final class NfcService extends UnsupportedINfcAdapter {
         enforcePermission();
     }
 
+    /** The caller's task window; null for one that is no app process. */
+    private ProcessRun window(boolean asks) {
+        int pid = Binder.getCallingPid();
+        ProcessRun run = mControl.runs().of(pid);
+        return run != null ? run.inWindow(mWindows.calling(pid, asks)) : null;
+    }
+
     @Override
     public void setReaderMode(IBinder token, IAppCallback callback, int flags, Bundle extras,
             String packageName) {
@@ -493,14 +538,31 @@ public final class NfcService extends UnsupportedINfcAdapter {
         // Throws for a package the caller does not run as.
         BrokerCodec.Caller caller = Broker.caller(mControl, packageName);
         int uid = Binder.getCallingUid();
-        Ask a = null;
-        if (flags != 0 && callback != null) {
-            a = new Ask(uid, Binder.getCallingPid(), caller.packageName);
+        boolean asks = flags != 0 && callback != null;
+        ProcessRun window = window(asks);
+        if (window == null) {
+            return;
+        }
+        if (asks) {
+            Ask a = new Ask(uid, window, caller.packageName);
+            a.token = token;
             a.callback = callback;
             a.flags = flags;
+            mWork.execute(() -> asked(mReaders, a));
+            return;
         }
-        Ask now = a;
-        mWork.execute(() -> asked(mReaders, uid, now));
+        mWork.execute(() -> {
+            Ask old = null;
+            synchronized (mLock) {
+                // The activity's own, in whichever window it asked.
+                for (Ask x : mReaders.values()) {
+                    if (x.window.pid == window.pid && java.util.Objects.equals(x.token, token)) {
+                        old = x;
+                    }
+                }
+            }
+            dropped(mReaders, old);
+        });
     }
 
     @Override
@@ -508,15 +570,25 @@ public final class NfcService extends UnsupportedINfcAdapter {
             TechListParcel techLists) {
         enforcePermission();
         int uid = Binder.getCallingUid();
-        Ask a = null;
+        ProcessRun window = window(intent != null);
+        if (window == null) {
+            return;
+        }
         if (intent != null) {
-            a = new Ask(uid, Binder.getCallingPid(), Broker.caller(mControl, null).packageName);
+            Ask a = new Ask(uid, window, Broker.caller(mControl, null).packageName);
             a.intent = intent;
             a.filters = filters;
             a.techLists = techLists != null ? techLists.getTechLists() : null;
+            mWork.execute(() -> asked(mDispatches, a));
+            return;
         }
-        Ask now = a;
-        mWork.execute(() -> asked(mDispatches, uid, now));
+        mWork.execute(() -> {
+            Ask old;
+            synchronized (mLock) {
+                old = mDispatches.get(window);
+            }
+            dropped(mDispatches, old);
+        });
     }
 
     // --- INfcTag -----------------------------------------------------------------

@@ -194,6 +194,8 @@ fn the_app_uses_the_pcs_bluetooth_after_asking() {
         )
         .unwrap(),
     );
+    // This test is about the PC's own radio; others have none.
+    sup.set_bluetooth(Arc::new(andruna_bluetooth::win::Windows));
     sup.enable_framework(FrameworkRuntime::new(
         binder.server().clone(),
         system
@@ -266,22 +268,20 @@ fn the_app_uses_the_pcs_bluetooth_after_asking() {
         "Windows' paired devices"
     );
     if radio.on {
-        // The headphones and speakers among them: any with the rendering
-        // service in its class of device has both audio profiles.
-        for profile in ["a2dp", "headset"] {
+        // The headphones and speakers among them, by their services and
+        // Windows' audio endpoints (ADR 0268).
+        for (profile, bit) in [
+            ("a2dp", andruna_bluetooth::audio::A2DP),
+            ("headset", andruna_bluetooth::audio::HEADSET),
+        ] {
             let line = find(&seen, &format!("profile {profile} "));
             assert!(line.ends_with(" agrees=true"), "{line}");
-            let rendering = paired
-                .iter()
-                .filter(|b| !b.low_energy && b.class_of_device & 0x04_0000 != 0);
-            assert!(
-                num(line, "devices") >= rendering.clone().count() as i64,
-                "{line}"
-            );
+            let with = paired.iter().filter(|b| b.audio & bit != 0);
+            assert_eq!(num(line, "devices"), with.clone().count() as i64, "{line}");
             // Some may connect or disconnect while the app runs.
             println!(
                 "{line}; connected now: {}",
-                rendering.filter(|b| b.connected).count()
+                with.filter(|b| b.connected).count()
             );
         }
         assert_eq!(

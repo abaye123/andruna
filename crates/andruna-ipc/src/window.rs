@@ -41,7 +41,8 @@
 //! 3. app: [`FromApp::FirstFrame`] when the app's first frame is on
 //!    screen, and [`FromApp::Shown`] when a window that replaces a
 //!    starting window was shown over it.
-//! 4. Any time: sysd sends [`ToApp::SetTitle`], [`ToApp::SetCaptionColor`],
+//! 4. Any time: sysd sends [`ToApp::SetTitle`], [`ToApp::SetIcon`],
+//!    [`ToApp::SetCaptionColor`],
 //!    [`ToApp::Settings`], [`ToApp::LocationUsed`], [`ToApp::Focus`],
 //!    [`ToApp::PassForeground`], [`ToApp::ImeCommitted`], [`ToApp::Activity`],
 //!    [`ToApp::Joystick`]; the app reports [`FromApp::Placement`],
@@ -62,20 +63,50 @@
 //!    [`ToApp::LayoutSurface`], [`ToApp::DimSurface`] and
 //!    [`ToApp::RemoveSurface`] for it. After [`ToApp::StartDrag`] the app
 //!    reports [`FromApp::Drag`], until a drop, a cancellation or a refusal;
-//!    sysd ends the drag with [`ToApp::EndDrag`].
-//! 7. sysd: [`ToApp::Close`]; app: [`FromApp::Destroyed`] when the window
+//!    sysd ends the drag with [`ToApp::EndDrag`]. Any time after
+//!    [`FromApp::Created`]: sysd sends [`ToApp::Keyboard`], and the app
+//!    reports [`FromApp::Keyboard`], also when the user opened or closed
+//!    the touch keyboard (ADR 0271).
+//! 7. Any time: the app asks for its windows' accessibility tree
+//!    ([`FromApp::Accessibility`]) and sysd passes on what the system
+//!    server's service says ([`ToApp::Accessibility`], ADR 0269).
+//! 8. sysd: [`ToApp::Close`]; app: [`FromApp::Destroyed`] when the window
 //!    is gone. The window also ends with the process.
 
 use std::fmt;
 use std::io::{self, Read, Write};
 
+use crate::account::Secret;
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
-/// Version of the window channel protocol. 2: the report button's names in
-/// [`ChromeText`] (ADR 0261).
-pub const WINDOW_PROTOCOL_VERSION: u16 = 2;
+/// The number of the window sysd gives a process itself.
+pub const FIRST_WINDOW: u32 = 1;
+/// How many further windows all apps have together.
+pub const MAX_FURTHER_WINDOWS: usize = 32;
+/// How many bits of a surface id are the window's own.
+pub const SURFACE_BITS: u32 = 20;
 
-/// Largest icon (`.ico` file bytes) in [`Spec::icon`].
+/// The id of the surface `local` of the window `number`; `None` when it has
+/// no room for one of them and would name another window's.
+pub fn surface_id(number: u32, local: u64) -> Option<u64> {
+    let window = u64::from(number.checked_sub(FIRST_WINDOW)?);
+    (local >> SURFACE_BITS == 0).then_some((window << SURFACE_BITS) | local)
+}
+
+/// The window's number and its own surface in `id`.
+pub fn split_surface_id(id: u64) -> (u32, u64) {
+    let number = (id >> SURFACE_BITS) + u64::from(FIRST_WINDOW);
+    (
+        u32::try_from(number).unwrap_or(u32::MAX),
+        id & ((1 << SURFACE_BITS) - 1),
+    )
+}
+
+/// Version of the window channel protocol. 2: the report button's names in
+/// [`ChromeText`] (ADR 0261). 3: [`ToApp::SetIcon`] (ADR 0270).
+pub const WINDOW_PROTOCOL_VERSION: u16 = 3;
+
+/// Largest icon (`.ico` file bytes) in [`Spec::icon`] and [`ToApp::SetIcon`].
 pub const MAX_ICON_BYTES: usize = 512 * 1024;
 /// Largest text, in bytes, in an IME message from the app.
 pub const MAX_IME_TEXT: usize = 4096;
@@ -136,6 +167,9 @@ mod kind {
     pub const JOYSTICK: u16 = 0x0221;
     pub const START_DRAG: u16 = 0x0222;
     pub const END_DRAG: u16 = 0x0223;
+    pub const KEYBOARD: u16 = 0x0224;
+    pub const ACCESSIBILITY: u16 = 0x0225;
+    pub const SET_ICON: u16 = 0x0226;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -158,6 +192,8 @@ mod kind {
     pub const REPORT_PROBLEM: u16 = 0x0293;
     pub const DRAG_STARTED: u16 = 0x0294;
     pub const DRAG: u16 = 0x0295;
+    pub const KEYBOARD_COVER: u16 = 0x0296;
+    pub const ACCESSIBILITY_REQUEST: u16 = 0x0297;
 }
 
 // ---------------------------------------------------------------------------
@@ -464,6 +500,9 @@ pub struct Capture {
 pub enum ToApp {
     Spec(Box<Spec>),
     SetTitle(String),
+    /// The window's icon, as an `.ico` file's bytes; empty: the one of its
+    /// [`Spec`].
+    SetIcon(Vec<u8>),
     SetCaptionColor(Option<u32>),
     Settings(Settings),
     LocationUsed(LocationUse),
@@ -494,6 +533,9 @@ pub enum ToApp {
     /// The window's joystick (ADR 0228): on with these settings, or off
     /// (`None`). Sent after [`ToApp::Spec`] when on, and on each change.
     Joystick(Option<Joystick>),
+    /// An encoded [`crate::accessibility::Update`] (ADR 0269). The app
+    /// checks it: it says what the app's own views said.
+    Accessibility(Secret),
     /// The focused editor took the text of [`FromApp::ImeCommit`] `id`.
     ImeCommitted {
         id: u32,
@@ -574,6 +616,12 @@ pub enum ToApp {
     },
     /// The drag is over: its picture goes.
     EndDrag,
+    /// The app asks for Windows' touch keyboard or lets go of it (ADR
+    /// 0271); [`FromApp::Keyboard`] with this number says what came of it.
+    Keyboard {
+        asked: u32,
+        show: bool,
+    },
 }
 
 /// What the pointer of a drag did ([`FromApp::Drag`]). Positions are in
@@ -618,6 +666,8 @@ pub enum FromApp {
     /// menu (ADR 0261). It carries nothing: sysd knows the app, takes the
     /// picture of its window itself and asks whether the user is there.
     ReportProblem,
+    /// An encoded [`crate::accessibility::Request`] (ADR 0269).
+    Accessibility(Secret),
     /// The user chose the joystick's center in the window (ADR 0228):
     /// fractions (0 to 1) of the app window's width and height.
     JoystickAnchor {
@@ -700,6 +750,14 @@ pub enum FromApp {
     /// The app's drag, from [`ToApp::StartDrag`] to its drop or
     /// cancellation. It may come before the answer to the start.
     Drag(DragMotion),
+    /// Windows' touch keyboard, after the request `asked` (0: none yet):
+    /// whether it shows, and how many of the app's pixels it covers from
+    /// the bottom of the app's window (0 for a floating one).
+    Keyboard {
+        asked: u32,
+        visible: bool,
+        bottom: i32,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1088,6 +1146,17 @@ impl ToApp {
                 w.str(t);
                 w.0
             }
+            Self::SetIcon(icon) => {
+                let mut w = W::new(kind::SET_ICON);
+                let icon = if icon.len() <= MAX_ICON_BYTES {
+                    &icon[..]
+                } else {
+                    &[]
+                };
+                w.u32(icon.len() as u32);
+                w.0.extend_from_slice(icon);
+                w.0
+            }
             Self::SetCaptionColor(c) => {
                 let mut w = W::new(kind::SET_CAPTION_COLOR);
                 w.opt(*c, W::u32);
@@ -1111,6 +1180,11 @@ impl ToApp {
                 w.0
             }
             Self::Focus => W::new(kind::FOCUS).0,
+            Self::Accessibility(b) => {
+                let mut w = W::new(kind::ACCESSIBILITY);
+                w.0.extend_from_slice(b.expose());
+                w.0
+            }
             Self::Joystick(j) => {
                 let mut w = W::new(kind::JOYSTICK);
                 match j {
@@ -1240,6 +1314,12 @@ impl ToApp {
                 w.0
             }
             Self::EndDrag => W::new(kind::END_DRAG).0,
+            Self::Keyboard { asked, show } => {
+                let mut w = W::new(kind::KEYBOARD);
+                w.u32(*asked);
+                w.bool(*show);
+                w.0
+            }
         }
     }
 
@@ -1310,6 +1390,13 @@ impl ToApp {
                 }))
             }
             kind::SET_TITLE => Self::SetTitle(r.str()?),
+            kind::SET_ICON => Self::SetIcon({
+                let n = r.u32()? as usize;
+                if n > MAX_ICON_BYTES {
+                    return Err(DecodeError::BadLength(n));
+                }
+                r.take(n)?.to_vec()
+            }),
             kind::SET_CAPTION_COLOR => Self::SetCaptionColor(r.opt(R::u32)?),
             kind::SETTINGS => Self::Settings(Settings {
                 app_title_bar: r.bool()?,
@@ -1322,6 +1409,7 @@ impl ToApp {
             }),
             kind::FOCUS => Self::Focus,
             kind::PASS_FOREGROUND => Self::PassForeground { pid: r.u32()? },
+            kind::ACCESSIBILITY => Self::Accessibility(Secret::new(r.take(r.0.len())?.to_vec())),
             kind::JOYSTICK => Self::Joystick(r.opt(|r| {
                 Ok(Joystick {
                     anchor_x: r.f32()?,
@@ -1374,6 +1462,10 @@ impl ToApp {
                 per_mille: r.u16()?,
             },
             kind::END_DRAG => Self::EndDrag,
+            kind::KEYBOARD => Self::Keyboard {
+                asked: r.u32()?,
+                show: r.bool()?,
+            },
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
@@ -1439,6 +1531,11 @@ impl FromApp {
             Self::CloseRequested => W::new(kind::CLOSE_REQUESTED).0,
             Self::LocationIndicator => W::new(kind::LOCATION_INDICATOR).0,
             Self::ReportProblem => W::new(kind::REPORT_PROBLEM).0,
+            Self::Accessibility(b) => {
+                let mut w = W::new(kind::ACCESSIBILITY_REQUEST);
+                w.0.extend_from_slice(b.expose());
+                w.0
+            }
             Self::JoystickAnchor { x, y } => {
                 let mut w = W::new(kind::JOYSTICK_ANCHOR);
                 w.f32(*x);
@@ -1560,6 +1657,17 @@ impl FromApp {
                 }
                 w.0
             }
+            Self::Keyboard {
+                asked,
+                visible,
+                bottom,
+            } => {
+                let mut w = W::new(kind::KEYBOARD_COVER);
+                w.u32(*asked);
+                w.bool(*visible);
+                w.i32(*bottom);
+                w.0
+            }
         }
     }
 
@@ -1624,6 +1732,10 @@ impl FromApp {
             kind::CLOSE_REQUESTED => Self::CloseRequested,
             kind::LOCATION_INDICATOR => Self::LocationIndicator,
             kind::REPORT_PROBLEM => Self::ReportProblem,
+            // The rest of the frame, checked by `validate`.
+            kind::ACCESSIBILITY_REQUEST => {
+                Self::Accessibility(Secret::new(r.take(r.0.len())?.to_vec()))
+            }
             kind::JOYSTICK_ANCHOR => Self::JoystickAnchor {
                 x: r.f32()?,
                 y: r.f32()?,
@@ -1693,6 +1805,11 @@ impl FromApp {
                 4 => DragMotion::Cancel,
                 t => return Err(DecodeError::UnknownKind(u16::from(t))),
             }),
+            kind::KEYBOARD_COVER => Self::Keyboard {
+                asked: r.u32()?,
+                visible: r.bool()?,
+                bottom: r.i32()?,
+            },
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
@@ -1838,6 +1955,20 @@ impl FromApp {
                 check_coord("x", *x)?;
                 check_coord("y", *y)
             }
+            // A hidden keyboard covers nothing.
+            Self::Keyboard {
+                asked: _,
+                visible,
+                bottom,
+            } => {
+                if *bottom < 0 || *bottom > MAX_EXTENT || (!visible && *bottom != 0) {
+                    return Err(Invalid::Field("bottom"));
+                }
+                Ok(())
+            }
+            Self::Accessibility(b) => crate::accessibility::Request::decode(b.expose())
+                .map(|_| ())
+                .map_err(|_| Invalid::Field("accessibility")),
         }
     }
 }

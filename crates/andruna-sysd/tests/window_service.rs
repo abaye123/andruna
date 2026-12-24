@@ -18,6 +18,8 @@ use std::time::Duration;
 
 use andruna_compositor::geom::Size;
 use andruna_sysd::framework::WindowInfo;
+use andruna_sysd::processes::Run;
+use andruna_sysd::task_windows::WindowRun;
 use andruna_sysd::wm::{TaskSpec, WindowManager, WindowNotice};
 
 /// A window manager with sysd's own task windows (`window_owner = "sysd"`,
@@ -88,7 +90,7 @@ fn task_window_notices_for_the_window_service() {
     assert_eq!((info.width, info.height), (640, 480 - caption - bar));
     assert_eq!(layout.content.top, caption);
     let package = "org.andruna.windowservice";
-    let run = andruna_sysd::processes::Run::new(package, package, 7);
+    let run = WindowRun::first(Run::new(package, package, 7));
     let line = andruna_sysd::framework::window_line(&run, &info);
     assert!(
         line.starts_with(&format!("window {package} {package} 7 {} ", sid.0)),
@@ -129,14 +131,13 @@ fn task_window_notices_for_the_window_service() {
             .recv_timeout(Duration::from_secs(10))
             .expect("closed notice")
         {
-            WindowNotice::Closed { package, pid } => break (package, pid),
+            WindowNotice::Closed { run } => break run,
             _ => continue,
         }
     };
-    assert_eq!(
-        closed,
-        ("org.andruna.windowservice".to_string(), std::process::id())
-    );
+    let package = "org.andruna.windowservice";
+    let run = Run::new(package, package, std::process::id());
+    assert_eq!(closed, WindowRun::first(run));
     assert!(wm.wait_closed(w, Duration::from_secs(5)));
     assert!(wm.surface_of(w).is_none());
     drop(task);

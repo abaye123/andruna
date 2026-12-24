@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * Host test of {@link BluetoothWire} against andruna-bluetooth's golden
@@ -59,7 +60,9 @@ public final class BluetoothWireTest {
         r = BluetoothWire.decodeResponse(BluetoothWire.OP_BONDED, g.get("response.bonded"));
         check(r.bonded.size() == 1 && r.bonded.get(0).address == 0x4045da412088L
                 && r.bonded.get(0).name.equals("MEGA 2") && !r.bonded.get(0).lowEnergy
-                && r.bonded.get(0).classOfDevice == 0x1d0108 && r.bonded.get(0).connected,
+                && r.bonded.get(0).classOfDevice == 0x1d0108 && r.bonded.get(0).connected
+                && r.bonded.get(0).audio == (BluetoothWire.A2DP | BluetoothWire.A2DP_CONNECTED
+                        | BluetoothWire.HEADSET),
                 "response.bonded");
         r = BluetoothWire.decodeResponse(BluetoothWire.OP_DISCOVER, g.get("response.services"));
         check(r.services.size() == 1 && r.services.get(0).handle == 12
@@ -85,6 +88,48 @@ public final class BluetoothWireTest {
         check(e.conn == 7 && e.handle == 13 && e.value[0] == 0x59, "event.value");
         e = BluetoothWire.decodeEvent(g.get("event.adapter"));
         check(e.state == BluetoothWire.OFF, "event.adapter");
+
+        // Classic Bluetooth (ADR 0268).
+        long device = 0x4045da412088L;
+        UUID spp = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb");
+        check(Arrays.equals(g.get("request.discovery"), BluetoothWire.discovery(true)),
+                "request.discovery");
+        check(Arrays.equals(g.get("request.pair"), BluetoothWire.pair(device)), "request.pair");
+        check(Arrays.equals(g.get("request.uuids"), BluetoothWire.uuids(device, true)),
+                "request.uuids");
+        check(Arrays.equals(g.get("request.socket_connect"),
+                BluetoothWire.socketConnect(device, spp, 0, true)), "request.socket_connect");
+        check(Arrays.equals(g.get("request.socket_listen"),
+                BluetoothWire.socketListen(spp, 0, false, "Chat ש")), "request.socket_listen");
+        // A long name is cut between characters.
+        byte[] cut = BluetoothWire.socketListen(null, 3, true, "ש".repeat(200));
+        check(cut.length == 1 + 16 + 1 + 1 + 2 + 254 && cut[17] == 3, "a long name");
+        r = BluetoothWire.decodeResponse(BluetoothWire.OP_UUIDS, g.get("response.uuids"));
+        check(r.uuids.size() == 2 && r.uuids.get(0).equals(spp), "response.uuids");
+        r = BluetoothWire.decodeResponse(BluetoothWire.OP_UUIDS, new byte[4]);
+        check(r.status == 0 && r.uuids == null, "an answer that follows");
+        r = BluetoothWire.decodeResponse(BluetoothWire.OP_SOCKET_LISTEN,
+                g.get("response.socket"));
+        check(r.handle == 0x1a4, "response.socket");
+        e = BluetoothWire.decodeEvent(g.get("event.found"));
+        check(e.address == device && e.name.equals("Scale מ") && e.classOfDevice == 0x1f00
+                && e.rssi == -61, "event.found");
+        e = BluetoothWire.decodeEvent(g.get("event.discovery_done"));
+        check(e.kind == BluetoothWire.EV_DISCOVERY_DONE, "event.discovery_done");
+        e = BluetoothWire.decodeEvent(g.get("event.bond"));
+        check(e.address == device && e.bonded, "event.bond");
+        e = BluetoothWire.decodeEvent(g.get("event.uuids"));
+        check(e.address == device && e.uuids.size() == 1 && e.uuids.get(0).equals(spp),
+                "event.uuids");
+        byte[] many = g.get("event.uuids").clone();
+        many[9] = 9;
+        boolean refused = false;
+        try {
+            BluetoothWire.decodeEvent(many);
+        } catch (BluetoothWire.MalformedException expected) {
+            refused = true;
+        }
+        check(refused, "more services than there are bytes");
 
         check(BluetoothWire.address(0xccc0f25ddc73L).equals("CC:C0:F2:5D:DC:73"), "address");
         check(BluetoothWire.parseAddress("cc:c0:f2:5d:dc:73") == 0xccc0f25ddc73L, "parse");

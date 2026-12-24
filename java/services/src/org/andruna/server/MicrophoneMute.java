@@ -2,22 +2,29 @@ package org.andruna.server;
 
 import java.util.HashSet;
 import java.util.Set;
-import java.util.function.IntPredicate;
+import java.util.function.IntFunction;
+import java.util.function.Predicate;
 
 /**
- * Who muted the microphone (ADR 0273). It is muted for every app while a
- * process that muted it runs; any app turns it on again for all. A phone
+ * Who muted the microphone (ADR 0273). It is muted for every app while an
+ * app that muted it runs, in whichever of its processes (ADR 0262); any app turns it on again for all. A phone
  * keeps the mute of an app that ended; here nothing shows the user that the
  * microphone is muted, so it ends with that app. Plain Java, so it is tested
  * on the host (MicrophoneMuteTest).
  */
 final class MicrophoneMute {
-    private final IntPredicate mRuns;
-    /** The process ids of those that muted it. */
-    private final Set<Integer> mMuters = new HashSet<>();
+    private final IntFunction<String> mAppOf;
+    private final Predicate<String> mRuns;
+    /** The packages of those that muted it. */
+    private final Set<String> mMuters = new HashSet<>();
 
-    /** {@code runs}: whether an app process of that id runs, false before {@link #ended}. */
-    MicrophoneMute(IntPredicate runs) {
+    /**
+     * {@code appOf}: the package of the running app process of that id, or
+     * null; {@code runs}: whether a process of that package runs. Neither
+     * knows a process any more when {@link #ended} is called for it.
+     */
+    MicrophoneMute(IntFunction<String> appOf, Predicate<String> runs) {
+        mAppOf = appOf;
         mRuns = runs;
     }
 
@@ -30,15 +37,18 @@ final class MicrophoneMute {
         boolean before = muted();
         if (!on) {
             mMuters.clear();
-        } else if (mRuns.test(pid)) {
+        } else {
             // A call that is handled after its process ended would stay.
-            mMuters.add(pid);
+            String app = mAppOf.apply(pid);
+            if (app != null) {
+                mMuters.add(app);
+            }
         }
         return muted() != before;
     }
 
-    /** The process {@code pid} ended; whether that turned it on. */
-    synchronized boolean ended(int pid) {
-        return mMuters.remove(pid) && !muted();
+    /** An app process ended; whether that turned it on. */
+    synchronized boolean ended() {
+        return mMuters.removeIf(app -> !mRuns.test(app)) && !muted();
     }
 }

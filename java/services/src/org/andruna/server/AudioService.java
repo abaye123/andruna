@@ -835,7 +835,7 @@ public final class AudioService extends Binder {
 
     /** The app process {@code pid} ended. */
     void processDied(int pid) {
-        mCalls.processDied(pid);
+        mCalls.processDied();
     }
 
     public void isMicrophoneMuted(Parcel data, Parcel reply) {

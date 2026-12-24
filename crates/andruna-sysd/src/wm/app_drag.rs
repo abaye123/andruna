@@ -5,7 +5,7 @@
 //! starts it in the window's compositor: its own, or the app process's
 //! ([`ToApp::StartDrag`], ADR 0172). From then on the compositor says what
 //! the pointer does ([`FromApp::Drag`]), and that goes on as the drag's
-//! steps. sysd names the drag and the package on them: an app says only
+//! steps. sysd names the drag and the process on them: an app says only
 //! where its own pointer is.
 
 use std::collections::HashMap;
@@ -19,35 +19,36 @@ use andruna_ipc::window::{self as proto, FromApp, ToApp};
 
 use super::WindowManager;
 use crate::drag::{OwnDrag, Windows};
+use crate::task_windows::WindowKey;
 use crate::{info, warn};
 
 /// How long the start may take: the app's thread waits for it.
 const START_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Hears a drag's steps: its number and its package.
-pub type DragHandler = dyn Fn(u64, &str, DragStep) + Send + Sync;
+/// Hears a drag's steps: its number and the window it is in.
+pub type DragHandler = dyn Fn(u64, &WindowKey, DragStep) + Send + Sync;
 
 /// The drags under way.
 #[derive(Default)]
 pub(super) struct AppDrags {
-    /// By window, the drag and its package.
-    current: Mutex<HashMap<WindowId, (u64, String)>>,
+    /// By window, the drag and its place.
+    current: Mutex<HashMap<WindowId, (u64, WindowKey)>>,
     handler: Mutex<Option<Arc<DragHandler>>>,
 }
 
 impl AppDrags {
-    fn current(&self) -> MutexGuard<'_, HashMap<WindowId, (u64, String)>> {
+    fn current(&self) -> MutexGuard<'_, HashMap<WindowId, (u64, WindowKey)>> {
         self.current.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn tell(&self, drag: u64, package: &str, step: DragStep) {
+    fn tell(&self, drag: u64, process: &WindowKey, step: DragStep) {
         let h = self
             .handler
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(h) = h {
-            h(drag, package, step);
+            h(drag, process, step);
         }
     }
 
@@ -99,16 +100,16 @@ impl WindowManager {
     /// The drag in `window` did `step`.
     pub(super) fn app_dragged(&self, window: WindowId, step: DragStep) {
         let of = self.drags.current().get(&window).cloned();
-        if let Some((drag, package)) = of {
-            self.drags.tell(drag, &package, step);
+        if let Some((drag, process)) = of {
+            self.drags.tell(drag, &process, step);
         }
     }
 
     /// `window` is gone, or its app is not heard any more: so is its drag.
     pub(super) fn drag_window_gone(&self, window: WindowId) {
         let of = self.drags.current().remove(&window);
-        if let Some((drag, package)) = of {
-            self.drags.tell(drag, &package, DragStep::End);
+        if let Some((drag, process)) = of {
+            self.drags.tell(drag, &process, DragStep::End);
         }
     }
 
@@ -153,8 +154,16 @@ impl WindowManager {
 }
 
 impl Windows for WindowManager {
-    fn start_drag(&self, package: &str, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
-        let window = self.window_of(package)?;
+    fn start_drag(&self, process: &WindowKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
+        // The picture's surface is in the window the drag starts in.
+        let d = &OwnDrag {
+            shadow: process.local_surface(d.shadow)?,
+            ..*d
+        };
+        let window = self
+            .windows_of(&process.package)
+            .into_iter()
+            .find(|w| self.key_of(*w).as_ref() == Some(process))?;
         {
             // Before the compositor hears of it: its first steps may come
             // before its answer.
@@ -162,13 +171,13 @@ impl Windows for WindowManager {
             if g.contains_key(&window) {
                 return None;
             }
-            g.insert(window, (drag, package.to_string()));
+            g.insert(window, (drag, process.clone()));
         }
         let at = self.start_drag_in(window, d);
         if at.is_none() {
             self.drags.take(window, drag);
         } else {
-            info!("app_drag_started", package = package, window = window.0);
+            info!("app_drag_started", process = process, window = window.0);
         }
         at
     }
@@ -198,6 +207,7 @@ impl Windows for WindowManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::processes::ProcessKey;
     use crate::wm::broker::AppLink;
     use crate::wm::{TaskSpec, WindowOwner, WindowSettings};
     use std::io;
@@ -253,16 +263,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("window-settings.txt"), "window_owner=app\n").unwrap();
+        // A window of a process that is not the app's main one (ADR 0262).
+        let app_key = WindowKey::first(ProcessKey::new(APP, &format!("{APP}:page")));
         let wm = WindowManager::new();
         wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
         let (tx, steps) = mpsc::channel();
         let tx = Mutex::new(tx);
-        wm.set_drag_handler(Arc::new(move |drag, package, step| {
-            let _ = tx.lock().unwrap().send((drag, package.to_string(), step));
+        wm.set_drag_handler(Arc::new(move |drag, process, step| {
+            let _ = tx.lock().unwrap().send((drag, process.clone(), step));
         }));
         let step = || {
-            let (drag, package, step) = steps.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert_eq!(package, APP);
+            let (drag, process, step) = steps.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(process, app_key);
             (drag, step)
         };
         let d = OwnDrag {
@@ -272,15 +284,16 @@ mod tests {
             hot: (30, 40),
             per_mille: 707,
         };
-        assert_eq!(wm.start_drag(APP, 1, &d), None, "it has no window");
+        assert_eq!(wm.start_drag(&app_key, 1, &d), None, "it has no window");
         let w = wm
             .open_task(&TaskSpec {
                 package: APP.into(),
+                process: Some(app_key.process.clone()),
                 ..Default::default()
             })
             .unwrap()
             .window;
-        assert_eq!(wm.start_drag(APP, 1, &d), None, "it is not connected");
+        assert_eq!(wm.start_drag(&app_key, 1, &d), None, "it is not connected");
         let app = Arc::new(ScriptedApp {
             wm: Arc::downgrade(&wm),
             window: w,
@@ -292,10 +305,24 @@ mod tests {
         assert!(wm.app_message(w, FromApp::Created { hwnd: own.0 as u64 }));
         ended();
 
-        assert_eq!(wm.start_drag(APP, 7, &OwnDrag { pointer: 9, ..d }), None);
-        assert_eq!(wm.start_drag(APP, 8, &d), Some((30, 40)));
+        assert_eq!(
+            wm.start_drag(&app_key, 7, &OwnDrag { pointer: 9, ..d }),
+            None
+        );
+        let main = WindowKey::first(ProcessKey::new(APP, APP));
+        assert_eq!(wm.start_drag(&main, 8, &d), None, "it has no window");
+        let further = WindowKey {
+            number: 2,
+            ..app_key.clone()
+        };
+        assert_eq!(
+            wm.start_drag(&further, 8, &d),
+            None,
+            "it has no such window"
+        );
+        assert_eq!(wm.start_drag(&app_key, 8, &d), Some((30, 40)));
         assert_eq!(step(), (8, DragStep::Move { x: 1, y: 2 }));
-        assert_eq!(wm.start_drag(APP, 9, &d), None, "one at a time");
+        assert_eq!(wm.start_drag(&app_key, 9, &d), None, "one at a time");
         let drop = proto::DragMotion::Drop { x: 5, y: 6 };
         assert!(wm.app_message(w, FromApp::Drag(drop)));
         assert_eq!(step(), (8, drop_at(5, 6)));
@@ -307,7 +334,7 @@ mod tests {
         assert_eq!(ended(), 1);
 
         // The system server is gone.
-        assert_eq!(wm.start_drag(APP, 10, &d), Some((30, 40)));
+        assert_eq!(wm.start_drag(&app_key, 10, &d), Some((30, 40)));
         assert_eq!(step(), (10, DragStep::Move { x: 1, y: 2 }));
         assert!(wm.app_message(w, FromApp::Drag(proto::DragMotion::Cancel)));
         assert_eq!(step(), (10, DragStep::End));
@@ -316,13 +343,13 @@ mod tests {
 
         // A step of a drag that nobody started cuts the window off, and
         // ends the drag it has.
-        assert_eq!(wm.start_drag(APP, 11, &d), Some((30, 40)));
+        assert_eq!(wm.start_drag(&app_key, 11, &d), Some((30, 40)));
         assert_eq!(step(), (11, DragStep::Move { x: 1, y: 2 }));
         assert!(wm.app_message(w, FromApp::Drag(proto::DragMotion::Cancel)));
         assert_eq!(step(), (11, DragStep::End));
         assert!(!wm.app_message(w, FromApp::Drag(proto::DragMotion::Leave)));
         assert_eq!(step(), (11, DragStep::End));
-        assert_eq!(wm.start_drag(APP, 12, &d), None);
+        assert_eq!(wm.start_drag(&app_key, 12, &d), None);
         wm.close_package(APP, None);
         let _ = std::fs::remove_dir_all(&dir);
     }

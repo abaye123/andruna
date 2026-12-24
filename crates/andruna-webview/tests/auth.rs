@@ -183,6 +183,7 @@ fn downloads_and_http_authentication_go_to_the_app() {
     std::fs::create_dir_all(&root).unwrap();
     assert!(configure(Config {
         user_data: root.join("app_webview"),
+        suffixes: true,
         parent: Parent::None,
         proxy: Default::default(),
     }));
@@ -206,6 +207,7 @@ fn downloads_and_http_authentication_go_to_the_app() {
                 clip: None,
                 main: true,
                 holes: Vec::new(),
+                window: 0,
             },
             settings: Settings {
                 javascript: true,

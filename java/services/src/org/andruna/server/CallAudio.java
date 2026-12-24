@@ -53,7 +53,10 @@ final class CallAudio {
 
     CallAudio(Consumer<Intent> broadcaster, ProcessRuns runs) {
         mBroadcaster = broadcaster;
-        mMicrophone = new MicrophoneMute(pid -> runs.of(pid) != null);
+        mMicrophone = new MicrophoneMute(pid -> {
+            ProcessRun run = runs.of(pid);
+            return run != null ? run.key.packageName : null;
+        }, runs::runs);
     }
 
     /** AudioService.checkAudioSettingsPermission: without it a call does nothing. */
@@ -199,10 +202,10 @@ final class CallAudio {
         return mMicrophone.muted();
     }
 
-    /** The app process {@code pid} ended: so does its mute. */
-    void processDied(int pid) {
+    /** An app process ended: with the last one of an app, so does its mute. */
+    void processDied() {
         synchronized (mMicrophone) {
-            if (!mMicrophone.ended(pid)) {
+            if (!mMicrophone.ended()) {
                 return;
             }
             tellMicrophone();

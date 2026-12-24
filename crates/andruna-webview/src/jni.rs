@@ -111,6 +111,10 @@ pub fn call(json: &[u8], data: Vec<u8>) -> Option<Vec<u8>> {
             let v = crate::browser_version();
             Some(json!({ "version": v }).to_string().into_bytes())
         }
+        Ok(Command::Profile { suffix }) => {
+            crate::host::set_suffix(&suffix);
+            None
+        }
         Ok(Command::PdfRead { token, drop }) => crate::pdf::read(token, drop),
         // A body's further parts go straight into its buffer (waiting
         // while it is full), not through the UI thread.
