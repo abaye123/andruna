@@ -18,6 +18,11 @@
 //! 128x128 PNG asset decoded by `AImageDecoder`: the test checks the four
 //! quadrants' colors there and the transaction's completion callback.
 //!
+//! `native-graphics-vk.apk` draws the same picture with Vulkan, loaded as an
+//! engine does, where the system reports it (ADR 0265), and through the CPU
+//! where it does not; both are the picture only when the features and the
+//! library agree. With `ANDRUNA_REQUIRE_VULKAN=1` it must be Vulkan.
+//!
 //! Needs what crates/andruna-sysd/tests/native_app.rs needs; skipped
 //! without it unless `ANDRUNA_REQUIRE_FRAMEWORK=1`.
 
@@ -253,7 +258,7 @@ fn run(bench: bool) {
         drop(sm);
         return;
     }
-    for mode in ["cpu", "egl", "sc"] {
+    for mode in ["cpu", "egl", "sc", "vk"] {
         let package = format!("org.andruna.nativegraphics.{mode}");
         let apk = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(r"..\..\tests\native-graphics")
@@ -303,6 +308,18 @@ fn run(bench: bool) {
             assert!(
                 log.contains("image decoder: 128x128 image/png"),
                 "AImageDecoder's header (log {})",
+                root.join("sysd.log").display()
+            );
+        }
+        if mode == "vk" {
+            let log = std::fs::read_to_string(root.join("sysd.log")).unwrap_or_default();
+            for l in log.lines().filter(|l| l.contains("vulkan: ")) {
+                eprintln!("{l}");
+            }
+            assert!(
+                std::env::var_os("ANDRUNA_REQUIRE_VULKAN").is_none()
+                    || log.contains("first frame from AChoreographer: vulkan"),
+                "not drawn with Vulkan (log {})",
                 root.join("sysd.log").display()
             );
         }

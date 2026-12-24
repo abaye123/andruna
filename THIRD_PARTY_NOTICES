@@ -397,6 +397,25 @@ zlib (Chromium zlib)
 
   The license text is the zlib/libpng license reproduced below for NSIS.
 
+ETC2 decoder of ANGLE's transcoding shader (src/libANGLE/renderer/vulkan/
+shaders/src/third_party/etc_decoder in AOSP platform/external/angle at
+android-17.0.0_r1), in crates/andruna-vulkan/shaders/etc2.comp
+  License: MIT
+  Shipped in: andruna-app.exe
+
+  Copyright (c) 2020-2022 Hans-Kristian Arntzen
+
+  The license text is in shaders/etc2.comp and is the MIT license reproduced
+  above for the windows crates.
+
+Khronos Vulkan registry (vk.xml, header version 335) - AOSP
+platform/external/vulkan-headers at android-17.0.0_r1
+  License: Apache-2.0 or MIT, used under MIT; crates/andruna-vulkan's tables
+  and thunks are generated from it.
+  Shipped in: andruna-app.exe, libvulkan.so
+
+  Copyright 2015-2026 The Khronos Group Inc.
+
 Khronos EGL and OpenGL ES headers (in ANGLE, include/)
   License: Apache-2.0 (EGL headers), MIT (OpenGL ES headers and
   KHR/khrplatform.h); headers only, compiled into the DLLs above.
