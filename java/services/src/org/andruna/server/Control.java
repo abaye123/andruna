@@ -28,6 +28,7 @@ import java.util.Map;
  * task-display &lt;run&gt; &lt;width&gt; &lt;height&gt; &lt;dpi&gt; &lt;refresh Hz&gt;
  * task-config &lt;run&gt; &lt;changes&gt; &lt;configuration...&gt; | none
  * window-state &lt;run&gt; &lt;task&gt; focused|visible|minimized
+ * window-input &lt;run&gt;   the background driver gives the window input
  * close-request &lt;run&gt; &lt;task&gt;
  * start-activity &lt;package&gt; &lt;activity|-&gt; user
  * notification-click &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt;
@@ -413,6 +414,9 @@ public final class Control {
 
         /** Windows shows the task window of {@code run} as {@code state}. */
         default void onWindowState(ProcessRun run, Lifecycle.Window state) {}
+
+        /** The background driver gives the task window of {@code run} input. */
+        default void onWindowInput(ProcessRun run) {}
 
         /** The user closed the task window of {@code run}. */
         default void onCloseRequest(ProcessRun run) {}
@@ -1291,6 +1295,21 @@ public final class Control {
         }
         if (w.length > 0 && w[0].equals("window-state")) {
             return applyWindowState(w);
+        }
+        if (w.length > 0 && w[0].equals("window-input")) {
+            ProcessRun run;
+            try {
+                if (w.length != 4) {
+                    return false;
+                }
+                run = ProcessRun.parse(w, 1);
+            } catch (NumberFormatException e) {
+                return false;
+            }
+            for (TaskListener l : listeners()) {
+                l.onWindowInput(run);
+            }
+            return true;
         }
         if (w.length > 0 && w[0].equals("close-request")) {
             if (w.length != 4) {

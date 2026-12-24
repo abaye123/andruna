@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
+import android.view.DragEvent;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -31,9 +32,15 @@ import android.widget.Spinner;
  * hands each touch to the view whose place on the screen holds the
  * touch's place in the window, as libraries written for phones do. A click
  * on the black corner opens the dialog too. It also reports whether the
- * window is in touch mode, and which view has the focus.
+ * window is in touch mode, and which view has the focus. A and R open
+ * popups along the bottom and the right edge, U one that moves, and E a
+ * dialog as large as the window, with A for a popup of its own. L releases
+ * the stopped activity of the other window.
  */
 public class MainActivity extends Activity {
+    /** The other window's activity, for L. */
+    private static MainActivity sOther;
+
     private FrameLayout mRoot;
     private View mAnchor;
     private Spinner mSpinner;
@@ -98,6 +105,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (this instanceof OtherActivity) {
+            sOther = this;
+        }
         FrameLayout root = new FrameLayout(this);
         mRoot = root;
         root.getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) ->
@@ -122,6 +132,12 @@ public class MainActivity extends Activity {
         mAnchor.setBackgroundColor(Color.BLACK);
         mAnchor.setOnClickListener(v -> dialog());
         root.addView(mAnchor, new FrameLayout.LayoutParams(dp(16), dp(16), edge));
+        root.setOnDragListener((v, e) -> {
+            if (e.getAction() == DragEvent.ACTION_DROP) {
+                report("dropped");
+            }
+            return true;
+        });
         setContentView(root);
         report("created " + sizes());
     }
@@ -136,6 +152,12 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         report("resumed");
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        report("stopped");
     }
 
     @Override
@@ -157,6 +179,33 @@ public class MainActivity extends Activity {
         w.setBackgroundDrawable(new ColorDrawable(Color.WHITE));
         w.setGravity(Gravity.BOTTOM | Gravity.RIGHT);
         w.setLayout(dp(160), dp(120));
+        d.show();
+    }
+
+    /** Along the bottom edge and as wide as the window. */
+    private void bottom(String name, View parent) {
+        new PopupWindow(new Reporter(this, name, 0xffe64a19), ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(60), true).showAtLocation(parent, Gravity.BOTTOM, 0, 0);
+    }
+
+    /** A dialog as large as the window; A opens a popup at its bottom edge. */
+    private void full() {
+        Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        View v = new Reporter(this, "full", 0xff5d4037);
+        d.setContentView(v);
+        d.getWindow().setBackgroundDrawable(new ColorDrawable(Color.WHITE));
+        d.getWindow().setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT);
+        d.setOnKeyListener((x, code, e) -> {
+            if (code != KeyEvent.KEYCODE_A) {
+                return false;
+            }
+            if (e.getAction() == KeyEvent.ACTION_DOWN) {
+                bottom("inner", v);
+            }
+            return true;
+        });
         d.show();
     }
 
@@ -198,6 +247,28 @@ public class MainActivity extends Activity {
                 p.showAsDropDown(mAnchor);
                 return true;
             }
+            case KeyEvent.KEYCODE_A:
+                bottom("bottom", mRoot);
+                return true;
+            case KeyEvent.KEYCODE_R:
+                new PopupWindow(new Reporter(this, "right", 0xff0288d1), dp(60),
+                        ViewGroup.LayoutParams.MATCH_PARENT, true)
+                        .showAtLocation(mRoot, Gravity.RIGHT, 0, 0);
+                return true;
+            case KeyEvent.KEYCODE_U: {
+                // It moves, and keeps its size.
+                PopupWindow p = new PopupWindow(new Reporter(this, "moved", 0xff689f38),
+                        dp(100), dp(80), true);
+                p.showAtLocation(mRoot, Gravity.TOP | Gravity.LEFT, 0, 0);
+                mRoot.postDelayed(() -> p.update(dp(140), dp(200), -1, -1), 400);
+                return true;
+            }
+            case KeyEvent.KEYCODE_E:
+                full();
+                return true;
+            case KeyEvent.KEYCODE_L:
+                report("released " + (sOther != null && sOther.releaseInstance()));
+                return true;
             case KeyEvent.KEYCODE_S:
                 mSpinner.performClick();
                 return true;

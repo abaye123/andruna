@@ -186,6 +186,7 @@ pub struct Supervisor {
     task_titles: Latest<WindowRun, (Option<String>, Option<Vec<u8>>)>,
     /// Which activity's window has the focus, on its way to the window.
     input_focus: Latest<WindowRun, Option<u64>>,
+    touch_mode: Latest<(), bool>,
     /// The PC is short of memory.
     low_memory: AtomicBool,
     /// The CA stores apps trust (`system\cacerts` and
@@ -461,6 +462,7 @@ impl Supervisor {
             cached: Mutex::new(HashSet::new()),
             task_titles: Latest::default(),
             input_focus: Latest::default(),
+            touch_mode: Latest::default(),
             low_memory: AtomicBool::new(false),
             cacerts: std::sync::OnceLock::new(),
             ca_stores: Mutex::new(None),
@@ -1794,6 +1796,9 @@ impl Supervisor {
         if let framework::Request::InputFocus { run, channel } = &r {
             self.input_focus.put(run.clone(), *channel);
         }
+        if let framework::Request::TouchMode { on } = &r {
+            self.touch_mode.put((), *on);
+        }
         let me = Arc::downgrade(self);
         let spawned = std::thread::Builder::new()
             .name("window-service".into())
@@ -1909,6 +1914,10 @@ impl Supervisor {
                         if let Some(w) = sup.windows.window_of_run(&run) {
                             let _ = sup.windows.unplace_child_input(w, id);
                         }
+                    }
+                    framework::Request::TouchMode { .. } => {
+                        sup.touch_mode
+                            .apply(&(), |on| sup.windows.set_touch_mode(on));
                     }
                     framework::Request::InputFocus { run, .. } => {
                         sup.input_focus.apply(&run, |channel| {

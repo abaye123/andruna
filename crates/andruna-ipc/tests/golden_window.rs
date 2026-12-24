@@ -300,6 +300,7 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
             ToApp::FocusInputChannel { id: None },
         ),
         ("to_app.editor_ready", ToApp::EditorReady),
+        ("to_app.touch_mode", ToApp::TouchMode { on: true }),
         ("to_app.child_input", ToApp::ChildInput { id: 13 }),
         (
             "to_app.bind_child_input",
