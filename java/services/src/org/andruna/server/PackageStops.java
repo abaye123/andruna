@@ -28,6 +28,8 @@ final class PackageStops {
 
     private long mNow;
     private final Map<String, Long> mLast = new HashMap<>();
+    /** Each package's last stop that ended its jobs too. */
+    private final Map<String, Long> mLastOfJobs = new HashMap<>();
     /** The processes that ended by a stop, the oldest first. */
     private final Set<Integer> mPids = new LinkedHashSet<>();
 
@@ -41,10 +43,18 @@ final class PackageStops {
         mNow = Math.max(mNow, number);
     }
 
-    /** The stop {@code number} is one of {@code packageName}, whose processes are {@code pids}. */
-    synchronized void stopped(String packageName, long number, Collection<Integer> pids) {
+    /**
+     * The stop {@code number} is one of {@code packageName}, whose processes
+     * are {@code pids}; {@code endsJobs} when its jobs end by it
+     * ({@link ServiceRestart#jobsGoOn}).
+     */
+    synchronized void stopped(String packageName, long number, boolean endsJobs,
+            Collection<Integer> pids) {
         mNow = Math.max(mNow, number);
         mLast.merge(packageName, number, Math::max);
+        if (endsJobs) {
+            mLastOfJobs.merge(packageName, number, Math::max);
+        }
         for (int pid : pids) {
             mPids.remove(pid);
             mPids.add(pid);
@@ -59,6 +69,11 @@ final class PackageStops {
     /** Whether {@code packageName} was stopped after {@code asked} ({@link #now}). */
     synchronized boolean since(String packageName, long asked) {
         return mLast.getOrDefault(packageName, 0L) > asked;
+    }
+
+    /** As {@link #since}, for a stop that ended the package's jobs too. */
+    synchronized boolean jobsEndedSince(String packageName, long asked) {
+        return mLastOfJobs.getOrDefault(packageName, 0L) > asked;
     }
 
     /** Whether {@code pid} is a process that a stop ended or ends. */

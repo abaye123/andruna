@@ -697,6 +697,9 @@ public final class AppServices {
             c.run();
         } catch (RemoteException e) {
             Slog.w(TAG, "the process of a service or a client is gone", e);
+        } catch (RuntimeException e) {
+            // Not to whoever happens to send: the call can be of another app.
+            Slog.e(TAG, "a call to a service or a client failed", e);
         }
     }
 

@@ -1174,7 +1174,7 @@ public final class Control {
             } else if (l != null) {
                 l.onPackageStopped(w[1], number, w[3]);
             } else {
-                mStops.stopped(w[1], number, List.of());
+                mStops.stopped(w[1], number, !ServiceRestart.jobsGoOn(w[3]), List.of());
             }
             return true;
         }

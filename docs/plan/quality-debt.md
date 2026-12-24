@@ -923,6 +923,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sysd compares it with the window that has the focus.
   (`aosp/guest/input/inputd/inputd.cpp` `sendEditor`,
   `crates/andruna-sysd/src/wm/mod.rs` `editor_started`, ADR 0086)
+- **Text for a screen that is slow to start its editor** - text from an
+  input method, the touch keyboard or the emoji panel waits 1 s from the
+  moment the focus moves, not from the moment it was typed, and is dropped
+  after it; keys behind it wait as long when the screen has no editor. Proper:
+  the time counts only once the screen has handled its focus event.
+  (`crates/andruna-compositor/src/compositor.rs` `pump_typed`, ADR 0086)
 - **A covered activity's dialog keeps the keys** - the topmost focusable
   further window of the task gets the keys, whichever activity it is of, so a
   dialog that stays open under a new activity takes what is typed for that

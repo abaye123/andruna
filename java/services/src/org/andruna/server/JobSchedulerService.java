@@ -702,11 +702,11 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 synchronized (this) {
                     mStarting.remove(key);
                 }
-                if (!ok && mControl.stops().since(key.packageName, asked)) {
+                if (!ok && mControl.stops().jobsEndedSince(key.packageName, asked)) {
                     dropDue(key);
-                    ok = true;
-                }
-                if (!ok) {
+                    // A repeated one has its next time now.
+                    mHandler.post(this::evaluate);
+                } else if (!ok) {
                     Slog.w(TAG, "the process " + key + " did not start for its jobs");
                     // Tried again at the next look, not at once.
                     mHandler.postDelayed(this::evaluate, DEVICE_STATE_POLL_MS);
@@ -724,8 +724,9 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
     }
 
     /**
-     * The package of {@code key} was stopped while its process was to start
-     * for the jobs that are due: they end as those that run do
+     * The package of {@code key} was stopped in a way that ends its jobs
+     * while its process was to start for those that are due: they end as
+     * those that run do
      * ({@link #died}), and do not bring the app back in a moment.
      */
     private synchronized void dropDue(ProcessKey key) {

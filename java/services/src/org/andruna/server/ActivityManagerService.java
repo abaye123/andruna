@@ -499,7 +499,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 p.stopped = true;
                 pids.add(p.pid);
             }
-            mStops.stopped(packageName, number, pids);
+            mStops.stopped(packageName, number, !ServiceRestart.jobsGoOn(cause), pids);
             mStarting.removeIf(k -> k.packageName.equals(packageName));
             mProcs.notifyAll();
         }
