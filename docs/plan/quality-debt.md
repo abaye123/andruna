@@ -27,6 +27,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   both only when it is unknown. (crates/andruna-bluetooth/src/service.rs
   `OTHER_TYPE_AFTER`, branch fix/gesher-checks)
 
+- **`fallocate` in its plain form only** - holes, zeroed or moved ranges
+  and space past the end of a file (`FALLOC_FL_*`) are `EOPNOTSUPP`, as on
+  a file system without them. Proper: `FSCTL_SET_ZERO_DATA` on a sparse
+  file for the first two. (crates/andruna-lx/src/fs/data.rs)
+
+- **A pipe with a name works within one process** - `mkfifo` makes the
+  file, and what this process opens by the name is one pipe; another
+  process of the app that opens it gets a pipe of its own, so the two do
+  not hear each other. A descriptor that is open for both directions
+  cannot be passed to another process. Proper: the pipe's data and counts
+  in a named section, given up when a process ends.
+  (crates/andruna-lx/src/fs/fifo.rs)
+
+- **`sync` and `syncfs` flush this process's open files** - what the app
+  wrote and closed is left to Windows' cache, which writes it by itself;
+  a whole volume is flushed for administrators only. Proper: a flush by
+  sysd of the app's files written since the last one.
+  (crates/andruna-lx/src/fs/data.rs)
+
 - **Boot image bounds not measured** - the boot image step runs dex2oat
   in a job with a 4 GiB memory limit, at most 4 compiler threads, 1 GiB
   of output and 10 minutes; none of these numbers is measured against
@@ -768,8 +787,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`createRfcommSocketToServiceRecord` has no socket manager), pairing
   from an app (`createBond` false), LE advertising and the GATT server
   role, scans for a PendingIntent, `CALLBACK_TYPE_MATCH_LOST`, periodic
-  advertising, profiles (A2DP, headset, HID: Windows uses those devices
-  itself), the remote RSSI of a connection, PHY and connection priority
+  advertising, profiles other than A2DP and headset, and of these two all
+  but the devices and their state (no broadcast when one connects, no
+  codec, no active device: Windows uses them itself), the remote RSSI of a
+  connection, PHY and connection priority
   choices, the remote device's SDP UUIDs and battery level, turning the
   radio on or off from an app (Android's enable dialog). Proper: classic
   discovery on `DeviceWatcher` and RFCOMM on `StreamSocket` first (serial
@@ -777,12 +798,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   0135)
 - **Audio output gaps** - not implemented on the WASAPI output (ADR 0114):
   AudioTrack playback rate and parameters other than the track's own,
-  volume shapers, aux effects and `AudioEffect`, offload, direct and
-  encoded formats, routing to a non-default device (`setPreferredDevice`
-  is refused, streams follow the default output), OpenSL ES markers and
-  position updates, recorders, MIDI, 3D and effects; ToneGenerator has
-  the DTMF, supervisory and common proprietary tones only. Proper: each
-  as an app needs it. (ADR 0114)
+  volume shapers, aux effects, `AudioEffect` and `Visualizer` (no effect is
+  listed and none can be made: aosp/guest/jni/audioeffect_none.cpp; first
+  the equalizer and the loudness enhancer, which every device has), offload,
+  direct and encoded formats, routing to a non-default device
+  (`setPreferredDevice` is refused, streams follow the default output),
+  OpenSL ES markers and position updates, recorders, MIDI, 3D and effects;
+  ToneGenerator has the DTMF, supervisory and common proprietary tones only.
+  Proper: each as an app needs it. (ADR 0114)
 - **Video to a Surface is copied** - MediaCodec and MediaPlayer convert
   each NV12 picture to RGBA on the host and copy it into the window's
   buffer through `ANativeWindow_lock` (a nearest-neighbour stretch when the
@@ -842,6 +865,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `selectTrack` is not supported; timed text and subtitles are not
   played. Proper: the extractor's tracks in MediaPlayer's parcel form.
   (aosp/guest/jni/media_player.cpp, ADR 0150)
+- **The next MediaPlayer begins after a short gap** - the player given to
+  `setNextMediaPlayer` starts once the sound before it has played out, and
+  decodes its first sound only then; Android's writes both into one output
+  without a gap. Proper: the next player's first sound decoded ahead and
+  written to the first one's stream. (aosp/guest/jni/media_player.cpp,
+  ADR 0150)
 - **OpenSL ES file players decode whole files** - OpenSL ES URI and file
   descriptor players still decode the whole file on the host before
   playing (ADR 0114). Proper: stream them on the extractor and decoders
@@ -849,9 +878,27 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Audio focus details** - no delayed focus (AUDIOFOCUS_FLAG_DELAY_OK) and
   no external focus policy; the duck ramp is 250 ms for every usage.
   Proper: as apps need them. (ADR 0115)
+- **MediaRouter2 after a change of the output** - a registered router hears
+  of a new default output with the next volume change, not with the change
+  itself. Proper: the audio port events (AudioPortEventHandler) in the
+  system server. (java/services MediaRouterService)
+- **WindowId focus observers** - `View.getWindowId` gives the window's
+  identity and its focus now; `WindowId.FocusObserver` is accepted and not
+  called. Proper: the task window's and its dialogs' focus changes from
+  WindowSession. (java/services WindowSession)
 - **Surround Opus** - Ogg Opus with channel mapping family 1 (more than two
   channels) fails as unsupported: the Opus crate does not export the
   multistream decoder. Proper: the multistream decoder. (ADR 0126)
+- **Calls: gaps** - a call plays to Windows' default output only: an app
+  cannot move it to another one. Proper: a stream's endpoint chosen when it
+  is opened, for the voice communication usage. The mode of an app that
+  neither plays nor records for a call stays until it ends (Android: 6 s).
+  Proper: sysd tells the system server who records. A Bluetooth headset is
+  offered with its music profile only, which is no device for calls. Proper:
+  its hands-free endpoint as a SCO device. Nothing shows that an app muted
+  the microphone for all apps. Proper: a sign in the title bar of an app that
+  records meanwhile, with the name of the app that muted it. (ADR 0273,
+  java/services/src/org/andruna/server/CallAudio.java)
 - **Audio latency on 10 ms engines** - the low-latency path keeps one
   engine period in the endpoint buffer; with a 10 ms engine period the
   stream clock gives 19.8 ms from write to presentation, at the 20 ms
@@ -875,6 +922,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   ConfigurationChangeItem alone. Proper: a configuration sequence for
   every configuration the system server sends, and a drawn-frame sync
   between resize and present. (p3-window-features, ADR 0088)
+
+- **Input that an app makes or asks for** - a key or touch an app sends to
+  itself (`Instrumentation.sendKeyDownUpSync`) does not arrive: on Android it
+  does, in the app's own windows. `requestPointerCapture`, which games use
+  for the mouse, never captures. The current input method subtype is null,
+  so an app cannot tell the language of the Windows keyboard layout from it.
+  Proper: sysd puts an app's own events into its input channel, the
+  compositor hides and confines the pointer, and the layout's language is
+  the subtype. (andruna_inputd, ADR 0054)
 
 - **More windows per task** - dialogs and popups draw in surfaces of
   their own and get input channels of their own (ADR 0108), and are laid
@@ -1704,11 +1760,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   per request, stages 2 and 3, and a client library check that may run in
   CI if one becomes allowed.
 
-- **A MediaPlayer released from its own MediaDataSource** - `readAt` runs on
-  the player's thread, so a `release()` or `reset()` called inside it would
-  have that thread join itself; the join is refused and the media is closed
-  under the read. Proper fix: hand the end to the player's thread when the
-  caller is that thread. Where: `stopThreads` in
+- **A MediaPlayer released from its own MediaDataSource** - while it plays,
+  `readAt` runs on the player's thread, so a `release()` or `reset()`
+  called inside it would have that thread join itself; the join is refused
+  and the media is closed under the read. Proper fix: hand the end to the
+  player's thread when the caller is that thread. Where: `stopThreads` in
   `aosp/guest/jni/media_player.cpp`.
 - **App ops** - notes are not kept (no usage history), and the watchers of
   active, started and noted ops are not told (those of modes are). Proper:
@@ -1777,14 +1833,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (no media.metrics service runs);
   Windows' assistive technology is not bridged to accessibility;
   `ACTION_BATTERY_CHANGED` is current when read but
-  not sent on changes; a change of an app's own locales reaches a process
+  not sent on changes; the form of address an app sets for itself
+  (`GrammaticalInflectionManager`) is not kept and changes no
+  configuration; an app's VPN is declined and the PC's USB devices are not
+  offered to apps; a change of an app's own locales reaches a process
   of the app without a running activity only at its next activity or
   process; an activity that handles `locale` gets the new resources but
   its `onConfigurationChanged` was not seen to run in the services test
   (the change was sent as an activity configuration change; the cause in
   the client is not found yet). Proper:
   the battery broadcast on sysd's power
-  line, the process configuration sent to every process of the package,
+  line, the form of address kept like the locales, the process
+  configuration sent to every process of the package,
   the handled locale change reaching `onConfigurationChanged` (then
   check `changed=true` in `system_services.rs` again).
 
@@ -1973,10 +2033,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   its app's own task window, so a floating button is gone when that window
   is minimized; and the system settings apps write (screen brightness and
   timeout, ringtones, font scale) are kept and read back, but Andruna
-  follows none of them, and a setting nobody wrote has no value where a
-  phone has a default. Proper: overlay windows of their own, the settings
-  that make sense per app window applied to it, and the platform's defaults.
+  follows none of them. Proper: overlay windows of their own, and the
+  settings that make sense per app window applied to it.
   (WindowSession.java, SettingsProvider.java, ADR 0203)
+- **Settings that follow the PC change without a word** - an observer of
+  `location_mode`, `wifi_on` or `bluetooth_on` is not told when Windows
+  changes them; who reads them gets the value of now. Apps listen to the
+  broadcasts of these services. Proper: `SettingsProvider.globalChanged`
+  from each service, as for `auto_time`. (DeviceSettings.java, ADR 0203)
 - **Memory of an app's process from the system** -
   `ActivityManager.getProcessMemoryInfo` answers one record for each
   process asked for, with 0 in every figure: the system server is another
@@ -1996,7 +2060,27 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the `IOException` they declare, also for the caller's own package. Proper:
   sysd measures the package's code, data and cache directories (with a
   cache, the walk is slow) and answers through the broker channel.
+  `StorageManager.getCacheSizeBytes` fails the same way.
   (java/services/src/org/andruna/server/StorageStatsService.java)
+- **No cache is cleared for an app that allocates space** - Android deletes
+  other apps' cached files above their quota to make room for
+  `StorageManager.allocateBytes`, and counts them in `getAllocatableBytes`.
+  Here only the free space of the Windows drive counts, and the request
+  fails when it is not enough. Proper: with the sizes above, sysd clears the
+  caches of apps that are not running.
+  (java/services/src/org/andruna/server/StorageManagerService.java)
+- **A virtual display is display 0** - `DisplayManager.createVirtualDisplay`
+  is not implemented, and its 0 is a valid display: the app gets a
+  `VirtualDisplay` whose display is the default one, and nothing is drawn on
+  its surface. Proper: a display of the app's own whose windows the
+  compositor draws on that surface; until then null, Android's answer when a
+  display cannot be created, once it is known what an app that shows a
+  presentation on it does then.
+  (java/services/src/org/andruna/server/DisplayManagerService.java)
+- **The Wi-Fi adapter's bands are not known** - an app is told 2.4 GHz only
+  (`WifiManager.is5GHzBandSupported` is false on every PC). Proper: the
+  adapter's physical types from Windows, in sysd's `wifi` line.
+  (java/services/src/org/andruna/server/WifiService.java)
 
 ## Saved passwords (ADR 0208, stage 1)
 
@@ -2215,15 +2299,22 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: a timer in sysd on `while-in-use`, which revokes and ends the
   process as Android does. (crates/andruna-sysd/src/permissions.rs)
 
-## Drags from Windows (ADR 0241)
+## Drags from Windows and in an app (ADR 0241, 0274)
 
-- **No drags out of an app or between apps** - `IWindowSession.performDrag`
-  is not implemented, so `View.startDragAndDrop` returns false, also for a
-  drag inside the app's own window (reordering a list, for example). Proper:
-  the drag's touches from the input path and its shadow as a surface, in the
-  app's window first; then an OLE drag source in sysd, with files from the
-  app's providers. (java/services/src/org/andruna/server/WindowSession.java,
-  DragDrop.java, crates/andruna-sysd/src/drag/)
+- **No drags out of an app or between apps** - what an app drags stays in its
+  windows, also with `DRAG_FLAG_GLOBAL`. Proper: an OLE drag source in sysd
+  that takes over when the pointer leaves the window, with files from the
+  app's providers. (java/services/src/org/andruna/server/DragDrop.java,
+  crates/andruna-sysd/src/drag/)
+- **An app's drag ends without an animation** - the picture goes at once when
+  nobody took the drop; Android moves it back to where it came from, or to
+  the app (`DRAG_FLAG_REQUEST_SURFACE_FOR_RETURN_ANIMATION`). The mouse
+  pointer does not become a grabbing hand. Proper: both in the compositor.
+  (crates/andruna-compositor/src/app_drag.rs, compositor.rs `end_drag`)
+- **No drag by an accessibility action** - `performDrag` without a picture
+  returns null: there is no pointer to follow. Proper: Android's drag that
+  starts and drops where an action says (`dropForAccessibility`).
+  (java/services/src/org/andruna/server/WindowSession.java)
 - **Folders are not taken** - Proper: a tree address with the drop, if apps
   turn out to read one. (crates/andruna-sysd/src/drag/mod.rs `describe`)
 - **Content that is no file on the disk** - a picture dragged out of a web
@@ -2286,6 +2377,49 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   picture is drawn with the mouse, a pen or touch; with the keyboard a picture
   can only be removed. Proper: a rectangle moved and sized with the arrow
   keys. (ui/src/Andruna.Manager/Pages/PictureEditor.cs)
+
+- **An upload ends with the program** - installation files go on when the
+  window is closed, but not after the manager ends or the PC restarts; the
+  report is there without them. Proper: keep the ticket and the file list on
+  the disk and go on at the next start.
+  (ui/src/Andruna.Manager.Core/Reports/ReportSendFlow.cs)
+- **The proofs of the user's reports are plain text** in
+  `diagnostics\my-reports.json`: a program of the same user could reply as
+  the reporter. Proper: DPAPI. (Reports/FollowStore.cs)
+- **News only inside the window** - a badge and a banner, no Windows
+  notification. (ViewModels/ReportCenterViewModel.cs `ReportNewsViewModel`)
+- **Reading limits are per data center** - the worker counts requests for
+  issues in the Cache API, as its older limits. The ledger counts exactly, but
+  would be asked for every page. (services/report-worker/src/center.js)
+- **An issue beyond the newest 500 changes** is not noticed when the program
+  did not run for long. Proper: ask for such an issue by itself.
+  (Reports/FollowWatcher.cs `MaxPages`)
+
+## Backup of an app's data (ADR 0263)
+
+- **A sparse file is saved at its full length** - a file with holes takes its
+  whole length in the backup and on the disk after a restore. Proper: save
+  the allocated ranges (`FSCTL_QUERY_ALLOCATED_RANGES`).
+  (crates/andruna-backup/src/walk.rs)
+- **Each restored file is flushed by itself** - many small files take longer
+  than they have to. Proper: flush the volume's files in parallel.
+  (crates/andruna-backup/src/restore.rs)
+- **Not kept** - times of directories, and extended attributes that an app
+  set itself. Proper: entries of their own in the file.
+  (crates/andruna-backup/src/archive.rs)
+- **Short names** - a saved name such as `ABCDEF~1` can meet the short name
+  Windows gave to another file of the same directory; the restore then says
+  that the file is damaged. Proper: restore the long names first.
+  (crates/andruna-backup/src/restore.rs)
+- **exFAT is not tested** - a volume of it needs an administrator to mount.
+  A test refuses the rename of the open file as such a file system may; the
+  backup is then renamed by its name. (crates/andruna-backup/src/tests.rs)
+- **A full drive is tested with a writer that says so** - not with a small
+  volume, which needs an administrator to mount.
+  (crates/andruna-backup/src/tests.rs)
+- **An app's own `BackupAgent` is not run** - its files are saved as they
+  are. Proper: run the agent in the app's process, as Android does.
+  (crates/andruna-sysd/src/backup.rs)
 
 ## Several processes per app (ADR 0262)
 

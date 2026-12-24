@@ -34,25 +34,70 @@ On the page:
    apps, Andruna takes none.
 3. Choose whether to include the app's log and the system's log. Both are
    ticked at first.
-4. Open **See exactly what is sent** to read all of it: the versions of
+4. If the page offers it, you can tick **Include the app's installation
+   files**. It is not ticked at first. See "Installation files" below.
+5. Open **See exactly what is sent** to read all of it: the versions of
    Andruna and Windows, the processor, the app's language, the app, your
    description, the crash when there is one, and the logs. Your user name,
    your PC's name, e-mail addresses, the folders of your user profile,
    account IDs, IP and MAC addresses, Wi-Fi network names, and passwords
    and sign-in codes it recognizes are already replaced.
-5. Choose **Send**. The report is published on GitHub as a **public**
-   issue, and Andruna shows you its number with a link. If the same crash
-   was already reported, your report is added to that issue.
+6. Choose **Send**. The report is published on GitHub as a **public**
+   issue, and Andruna shows you its number, with a link and a button that
+   opens it in the report center. If the same crash was already reported,
+   your report is added to that issue.
+
+While it sends, the page says what it is doing and how far it is. You can
+leave the page or close the window: sending goes on. **Stop** stops it; a
+report that was already filed stays.
 
 The pictures are kept by Andruna's report service and are deleted after
 180 days. If the report is sent but its pictures are not, Andruna says so
 and lets you save them.
+
+### Installation files
+
+Some problems happen in one app only, and the developer needs that app to
+find them. The option sends the files the app was installed from (the APK
+files), **never the app's data** or what you did in it.
+
+- They are **not public**. Only the developer of Andruna can get them. The
+  public report shows their names, sizes and a code that identifies them.
+- They are deleted after 30 days.
+- The report is sent first. If the connection is lost, the upload waits and
+  goes on from where it stopped. If the files do not arrive, the report is
+  there all the same, and Andruna tells you which files are missing.
+
+The option appears only while the report service takes such files, and only
+for an app of up to 500 MB.
 
 On the same page, **Save report to file** saves the problem report
 (below) and shows it in File Explorer, whether you send or not. If
 sending fails (no connection, too many reports from your network in the
 last hour, or your network's filter blocks the report service), Andruna
 says what happened and offers **Save report to file** again.
+
+## The report center
+
+**Report center**, at the side of the Andruna app, shows the public reports
+about Andruna and the answers to them. You do not need a GitHub account.
+
+- Search by words or by a report's number, and choose all reports, **My
+  reports** or **Followed**.
+- Reports you send are followed by themselves. In any report you can choose
+  **Follow** or **Stop following**. When someone answers, or a followed
+  report is closed or opened again, a number appears beside **Report
+  center** and a message at the top of the window, until you open it.
+- To answer, write under the report and choose **Send the reply**. A reply
+  is **public**. It appears as written by "Andruna user", without your name,
+  and is marked as coming from the one who reported when it is your report.
+- A report you sent before Andruna had the report center is not under **My
+  reports**. Search for its number, open it and choose **This is my report**.
+- Reports are written by other people. Andruna shows you the whole address
+  before it opens a link, and loads a picture only when you ask for it.
+
+Andruna looks for news every few hours while it is open. To turn that off:
+**Settings**, **Tell me about answers to reports I follow**.
 
 ## The problem report
 
@@ -73,7 +118,7 @@ of your installed apps and the text apps write to their log, which can
 include anything an app chose to print. Open the `.zip` and look before
 you send it if you are unsure. Issues on GitHub are public.
 
-Nothing is sent automatically. The file stays on your PC until you send
+No problem report is sent automatically. The file stays on your PC until you send
 it yourself, and a report from the app is sent only when you choose
 **Send**.
 
@@ -96,7 +141,7 @@ do not need to download or install anything for this.
 
 <!-- Sources: sending from the app: ADR 0161,
 ui/src/Andruna.Manager.Core/Diagnostics/ReportSender.cs,
-ui/src/Andruna.Manager/Pages/ReportPage.xaml.cs, ADR 0261, services/report-worker
+ui/src/Andruna.Manager/Pages/ReportPage.xaml.cs, ADR 0261, ADR 0266, services/report-worker
 (deduplication, rate limits, labels);
 ui/README.md "Diagnostics" and "Crash dialog";
 ui/src/Andruna.Manager.Core/Diagnostics/IssueReport.cs (Redactor: profile

@@ -70,3 +70,13 @@ FLAC, AC-3) plus the in-process Opus and Vorbis decoders of ADR 0126.
 
 **Amended 2026-12-23:** VP8, VP9 and AV1 no longer depend on Windows'
 extensions (ADR 0257).
+
+**Amended 2026-12-23:** MediaPlayer's calls answer in every state as
+Android's do. `start`, `pause`, `stop` and `seekTo` before the player is
+prepared throw nothing; the app hears of them through `MEDIA_ERROR`
+(-38, 0). The player itself stays usable after such a call, where
+Android's needs a `reset`. While a player prepares, its source is read
+without the player's lock, so the other calls return at once, and a
+`reset` or `release` does not wait for a slow source: what that prepare
+has opened is closed when the source answers. `setNextMediaPlayer` starts
+the other player at the end of the first.

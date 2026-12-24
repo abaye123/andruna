@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use super::{BACKUP_SEMANTICS, DocError, Mode, READ_ATTRIBUTES, SHARE_ALL};
 use super::{starts_with_ci, win};
+use crate::backup::DataUse;
 use crate::user_folders::InUse;
 use crate::warn;
 
@@ -92,6 +93,8 @@ pub struct Place {
     away: bool,
     /// Keeps the user's folder there while it is used.
     in_use: Option<InUse>,
+    /// Keeps the app's data from being saved or restored meanwhile.
+    data_use: Option<DataUse>,
 }
 
 impl Place {
@@ -102,7 +105,14 @@ impl Place {
             path: path.to_string(),
             away: false,
             in_use: None,
+            data_use: None,
         }
+    }
+
+    /// This place, which holds `data_use` as long as it is used.
+    pub(crate) fn holding(mut self, data_use: DataUse) -> Self {
+        self.data_use = Some(data_use);
+        self
     }
 
     /// [`Place::new`] in the app's data, for a file that may lie in a folder
@@ -123,6 +133,7 @@ impl Place {
             path: path.to_string(),
             away: false,
             in_use: Some(in_use),
+            data_use: None,
         }
     }
 

@@ -40,8 +40,8 @@ composition and commit events.
     (`ERROR_NO_IME`), what Android's service answers when no Android
     input method is installed: the text comes from the Windows input
     method, so no input method session is bound.
-  Every other method replies `EX_UNSUPPORTED_OPERATION` (Android's
-  unsupported behavior) and is counted in the log, as the spec asks.
+  Every other method replied `EX_UNSUPPORTED_OPERATION` until the
+  amendment of 2026-12-23 below.
 - **Inputs from the compositor:** device descriptions as a text file
   (`andruna_compositor::input::devices::to_config`), the layout overlay
   as a `.kcm` file, and an IME channel: a sequenced-packet pipe (ADR 0053)
@@ -75,6 +75,31 @@ composition and commit events.
   a composition need `setSelection` with the editor's absolute offsets;
   `startInputOrWindowGainedFocus` should read the `EditorInfo` (input
   type, IME options) for the TSF input scope; pointer icons need a
-  compositor cursor API; `InputMethodManager` queries of the installed
-  input methods (`getEnabledInputMethodList` and the like) still reply
-  unsupported.
+  compositor cursor API.
+
+## Amendment, 2026-12-23: no exception for a method that is not implemented
+An `EX_UNSUPPORTED_OPERATION` reply is an exception in the app that made
+the call. Android's service throws none for these calls, so no app expects
+it, and many ask on their main thread: libraries that look for a navigation
+bar (`KeyCharacterMap.deviceHasKey(KEYCODE_BACK)`), games that look for a
+controller (`InputDevice.hasKeys`, `getVibratorManager`, `getLightsManager`)
+and apps that list the keyboards (`getEnabledInputMethodList`). They ended.
+
+- **A method that is not implemented is answered as the system server
+  answers one** (ADR 0052): no reply, so the proxy gives null, 0, false or
+  an empty list. The first call of each method is logged with its name. For
+  the calls above this is also the right answer: the devices have no
+  vibrators, lights, sensors or battery, and no Android input method is
+  installed.
+- **`hasKeys`** is implemented, as its proxy cannot read an empty reply. The
+  keys of a device are the key codes the compositor sends for it, a `keys`
+  line in the device text. The keyboard has Back, as Android's generic key
+  layout does for the key browsers use, and there is no navigation bar to
+  leave room for.
+- **`getKeyCodeForKeyLocation`** gives the same key code: the compositor's
+  key codes are positions in every layout.
+- The system server's own `input` (ADR 0154) implements `hasKeys` too: no
+  device, no key.
+
+Verified in `crates/andruna-sysd/tests/input_services.rs` (the parcels) and
+`window_keys.rs` (an app that asks through the public API).

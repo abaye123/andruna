@@ -159,6 +159,19 @@ fn raw_syscall_instructions_reach_lx() {
     }
 }
 
+/// The calls that move a file's data or give it space, through bionic.
+#[test]
+fn file_data_on_bionic() {
+    let Some(exe) = object(arch(), "file_data_test") else {
+        return;
+    };
+    let (code, out, err) = run(&exe);
+    assert!(
+        code == 0 && out.contains("file_data_test passed"),
+        "exit {code}\nstdout:\n{out}\nstderr:\n{err}"
+    );
+}
+
 /// Runs a case of `stack_overflow_test` (ADR 0232).
 fn overflow(case: &str) -> Option<(i32, String, String)> {
     let exe = object(arch(), "stack_overflow_test")?;

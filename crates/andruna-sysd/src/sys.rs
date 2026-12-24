@@ -1386,12 +1386,84 @@ fn process_user(process: HANDLE) -> io::Result<Vec<u8>> {
     }
 }
 
+/// The ids of all processes.
+fn process_ids() -> io::Result<Vec<u32>> {
+    use windows::Win32::System::ProcessStatus::EnumProcesses;
+    let mut pids = vec![0u32; 4096];
+    loop {
+        let mut used = 0u32;
+        // SAFETY: `pids` has room for `pids.len()` ids; `used` receives the
+        // bytes written.
+        unsafe {
+            EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut used).map_err(to_io)?;
+        }
+        let n = used as usize / 4;
+        if n < pids.len() {
+            pids.truncate(n);
+            return Ok(pids);
+        }
+        // The list may have been cut: ask again with more room.
+        pids = vec![0u32; pids.len() * 2];
+    }
+}
+
+/// The processes that run in the AppContainer `sid`, each open so it can be
+/// ended: an app's own and WebView2's. An error when one of them cannot be
+/// opened. A process that this user cannot even look at is in no container
+/// of Andruna, which run as this user.
+pub fn processes_in_container(sid: &crate::appcontainer::Sid) -> io::Result<Vec<OwnProcess>> {
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE, QueryFullProcessImageNameW,
+    };
+    use windows::core::PWSTR;
+    let mut out = Vec::new();
+    for pid in process_ids()? {
+        if pid == 0 || crate::appcontainer::pid_sid(pid).ok().flatten().as_ref() != Some(sid) {
+            continue;
+        }
+        // SAFETY: no memory preconditions; the handle is owned at once.
+        let handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | PROCESS_SYNCHRONIZE,
+                false,
+                pid,
+            )
+        };
+        let handle = match handle {
+            // SAFETY: a fresh process handle owned by nothing else.
+            Ok(h) => unsafe { OwnedHandle::from_raw_handle(h.0) },
+            // It ended meanwhile.
+            Err(_) if crate::appcontainer::pid_sid(pid).is_err() => continue,
+            Err(e) => return Err(to_io(e)),
+        };
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` holds `len` characters; the call writes the path and
+        // its length. A failure leaves the name empty.
+        let named = unsafe {
+            QueryFullProcessImageNameW(
+                HANDLE(handle.as_raw_handle()),
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        };
+        let len = if named.is_ok() { len as usize } else { 0 };
+        out.push(OwnProcess {
+            pid,
+            image: PathBuf::from(String::from_utf16_lossy(&buf[..len])),
+            handle,
+        });
+    }
+    Ok(out)
+}
+
 /// The processes of this user, other than this one, whose executable is
 /// inside `dir` (compared without regard to case), each open so it can be
 /// ended. Processes of other users, and those this user may not open, are
 /// not listed.
 pub fn processes_of_user_in(dir: &std::path::Path) -> io::Result<Vec<OwnProcess>> {
-    use windows::Win32::System::ProcessStatus::EnumProcesses;
     use windows::Win32::System::Threading::{
         GetCurrentProcess, GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -1407,22 +1479,7 @@ pub fn processes_of_user_in(dir: &std::path::Path) -> io::Result<Vec<OwnProcess>
     let me = process_user(unsafe { GetCurrentProcess() })?;
     // SAFETY: no preconditions.
     let own_pid = unsafe { GetCurrentProcessId() };
-    let mut pids = vec![0u32; 4096];
-    loop {
-        let mut used = 0u32;
-        // SAFETY: `pids` has room for `pids.len()` ids; `used` receives the
-        // bytes written.
-        unsafe {
-            EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut used).map_err(to_io)?;
-        }
-        let n = used as usize / 4;
-        if n < pids.len() {
-            pids.truncate(n);
-            break;
-        }
-        // The list may have been cut: ask again with more room.
-        pids = vec![0u32; pids.len() * 2];
-    }
+    let pids = process_ids()?;
     let mut out = Vec::new();
     let mut buf = vec![0u16; 32768];
     for pid in pids {

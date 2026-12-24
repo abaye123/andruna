@@ -564,6 +564,20 @@ impl FileOps for Shm {
         self.set_size(len)
     }
 
+    fn allocate(&self, end: u64) -> SysResult<()> {
+        if self.kind == Kind::Ashmem {
+            return Err(Errno::ENODEV);
+        }
+        let mut st = lock(&self.st);
+        if end <= st.size {
+            return Ok(());
+        }
+        if st.seals & F_SEAL_GROW != 0 {
+            return Err(Errno::EPERM);
+        }
+        Self::resize(&mut st, end)
+    }
+
     fn sync(&self) -> SysResult<()> {
         Ok(())
     }

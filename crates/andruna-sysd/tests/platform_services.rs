@@ -175,6 +175,8 @@ fn media_apps_get_what_they_ask_at_start() {
             "mediastore image hidden true updated 1 path /sdcard/Pictures/Probe/probe.jpg",
             " size true same true file true refused yes deleted 1 gone true"
         ),
+        // FileChannel.transferTo, FileUtils.copy from a pipe, fallocate.
+        "files channel true pipe true space 1048576",
         "platform uid 1000 signatures 1 signers 1",
         "session play true metadata true title Song state 2 listed 1",
         // A launch by package opens the MAIN/INFO activity first.

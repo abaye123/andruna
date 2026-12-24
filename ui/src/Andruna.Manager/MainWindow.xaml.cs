@@ -70,6 +70,30 @@ public sealed partial class MainWindow : Window
     /// <summary>The updater's state, or null in a copy that does not update itself.</summary>
     public Core.ViewModels.UpdateViewModel? Updates => App.Updates?.Vm;
 
+    /// <summary>What changed in the followed reports (ADR 0266), or null without a report worker.</summary>
+    public Core.ViewModels.ReportNewsViewModel? News => App.Reports?.News;
+
+    public bool HasReports => App.Reports is not null;
+
+    private void OnReportNoticeClosed(InfoBar sender, object args) => News?.Dismiss();
+
+    private void OnReportNoticeOpen(object sender, RoutedEventArgs e)
+    {
+        var target = News?.Target;
+        News?.Dismiss();
+        if (target is { } number)
+        {
+            OpenReport(number);
+        }
+        else
+        {
+            Navigate(typeof(ReportCenterPage), Core.ViewModels.IssueFilter.Followed);
+        }
+    }
+
+    /// <summary>Opens one report in the report center.</summary>
+    public void OpenReport(int number) => Navigate(typeof(ReportIssuePage), number);
+
     public InfoBarSeverity NoticeSeverity(bool failed) => failed ? InfoBarSeverity.Error : InfoBarSeverity.Success;
 
     private void OnUpdateNoticeClosed(InfoBar sender, InfoBarClosedEventArgs args)
@@ -127,13 +151,16 @@ public sealed partial class MainWindow : Window
                         request.Capture,
                         request.Suggestion));
                 break;
+            case "reports" when HasReports:
+                Navigate(typeof(ReportCenterPage), null);
+                break;
             case "app" when request.Package is not null:
                 if (ContentFrame.Content is null)
                 {
                     Navigate(typeof(LibraryPage), null);
                 }
 
-                Navigate(typeof(AppPage), request.Package);
+                Navigate(typeof(AppPage), request);
                 break;
             default:
                 if (ContentFrame.Content is null || request.InstallFile is null)
@@ -195,7 +222,7 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Opens the page of one installed app.</summary>
-    public void OpenApp(string packageName) => Navigate(typeof(AppPage), packageName);
+    public void OpenApp(string packageName) => Navigate(typeof(AppPage), new LaunchRequest("app", packageName));
 
     private void Navigate(Type page, object? parameter)
     {
@@ -228,6 +255,9 @@ public sealed partial class MainWindow : Window
                 break;
             case "report":
                 Navigate(typeof(ReportPage), null);
+                break;
+            case "reports":
+                Navigate(typeof(ReportCenterPage), null);
                 break;
             case "diagnostics":
                 Navigate(typeof(DiagnosticsPage), null);
@@ -264,6 +294,7 @@ public sealed partial class MainWindow : Window
             : e.SourcePageType == typeof(LibraryPage) || e.SourcePageType == typeof(GetAppsPage) ? LibraryItem
             : e.SourcePageType == typeof(DiagnosticsPage) ? DiagnosticsItem
             : e.SourcePageType == typeof(ReportPage) ? ReportItem
+            : e.SourcePageType == typeof(ReportCenterPage) || e.SourcePageType == typeof(ReportIssuePage) ? ReportCenterItem
             : e.SourcePageType == typeof(GooglePage) ? GoogleItem
             : e.SourcePageType == typeof(PasswordsPage) ? PasswordsItem
             : null;

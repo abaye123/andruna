@@ -249,6 +249,12 @@ access and the channel to sysd in
   the caller's identity. There is no key attestation: requests for it
   fail with `ATTESTATION_KEYS_NOT_PROVISIONED`, and no Google-rooted chain
   is produced. Diagnostics shows which protection is in use.
+- **A backup of an app's data**
+  ([ADR 0263](../decisions/0263-backup-of-an-apps-data.md)) is always
+  encrypted with the user's password (Argon2id, AES-256-GCM). It holds
+  sign-in tokens and never a keystore key. Its parser is fuzzed
+  (`crates/andruna-backup/src/tests.rs`), and an app process cannot ask for
+  a backup or a restore.
 - **App data at rest** ([ADR 0092](../decisions/0092-app-data-at-rest-no-directory-encryption.md)):
   app files are not encrypted, and Andruna never encrypts existing user
   data. The keystore is the protection for secrets.

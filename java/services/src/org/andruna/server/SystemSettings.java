@@ -19,7 +19,8 @@ import java.util.TreeMap;
  * </pre>
  *
  * Name and value are URL-encoded. Who may write what is decided by
- * {@link SettingsProvider}.
+ * {@link SettingsProvider}. A setting nobody wrote has the value a device
+ * has from its first start ({@link #INITIAL}), or none.
  *
  * <p>Plain Java, so the host tests run it.
  */
@@ -33,6 +34,24 @@ public final class SystemSettings {
             "auto_punctuate", "auto_replace", "dim_screen", "dtmf_tone",
             "haptic_feedback_enabled", "screen_brightness_mode", "setup_wizard_has_run",
             "show_password", "sound_effects_enabled", "vibrate_on", "vibrate_when_ringing");
+
+    /**
+     * The platform's defaults (frameworks/base,
+     * packages/SettingsProvider/res/values/defaults.xml). Touch sounds are
+     * off, not on: Andruna plays none.
+     */
+    private static final Map<String, String> INITIAL = Map.ofEntries(
+            Map.entry("accelerometer_rotation", "0"),
+            Map.entry("dim_screen", "1"),
+            Map.entry("dtmf_tone", "1"),
+            Map.entry("font_scale", "1.0"),
+            Map.entry("haptic_feedback_enabled", "1"),
+            Map.entry("screen_brightness", "102"),
+            Map.entry("screen_brightness_mode", "0"),
+            Map.entry("screen_off_timeout", "60000"),
+            Map.entry("sound_effects_enabled", "0"),
+            Map.entry("user_rotation", "0"),
+            Map.entry("vibrate_when_ringing", "0"));
 
     /**
      * Whether Android takes {@code value} for the public setting
@@ -92,7 +111,7 @@ public final class SystemSettings {
 
     public synchronized String get(String name) {
         Entry e = mValues.get(name);
-        return e != null ? e.value : CLOCK.equals(name) ? mClock : null;
+        return e != null ? e.value : CLOCK.equals(name) ? mClock : INITIAL.get(name);
     }
 
     /**
@@ -107,12 +126,14 @@ public final class SystemSettings {
     }
 
     /**
-     * {@code pkg} sets {@code name} to {@code value} (null: no value);
-     * whether that changed it.
+     * {@code pkg} sets {@code name} to {@code value} (null: as if nobody
+     * wrote it); whether that changed it.
      */
     public synchronized boolean put(String pkg, String name, String value) {
         Entry before = mValues.get(name);
-        if (before == null ? value == null : before.value.equals(value)) {
+        String first = INITIAL.get(name);
+        if (before != null ? before.value.equals(value)
+                : value == null || value.equals(first)) {
             return false;
         }
         if (value == null) {

@@ -14,7 +14,9 @@
 //! - `O_TMPFILE` files exist under a hidden name for an instant before the
 //!   name is removed, and cannot be given a name later (`linkat`).
 
+pub mod data;
 pub mod dev;
+pub mod fifo;
 pub mod file;
 pub mod locks;
 pub mod modes;
@@ -27,8 +29,10 @@ pub mod shared;
 pub mod statfs;
 pub mod stream;
 pub mod times;
+pub mod transfer;
 pub mod xattr;
 
+pub use fifo::mknodat;
 pub use modes::{fchmod, fchmodat, fchown, fchownat, umask};
 pub use names::*;
 pub use statfs::{fstatfs, statfs};
@@ -443,10 +447,20 @@ pub fn openat(dirfd: i32, path: &[u8], flags: u32, mode: u32) -> SysResult<i32> 
         if flags & O_DIRECTORY != 0 || r.linux.trailing_slash {
             return Err(Errno::ENOTDIR);
         }
-        if trunc && !path_only {
-            os::set_len(h.raw(), 0)?;
+        if fifo::is_fifo(&info) && !path_only {
+            let id = (info.volume, info.file_id);
+            Box::new(crate::pipe::PipeEnd::open(
+                id,
+                h,
+                r.linux.to_bytes(),
+                flags,
+            )?)
+        } else {
+            if trunc && !path_only {
+                os::set_len(h.raw(), 0)?;
+            }
+            Box::new(RegularFile::with_path(h, r.linux.to_bytes()))
         }
-        Box::new(RegularFile::with_path(h, r.linux.to_bytes()))
     };
     let file = Arc::new(OpenFile::new(ops, flags));
     FDS.insert(file, flags & O_CLOEXEC != 0, 0)

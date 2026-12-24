@@ -7,7 +7,7 @@ using Microsoft.UI.Xaml.Navigation;
 
 namespace Andruna.Manager.Pages;
 
-/// <summary>The page of one installed app; the navigation parameter is its package name.</summary>
+/// <summary>The page of one installed app; the navigation parameter is the <see cref="LaunchRequest"/> that names it.</summary>
 public sealed partial class AppPage : Page
 {
     public AppPage()
@@ -19,7 +19,8 @@ public sealed partial class AppPage : Page
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
-        Vm = new AppPageViewModel(e.Parameter as string ?? string.Empty, App.Service, Loc.Strings, App.AppPageServices);
+        var request = e.Parameter as LaunchRequest;
+        Vm = new AppPageViewModel(request?.Package ?? string.Empty, App.Service, Loc.Strings, App.AppPageServices);
         // The result of an action (cleared, uninstalled) shows at the top of
         // the page: bring it into view, as the button may be far below it.
         Vm.PropertyChanged += (_, a) =>
@@ -37,6 +38,24 @@ public sealed partial class AppPage : Page
         Bindings.Update();
         base.OnNavigatedTo(e);
         await Vm.LoadAsync();
+        // Not again when the user comes back to this page.
+        if (request is not { AskUninstall: true } || e.NavigationMode != NavigationMode.New || !Vm.CanUninstall)
+        {
+            return;
+        }
+
+        // The dialog needs the loaded page.
+        if (!IsLoaded)
+        {
+            var loaded = new TaskCompletionSource();
+            Loaded += (_, _) => loaded.TrySetResult();
+            await loaded.Task;
+        }
+
+        if (ReferenceEquals(Frame?.Content, this))
+        {
+            await AskUninstallAsync();
+        }
     }
 
     private void OnOpenClick(object sender, RoutedEventArgs e) => Vm.Open();
@@ -144,6 +163,13 @@ public sealed partial class AppPage : Page
         }
     }
 
+    private async void OnBackUpClick(object sender, RoutedEventArgs e) => await BackUpAsync(restore: false);
+
+    private async void OnRestoreClick(object sender, RoutedEventArgs e) => await BackUpAsync(restore: true);
+
+    private Task BackUpAsync(bool restore) =>
+        Vm.BackUpAsync(() => BackupDialog.ShowAsync(Vm.Backup(restore), XamlRoot, ActualTheme));
+
     private void OnChooseLocationClick(object sender, RoutedEventArgs e)
     {
         var button = (Button)sender;
@@ -169,7 +195,9 @@ public sealed partial class AppPage : Page
     private void OnDiagnosticsClick(object sender, RoutedEventArgs e) =>
         App.MainWindow?.Open(new LaunchRequest("diagnostics", Vm.PackageName));
 
-    private async void OnUninstallClick(object sender, RoutedEventArgs e)
+    private async void OnUninstallClick(object sender, RoutedEventArgs e) => await AskUninstallAsync();
+
+    private async Task AskUninstallAsync()
     {
         var keep = new CheckBox { Content = Loc.Get("AppUninstallKeepData"), IsChecked = false };
         var body = new StackPanel { Spacing = 12 };

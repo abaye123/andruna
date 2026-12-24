@@ -78,6 +78,16 @@
                         <FontIcon Glyph="&#xEBE8;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem x:Name="ReportCenterItem" Tag="reports" Content="{l:Str Key=ReportCenterTitle}" AutomationProperties.AutomationId="NavReportCenter"
+                                    Visibility="{x:Bind p:Ui.Visible(HasReports)}">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE8BD;" />
+                    </NavigationViewItem.Icon>
+                    <NavigationViewItem.InfoBadge>
+                        <InfoBadge Value="{x:Bind News.Count, Mode=OneWay, FallbackValue=0}"
+                                   Visibility="{x:Bind p:Ui.Visible(News.HasNews), Mode=OneWay, FallbackValue=Collapsed}" />
+                    </NavigationViewItem.InfoBadge>
+                </NavigationViewItem>
                 <NavigationViewItem x:Name="DiagnosticsItem" Tag="diagnostics" Content="{l:Str Key=NavDiagnostics}">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph="&#xE9D9;" />
@@ -92,8 +102,18 @@
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
                 </Grid.RowDefinitions>
+                <!-- A followed report changed (ADR 0266). -->
+                <InfoBar x:Name="ReportNotice" Grid.Row="1" Margin="36,16,36,0" Severity="Informational" CloseButtonClick="OnReportNoticeClosed"
+                         IsOpen="{x:Bind News.ShowsNotice, Mode=OneWay, FallbackValue=False}"
+                         Title="{x:Bind News.NoticeTitle, Mode=OneWay}" Message="{x:Bind News.NoticeText, Mode=OneWay}"
+                         AutomationProperties.AutomationId="ReportNotice">
+                    <InfoBar.ActionButton>
+                        <Button Content="{l:Str Key=ReportNewsOpen}" Click="OnReportNoticeOpen" />
+                    </InfoBar.ActionButton>
+                </InfoBar>
                 <!-- How the last update ended, until the user closes it. -->
                 <InfoBar x:Name="UpdateNotice" Margin="36,16,36,0" Closed="OnUpdateNoticeClosed"
                          IsOpen="{x:Bind Updates.HasNotice, Mode=OneWay, FallbackValue=False}"
@@ -105,7 +125,7 @@
                                          Visibility="{x:Bind p:Ui.Visible(Updates.IsFailureNotice), Mode=OneWay, FallbackValue=Collapsed}" />
                     </InfoBar.ActionButton>
                 </InfoBar>
-                <Frame x:Name="ContentFrame" Grid.Row="1" Navigated="OnFrameNavigated" />
+                <Frame x:Name="ContentFrame" Grid.Row="2" Navigated="OnFrameNavigated" />
             </Grid>
         </NavigationView>
     </Grid>

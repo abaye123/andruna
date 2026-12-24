@@ -1014,6 +1014,9 @@
   <data name="LibraryOpenApp" xml:space="preserve">
     <value>Open &#x2068;{0}&#x2069;</value>
   </data>
+  <data name="LibraryMoreActions" xml:space="preserve">
+    <value>More actions for &#x2068;{0}&#x2069;</value>
+  </data>
   <data name="InstallDialogTitle" xml:space="preserve">
     <value>Install an app</value>
   </data>
@@ -1640,6 +1643,156 @@
   <data name="AppDataClearedMessage" xml:space="preserve">
     <value>The data of &#x2068;{0}&#x2069; was deleted (&#x2068;{1}&#x2069;). The app will start as if newly installed.</value>
   </data>
+  <data name="AppBackUp" xml:space="preserve">
+    <value>Back up data...</value>
+  </data>
+  <data name="AppRestore" xml:space="preserve">
+    <value>Restore data...</value>
+  </data>
+  <data name="AppBackupTitle" xml:space="preserve">
+    <value>Back up the app's data</value>
+  </data>
+  <data name="AppRestoreTitle" xml:space="preserve">
+    <value>Restore the app's data</value>
+  </data>
+  <data name="AppBackupStart" xml:space="preserve">
+    <value>Back up</value>
+  </data>
+  <data name="AppRestoreStart" xml:space="preserve">
+    <value>Restore</value>
+  </data>
+  <data name="AppBackupFileTitle" xml:space="preserve">
+    <value>Where to save the backup</value>
+  </data>
+  <data name="AppRestoreFileTitle" xml:space="preserve">
+    <value>Choose a backup file</value>
+  </data>
+  <data name="AppBackupFileType" xml:space="preserve">
+    <value>Backups of app data</value>
+  </data>
+  <data name="AppBackupExplanation" xml:space="preserve">
+    <value>The app will be closed, and its files, settings and sign-ins will be saved to one file, encrypted with a password you choose. You can restore them later, also on another PC.</value>
+  </data>
+  <data name="AppBackupNotIncluded" xml:space="preserve">
+    <value>Not in the backup: the app itself, its cache, files it saved to your Windows folders, and its permissions and settings in Andruna. The app's security keys always stay on this PC.</value>
+  </data>
+  <data name="AppBackupNoRecovery" xml:space="preserve">
+    <value>Keep the password in a safe place. Without it the backup can't be opened, and nobody can recover it, not even Andruna.</value>
+  </data>
+  <data name="AppRestoreExplanation" xml:space="preserve">
+    <value>The app will be closed, and all of its present data will be replaced with the data in the backup. What changed in the app since the backup was made will be lost. If the restore doesn't succeed, the present data stays as it is.</value>
+  </data>
+  <data name="AppRestoreKeysNote" xml:space="preserve">
+    <value>If the backup was made on another PC, the app may ask you to sign in again: its security keys stay on the PC where they were made.</value>
+  </data>
+  <data name="AppBackupPasswordLabel" xml:space="preserve">
+    <value>Password</value>
+  </data>
+  <data name="AppBackupPasswordAgainLabel" xml:space="preserve">
+    <value>The same password again</value>
+  </data>
+  <data name="AppBackupPasswordEmpty" xml:space="preserve">
+    <value>Type the password of the backup.</value>
+  </data>
+  <data name="AppBackupPasswordShort" xml:space="preserve">
+    <value>Choose a password of at least &#x2068;{0}&#x2069; characters.</value>
+  </data>
+  <data name="AppBackupPasswordDiffers" xml:space="preserve">
+    <value>The two passwords aren't the same.</value>
+  </data>
+  <data name="AppBackupPreparing" xml:space="preserve">
+    <value>Checking the app and closing it...</value>
+  </data>
+  <data name="AppBackupCopying" xml:space="preserve">
+    <value>Saving: &#x2068;{0}&#x2069; of &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="AppRestoreCopying" xml:space="preserve">
+    <value>Reading the backup: &#x2068;{0}&#x2069; of &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="AppBackupFinishing" xml:space="preserve">
+    <value>Finishing...</value>
+  </data>
+  <data name="AppBackupCancelling" xml:space="preserve">
+    <value>Stopping...</value>
+  </data>
+  <data name="AppBackupDoneTitle" xml:space="preserve">
+    <value>The data was backed up</value>
+  </data>
+  <data name="AppBackupDoneMessage" xml:space="preserve">
+    <value>The data of &#x2068;{0}&#x2069; is in the file &#x2068;{1}&#x2069; (&#x2068;{2}&#x2069;). Keep the password: without it the file can't be opened.</value>
+  </data>
+  <data name="AppBackupDoneLeftOut" xml:space="preserve">
+    <value>Links in the app's data can't be part of a backup, and were left out: &#x2068;{0}&#x2069;.</value>
+  </data>
+  <data name="AppBackupFailedTitle" xml:space="preserve">
+    <value>The data wasn't backed up</value>
+  </data>
+  <data name="AppBackupUnavailable" xml:space="preserve">
+    <value>This version of the Andruna service can't back up or restore an app's data. Restart Andruna, or update it.</value>
+  </data>
+  <data name="AppBackupLost" xml:space="preserve">
+    <value>The connection to the Andruna service was lost while it worked. If the backup file is there, it is complete.</value>
+  </data>
+  <data name="AppRestoreDoneTitle" xml:space="preserve">
+    <value>The data was restored</value>
+  </data>
+  <data name="AppRestoreDoneMessage" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; has the data that was in the backup.</value>
+  </data>
+  <data name="AppRestoreDoneKeysMissing" xml:space="preserve">
+    <value>Some of the app's security keys aren't on this PC, because they never leave the PC where they were made. What the app encrypted with them can't be read here, so it may ask you to sign in again. If it doesn't open, clear its data and sign in.</value>
+  </data>
+  <data name="AppRestoreDoneKeysUnknown" xml:space="preserve">
+    <value>It couldn't be checked whether the app's security keys are on this PC. If they aren't, the app may ask you to sign in again.</value>
+  </data>
+  <data name="AppRestoreFailedTitle" xml:space="preserve">
+    <value>The data wasn't restored</value>
+  </data>
+  <data name="AppRestoreNothingChanged" xml:space="preserve">
+    <value>The app's present data was kept.</value>
+  </data>
+  <data name="AppRestoreLost" xml:space="preserve">
+    <value>The connection to the Andruna service was lost while it worked. The app has either all of its earlier data or all of the restored data. Open it to see which, and restore again if needed.</value>
+  </data>
+  <data name="SysdErrorBackupNotAllowed" xml:space="preserve">
+    <value>The app's developer doesn't allow its data to be backed up or restored. Many banking and payment apps do this, to protect you.</value>
+  </data>
+  <data name="SysdErrorWrongPassword" xml:space="preserve">
+    <value>The password isn't right. Try again.</value>
+  </data>
+  <data name="SysdErrorBackupDamaged" xml:space="preserve">
+    <value>The backup file is damaged or incomplete. If you have another copy of it, try that one.</value>
+  </data>
+  <data name="SysdErrorNotABackup" xml:space="preserve">
+    <value>This file isn't a backup of app data.</value>
+  </data>
+  <data name="SysdErrorBackupOfOtherApp" xml:space="preserve">
+    <value>This is a backup of another app. Open the page of that app to restore it.</value>
+  </data>
+  <data name="SysdErrorBackupOfOtherSigner" xml:space="preserve">
+    <value>The backup is of an app with the same name from another developer (it's signed with another key), so its data can't go to this one.</value>
+  </data>
+  <data name="SysdErrorBackupOfNewerVersion" xml:space="preserve">
+    <value>The backup was made with a newer version of the app than the one installed. Update the app, then restore.</value>
+  </data>
+  <data name="SysdErrorBackupNewerFormat" xml:space="preserve">
+    <value>The backup was made with a newer version of Andruna. Update Andruna, then restore.</value>
+  </data>
+  <data name="SysdErrorNoSpace" xml:space="preserve">
+    <value>There isn't enough free space on the drive. Free some space, and try again.</value>
+  </data>
+  <data name="SysdErrorBackupFile" xml:space="preserve">
+    <value>The file you chose can't be read or written. Check that the folder is still there and that you may use it, or choose another one outside Andruna's folder.</value>
+  </data>
+  <data name="SysdErrorAppDataInUse" xml:space="preserve">
+    <value>The app's data is in use: the app is still downloading a file, another program shows its files, or it changed meanwhile. Wait for the download to end, close such programs, and try again.</value>
+  </data>
+  <data name="SysdErrorAppDataUnusable" xml:space="preserve">
+    <value>The app's data can't be read or written completely.</value>
+  </data>
+  <data name="SysdErrorAppDataNotSettled" xml:space="preserve">
+    <value>A restore stopped halfway, and the app's previous data can't be put back in its place yet. Nothing of it was deleted. Close programs that show the app's files and start the app: Andruna first tries again. The app doesn't start until this succeeds.</value>
+  </data>
   <data name="AppClearCacheFailedTitle" xml:space="preserve">
     <value>The cache wasn't cleared</value>
   </data>
@@ -2001,22 +2154,19 @@
     <value>Anyone on the internet can read it.</value>
   </data>
   <data name="SendRedactionNote" xml:space="preserve">
-    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Andruna connects to the report service only now, when you choose Send.</value>
+    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Nothing of the report is sent before you choose to send it.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>Send</value>
-  </data>
-  <data name="SendSendingTitle" xml:space="preserve">
-    <value>Sending the report...</value>
   </data>
   <data name="SendDoneTitle" xml:space="preserve">
     <value>Report sent</value>
   </data>
   <data name="SendDoneMessage" xml:space="preserve">
-    <value>Thank you. You can follow it on GitHub.</value>
+    <value>Your report is number &#x2068;{0}&#x2069;. You will see here in Andruna when there is an answer.</value>
   </data>
   <data name="SendDoneDuplicateMessage" xml:space="preserve">
-    <value>Thank you. The same crash was already reported; your report was added to it.</value>
+    <value>This crash was already reported, and your report was added to number &#x2068;{0}&#x2069;. You will see here in Andruna when there is an answer.</value>
   </data>
   <data name="SendDoneLink" xml:space="preserve">
     <value>Issue #&#x2068;{0}&#x2069;</value>
@@ -2455,5 +2605,314 @@
   </data>
   <data name="PermGroupActivity" xml:space="preserve">
     <value>Recognize your physical activity</value>
+  </data>
+  <data name="SendStepPreparing" xml:space="preserve">
+    <value>Preparing the report...</value>
+  </data>
+  <data name="SendStepChecking" xml:space="preserve">
+    <value>Checking the installation files before sending</value>
+  </data>
+  <data name="SendStepReport" xml:space="preserve">
+    <value>Sending the report</value>
+  </data>
+  <data name="SendStepPictures" xml:space="preserve">
+    <value>Sending the pictures</value>
+  </data>
+  <data name="SendStepFiles" xml:space="preserve">
+    <value>Sending installation file &#x2068;{0}&#x2069; of &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="SendStepWaitingNetwork" xml:space="preserve">
+    <value>There is no connection to the report service. Sending goes on by itself, from where it stopped, once the connection is back.</value>
+  </data>
+  <data name="SendStepWaitingService" xml:space="preserve">
+    <value>The report service cannot take files right now. Trying again shortly.</value>
+  </data>
+  <data name="SendStepFinishing" xml:space="preserve">
+    <value>Making sure that everything arrived...</value>
+  </data>
+  <data name="SendStepStopping" xml:space="preserve">
+    <value>Stopping...</value>
+  </data>
+  <data name="SendStepAmount" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; (&#x2068;{1}&#x2069; of &#x2068;{2}&#x2069;)</value>
+  </data>
+  <data name="SendStepFiled" xml:space="preserve">
+    <value>Report &#x2068;{0}&#x2069; is already filed. If you stop now, it stays, and only what was not sent is missing.</value>
+  </data>
+  <data name="SendStepLeave" xml:space="preserve">
+    <value>You can go on using Andruna meanwhile.</value>
+  </data>
+  <data name="SendStop" xml:space="preserve">
+    <value>Stop</value>
+  </data>
+  <data name="SendTryNow" xml:space="preserve">
+    <value>Try now</value>
+  </data>
+  <data name="SendStoppedTitle" xml:space="preserve">
+    <value>Sending was stopped</value>
+  </data>
+  <data name="SendStoppedNothing" xml:space="preserve">
+    <value>Nothing was sent. The report is still here.</value>
+  </data>
+  <data name="SendStoppedUnknown" xml:space="preserve">
+    <value>The report was already on its way, so it may have arrived. Look for it in the report center before you send it again.</value>
+  </data>
+  <data name="SendFollowButton" xml:space="preserve">
+    <value>Follow in the report center</value>
+  </data>
+  <data name="ReportFilesSent" xml:space="preserve">
+    <value>The installation files arrived too.</value>
+  </data>
+  <data name="ReportFilesMissingTitle" xml:space="preserve">
+    <value>The report was sent, without all the installation files</value>
+  </data>
+  <data name="ReportFilesPartial" xml:space="preserve">
+    <value>These installation files arrived: &#x2068;{0}&#x2069;. These did not: &#x2068;{1}&#x2069;.</value>
+  </data>
+  <data name="ReportFilesUnreadable" xml:space="preserve">
+    <value>The app's installation files could not be read on this PC, so they were not sent.</value>
+  </data>
+  <data name="ReportFilesNoRoom" xml:space="preserve">
+    <value>The report service has no room for the installation files right now, so they were not sent.</value>
+  </data>
+  <data name="ReportFilesNotAccepted" xml:space="preserve">
+    <value>The report service does not take installation files right now, so they were not sent.</value>
+  </data>
+  <data name="ReportFilesFailed" xml:space="preserve">
+    <value>The installation files did not arrive.</value>
+  </data>
+  <data name="ReportFilesCancelled" xml:space="preserve">
+    <value>You stopped the installation files. What had arrived of them is deleted.</value>
+  </data>
+  <data name="ReportFilesCheck" xml:space="preserve">
+    <value>Include the app's installation files (&#x2068;{0}&#x2069;)</value>
+  </data>
+  <data name="ReportFilesExplain" xml:space="preserve">
+    <value>They help find problems that happen only in this app. Only the files the app was installed from are sent, never what you did in it or its data. They are not public: only the developer of Andruna can get them, and they are deleted after &#x2068;{0}&#x2069; days. The public report shows only their names and sizes and a code that identifies them.</value>
+  </data>
+  <data name="ReportFilesTooLarge" xml:space="preserve">
+    <value>The installation files of this app are too large to attach (&#x2068;{0}&#x2069;; at most &#x2068;{1}&#x2069;).</value>
+  </data>
+  <data name="ReportCenterTitle" xml:space="preserve">
+    <value>Report center</value>
+  </data>
+  <data name="ReportCenterDescription" xml:space="preserve">
+    <value>The problems and ideas people reported about Andruna, and the answers to them. All of it is public.</value>
+  </data>
+  <data name="ReportCenterSearch" xml:space="preserve">
+    <value>Search, or a report's number</value>
+  </data>
+  <data name="ReportCenterWhich" xml:space="preserve">
+    <value>Which reports</value>
+  </data>
+  <data name="ReportCenterAll" xml:space="preserve">
+    <value>All reports</value>
+  </data>
+  <data name="ReportCenterMine" xml:space="preserve">
+    <value>My reports</value>
+  </data>
+  <data name="ReportCenterFollowed" xml:space="preserve">
+    <value>Followed</value>
+  </data>
+  <data name="ReportCenterState" xml:space="preserve">
+    <value>Open or closed</value>
+  </data>
+  <data name="ReportCenterStateOpen" xml:space="preserve">
+    <value>Open</value>
+  </data>
+  <data name="ReportCenterStateClosed" xml:space="preserve">
+    <value>Closed</value>
+  </data>
+  <data name="ReportCenterStateBoth" xml:space="preserve">
+    <value>Open and closed</value>
+  </data>
+  <data name="ReportCenterOpen" xml:space="preserve">
+    <value>open</value>
+  </data>
+  <data name="ReportCenterClosed" xml:space="preserve">
+    <value>closed</value>
+  </data>
+  <data name="ReportCenterMeta" xml:space="preserve">
+    <value>Number &#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;, &#x2068;{2}&#x2069;</value>
+  </data>
+  <data name="ReportCenterMetaUpdated" xml:space="preserve">
+    <value>Number &#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;, &#x2068;{2}&#x2069;, last change &#x2068;{3}&#x2069;</value>
+  </data>
+  <data name="ReportCenterNoReplies" xml:space="preserve">
+    <value>no replies</value>
+  </data>
+  <data name="ReportCenterOneReply" xml:space="preserve">
+    <value>1 reply</value>
+  </data>
+  <data name="ReportCenterReplies" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; replies</value>
+  </data>
+  <data name="ReportCenterMarkNews" xml:space="preserve">
+    <value>new</value>
+  </data>
+  <data name="ReportCenterMarkMine" xml:space="preserve">
+    <value>yours</value>
+  </data>
+  <data name="ReportCenterMarkFollowed" xml:space="preserve">
+    <value>followed</value>
+  </data>
+  <data name="ReportCenterMore" xml:space="preserve">
+    <value>Show more</value>
+  </data>
+  <data name="ReportCenterRefresh" xml:space="preserve">
+    <value>Refresh</value>
+  </data>
+  <data name="ReportCenterLoading" xml:space="preserve">
+    <value>Loading</value>
+  </data>
+  <data name="ReportCenterNew" xml:space="preserve">
+    <value>New report</value>
+  </data>
+  <data name="ReportCenterNone" xml:space="preserve">
+    <value>There are no reports here.</value>
+  </data>
+  <data name="ReportCenterNothingFound" xml:space="preserve">
+    <value>Nothing was found.</value>
+  </data>
+  <data name="ReportCenterNoneMine" xml:space="preserve">
+    <value>Reports you send from now on appear here. If you sent one before, search for its number under "All reports" and mark it as yours.</value>
+  </data>
+  <data name="ReportCenterNoneFollowed" xml:space="preserve">
+    <value>You do not follow any report here. Open a report and choose "Follow" to hear about answers.</value>
+  </data>
+  <data name="ReportCenterProblemTitle" xml:space="preserve">
+    <value>The reports could not be loaded</value>
+  </data>
+  <data name="ReportCenterRetry" xml:space="preserve">
+    <value>Try again</value>
+  </data>
+  <data name="ReportCenterOffline" xml:space="preserve">
+    <value>There is no connection to the report service. Check your internet connection.</value>
+  </data>
+  <data name="ReportCenterBlocked" xml:space="preserve">
+    <value>Your network's filter blocked the connection. Ask your filter provider to allow the report service.</value>
+  </data>
+  <data name="ReportCenterTooMany" xml:space="preserve">
+    <value>Too many requests came from this network. Try again later.</value>
+  </data>
+  <data name="ReportCenterTooManyMinutes" xml:space="preserve">
+    <value>Too many requests came from this network. Try again in &#x2068;{0}&#x2069; min.</value>
+  </data>
+  <data name="ReportCenterServer" xml:space="preserve">
+    <value>The report service has a problem right now. Try again later.</value>
+  </data>
+  <data name="ReportCenterUnsupported" xml:space="preserve">
+    <value>The report service does not offer this yet. Try again another day.</value>
+  </data>
+  <data name="ReportCenterUnknownIssue" xml:space="preserve">
+    <value>There is no such report, or it was deleted.</value>
+  </data>
+  <data name="ReportCenterNumber" xml:space="preserve">
+    <value>Report &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ReportCenterAuthorUser" xml:space="preserve">
+    <value>An Andruna user</value>
+  </data>
+  <data name="ReportCenterAuthorReporter" xml:space="preserve">
+    <value>The one who reported</value>
+  </data>
+  <data name="ReportCenterAuthorDeveloper" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069;, Andruna's developer</value>
+  </data>
+  <data name="ReportCenterAuthorOther" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069;, on GitHub</value>
+  </data>
+  <data name="ReportCenterPostHeader" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="ReportCenterFollow" xml:space="preserve">
+    <value>Follow</value>
+  </data>
+  <data name="ReportCenterUnfollow" xml:space="preserve">
+    <value>Stop following</value>
+  </data>
+  <data name="ReportCenterClaim" xml:space="preserve">
+    <value>This is my report</value>
+  </data>
+  <data name="ReportCenterUnclaim" xml:space="preserve">
+    <value>This is not my report</value>
+  </data>
+  <data name="ReportCenterOnGitHub" xml:space="preserve">
+    <value>Open on GitHub</value>
+  </data>
+  <data name="ReportCenterLocked" xml:space="preserve">
+    <value>This conversation is closed for replies.</value>
+  </data>
+  <data name="ReportCenterNotAReport" xml:space="preserve">
+    <value>Replies from Andruna are possible only on reports that were sent from it.</value>
+  </data>
+  <data name="ReportCenterNoRepliesYet" xml:space="preserve">
+    <value>The report service does not take replies right now. You can reply on GitHub.</value>
+  </data>
+  <data name="ReportCenterReplyHeader" xml:space="preserve">
+    <value>Your reply</value>
+  </data>
+  <data name="ReportCenterReplyPublic" xml:space="preserve">
+    <value>The reply is public: anyone on the internet can read it. It appears as written by "Andruna user", without your name. Do not write personal details.</value>
+  </data>
+  <data name="ReportCenterReplyPublicReporter" xml:space="preserve">
+    <value>The reply is public: anyone on the internet can read it. It appears as written by "Andruna user" who sent this report, without your name. Do not write personal details.</value>
+  </data>
+  <data name="ReportCenterReplySend" xml:space="preserve">
+    <value>Send the reply</value>
+  </data>
+  <data name="ReportCenterReplySent" xml:space="preserve">
+    <value>Your reply was posted, and you now follow this report.</value>
+  </data>
+  <data name="ReportCenterReplyFailed" xml:space="preserve">
+    <value>The reply was not sent</value>
+  </data>
+  <data name="ReportCenterReplyUnknown" xml:space="preserve">
+    <value>It is not known whether the reply arrived. Send it again: it is posted only once.</value>
+  </data>
+  <data name="ReportCenterLinkTitle" xml:space="preserve">
+    <value>Open this address in the browser?</value>
+  </data>
+  <data name="ReportCenterLinkNote" xml:space="preserve">
+    <value>The address was written in the report by someone else. Open it only if you trust it.</value>
+  </data>
+  <data name="ReportCenterLinkOpen" xml:space="preserve">
+    <value>Open</value>
+  </data>
+  <data name="ReportCenterPicture" xml:space="preserve">
+    <value>Show the picture from &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ReportCenterPictureFailed" xml:space="preserve">
+    <value>The picture could not be shown.</value>
+  </data>
+  <data name="ReportCenterDetails" xml:space="preserve">
+    <value>More details</value>
+  </data>
+  <data name="ReportCenterErrorTitle" xml:space="preserve">
+    <value>Something went wrong</value>
+  </data>
+  <data name="ReportNewsReply" xml:space="preserve">
+    <value>There is a new reply to report &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ReportNewsClosed" xml:space="preserve">
+    <value>Report &#x2068;{0}&#x2069; was closed</value>
+  </data>
+  <data name="ReportNewsReopened" xml:space="preserve">
+    <value>Report &#x2068;{0}&#x2069; was opened again</value>
+  </data>
+  <data name="ReportNewsSeveral" xml:space="preserve">
+    <value>There is news in &#x2068;{0}&#x2069; reports you follow</value>
+  </data>
+  <data name="ReportNewsOpen" xml:space="preserve">
+    <value>Show</value>
+  </data>
+  <data name="SettingsReportsHeader" xml:space="preserve">
+    <value>Reports</value>
+  </data>
+  <data name="SettingsFollowTitle" xml:space="preserve">
+    <value>Tell me about answers to reports I follow</value>
+  </data>
+  <data name="SettingsFollowDescription" xml:space="preserve">
+    <value>While Andruna is open, it asks the report service every few hours whether something changed. The service is not told which reports you follow.</value>
   </data>
 </root>

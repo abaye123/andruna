@@ -11,9 +11,9 @@
 //! the count for longer runs.
 
 use andruna_ipc::window::{
-    AndroidConfig, Capture, Display, FromApp, ImeEvent, Invalid, Layout, MAIN_SURFACE, MAX_COORD,
-    MAX_ERROR_TEXT, MAX_EXTENT, MAX_IME_TEXT, MAX_PENDING, MAX_SURFACES, Placement, Rect, Session,
-    Step, ToApp,
+    AndroidConfig, Capture, Display, DragMotion, FromApp, ImeEvent, Invalid, Layout, MAIN_SURFACE,
+    MAX_COORD, MAX_ERROR_TEXT, MAX_EXTENT, MAX_IME_TEXT, MAX_PENDING, MAX_SURFACES, Placement,
+    Rect, Session, Step, ToApp,
 };
 
 fn layout() -> Layout {
@@ -698,4 +698,60 @@ fn joystick_anchors_are_fractions_of_the_window() {
         },
         "y",
     );
+}
+
+#[test]
+fn drags_come_only_after_their_start_and_end_with_the_drop() {
+    let start = |id| ToApp::StartDrag {
+        id,
+        device: 1,
+        pointer: 0,
+        shadow: 0,
+        hot: (0, 0),
+        per_mille: 1000,
+    };
+    let at = |x, y| FromApp::Drag(DragMotion::Move { x, y });
+    let mut s = Session::new();
+    assert!(s.accept(&FromApp::Created { hwnd: 0x10 }).is_ok());
+    assert!(s.accept(&at(1, 1)).is_err());
+    let answer = |id, at| FromApp::DragStarted { id, at };
+    assert!(s.accept(&answer(1, None)).is_err());
+
+    // The app's compositor reports on a thread of its own: also before
+    // the answer.
+    assert!(s.sent(&start(1)));
+    assert!(s.accept(&at(1, 1)).is_ok());
+    assert!(s.accept(&answer(1, Some((0, 0)))).is_ok());
+    assert!(s.accept(&answer(1, Some((0, 0)))).is_err());
+    assert!(s.accept(&FromApp::Drag(DragMotion::Leave)).is_ok());
+    assert!(s.accept(&at(2, 2)).is_ok());
+    // sysd's end crosses a move on its way.
+    assert!(s.sent(&ToApp::EndDrag));
+    assert!(s.accept(&at(3, 3)).is_ok());
+    assert!(
+        s.accept(&FromApp::Drag(DragMotion::Drop { x: 3, y: 3 }))
+            .is_ok()
+    );
+    assert!(s.accept(&at(4, 4)).is_err());
+
+    // Let go before the answer: it does not start the drag again.
+    assert!(s.sent(&start(2)));
+    assert!(s.accept(&FromApp::Drag(DragMotion::Cancel)).is_ok());
+    assert!(s.accept(&answer(2, Some((0, 0)))).is_ok());
+    assert!(s.accept(&at(5, 5)).is_err());
+
+    // Refused by the app.
+    assert!(s.sent(&start(3)));
+    assert!(s.accept(&answer(3, None)).is_ok());
+    assert!(s.accept(&at(6, 6)).is_err());
+
+    refused(&at(MAX_COORD + 1, 0), "x");
+    refused(
+        &FromApp::Drag(DragMotion::Drop {
+            x: 0,
+            y: -MAX_COORD - 1,
+        }),
+        "y",
+    );
+    refused(&answer(4, Some((i32::MIN, 0))), "x");
 }

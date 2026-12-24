@@ -50,3 +50,11 @@ opt-level = 3
 
 [profile.dev.package.sha2]
 opt-level = 3
+
+# Making the key of a backup (andruna-backup) from the password takes
+# seconds unoptimized.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

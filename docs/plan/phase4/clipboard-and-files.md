@@ -98,7 +98,7 @@ process and sends `broker <value>` before waiting for `ready`.
 
 | What | How | Result |
 | --- | --- | --- |
-| Clipboard formats with the real Windows clipboard | `cargo test -p andruna-sysd --test clipboard`: an app's Hebrew text and HTML read by PowerShell and Windows Forms in another process; Windows text, HTML (as browsers write it) and a bitmap read by the focused app; an app's image pasted by Windows Forms with its pixels; sensitive clips marked out of history; change notices from Windows copies; clearing | passes (needs an unlocked session; skipped while Windows shows the lock screen, failed with `ANDRUNA_REQUIRE_CLIPBOARD=1`) |
+| Clipboard formats with the real Windows clipboard | `cargo test -p andruna-sysd --test clipboard`: an app's Hebrew text and HTML read by PowerShell and Windows Forms in another process; Windows text, HTML (as browsers write it) and a bitmap read by the focused app; an app's image pasted by Windows Forms with its pixels; sensitive clips marked out of history; change notices from Windows copies; clearing | passes (on a user's PC only with `ANDRUNA_TEST_CLIPBOARD=1`, as it replaces what the user copied; needs an unlocked session; skipped while Windows shows the lock screen, failed with `ANDRUNA_REQUIRE_CLIPBOARD=1`) |
 | Focus rule, listeners, fidelity of an app's clip | unit tests in `clipboard/mod.rs` (an in-memory clipboard in tests only) | passes |
 | CF_HTML | unit tests in `clipboard/html.rs` | passes |
 | Grants | `cargo test -p andruna-sysd --test documents`: open, write, truncate, append, other packages refused, persistence across sysd instances, uninstall, trees (children, create with ` (1)`, delete), a junction inside a tree and `..` refused, create mode, MIME filters, initial folder | passes |

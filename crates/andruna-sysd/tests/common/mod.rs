@@ -26,6 +26,18 @@ pub fn repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// Whether a test may replace the text the user copied: on GitHub, or when
+/// asked for with `ANDRUNA_TEST_CLIPBOARD=1`. Putting it back afterwards is
+/// not enough: a test that fails loses it, and so do images and long texts.
+pub fn may_use_the_clipboard() -> bool {
+    let may = std::env::var_os("GITHUB_ACTIONS").is_some()
+        || std::env::var_os("ANDRUNA_TEST_CLIPBOARD").is_some_and(|v| v == "1");
+    if !may {
+        eprintln!("skipped: replaces the user's clipboard (ANDRUNA_TEST_CLIPBOARD=1 runs it)");
+    }
+    may
+}
+
 pub fn missing(what: &str) -> bool {
     if std::env::var_os("ANDRUNA_REQUIRE_GUEST").is_some() {
         panic!("{what} is missing");

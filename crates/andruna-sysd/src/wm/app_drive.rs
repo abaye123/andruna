@@ -56,7 +56,8 @@ const FOREGROUND_TIMEOUT: Duration = Duration::from_millis(500);
 /// How often a waiting request checks that the app's channel still runs.
 const POLL: Duration = Duration::from_millis(100);
 
-/// The driver's requests to app-owned windows that wait for an answer.
+/// The driver's requests to app-owned windows that wait for an answer, and
+/// those to start a drag ([`super::app_drag`]).
 #[derive(Default)]
 pub struct Requests(Mutex<Waiting>);
 
@@ -87,7 +88,8 @@ impl Requests {
         let id = match &m {
             FromApp::Driven { id, .. }
             | FromApp::Idle { id, .. }
-            | FromApp::Captured { id, .. } => *id,
+            | FromApp::Captured { id, .. }
+            | FromApp::DragStarted { id, .. } => *id,
             _ => return Some(m),
         };
         let tx = {
@@ -165,7 +167,7 @@ impl WindowManager {
 
     /// Sends the request `make` builds with a new id to `window`'s app and
     /// waits for its answer, at most `timeout`.
-    fn ask(
+    pub(super) fn ask(
         &self,
         window: WindowId,
         timeout: Duration,

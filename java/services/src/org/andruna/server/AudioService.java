@@ -1,13 +1,19 @@
 package org.andruna.server;
 
 import android.media.AudioAttributes;
+import android.media.AudioDeviceAttributes;
+import android.media.AudioDevicePort;
 import android.media.AudioManager;
+import android.media.AudioPort;
 import android.media.AudioRoutesInfo;
 import android.media.AudioSystem;
 import android.media.IAudioFocusDispatcher;
+import android.media.IAudioModeDispatcher;
 import android.content.Intent;
 import android.media.IAudioService;
+import android.media.ICommunicationDeviceDispatcher;
 import android.media.IPlayer;
+import android.media.MediaRecorder;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
@@ -45,12 +51,14 @@ import java.util.concurrent.atomic.AtomicInteger;
  *       Windows (Windows' endpoint volume notification), is broadcast as
  *       VOLUME_CHANGED_ACTION or STREAM_MUTE_CHANGED_ACTION. Each app also has its own entry in the
  *       Windows volume mixer.
- *   <li>modes: ringer mode normal, audio mode normal, no speakerphone, SCO or
- *       A2DP, the microphone not muted; music is active while a player of
+ *   <li>modes: ringer mode normal; music is active while a player of
  *       any app has reported that it started and not that it stopped; the
  *       audio server runs
- *   <li>devices: no communication device; the route of the default output
- *       (speaker, headphones, HDMI or USB)
+ *   <li>calls: the audio mode, the microphone's mute and the device a call
+ *       plays to ({@link CallAudio})
+ *   <li>devices: the route of the default output
+ *       (speaker, headphones, HDMI or USB); every usage plays to Windows'
+ *       default output and every source records from its default input
  *   <li>audio focus: one stack across apps. A request is granted at once;
  *       the holder it replaces is told of its loss (permanent for GAIN and
  *       removed from the stack, transient for the transient requests);
@@ -99,6 +107,7 @@ public final class AudioService extends Binder {
     private final Map<Integer, Player> mPlayers = new HashMap<>();
     /** Sends a broadcast from the system (set by SystemServer). */
     private volatile Consumer<Intent> mBroadcaster;
+    private final CallAudio mCalls;
     /** The last media volume and mute seen (for the change broadcasts). */
     private int mLastMusic = -1;
     private boolean mLastMute;
@@ -109,7 +118,8 @@ public final class AudioService extends Binder {
     static final float DUCK = 0.2f;
     static final String TAG = "AudioService";
 
-    public AudioService() {
+    AudioService(ProcessRuns runs) {
+        mCalls = new CallAudio(this::broadcast, runs);
         attachInterface(null, DESCRIPTOR);
         mCoverage = new Coverage(NAME, getClass(), IAudioService.Stub.class);
         for (Field f : IAudioService.Stub.class.getDeclaredFields()) {
@@ -183,10 +193,19 @@ public final class AudioService extends Binder {
             case "getRingerModeExternal": getRingerModeExternal(data, reply); break;
             case "getRingerModeInternal": getRingerModeInternal(data, reply); break;
             case "isValidRingerMode": isValidRingerMode(data, reply); break;
+            case "setMode": setMode(data, reply); break;
             case "getMode": getMode(data, reply); break;
+            case "registerModeDispatcher": registerModeDispatcher(data, reply); break;
+            case "unregisterModeDispatcher": unregisterModeDispatcher(data, reply); break;
+            case "setSpeakerphoneOn": setSpeakerphoneOn(data, reply); break;
             case "isSpeakerphoneOn": isSpeakerphoneOn(data, reply); break;
+            case "startBluetoothSco": startBluetoothSco(data, reply); break;
+            case "startBluetoothScoVirtualCall": startBluetoothScoVirtualCall(data, reply); break;
+            case "stopBluetoothSco": stopBluetoothSco(data, reply); break;
+            case "setBluetoothScoOn": setBluetoothScoOn(data, reply); break;
             case "isBluetoothScoOn": isBluetoothScoOn(data, reply); break;
             case "isBluetoothA2dpOn": isBluetoothA2dpOn(data, reply); break;
+            case "setMicrophoneMute": setMicrophoneMute(data, reply); break;
             case "isMicrophoneMuted": isMicrophoneMuted(data, reply); break;
             case "isMusicActive": isMusicActive(data, reply); break;
             case "isCameraSoundForced": isCameraSoundForced(data, reply); break;
@@ -197,8 +216,21 @@ public final class AudioService extends Binder {
             case "unregisterAudioServerStateDispatcher":
                 unregisterAudioServerStateDispatcher(data, reply);
                 break;
+            case "getAvailableCommunicationDevices":
+                getAvailableCommunicationDevices(data, reply);
+                break;
+            case "setCommunicationDevice": setCommunicationDevice(data, reply); break;
             case "getCommunicationDevice": getCommunicationDevice(data, reply); break;
+            case "registerCommunicationDeviceDispatcher":
+                registerCommunicationDeviceDispatcher(data, reply);
+                break;
+            case "unregisterCommunicationDeviceDispatcher":
+                unregisterCommunicationDeviceDispatcher(data, reply);
+                break;
             case "startWatchingRoutes": startWatchingRoutes(data, reply); break;
+            case "getDevicesForAttributesUnprotected":
+                getDevicesForAttributesUnprotected(data, reply);
+                break;
             case "getRingtonePlayer": getRingtonePlayer(data, reply); break;
             case "requestAudioFocus": requestAudioFocus(data, reply); break;
             case "abandonAudioFocus": abandonAudioFocus(data, reply); break;
@@ -458,12 +490,25 @@ public final class AudioService extends Binder {
         }
         if (v >= 0 && prev >= 0 && v != prev) {
             volumeChanged(AudioSystem.STREAM_MUSIC, prev, v);
+            mMusicVolumeListener.run();
         }
         if (mute != prevMute) {
             broadcast(new Intent(AudioManager.STREAM_MUTE_CHANGED_ACTION)
                     .putExtra(AudioManager.EXTRA_VOLUME_STREAM_TYPE, AudioSystem.STREAM_MUSIC)
                     .putExtra(AudioManager.EXTRA_STREAM_VOLUME_MUTED, mute));
         }
+    }
+
+    /** Runs after the media volume changed. */
+    private volatile Runnable mMusicVolumeListener = () -> {};
+
+    void setMusicVolumeListener(Runnable listener) {
+        mMusicVolumeListener = listener;
+    }
+
+    /** The media volume, 0 to {@code MAX_STREAM_VOLUME[STREAM_MUSIC]}. */
+    int musicVolume() {
+        return volume(AudioSystem.STREAM_MUSIC);
     }
 
     /** Runs after a player started or stopped. */
@@ -720,24 +765,81 @@ public final class AudioService extends Binder {
                 m >= AudioManager.RINGER_MODE_SILENT && m <= AudioManager.RINGER_MODE_NORMAL);
     }
 
+    /** setMode(mode, cb, callingPackage). */
+    public void setMode(Parcel data, Parcel reply) {
+        int mode = data.readInt();
+        mCalls.setMode(mode, data.readStrongBinder());
+        returnVoid(reply);
+    }
+
     public void getMode(Parcel data, Parcel reply) {
-        returnInt(reply, AudioManager.MODE_NORMAL);
+        returnInt(reply, mCalls.mode());
+    }
+
+    public void registerModeDispatcher(Parcel data, Parcel reply) {
+        mCalls.registerModeListener(
+                IAudioModeDispatcher.Stub.asInterface(data.readStrongBinder()));
+        returnVoid(reply);
+    }
+
+    /** One-way. */
+    public void unregisterModeDispatcher(Parcel data, Parcel reply) {
+        mCalls.unregisterModeListener(
+                IAudioModeDispatcher.Stub.asInterface(data.readStrongBinder()));
+    }
+
+    /** setSpeakerphoneOn(cb, on, attributionSource). */
+    public void setSpeakerphoneOn(Parcel data, Parcel reply) {
+        IBinder client = data.readStrongBinder();
+        mCalls.setSpeakerphone(client, data.readBoolean());
+        returnVoid(reply);
     }
 
     public void isSpeakerphoneOn(Parcel data, Parcel reply) {
-        returnBoolean(reply, false);
+        returnBoolean(reply, mCalls.speakerphone());
+    }
+
+    public void startBluetoothSco(Parcel data, Parcel reply) {
+        mCalls.startSco();
+        returnVoid(reply);
+    }
+
+    public void startBluetoothScoVirtualCall(Parcel data, Parcel reply) {
+        mCalls.startSco();
+        returnVoid(reply);
+    }
+
+    /** None was opened for an app. */
+    public void stopBluetoothSco(Parcel data, Parcel reply) {
+        returnVoid(reply);
+    }
+
+    public void setBluetoothScoOn(Parcel data, Parcel reply) {
+        mCalls.setScoOn(data.readBoolean());
+        returnVoid(reply);
     }
 
     public void isBluetoothScoOn(Parcel data, Parcel reply) {
-        returnBoolean(reply, false);
+        returnBoolean(reply, mCalls.scoOn());
     }
 
     public void isBluetoothA2dpOn(Parcel data, Parcel reply) {
         returnBoolean(reply, false);
     }
 
+    /** setMicrophoneMute(on, callingPackage, userId, attributionTag). */
+    public void setMicrophoneMute(Parcel data, Parcel reply) {
+        mCalls.setMicrophoneMute(data.readBoolean());
+        returnVoid(reply);
+    }
+
+    /** The app process {@code pid} ended. */
+    void processDied(int pid) {
+        mCalls.processDied(pid);
+    }
+
     public void isMicrophoneMuted(Parcel data, Parcel reply) {
-        returnBoolean(reply, false);
+        returnBoolean(reply, mCalls.microphoneMuted());
     }
 
     public void isMusicActive(Parcel data, Parcel reply) {
@@ -765,9 +867,33 @@ public final class AudioService extends Binder {
 
     // ---- devices
 
+    public void getAvailableCommunicationDevices(Parcel data, Parcel reply) {
+        reply.writeNoException();
+        reply.writeTypedList(mCalls.devices());
+    }
+
+    /** setCommunicationDevice(cb, device, attributionSource). */
+    public void setCommunicationDevice(Parcel data, Parcel reply) {
+        IBinder client = data.readStrongBinder();
+        returnBoolean(reply, mCalls.setDevice(client,
+                data.readTypedObject(AudioDeviceAttributes.CREATOR)));
+    }
+
     public void getCommunicationDevice(Parcel data, Parcel reply) {
         reply.writeNoException();
-        reply.writeTypedObject(null, RETURN);
+        reply.writeTypedObject(mCalls.device(), RETURN);
+    }
+
+    public void registerCommunicationDeviceDispatcher(Parcel data, Parcel reply) {
+        mCalls.registerDeviceListener(
+                ICommunicationDeviceDispatcher.Stub.asInterface(data.readStrongBinder()));
+        returnVoid(reply);
+    }
+
+    /** One-way. */
+    public void unregisterCommunicationDeviceDispatcher(Parcel data, Parcel reply) {
+        mCalls.unregisterDeviceListener(
+                ICommunicationDeviceDispatcher.Stub.asInterface(data.readStrongBinder()));
     }
 
     /** The route of the default output; no change is sent. */
@@ -789,7 +915,46 @@ public final class AudioService extends Binder {
         reply.writeTypedObject(r, RETURN);
     }
 
-    private static boolean connected(int device) {
+    /**
+     * AudioManager.getAudioDevicesForAttributes(attributes): the device they
+     * are routed to; none on a PC without one. Never null, which apps get as
+     * an exception.
+     */
+    public void getDevicesForAttributesUnprotected(Parcel data, Parcel reply) {
+        AudioAttributes aa = data.readTypedObject(AudioAttributes.CREATOR);
+        boolean input = aa != null
+                && aa.getCapturePreset() != MediaRecorder.AudioSource.AUDIO_SOURCE_INVALID;
+        AudioDeviceAttributes d = defaultDevice(input);
+        reply.writeNoException();
+        reply.writeTypedList(d != null ? List.of(d) : List.of());
+    }
+
+    /**
+     * Windows' default output or input, or null without one: the first port
+     * of its direction (crates/andruna-media/src/devices.rs lists it first).
+     */
+    static AudioDevicePort defaultPort(boolean input) {
+        ArrayList<AudioPort> ports = new ArrayList<>();
+        AudioSystem.listAudioPorts(ports, new int[1]);
+        for (AudioPort p : ports) {
+            if (p instanceof AudioDevicePort
+                    && p.role() == (input ? AudioPort.ROLE_SOURCE : AudioPort.ROLE_SINK)) {
+                return (AudioDevicePort) p;
+            }
+        }
+        return null;
+    }
+
+    static AudioDeviceAttributes defaultDevice(boolean input) {
+        AudioDevicePort p = defaultPort(input);
+        return p != null ? attributes(p) : null;
+    }
+
+    static AudioDeviceAttributes attributes(AudioDevicePort p) {
+        return new AudioDeviceAttributes(p.type(), p.address());
+    }
+
+    static boolean connected(int device) {
         return AudioSystem.getDeviceConnectionState(device, "")
                 == AudioSystem.DEVICE_STATE_AVAILABLE;
     }

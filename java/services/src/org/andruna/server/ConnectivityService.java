@@ -1,8 +1,10 @@
 package org.andruna.server;
 
 import android.content.Intent;
+import android.net.ConnectionInfo;
 import android.net.ConnectivityManager;
 import android.net.IConnectivityManager;
+import android.net.INetworkActivityListener;
 import android.net.InetAddresses;
 import android.net.IpPrefix;
 import android.net.LinkAddress;
@@ -765,5 +767,36 @@ public final class ConnectivityService extends UnsupportedIConnectivityManager {
     @Override
     public ProxyInfo getGlobalProxy() {
         return proxyInfo(mControl.proxyOf(caller()));
+    }
+
+    /**
+     * Android answers false while the radio of the network sleeps to save
+     * power, for an app to wait with work that can wait. The PC's adapters
+     * have no such state to report: always active, as on Android for a
+     * network whose activity is not tracked.
+     */
+    @Override
+    public boolean isDefaultNetworkActive() {
+        return true;
+    }
+
+    /** The network is always active, so it never becomes active. */
+    @Override
+    public void registerNetworkActivityListener(INetworkActivityListener l) {}
+
+    @Override
+    public void unregisterNetworkActivityListener(INetworkActivityListener l) {}
+
+    /** Android tells the owner of a connection only to a VPN app it goes through; there is none. */
+    @Override
+    public int getConnectionOwnerUid(ConnectionInfo connectionInfo) {
+        return Process.INVALID_UID;
+    }
+
+    /** Android's: no limit on a network that is not metered, else its default configuration. */
+    @Override
+    public int getMultipathPreference(Network network) {
+        NetworkState n = byId(network);
+        return n != null && !n.metered ? ConnectivityManager.MULTIPATH_PREFERENCE_UNMETERED : 0;
     }
 }

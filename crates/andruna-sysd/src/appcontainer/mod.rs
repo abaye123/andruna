@@ -298,6 +298,19 @@ pub fn data_dir_sddl(user: &Sid, package: &Sid) -> String {
     )
 }
 
+/// Creates directory `dir` with the descriptor of a package's data
+/// directory from its first moment: the restore of an app's data builds the
+/// new tree in it (ADR 0263).
+pub fn create_data_dir(dir: &Path, package: &str, salt: &Salt) -> Result<(), SandboxError> {
+    let sb = sandbox(package, salt)?;
+    win::create_dir_with(dir, &data_dir_sddl(&current_user_sid()?, &sb.sid)).map_err(|e| {
+        SandboxError::Access {
+            path: dir.to_path_buf(),
+            source: e,
+        }
+    })
+}
+
 /// Security descriptor of the APK directory.
 pub fn app_dir_sddl(user: &Sid, package: &Sid) -> String {
     format!(

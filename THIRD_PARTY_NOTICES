@@ -831,6 +831,12 @@ andruna-pkg dependencies (Rust crates)
     spin 0.9.9, spki 0.7.3, strict-num 0.1.1, typenum 1.20.1, zerocopy 0.8.66,
     zeroize 1.9.2, zmij 1.0.23
 
+  andruna-backup, which andruna-sysd links as well, adds (ADR 0263):
+    argon2 0.5.3, blake2 0.10.6
+      Copyright (c) 2021-2024 The RustCrypto Project Developers
+      Copyright (c) 2015-2016 The blake2-rfc Developers, Cesar Barros
+      Copyright (c) 2017 Artyom Pavlov
+
   tiny-skia 0.11.4, tiny-skia-path 0.11.4
   Source: https://github.com/RazrFalcon/tiny-skia
   License: BSD-3-Clause
