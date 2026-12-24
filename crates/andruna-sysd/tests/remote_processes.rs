@@ -720,6 +720,45 @@ fn a_second_process_gets_androids_webview_exception() {
     t.main_lives();
 }
 
+/// `ClearPackageData` for everything.
+fn clear(env: &Env, package: &str) -> andruna_ipc::Response {
+    let ctx = andruna_sysd::Context {
+        layout: env.layout.clone(),
+        activity: std::sync::Arc::new(andruna_sysd::Activity::new(Duration::from_secs(3600))),
+        supervisor: env.supervisor.clone(),
+        store: env.store.clone(),
+        started: Instant::now(),
+        test_dialogs: false,
+        test_automation: false,
+        installs: Default::default(),
+    };
+    andruna_sysd::pkg::clear_data(&ctx, package, false)
+}
+
+/// Clearing the data of an app whose browser runs leaves nothing of either.
+#[test]
+fn clearing_data_waits_for_no_browser_and_leaves_none() {
+    let Some(t) = T::new("remote-clear-web") else {
+        return;
+    };
+    let (other, main) = t.env.open(OTHER);
+    t.env.focus(other);
+    let from = t.now();
+    t.env.key(other, keycode::W);
+    t.after(from, "other web loaded org.andruna.remoteother ");
+    let sid = container(main);
+    let data = t.env.store.data_dir(OTHER);
+    assert!(data.join("webview2").is_dir());
+    let r = clear(&t.env, OTHER);
+    assert!(
+        matches!(r, andruna_ipc::Response::DataCleared { .. }),
+        "{r:?}"
+    );
+    assert!(in_container(&sid).is_empty(), "its browser goes on");
+    assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0);
+    t.main_lives();
+}
+
 /// Clearing the data and taking a permission back end every process of the
 /// app, and none comes back by itself with what it had.
 #[test]
@@ -754,18 +793,8 @@ fn clearing_data_and_a_revoked_permission_reach_every_process() {
     t.after(from, ":remote service start first");
     assert_eq!(s.process_ids(APP).len(), 2);
     let data = t.env.store.data_dir(APP);
-    let ctx = andruna_sysd::Context {
-        layout: t.env.layout.clone(),
-        activity: std::sync::Arc::new(andruna_sysd::Activity::new(Duration::from_secs(3600))),
-        supervisor: s.clone(),
-        store: t.env.store.clone(),
-        started: Instant::now(),
-        test_dialogs: false,
-        test_automation: false,
-        installs: Default::default(),
-    };
     let from = t.now();
-    let r = andruna_sysd::pkg::clear_data(&ctx, APP, false);
+    let r = clear(&t.env, APP);
     assert!(
         matches!(r, andruna_ipc::Response::DataCleared { .. }),
         "{r:?}"

@@ -153,6 +153,14 @@ When a process of an app has ended, sysd ends what is left in its job
   does not tell who uses it, so the 5 seconds run only while no process of
   the app runs, isolated ones aside. A browser that hangs can so stay as long
   as another process of its app runs, or a new run of it.
+- **Data that is deleted** ("Clear data", an uninstall): what still runs in
+  the app's container is ended first, also a browser that would have more
+  time, since it holds files of the data. An uninstall that keeps the data
+  gives it the 5 seconds to save. What another program holds then is tried
+  again for 3 seconds and reported as not cleared; after an uninstall it is
+  deleted at the next start of sysd, and before the package is installed
+  again (`data\.removed-<package>`). "Clear cache" leaves everything running.
+- **When sysd itself ends**, everything ends at once, browsers too.
 - **The pipes of its output** can be held by a process outside the job: sysd
   reads them for one more second, then stops.
 
