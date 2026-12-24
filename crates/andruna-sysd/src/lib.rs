@@ -103,6 +103,7 @@ mod sys;
 pub mod uninstall;
 pub mod uri;
 pub mod user_folders;
+pub mod vulkan;
 pub mod wifi;
 pub mod wifi_join;
 pub mod winrt;
@@ -739,6 +740,7 @@ pub fn open_store(layout: &Layout, product: bool) -> std::io::Result<andruna_pkg
         .into_iter()
         .chain(["android.software.webview"])
         .map(str::to_string)
+        .chain(vulkan::features(&exe_dir.join("andruna-app.exe")))
         .collect();
     cfg.ui_locale = locales::first();
     cfg.desktop = if product {

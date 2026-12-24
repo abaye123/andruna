@@ -22,7 +22,11 @@ export const REASONS = {
 export const ARCHITECTURES = ["X64", "Arm64", "X86", "Arm"];
 export const LANGUAGES = ["en", "he"];
 
-export const MAX_BODY_BYTES = 256 * 1024;
+/**
+ * Room for the longest texts with every character written as `\uXXXX`, six
+ * bytes each, as the first versions of the app send Hebrew.
+ */
+export const MAX_BODY_BYTES = 384 * 1024;
 export const MAX_DESCRIPTION = 2000;
 export const MAX_CRASH = 4000;
 export const MAX_LOG = 50000;

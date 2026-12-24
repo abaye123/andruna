@@ -76,7 +76,8 @@
     keeps it on your PC until you send. The report service deletes the
     pictures after 180 days. The report
     service sees your internet address (it uses it only to limit how much
-    one network sends, for up to a day). See
+    one network sends, for up to a day). For 7 days it remembers a random
+    number of the report, so that trying again does not publish it twice. See
     [Reporting a problem](reporting-problems.md).
   - When you also tick **Include the app's installation files**, the files
     the app was installed from are sent too, never the app's data. They are

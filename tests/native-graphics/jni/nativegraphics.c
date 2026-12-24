@@ -18,6 +18,10 @@
 //   a layer of its own (ASurfaceControl_createFromWindow) whose buffer is an
 //   AHardwareBuffer holding the asset quadrants.png decoded by AImageDecoder:
 //   four colored quadrants, magenta, yellow, cyan and white.
+// - "vk" loads libvulkan.so with dlopen, as engines do, and draws with it
+//   into a swapchain of a quarter of the window (docs/decisions/0265).
+//   Where the system reports no Vulkan it draws as "cpu". The right half is
+//   red when what the system reports and what loads do not agree.
 //
 // Progress is logged under the tag NativeGraphics.
 
@@ -32,9 +36,14 @@
 #include <android/log.h>
 #include <android/native_activity.h>
 #include <android/native_window.h>
+#include <dlfcn.h>
 #include <jni.h>
 #include <stdint.h>
 #include <string.h>
+
+#define VK_NO_PROTOTYPES
+#define VK_USE_PLATFORM_ANDROID_KHR
+#include <vulkan/vulkan.h>
 
 #define TAG "NativeGraphics"
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -46,6 +55,7 @@ struct app {
   ANativeWindow* window;
   int egl;
   int sc;  // "sc" mode: a layer of its own
+  int vk;  // "vk" mode, on a system with Vulkan
   int bitmap_ok;
   int32_t window_w, window_h;  // the window's size before the buffers' geometry
   ASurfaceControl* layer;
@@ -155,6 +165,193 @@ static void draw_egl(struct app* a) {
   eglSwapBuffers(a->dpy, a->surface);
 }
 
+// ---- vk ----
+static PFN_vkGetInstanceProcAddr g_gipa;
+static struct {
+  VkInstance inst;
+  VkPhysicalDevice pd;
+  VkDevice dev;
+  VkQueue queue;
+  uint32_t family;
+  VkSurfaceKHR surface;
+  VkSwapchainKHR swapchain;
+  VkExtent2D size;
+  VkImage images[8];
+  VkBuffer pixels;
+  VkDeviceMemory memory;
+  VkCommandPool pool;
+  VkCommandBuffer cb;
+  VkSemaphore acquired, drawn;
+  VkFence fence;
+} g_vk;
+
+#define VK(name) ((PFN_##name)g_gipa(g_vk.inst, #name))
+#define TRY(e)                          \
+  do {                                  \
+    VkResult r_ = (e);                  \
+    if (r_ != VK_SUCCESS) {             \
+      LOG("vulkan: %s gave %d", #e, r_); \
+      return 0;                         \
+    }                                   \
+  } while (0)
+
+static int has_feature(ANativeActivity* activity, const char* name, int version) {
+  JNIEnv* env = activity->env;
+  jclass cls = (*env)->GetObjectClass(env, activity->clazz);
+  jmethodID pm_m = (*env)->GetMethodID(env, cls, "getPackageManager",
+                                       "()Landroid/content/pm/PackageManager;");
+  jobject pm = (*env)->CallObjectMethod(env, activity->clazz, pm_m);
+  jmethodID has = (*env)->GetMethodID(env, (*env)->GetObjectClass(env, pm), "hasSystemFeature",
+                                      "(Ljava/lang/String;I)Z");
+  jboolean r = (*env)->CallBooleanMethod(env, pm, has, (*env)->NewStringUTF(env, name), version);
+  if ((*env)->ExceptionCheck(env)) {
+    (*env)->ExceptionClear(env);
+    return 0;
+  }
+  return r;
+}
+
+// Whether to draw with Vulkan; *agree is 0 when the system's features and
+// its library say different things.
+static int find_vulkan(ANativeActivity* activity, int* agree) {
+  int level = has_feature(activity, "android.hardware.vulkan.level", 0);
+  int v1_0_3 = has_feature(activity, "android.hardware.vulkan.version", VK_MAKE_VERSION(1, 0, 3));
+  int later = has_feature(activity, "android.hardware.vulkan.version", VK_MAKE_VERSION(9, 0, 0));
+  void* lib = dlopen("libvulkan.so", RTLD_NOW);
+  LOG("vulkan: level %d, version 1.0.3 %d, version 9 %d, library %s", level, v1_0_3, later,
+      lib ? "loaded" : dlerror());
+  *agree = level == v1_0_3 && level == (lib != NULL) && !later;
+  if (!lib || !level) return 0;
+  g_gipa = (PFN_vkGetInstanceProcAddr)dlsym(lib, "vkGetInstanceProcAddr");
+  return g_gipa != NULL;
+}
+
+static int start_vulkan(struct app* a) {
+  const char* const inst_ext[] = {"VK_KHR_surface", "VK_KHR_android_surface"};
+  const char* const dev_ext[] = {"VK_KHR_swapchain"};
+  VkApplicationInfo ai = {VK_STRUCTURE_TYPE_APPLICATION_INFO, 0, TAG, 1, TAG, 1, VK_API_VERSION_1_0};
+  VkInstanceCreateInfo ii = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, 0, 0, &ai, 0, 0, 2, inst_ext};
+  TRY(VK(vkCreateInstance)(&ii, 0, &g_vk.inst));
+  uint32_t n = 1;
+  VkResult r = VK(vkEnumeratePhysicalDevices)(g_vk.inst, &n, &g_vk.pd);
+  if ((r != VK_SUCCESS && r != VK_INCOMPLETE) || n != 1) return 0;
+  VkPhysicalDeviceProperties props;
+  VK(vkGetPhysicalDeviceProperties)(g_vk.pd, &props);
+  VkAndroidSurfaceCreateInfoKHR si = {VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR, 0, 0, a->window};
+  TRY(VK(vkCreateAndroidSurfaceKHR)(g_vk.inst, &si, 0, &g_vk.surface));
+  VkQueueFamilyProperties qf[16];
+  n = 16;
+  VK(vkGetPhysicalDeviceQueueFamilyProperties)(g_vk.pd, &n, qf);
+  while (g_vk.family < n && !(qf[g_vk.family].queueFlags & VK_QUEUE_GRAPHICS_BIT)) g_vk.family++;
+  VkBool32 presents = 0;
+  TRY(VK(vkGetPhysicalDeviceSurfaceSupportKHR)(g_vk.pd, g_vk.family, g_vk.surface, &presents));
+  if (!presents) return 0;
+  float priority = 1;
+  VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, 0, 0, g_vk.family, 1, &priority};
+  VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, 0, 0, 1, &qi, 0, 0, 1, dev_ext};
+  TRY(VK(vkCreateDevice)(g_vk.pd, &di, 0, &g_vk.dev));
+  VK(vkGetDeviceQueue)(g_vk.dev, g_vk.family, 0, &g_vk.queue);
+  VkSurfaceCapabilitiesKHR caps;
+  TRY(VK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)(g_vk.pd, g_vk.surface, &caps));
+  g_vk.size = (VkExtent2D){caps.currentExtent.width / 4, caps.currentExtent.height / 4};
+  VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, 0, 0, g_vk.surface,
+                                 caps.minImageCount, VK_FORMAT_R8G8B8A8_UNORM,
+                                 VK_COLOR_SPACE_SRGB_NONLINEAR_KHR, g_vk.size, 1, VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+  ci.preTransform = caps.currentTransform;
+  ci.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+  ci.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+  TRY(VK(vkCreateSwapchainKHR)(g_vk.dev, &ci, 0, &g_vk.swapchain));
+  n = 8;
+  TRY(VK(vkGetSwapchainImagesKHR)(g_vk.dev, g_vk.swapchain, &n, g_vk.images));
+
+  // The picture, copied into every image.
+  VkDeviceSize bytes = (VkDeviceSize)g_vk.size.width * g_vk.size.height * 4;
+  VkBufferCreateInfo bi = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, 0, 0, bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+  TRY(VK(vkCreateBuffer)(g_vk.dev, &bi, 0, &g_vk.pixels));
+  VkMemoryRequirements mr;
+  VK(vkGetBufferMemoryRequirements)(g_vk.dev, g_vk.pixels, &mr);
+  VkPhysicalDeviceMemoryProperties mp;
+  VK(vkGetPhysicalDeviceMemoryProperties)(g_vk.pd, &mp);
+  const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  uint32_t t = 0;
+  while (t < mp.memoryTypeCount &&
+         !((mr.memoryTypeBits >> t & 1) && (mp.memoryTypes[t].propertyFlags & want) == want)) {
+    t++;
+  }
+  VkMemoryAllocateInfo mi = {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, 0, mr.size, t};
+  TRY(VK(vkAllocateMemory)(g_vk.dev, &mi, 0, &g_vk.memory));
+  TRY(VK(vkBindBufferMemory)(g_vk.dev, g_vk.pixels, g_vk.memory, 0));
+  uint32_t* p;
+  TRY(VK(vkMapMemory)(g_vk.dev, g_vk.memory, 0, VK_WHOLE_SIZE, 0, (void**)&p));
+  for (uint32_t y = 0; y < g_vk.size.height; y++) {
+    for (uint32_t x = 0; x < g_vk.size.width; x++) {
+      // RGBA in memory: blue, then green or red.
+      *p++ = x < g_vk.size.width / 2 ? 0xFFFF0000u : a->bitmap_ok ? 0xFF00FF00u : 0xFF0000FFu;
+    }
+  }
+  VkCommandPoolCreateInfo pi = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, 0,
+                                VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, g_vk.family};
+  TRY(VK(vkCreateCommandPool)(g_vk.dev, &pi, 0, &g_vk.pool));
+  VkCommandBufferAllocateInfo ca = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, 0, g_vk.pool,
+                                    VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+  TRY(VK(vkAllocateCommandBuffers)(g_vk.dev, &ca, &g_vk.cb));
+  VkSemaphoreCreateInfo sm = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+  VkFenceCreateInfo fi = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  TRY(VK(vkCreateSemaphore)(g_vk.dev, &sm, 0, &g_vk.acquired));
+  TRY(VK(vkCreateSemaphore)(g_vk.dev, &sm, 0, &g_vk.drawn));
+  TRY(VK(vkCreateFence)(g_vk.dev, &fi, 0, &g_vk.fence));
+  LOG("vulkan: %s, api %u.%u, swapchain %ux%u", props.deviceName, VK_VERSION_MAJOR(props.apiVersion),
+      VK_VERSION_MINOR(props.apiVersion), g_vk.size.width, g_vk.size.height);
+  return 1;
+}
+
+static void image_barrier(VkImage image, VkImageLayout from, VkImageLayout to) {
+  VkImageMemoryBarrier b = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, 0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                            VK_ACCESS_TRANSFER_WRITE_BIT, from, to, VK_QUEUE_FAMILY_IGNORED,
+                            VK_QUEUE_FAMILY_IGNORED, image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+  VK(vkCmdPipelineBarrier)(g_vk.cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                           0, 0, 0, 0, 1, &b);
+}
+
+static int draw_vulkan(void) {
+  uint32_t i;
+  TRY(VK(vkAcquireNextImageKHR)(g_vk.dev, g_vk.swapchain, UINT64_MAX, g_vk.acquired, 0, &i));
+  VkCommandBufferBeginInfo bi = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  TRY(VK(vkBeginCommandBuffer)(g_vk.cb, &bi));
+  image_barrier(g_vk.images[i], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+  VkBufferImageCopy c = {0, 0, 0, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, {0}, {g_vk.size.width, g_vk.size.height, 1}};
+  VK(vkCmdCopyBufferToImage)(g_vk.cb, g_vk.pixels, g_vk.images[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
+  image_barrier(g_vk.images[i], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+  TRY(VK(vkEndCommandBuffer)(g_vk.cb));
+  VkPipelineStageFlags stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  VkSubmitInfo si = {VK_STRUCTURE_TYPE_SUBMIT_INFO, 0, 1, &g_vk.acquired, &stage, 1, &g_vk.cb, 1, &g_vk.drawn};
+  TRY(VK(vkQueueSubmit)(g_vk.queue, 1, &si, g_vk.fence));
+  VkPresentInfoKHR pi = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, 0, 1, &g_vk.drawn, 1, &g_vk.swapchain, &i};
+  TRY(VK(vkQueuePresentKHR)(g_vk.queue, &pi));
+  TRY(VK(vkWaitForFences)(g_vk.dev, 1, &g_vk.fence, VK_TRUE, UINT64_MAX));
+  TRY(VK(vkResetFences)(g_vk.dev, 1, &g_vk.fence));
+  return 1;
+}
+
+static void end_vulkan(void) {
+  if (g_vk.dev) {
+    VK(vkDeviceWaitIdle)(g_vk.dev);
+    VK(vkDestroyFence)(g_vk.dev, g_vk.fence, 0);
+    VK(vkDestroySemaphore)(g_vk.dev, g_vk.acquired, 0);
+    VK(vkDestroySemaphore)(g_vk.dev, g_vk.drawn, 0);
+    VK(vkDestroyCommandPool)(g_vk.dev, g_vk.pool, 0);
+    VK(vkDestroyBuffer)(g_vk.dev, g_vk.pixels, 0);
+    VK(vkFreeMemory)(g_vk.dev, g_vk.memory, 0);
+    VK(vkDestroySwapchainKHR)(g_vk.dev, g_vk.swapchain, 0);
+    VK(vkDestroyDevice)(g_vk.dev, 0);
+  }
+  if (g_vk.inst) {
+    VK(vkDestroySurfaceKHR)(g_vk.inst, g_vk.surface, 0);
+    VK(vkDestroyInstance)(g_vk.inst, 0);
+  }
+  memset(&g_vk, 0, sizeof(g_vk));
+}
+
 static void on_complete(void* context, ASurfaceTransactionStats* stats) {
   (void)context;
   ASurfaceControl** controls = NULL;
@@ -251,12 +448,14 @@ static void on_frame(int64_t frame_time_nanos, void* data) {
   if (!a->window) return;
   if (a->egl) {
     draw_egl(a);
+  } else if (a->vk) {
+    if (!draw_vulkan()) return;
   } else {
     draw_cpu(a);
   }
   if (a->frames++ == 0) {
     int32_t w = ANativeWindow_getWidth(a->window), h = ANativeWindow_getHeight(a->window);
-    LOG("first frame from AChoreographer: %s, buffers %dx%d", a->egl ? "egl" : "cpu", w, h);
+    LOG("first frame from AChoreographer: %s, buffers %dx%d", a->egl ? "egl" : a->vk ? "vulkan" : "cpu", w, h);
   }
   // The layer once the window has shown a frame.
   if (a->sc && a->frames == 2 && !a->layer) show_layer(a);
@@ -270,6 +469,12 @@ static void on_window_created(ANativeActivity* activity, ANativeWindow* window) 
   int32_t w = ANativeWindow_getWidth(window), h = ANativeWindow_getHeight(window);
   a->window_w = w;
   a->window_h = h;
+  if (a->vk) {
+    if (!start_vulkan(a)) return;
+    a->frames = 0;
+    AChoreographer_postFrameCallback64(AChoreographer_getInstance(), on_frame, a);
+    return;
+  }
   int32_t format = a->egl ? 0 : WINDOW_FORMAT_RGB_565;
   int r = ANativeWindow_setBuffersGeometry(window, w / 4 > 0 ? w / 4 : 1, h / 4 > 0 ? h / 4 : 1,
                                            format);
@@ -291,6 +496,7 @@ static void on_window_destroyed(ANativeActivity* activity, ANativeWindow* window
     ASurfaceControl_release(a->layer);
     a->layer = NULL;
   }
+  if (a->vk) end_vulkan();
   if (a->egl && a->dpy != EGL_NO_DISPLAY) {
     eglMakeCurrent(a->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     if (a->surface != EGL_NO_SURFACE) eglDestroySurface(a->dpy, a->surface);
@@ -301,7 +507,7 @@ static void on_window_destroyed(ANativeActivity* activity, ANativeWindow* window
   a->window = NULL;
 }
 
-// The activity's meta-data org.andruna.native.mode ("cpu", "egl" or "sc").
+// The activity's meta-data org.andruna.native.mode ("cpu", "egl", "sc" or "vk").
 static int mode_is(ANativeActivity* activity, const char* mode) {
   JNIEnv* env = activity->env;
   jclass cls = (*env)->GetObjectClass(env, activity->clazz);
@@ -350,7 +556,12 @@ JNIEXPORT void ANativeActivity_onCreate(ANativeActivity* activity, void* saved, 
   g_app.egl = mode_is(activity, "egl");
   g_app.sc = mode_is(activity, "sc");
   g_app.bitmap_ok = check_bitmap(activity->env);
-  LOG("onCreate: mode %s, AndroidBitmap %s", g_app.egl ? "egl" : g_app.sc ? "sc" : "cpu",
+  if (mode_is(activity, "vk")) {
+    int agree;
+    g_app.vk = find_vulkan(activity, &agree);
+    g_app.bitmap_ok &= agree;
+  }
+  LOG("onCreate: mode %s, checks %s", g_app.egl ? "egl" : g_app.sc ? "sc" : g_app.vk ? "vk" : "cpu",
       g_app.bitmap_ok ? "ok" : "failed");
   activity->callbacks->onNativeWindowCreated = on_window_created;
   activity->callbacks->onNativeWindowDestroyed = on_window_destroyed;

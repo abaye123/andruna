@@ -363,6 +363,15 @@
   <data name="SettingsAlarmsWakeDescription" xml:space="preserve">
     <value>שעון מעורר או תזכורת בשעה מדויקת של אפליקציה יפעלו גם כשהמחשב במצב שינה, כל עוד אתם מחוברים ל-&#x2066;Windows&#x2069;. ייתכן שהגדרות החשמל של &#x2066;Windows&#x2069; לא יאפשרו זאת, למשל כשהמחשב פועל על סוללה. מחשב כבוי לא יידלק.</value>
   </data>
+  <data name="SettingsGraphicsHeader" xml:space="preserve">
+    <value>גרפיקה</value>
+  </data>
+  <data name="SettingsVulkanTitle" xml:space="preserve">
+    <value>שימוש ב-&#x2066;Vulkan&#x2069; באפליקציות</value>
+  </data>
+  <data name="SettingsVulkanDescription" xml:space="preserve">
+    <value>משחקים ואפליקציות אחרות יכולים לצייר בעזרת &#x2066;Vulkan&#x2069; כשמנהל ההתקן הגרפי של המחשב תומך בכך. אם אפליקציה מציגה תמונה שגויה, קופאת או נסגרת, אפשר לכבות: רוב האפליקציות יציירו אז בדרך אחרת, אבל אפליקציה שחייבת &#x2066;Vulkan&#x2069; עלולה שלא לפעול. באפליקציה פתוחה השינוי יחול בהפעלה הבאה שלה.</value>
+  </data>
   <data name="SettingsCameraHeader" xml:space="preserve">
     <value>מצלמה</value>
   </data>
@@ -2696,6 +2705,9 @@
   </data>
   <data name="ReportFilesCancelled" xml:space="preserve">
     <value>עצרתם את שליחת קובצי ההתקנה. מה שהגיע מהם נמחק.</value>
+  </data>
+  <data name="ReportFilesStopped" xml:space="preserve">
+    <value>עצרתם את שליחת קובצי ההתקנה. השירות לא אישר שמה שהגיע מהם נמחק. אם נשאר משהו, הוא יימחק לכל היותר בתוך 31 יום.</value>
   </data>
   <data name="ReportFilesCheck" xml:space="preserve">
     <value>לצרף את קובצי ההתקנה של האפליקציה (&#x2068;{0}&#x2069;)</value>

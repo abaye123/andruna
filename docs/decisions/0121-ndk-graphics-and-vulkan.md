@@ -1,6 +1,6 @@
 # 0121 - The NDK's graphics for native games; Vulkan not yet
 
-**Status:** proposed, 2026-12-02
+**Status:** proposed, 2026-12-02; the Vulkan part is carried out by ADR 0265
 
 ## Context
 Native games draw through the NDK: `ANativeWindow` (EGL, or the CPU with

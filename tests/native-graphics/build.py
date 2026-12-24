@@ -9,6 +9,8 @@
                            shows a layer of its own (ASurfaceControl) with
                            the asset quadrants.png decoded by AImageDecoder
                            into an AHardwareBuffer
+  native-graphics-vk.apk   org.andruna.nativegraphics.vk: draws with Vulkan
+                           where the system has it, else as cpu (ADR 0265)
 
 Both hold lib/x86_64/libnativegraphics.so (jni/nativegraphics.c): buffers
 a quarter of the window (ANativeWindow_setBuffersGeometry), frames from
@@ -20,7 +22,7 @@ helpers this script uses). The APKs are committed so
 crates/andruna-sysd/tests/native_graphics.rs needs no SDK; rerun this script
 only to change the app.
 
-usage: python tests/native-graphics/build.py
+usage: python tests/native-graphics/build.py [mode...]
   needs what tests/native-app/build.py needs, with libjnigraphics.so and a
   libandroid.so with AChoreographer in out/ (cargo xtask guest-dev
   framework)
@@ -29,6 +31,7 @@ usage: python tests/native-graphics/build.py
 import importlib.util
 import shutil
 import struct
+import sys
 import tempfile
 import zipfile
 import zlib
@@ -58,7 +61,8 @@ def build_native(work):
            aosp / "frameworks" / "native" / "libs" / "nativewindow" / "include",
            aosp / "frameworks" / "native" / "libs" / "nativedisplay" / "include",
            aosp / "frameworks" / "native" / "libs" / "arect" / "include",
-           aosp / "frameworks" / "native" / "opengl" / "include"]
+           aosp / "frameworks" / "native" / "opengl" / "include",
+           aosp / "external" / "vulkan-headers" / "include"]
     name = "libnativegraphics.so"
     cmd = [na.LLVM_MINGW / "bin" / "clang.exe", "--target=x86_64-linux-android31",
            "-fuse-ld=lld", "-O2", "-fPIC", "-shared", f"--sysroot={sysroot}", "-nostdlib",
@@ -130,6 +134,9 @@ def build_apk(tools, android_jar, work, natives, mode):
     print(f"wrote {out} ({out.stat().st_size} bytes)")
 
 
+MODES = ("cpu", "egl", "sc", "vk")
+
+
 def main():
     tools, android_jar = na.sdk()
     # Inside the checkout's out directory, never outside the repository.
@@ -138,8 +145,9 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="build-", dir=scratch))
     try:
         natives = build_native(work)
-        for mode in ("cpu", "egl", "sc"):
-            build_apk(tools, android_jar, work, natives, mode)
+        for mode in MODES:
+            if len(sys.argv) < 2 or mode in sys.argv[1:]:
+                build_apk(tools, android_jar, work, natives, mode)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 

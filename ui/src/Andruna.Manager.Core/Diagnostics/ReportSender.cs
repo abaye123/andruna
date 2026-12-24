@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Security.Authentication;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Andruna.Manager.Core.Reports;
@@ -67,6 +68,17 @@ public enum SendKind
     Suggestion,
 }
 
+/// <summary>How what is sent is written.</summary>
+internal static class WireJson
+{
+    /// <summary>
+    /// Letters as they are: written as <c>\uXXXX</c> a Hebrew log is three
+    /// times as long and past the service's limit. The result is only ever
+    /// the body of a request, never part of an HTML page.
+    /// </summary>
+    public static readonly JsonSerializerOptions Options = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+}
+
 /// <summary>
 /// Exactly what is sent, field by field (the JSON the worker takes). Every
 /// text in it is already redacted.
@@ -98,11 +110,16 @@ public sealed record ReportPayload(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Reporter { get; init; }
 
+    /// <summary>The same for each try of one report (<see cref="ReplySecret.RequestId"/>), so that the service files it once.</summary>
+    [JsonPropertyName("request_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RequestId { get; init; }
+
     /// <summary>The worker's path for this report.</summary>
     [JsonIgnore]
     public string Path => Kind == "suggestion" ? "feedback" : "report";
 
-    public string ToJson() => JsonSerializer.Serialize(this);
+    public string ToJson() => JsonSerializer.Serialize(this, WireJson.Options);
 
     /// <summary>
     /// The text the review screen shows: every field that is sent, with its
@@ -130,6 +147,11 @@ public sealed record ReportPayload(
         if (Reporter is not null)
         {
             b.AppendLine(CultureInfo.InvariantCulture, $"Hash of a random number, for replies as the reporter: {Reporter}");
+        }
+
+        if (RequestId is not null)
+        {
+            b.AppendLine(CultureInfo.InvariantCulture, $"Random number of this report, so that it is filed once (not public): {RequestId}");
         }
 
         if (InstallationFiles is { Count: > 0 } files)
@@ -515,7 +537,9 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
             };
         }
 
-        return new SendResult(FailureOf(status), Error: answer.Error, Status: status);
+        // An earlier try of the same report is still on its way there: as unknown as one that got no answer.
+        var failure = answer.Error == "in_progress" ? SendFailure.Timeout : FailureOf(status);
+        return new SendResult(failure, Error: answer.Error, Status: status);
     }
 
     /// <summary>What an answer of the worker that is no success means.</summary>

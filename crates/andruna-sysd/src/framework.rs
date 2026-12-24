@@ -1564,6 +1564,9 @@ impl Control {
 /// sysd's end of one system server process.
 pub struct SystemServer {
     control: Mutex<Option<Control>>,
+    /// The hardware and the Vulkan features of the last `features` line.
+    hardware: crate::features::Hardware,
+    vulkan: Mutex<Vec<String>>,
     state: Mutex<State>,
     changed: Condvar,
     /// Missing-function reports go here (package, entries).
@@ -1597,6 +1600,7 @@ impl SystemServer {
             false,
             &*andruna_nfc::system_readers(),
             &andruna_bluetooth::win::Windows,
+            &[],
         )
     }
 
@@ -1604,7 +1608,8 @@ impl SystemServer {
     /// cameras focus (ADR 0253); `image_camera`: the user allows an image in place
     /// of a camera (ADR 0175), so the camera features are declared even
     /// without a PC camera; `nfc`: the card readers, one of which declares
-    /// NFC (ADR 0230); `bluetooth`: the radio (ADR 0268).
+    /// NFC (ADR 0230); `bluetooth`: the radio (ADR 0268); `vulkan`: the
+    /// features of the graphics driver (ADR 0265).
     pub fn with_image_camera(
         control: File,
         on_missing: crate::apps::MissingSink,
@@ -1612,9 +1617,13 @@ impl SystemServer {
         image_camera: bool,
         nfc: &dyn andruna_nfc::pcsc::Readers,
         bluetooth: &dyn andruna_bluetooth::classic::Classic,
+        vulkan: &[String],
     ) -> io::Result<Self> {
+        let hw = crate::features::detect_with(system, image_camera, nfc);
         let s = Self {
             control: Mutex::new(Some(Control::start(control)?)),
+            hardware: hw,
+            vulkan: Mutex::new(vulkan.to_vec()),
             state: Mutex::default(),
             changed: Condvar::new(),
             on_missing,
@@ -1646,10 +1655,28 @@ impl SystemServer {
         let bt = bluetooth.adapter().ok().flatten();
         crate::info!("bluetooth", state = bluetooth_line(bt.as_ref()).trim_end());
         s.send(&bluetooth_line(bt.as_ref()))?;
-        let hw = crate::features::detect_with(system, image_camera, nfc);
-        crate::info!("features", list = crate::features::line(&hw).trim_end());
-        s.send(&crate::features::line(&hw))?;
+        crate::info!(
+            "features",
+            list = crate::features::line(&hw, vulkan).trim_end()
+        );
+        s.send(&crate::features::line(&hw, vulkan))?;
         Ok(s)
+    }
+
+    /// The Vulkan features of the apps that start from now on (the user's
+    /// choice, [`crate::vulkan::for_apps`]); sent when they changed.
+    pub fn vulkan_now(&self, vulkan: &[String]) {
+        let mut last = self.vulkan.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == vulkan {
+            return;
+        }
+        crate::info!("vulkan_for_apps", features = vulkan.join(","));
+        if self
+            .send(&crate::features::line(&self.hardware, vulkan))
+            .is_ok()
+        {
+            *last = vulkan.to_vec();
+        }
     }
 
     /// Whether an app muted the microphone, now and later.

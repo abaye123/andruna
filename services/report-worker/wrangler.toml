@@ -13,6 +13,9 @@ enabled = true
 
 [observability.logs]
 enabled = true
+# These would keep every request: the client's address, the key and, in the
+# address of an upload, its ticket. What the worker itself logs stays.
+invocation_logs = false
 
 # The worker answers on its workers.dev address. To use a domain of your
 # own instead, add a route, for example:
@@ -33,9 +36,10 @@ enabled = true
 # binding = "REPORT_PICTURES"
 # id = "<namespace id>"
 
-# Counts uploads and replies without races (ADR 0266): replies from the app
-# and installation files need it. `wrangler deploy` creates it; the free
-# plan includes it.
+# Counts and remembers without races, and reads GitHub once for everybody
+# (ADR 0266): the report center, replies and installation files need it, and
+# the limits of reports are exact only with it. `wrangler deploy` creates it;
+# the free plan includes it.
 [[durable_objects.bindings]]
 name = "LEDGER"
 class_name = "Ledger"

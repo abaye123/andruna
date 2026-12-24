@@ -215,9 +215,13 @@ pub fn names(h: &Hardware) -> Vec<&'static str> {
     v
 }
 
-/// The control line: `features <name,...>`.
-pub fn line(h: &Hardware) -> String {
-    format!("features {}\n", names(h).join(","))
+/// The control line: `features <name[=version],...>`; `vulkan`: the
+/// features of the graphics driver ([`crate::vulkan`]), the only ones with
+/// a version.
+pub fn line(h: &Hardware, vulkan: &[String]) -> String {
+    let mut v: Vec<&str> = names(h);
+    v.extend(vulkan.iter().map(String::as_str));
+    format!("features {}\n", v.join(","))
 }
 
 #[cfg(test)]
@@ -228,8 +232,12 @@ mod tests {
     fn features_follow_the_hardware() {
         let none = Hardware::default();
         assert_eq!(
-            line(&none),
+            line(&none, &[]),
             "features android.hardware.type.pc,android.hardware.faketouch\n"
+        );
+        assert_eq!(
+            line(&none, &["android.hardware.vulkan.level=0".into()]),
+            "features android.hardware.type.pc,android.hardware.faketouch,android.hardware.vulkan.level=0\n"
         );
         let all = Hardware {
             touch_points: 10,

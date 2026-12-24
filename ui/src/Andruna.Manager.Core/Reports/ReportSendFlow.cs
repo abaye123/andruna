@@ -43,7 +43,12 @@ public enum FilesResult
 
     /// <summary>The service or the connection failed too often, or the time for them ran out.</summary>
     Failed,
+
+    /// <summary>The user stopped them, and the service said that what had arrived is deleted.</summary>
     Cancelled,
+
+    /// <summary>The user stopped them, and whether something of them is still there is not known.</summary>
+    Stopped,
 }
 
 /// <summary>How sending a report ended.</summary>
@@ -258,7 +263,7 @@ public sealed class ReportSendFlow : ObservableObject
 
         try
         {
-            var payload = request.Payload() with { Reporter = request.Secret.Hash, InstallationFiles = null };
+            var payload = request.Payload() with { Reporter = request.Secret.Hash, RequestId = request.Secret.RequestId, InstallationFiles = null };
             if (filesResult == FilesResult.Sent)
             {
                 step = SendStep.CheckingFiles;
@@ -323,7 +328,7 @@ public sealed class ReportSendFlow : ObservableObject
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
             return filed is not null
-                ? End(request.Apks.Count > 0 ? FilesResult.Cancelled : FilesResult.None)
+                ? End(request.Apks.Count > 0 ? FilesResult.Stopped : FilesResult.None)
                 : new SendOutcome(new SendResult(SendFailure.Timeout), FilesResult.None) { Cancelled = true, MayHaveArrived = step == SendStep.SendingReport };
         }
         finally
@@ -412,7 +417,7 @@ public sealed class ReportSendFlow : ObservableObject
                 }
             }
 
-            return (FilesResult.Cancelled, []);
+            return (stopped.Value is [true] ? FilesResult.Cancelled : FilesResult.Stopped, []);
         }
         catch (FileReadException)
         {

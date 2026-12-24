@@ -364,11 +364,12 @@ final class DragDrop {
         return false;
     }
 
-    /** IWindowSession.cancelDragAndDrop. */
-    void cancel(String packageName, IBinder token) {
+    /** IWindowSession.cancelDragAndDrop: {@code uid} ends its drag {@code token}. */
+    void cancel(int uid, IBinder token) {
         synchronized (mDrags) {
-            Drag d = mDrags.get(packageName);
-            if (d == null || d.token != token || d.targets.awaitsResult()) {
+            Drag d = mDrags.values().stream().filter(o -> o.uid == uid && o.token == token)
+                    .findFirst().orElse(null);
+            if (d == null || d.targets.awaitsResult()) {
                 throw new IllegalStateException(
                         "cancelDragAndDrop() does not match prepareDrag()");
             }

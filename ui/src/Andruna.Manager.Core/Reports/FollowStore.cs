@@ -15,6 +15,38 @@ public sealed record ReplySecret(string Value)
     public static ReplySecret New() => new(Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32)));
 
     public string Hash => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(Value)));
+
+    /// <summary>
+    /// Names the tries of the report to the service. The hash stands in the
+    /// public issue; this does not, and says nothing about the secret.
+    /// </summary>
+    public string RequestId => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes("request:" + Value)))[..32];
+}
+
+/// <summary>
+/// The secret of the report being written. A report that is tried again as it
+/// was keeps it, so the service files it once; one that was changed after a
+/// try is another report, or the service would answer with the old one.
+/// </summary>
+public sealed class DraftSecret
+{
+    private object?[]? _tried;
+
+    public ReplySecret Value { get; private set; } = ReplySecret.New();
+
+    /// <summary>The report is sent as <paramref name="form"/>.</summary>
+    public void Tried(params object?[] form) => _tried = form;
+
+    /// <summary>The report is now <paramref name="form"/>.</summary>
+    public void Changed(params object?[] form)
+    {
+        if (_tried is not null && !_tried.SequenceEqual(form))
+        {
+            Renew();
+        }
+    }
+
+    public void Renew() => (Value, _tried) = (ReplySecret.New(), null);
 }
 
 /// <summary>An issue the user sent or follows, as it is kept on this PC.</summary>

@@ -787,6 +787,7 @@ impl Supervisor {
                 crate::camera_source::image_in_place(&self.layout.root.join("system")),
                 &*self.nfc_readers(),
                 &*self.bluetooth(),
+                &crate::vulkan::for_apps(&self.config.exe, &self.layout.root.join("system")),
             )
             .map_err(|e| Failure::new(ErrorCode::HostStartFailed, e.to_string()))?,
         );
@@ -4386,7 +4387,16 @@ impl Supervisor {
                 }),
             }
         };
+        // The user's choice as it is now; the system server hears it before
+        // the process exists, so its features and its library agree.
+        let vulkan = crate::vulkan::for_apps(&self.config.exe, &self.layout.root.join("system"));
+        if fw.is_some()
+            && let Some(s) = self.system_server()
+        {
+            s.vulkan_now(&vulkan);
+        }
         let ctx = StartContext {
+            vulkan: !vulkan.is_empty(),
             layout: &layout,
             key,
             main: true,

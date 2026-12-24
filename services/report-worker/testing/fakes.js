@@ -10,8 +10,24 @@ export const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex"
 /** The MD5 of the parts' MD5s, as R2 names a file made of parts. */
 export const composite = (parts) => createHash("md5").update(Buffer.concat(parts.map((p) => createHash("md5").update(p).digest()))).digest("hex");
 
-/** A Durable Object namespace: one object a name, one request at a time, values copied as the storage does. */
+/**
+ * A Durable Object namespace: an object a name with a storage of its own,
+ * values copied as the storage does. The ledger only waits for its storage,
+ * which lets no other request in: one at a time. "reads" waits for GitHub
+ * too, and meanwhile others come in. `data` is the ledger's storage.
+ */
 export function fakeLedger(env) {
+  const objects = new Map();
+  const get = (name) => {
+    if (!objects.has(name)) {
+      objects.set(name, fakeObject(env, name === "reads"));
+    }
+    return objects.get(name);
+  };
+  return { data: get("ledger").data, idFromName: (name) => name, get, stop: (name) => objects.get(name)?.stop() };
+}
+
+function fakeObject(env, open) {
   const data = new Map();
   const storage = {
     get: async (key) => structuredClone(data.get(key)),
@@ -19,18 +35,20 @@ export function fakeLedger(env) {
     delete: async (key) => data.delete(key),
     list: async ({ prefix = "" } = {}) => new Map([...data].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => [k, structuredClone(v)])),
   };
-  const object = new Ledger({ storage }, env);
+  let object = new Ledger({ storage }, env);
   let last = Promise.resolve();
   return {
     data,
-    idFromName: (name) => name,
-    get: () => ({
-      fetch: (url, init) => {
-        const run = last.then(() => object.fetch(new Request(url, init)));
-        last = run.catch(() => {});
-        return run;
-      },
-    }),
+    /** The runtime stops an idle object: what is in memory is gone. */
+    stop: () => void (object = new Ledger({ storage }, env)),
+    fetch: (url, init) => {
+      if (open) {
+        return object.fetch(new Request(url, init));
+      }
+      const run = last.then(() => object.fetch(new Request(url, init)));
+      last = run.catch(() => {});
+      return run;
+    },
   };
 }
 
@@ -121,12 +139,13 @@ export function fakeBucket() {
   return bucket;
 }
 
-export function fakeCache() {
+/** `works`: false for a cache that keeps nothing, as Cloudflare allows on workers.dev. */
+export function fakeCache(works = true) {
   const cache = new Map();
   globalThis.caches = {
     default: {
       match: async (req) => (cache.has(req.url) ? new Response(cache.get(req.url)) : undefined),
-      put: async (req, res) => void cache.set(req.url, await res.text()),
+      put: async (req, res) => void (works && cache.set(req.url, await res.text())),
       delete: async (req) => cache.delete(req.url),
     },
   };
@@ -188,6 +207,10 @@ export function fakeGithub() {
     }
     if (path === "/issues") {
       return json(201, gh.issue({ ...body, labels: body.labels.map((name) => ({ name })) }));
+    }
+    if (path === "/issues/comments") {
+      const [size, page] = [Number(u.searchParams.get("per_page")), Number(u.searchParams.get("page"))];
+      return json(200, [...gh.comments.values()].reverse().slice(size * (page - 1), size * page));
     }
     const m = /^\/issues\/(comments\/)?(\d+)(\/comments)?$/.exec(path);
     const item = m && (m[1] ? gh.comments : gh.issues).get(Number(m[2]));
