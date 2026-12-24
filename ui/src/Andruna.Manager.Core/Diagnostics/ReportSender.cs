@@ -4,6 +4,7 @@ using System.Security.Authentication;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Andruna.Manager.Core.Reports;
 
 namespace Andruna.Manager.Core.Diagnostics;
 
@@ -87,6 +88,16 @@ public sealed record ReportPayload(
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public int Pictures { get; init; }
 
+    /// <summary>The installation files that follow (ADR 0266); left out when the user did not ask for them.</summary>
+    [JsonPropertyName("installation_files")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AnnouncedFile>? InstallationFiles { get; init; }
+
+    /// <summary>The hash of a random value kept on this PC, by which a reply proves that the report is the user's (<see cref="ReplySecret"/>).</summary>
+    [JsonPropertyName("reporter")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Reporter { get; init; }
+
     /// <summary>The worker's path for this report.</summary>
     [JsonIgnore]
     public string Path => Kind == "suggestion" ? "feedback" : "report";
@@ -114,6 +125,20 @@ public sealed record ReportPayload(
         if (Pictures > 0)
         {
             b.AppendLine(CultureInfo.InvariantCulture, $"Pictures: {Pictures}");
+        }
+
+        if (Reporter is not null)
+        {
+            b.AppendLine(CultureInfo.InvariantCulture, $"Hash of a random number, for replies as the reporter: {Reporter}");
+        }
+
+        if (InstallationFiles is { Count: > 0 } files)
+        {
+            b.AppendLine().AppendLine("Installation files (only names, sizes and SHA-256 are public):");
+            foreach (var f in files)
+            {
+                b.AppendLine(CultureInfo.InvariantCulture, $"{f.Name} ({f.Size:N0} bytes)");
+            }
         }
 
         b.AppendLine().AppendLine("Description:").AppendLine(Description.Length > 0 ? Description : "(none)");
@@ -335,6 +360,18 @@ public sealed record SendResult(SendFailure Failure, int? Issue = null, Uri? Iss
 
     /// <summary>What the worker gave to upload the announced pictures with, or null.</summary>
     internal string? Ticket { get; init; }
+
+    /// <summary>What the worker gave to upload the announced installation files with, or null.</summary>
+    internal string? FilesTicket { get; init; }
+
+    /// <summary>Why there is no <see cref="FilesTicket"/>; null also when an older worker said nothing.</summary>
+    internal string? FilesError { get; init; }
+
+    /// <summary>The comment this report became, when the crash was already reported.</summary>
+    public long? CommentId { get; init; }
+
+    /// <summary>How many comments the issue has with this report; null when the worker did not say.</summary>
+    public int? Comments { get; init; }
 }
 
 /// <summary>
@@ -368,9 +405,16 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
     /// them) it is filed; <see cref="SendResult.Pictures"/> says what became
     /// of them.
     /// </summary>
-    public async Task<SendResult> SendAsync(ReportPayload payload, IReadOnlyList<ReportPicture> pictures, CancellationToken cancel = default)
+    /// <param name="filedAs">Hears of the filed report before its pictures go.</param>
+    /// <param name="progress">The bytes of the pictures sent, and all of them.</param>
+    public async Task<SendResult> SendAsync(ReportPayload payload, IReadOnlyList<ReportPicture> pictures, CancellationToken cancel = default, Action<SendResult>? filedAs = null, Action<long, long>? progress = null)
     {
         var filed = await SendAsync(payload with { Pictures = pictures.Count }, cancel).ConfigureAwait(false);
+        if (filed.Ok)
+        {
+            filedAs?.Invoke(filed);
+        }
+
         if (!filed.Ok || pictures.Count == 0)
         {
             return filed;
@@ -383,7 +427,7 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
 
         // Quoted names and an unquoted boundary: the form every parser reads.
         var boundary = "andruna-" + Guid.NewGuid().ToString("N");
-        using var form = new MultipartFormDataContent(boundary);
+        var form = new MultipartFormDataContent(boundary);
         form.Headers.ContentType = MediaTypeHeaderValue.Parse("multipart/form-data; boundary=" + boundary);
         for (var i = 0; i < pictures.Count; i++)
         {
@@ -393,9 +437,12 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
             form.Add(part);
         }
 
+        // Read once into memory, so that its length is known.
+        await form.LoadIntoBufferAsync(cancel).ConfigureAwait(false);
+        using var counted = new CountedContent(form, progress ?? ((_, _) => { }));
         try
         {
-            var sent = await PostAsync("pictures?ticket=" + Uri.EscapeDataString(ticket), form, PicturesTimeout, cancel).ConfigureAwait(false);
+            var sent = await PostAsync("pictures?ticket=" + Uri.EscapeDataString(ticket), counted, PicturesTimeout, cancel).ConfigureAwait(false);
             return filed with { Pictures = sent.Ok ? PicturesResult.Sent : PicturesResult.Failed, Error = sent.Error };
         }
         catch (OperationCanceledException)
@@ -458,29 +505,57 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
         if (status is >= 200 and < 300 && answer.Ok && answer.Issue is > 0 && Uri.TryCreate(answer.Url, UriKind.Absolute, out var url)
             && url.Scheme == Uri.UriSchemeHttps)
         {
-            return new SendResult(SendFailure.None, answer.Issue, url, answer.Duplicate, Status: status) { Ticket = answer.Ticket };
+            return new SendResult(SendFailure.None, answer.Issue, url, answer.Duplicate, Status: status) 
+            {
+                Ticket = answer.Ticket,
+                FilesTicket = answer.FilesTicket,
+                FilesError = answer.FilesError,
+                CommentId = answer.Comment,
+                Comments = answer.Comments,
+            };
         }
 
-        var failure = status switch
-        {
-            429 => SendFailure.TooMany,
-            401 or 403 => SendFailure.Refused,
-            >= 500 => SendFailure.Server,
-            >= 400 => SendFailure.Invalid,
-            _ => SendFailure.Server,
-        };
-        return new SendResult(failure, Error: answer.Error, Status: status);
+        return new SendResult(FailureOf(status), Error: answer.Error, Status: status);
     }
+
+    /// <summary>What an answer of the worker that is no success means.</summary>
+    internal static SendFailure FailureOf(int status) => status switch
+    {
+        429 => SendFailure.TooMany,
+        401 or 403 => SendFailure.Refused,
+        >= 500 => SendFailure.Server,
+        >= 400 => SendFailure.Invalid,
+        _ => SendFailure.Server,
+    };
 
     private static bool LooksLikeHtml(string? mediaType, string text) =>
         mediaType is "text/html" or "application/xhtml+xml"
         || text.TrimStart().StartsWith('<');
 
-    private sealed record Answer(bool Ok, int? Issue, string? Url, bool Duplicate, string? Error, string? Ticket);
+    private sealed record Answer(bool Ok, int? Issue, string? Url, bool Duplicate, string? Error)
+    {
+        public string? Ticket { get; init; }
+
+        public string? FilesTicket { get; init; }
+
+        public string? FilesError { get; init; }
+
+        public long? Comment { get; init; }
+
+        public int? Comments { get; init; }
+    }
+
+    private static string? Text(JsonElement parent, string name, string field) =>
+        parent.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Object
+        && p.TryGetProperty(field, out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+
+    private static long? Number(JsonElement parent, string name, string field) =>
+        parent.TryGetProperty(name, out var p) && p.ValueKind == JsonValueKind.Object
+        && p.TryGetProperty(field, out var t) && t.ValueKind == JsonValueKind.Number && t.TryGetInt64(out var n) ? n : null;
 
     private static bool TryReadAnswer(string text, out Answer answer)
     {
-        answer = new Answer(false, null, null, false, null, null);
+        answer = new Answer(false, null, null, false, null);
         try
         {
             using var doc = JsonDocument.Parse(text);
@@ -494,9 +569,14 @@ public sealed class ReportClient(HttpClient http, ReportEndpointConfig endpoint,
             var url = root.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String ? u.GetString() : null;
             var duplicate = root.TryGetProperty("duplicate", out var d) && d.ValueKind == JsonValueKind.True;
             var error = root.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-            var ticket = root.TryGetProperty("pictures", out var p) && p.ValueKind == JsonValueKind.Object
-                && p.TryGetProperty("upload", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
-            answer = new Answer(ok.ValueKind == JsonValueKind.True, issue, url, duplicate, error, ticket);
+            answer = new Answer(ok.ValueKind == JsonValueKind.True, issue, url, duplicate, error)
+            {
+                Ticket = Text(root, "pictures", "upload"),
+                FilesTicket = Text(root, "files", "upload"),
+                FilesError = Text(root, "files", "error"),
+                Comment = Number(root, "follow", "comment"),
+                Comments = (int?)Math.Clamp(Number(root, "follow", "comments") ?? -1, -1, int.MaxValue) is >= 0 and var c ? c : null,
+            };
             return true;
         }
         catch (JsonException)

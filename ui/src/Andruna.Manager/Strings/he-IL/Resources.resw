@@ -1987,22 +1987,19 @@
     <value>כל אחד באינטרנט יכול לקרוא אותו.</value>
   </data>
   <data name="SendRedactionNote" xml:space="preserve">
-    <value>שם המשתמש שלכם, שם המחשב, כתובות דוא"ל, התיקיות של פרופיל המשתמש, מזהי חשבון, כתובות &#x2066;IP&#x2069; ו-&#x2066;MAC&#x2069;, שמות רשתות &#x2066;Wi-Fi&#x2069;, וסיסמאות וקודי כניסה ש-&#x2066;Andruna&#x2069; מזהה הוחלפו. נתוני אפליקציות לעולם לא נכללים. &#x2066;Andruna&#x2069; מתחברת לשירות הדיווחים רק עכשיו, כשאתם בוחרים לשלוח.</value>
+    <value>שם המשתמש שלכם, שם המחשב, כתובות דוא"ל, התיקיות של פרופיל המשתמש, מזהי חשבון, כתובות &#x2066;IP&#x2069; ו-&#x2066;MAC&#x2069;, שמות רשתות &#x2066;Wi-Fi&#x2069;, וסיסמאות וקודי כניסה ש-&#x2066;Andruna&#x2069; מזהה הוחלפו. נתוני אפליקציות לעולם לא נכללים. שום דבר מהדיווח לא נשלח לפני שתבחרו לשלוח.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>שליחה</value>
-  </data>
-  <data name="SendSendingTitle" xml:space="preserve">
-    <value>שולחים את הדיווח...</value>
   </data>
   <data name="SendDoneTitle" xml:space="preserve">
     <value>הדיווח נשלח</value>
   </data>
   <data name="SendDoneMessage" xml:space="preserve">
-    <value>תודה. אפשר לעקוב אחריו ב-&#x2066;GitHub&#x2069;.</value>
+    <value>מספר הדיווח שלכם: &#x2068;{0}&#x2069;. כשתהיה תשובה תראו הודעה כאן, ב-&#x2066;Andruna&#x2069;.</value>
   </data>
   <data name="SendDoneDuplicateMessage" xml:space="preserve">
-    <value>תודה. על הקריסה הזו כבר דיווחו, והדיווח שלכם נוסף אליה.</value>
+    <value>על הקריסה הזו כבר דיווחו, והדיווח שלכם נוסף לדיווח מספר &#x2068;{0}&#x2069;. כשתהיה תשובה תראו הודעה כאן, ב-&#x2066;Andruna&#x2069;.</value>
   </data>
   <data name="SendDoneLink" xml:space="preserve">
     <value>דיווח מספר &#x2068;{0}&#x2069;</value>
@@ -2441,5 +2438,314 @@
   </data>
   <data name="PermGroupActivity" xml:space="preserve">
     <value>זיהוי הפעילות הגופנית</value>
+  </data>
+  <data name="SendStepPreparing" xml:space="preserve">
+    <value>מכינים את הדיווח...</value>
+  </data>
+  <data name="SendStepChecking" xml:space="preserve">
+    <value>בודקים את קובצי ההתקנה לפני השליחה</value>
+  </data>
+  <data name="SendStepReport" xml:space="preserve">
+    <value>שולחים את הדיווח</value>
+  </data>
+  <data name="SendStepPictures" xml:space="preserve">
+    <value>שולחים את התמונות</value>
+  </data>
+  <data name="SendStepFiles" xml:space="preserve">
+    <value>שולחים את קובץ ההתקנה &#x2068;{0}&#x2069; מתוך &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="SendStepWaitingNetwork" xml:space="preserve">
+    <value>אין חיבור לשירות הדיווחים. השליחה תמשיך מעצמה, מהמקום שבו נעצרה, כשהחיבור יחזור.</value>
+  </data>
+  <data name="SendStepWaitingService" xml:space="preserve">
+    <value>שירות הדיווחים לא יכול לקבל קבצים כרגע. ננסה שוב בעוד רגע.</value>
+  </data>
+  <data name="SendStepFinishing" xml:space="preserve">
+    <value>מוודאים שהכול הגיע...</value>
+  </data>
+  <data name="SendStepStopping" xml:space="preserve">
+    <value>עוצרים...</value>
+  </data>
+  <data name="SendStepAmount" xml:space="preserve">
+    <value>&#x200F;&#x2068;{0}&#x2069; (&#x2068;{1}&#x2069; מתוך &#x2068;{2}&#x2069;)</value>
+  </data>
+  <data name="SendStepFiled" xml:space="preserve">
+    <value>דיווח מספר &#x2068;{0}&#x2069; כבר נפתח. אם תעצרו עכשיו הוא יישאר, ורק מה שעוד לא נשלח יחסר.</value>
+  </data>
+  <data name="SendStepLeave" xml:space="preserve">
+    <value>אפשר להמשיך להשתמש ב-&#x2066;Andruna&#x2069; בינתיים.</value>
+  </data>
+  <data name="SendStop" xml:space="preserve">
+    <value>עצירה</value>
+  </data>
+  <data name="SendTryNow" xml:space="preserve">
+    <value>לנסות עכשיו</value>
+  </data>
+  <data name="SendStoppedTitle" xml:space="preserve">
+    <value>השליחה נעצרה</value>
+  </data>
+  <data name="SendStoppedNothing" xml:space="preserve">
+    <value>שום דבר לא נשלח. הדיווח עדיין כאן.</value>
+  </data>
+  <data name="SendStoppedUnknown" xml:space="preserve">
+    <value>הדיווח כבר היה בדרך, וייתכן שהגיע. חפשו אותו במרכז הדיווחים לפני שתשלחו שוב.</value>
+  </data>
+  <data name="SendFollowButton" xml:space="preserve">
+    <value>מעקב במרכז הדיווחים</value>
+  </data>
+  <data name="ReportFilesSent" xml:space="preserve">
+    <value>גם קובצי ההתקנה הגיעו.</value>
+  </data>
+  <data name="ReportFilesMissingTitle" xml:space="preserve">
+    <value>הדיווח נשלח, בלי כל קובצי ההתקנה</value>
+  </data>
+  <data name="ReportFilesPartial" xml:space="preserve">
+    <value>קובצי ההתקנה האלה הגיעו: &#x2068;{0}&#x2069;. אלה לא הגיעו: &#x2068;{1}&#x2069;.</value>
+  </data>
+  <data name="ReportFilesUnreadable" xml:space="preserve">
+    <value>אי אפשר היה לקרוא את קובצי ההתקנה של האפליקציה במחשב הזה, ולכן הם לא נשלחו.</value>
+  </data>
+  <data name="ReportFilesNoRoom" xml:space="preserve">
+    <value>אין כרגע מקום לקובצי ההתקנה בשירות הדיווחים, ולכן הם לא נשלחו.</value>
+  </data>
+  <data name="ReportFilesNotAccepted" xml:space="preserve">
+    <value>שירות הדיווחים לא מקבל כרגע קובצי התקנה, ולכן הם לא נשלחו.</value>
+  </data>
+  <data name="ReportFilesFailed" xml:space="preserve">
+    <value>קובצי ההתקנה לא הגיעו.</value>
+  </data>
+  <data name="ReportFilesCancelled" xml:space="preserve">
+    <value>עצרתם את שליחת קובצי ההתקנה. מה שהגיע מהם נמחק.</value>
+  </data>
+  <data name="ReportFilesCheck" xml:space="preserve">
+    <value>לצרף את קובצי ההתקנה של האפליקציה (&#x2068;{0}&#x2069;)</value>
+  </data>
+  <data name="ReportFilesExplain" xml:space="preserve">
+    <value>הם עוזרים למצוא בעיות שקורות רק באפליקציה הזו. נשלחים רק הקבצים שמהם האפליקציה הותקנה, ואף פעם לא הנתונים שלה או מה שעשיתם בה. הם לא גלויים לציבור: רק המפתח של &#x2066;Andruna&#x2069; יכול לקבל אותם, והם נמחקים אחרי &#x2068;{0}&#x2069; ימים. בדיווח הציבורי מופיעים רק השמות שלהם, הגודל שלהם וקוד שמזהה אותם.</value>
+  </data>
+  <data name="ReportFilesTooLarge" xml:space="preserve">
+    <value>קובצי ההתקנה של האפליקציה הזו גדולים מכדי לצרף אותם (&#x2068;{0}&#x2069;; אפשר עד &#x2068;{1}&#x2069;).</value>
+  </data>
+  <data name="ReportCenterTitle" xml:space="preserve">
+    <value>מרכז הדיווחים</value>
+  </data>
+  <data name="ReportCenterDescription" xml:space="preserve">
+    <value>הבעיות והרעיונות שאנשים דיווחו על &#x2066;Andruna&#x2069;, והתשובות להם. הכול גלוי לכולם.</value>
+  </data>
+  <data name="ReportCenterSearch" xml:space="preserve">
+    <value>חיפוש, או מספר של דיווח</value>
+  </data>
+  <data name="ReportCenterWhich" xml:space="preserve">
+    <value>אילו דיווחים</value>
+  </data>
+  <data name="ReportCenterAll" xml:space="preserve">
+    <value>כל הדיווחים</value>
+  </data>
+  <data name="ReportCenterMine" xml:space="preserve">
+    <value>הדיווחים שלי</value>
+  </data>
+  <data name="ReportCenterFollowed" xml:space="preserve">
+    <value>במעקב</value>
+  </data>
+  <data name="ReportCenterState" xml:space="preserve">
+    <value>פתוחים או סגורים</value>
+  </data>
+  <data name="ReportCenterStateOpen" xml:space="preserve">
+    <value>פתוחים</value>
+  </data>
+  <data name="ReportCenterStateClosed" xml:space="preserve">
+    <value>סגורים</value>
+  </data>
+  <data name="ReportCenterStateBoth" xml:space="preserve">
+    <value>פתוחים וסגורים</value>
+  </data>
+  <data name="ReportCenterOpen" xml:space="preserve">
+    <value>פתוח</value>
+  </data>
+  <data name="ReportCenterClosed" xml:space="preserve">
+    <value>סגור</value>
+  </data>
+  <data name="ReportCenterMeta" xml:space="preserve">
+    <value>מספר &#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;, &#x2068;{2}&#x2069;</value>
+  </data>
+  <data name="ReportCenterMetaUpdated" xml:space="preserve">
+    <value>מספר &#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;, &#x2068;{2}&#x2069;, שינוי אחרון &#x2068;{3}&#x2069;</value>
+  </data>
+  <data name="ReportCenterNoReplies" xml:space="preserve">
+    <value>אין תגובות</value>
+  </data>
+  <data name="ReportCenterOneReply" xml:space="preserve">
+    <value>תגובה אחת</value>
+  </data>
+  <data name="ReportCenterReplies" xml:space="preserve">
+    <value>&#x200F;&#x2068;{0}&#x2069; תגובות</value>
+  </data>
+  <data name="ReportCenterMarkNews" xml:space="preserve">
+    <value>חדש</value>
+  </data>
+  <data name="ReportCenterMarkMine" xml:space="preserve">
+    <value>שלכם</value>
+  </data>
+  <data name="ReportCenterMarkFollowed" xml:space="preserve">
+    <value>במעקב</value>
+  </data>
+  <data name="ReportCenterMore" xml:space="preserve">
+    <value>להציג עוד</value>
+  </data>
+  <data name="ReportCenterRefresh" xml:space="preserve">
+    <value>רענון</value>
+  </data>
+  <data name="ReportCenterLoading" xml:space="preserve">
+    <value>טוענים</value>
+  </data>
+  <data name="ReportCenterNew" xml:space="preserve">
+    <value>דיווח חדש</value>
+  </data>
+  <data name="ReportCenterNone" xml:space="preserve">
+    <value>אין כאן דיווחים.</value>
+  </data>
+  <data name="ReportCenterNothingFound" xml:space="preserve">
+    <value>לא נמצא דבר.</value>
+  </data>
+  <data name="ReportCenterNoneMine" xml:space="preserve">
+    <value>דיווחים שתשלחו מעכשיו יופיעו כאן. אם שלחתם דיווח בעבר, חפשו את המספר שלו תחת "כל הדיווחים" וסמנו שהוא שלכם.</value>
+  </data>
+  <data name="ReportCenterNoneFollowed" xml:space="preserve">
+    <value>אין כאן דיווחים במעקב. פתחו דיווח ובחרו "מעקב" כדי לקבל הודעה על תשובות.</value>
+  </data>
+  <data name="ReportCenterProblemTitle" xml:space="preserve">
+    <value>אי אפשר היה לטעון את הדיווחים</value>
+  </data>
+  <data name="ReportCenterRetry" xml:space="preserve">
+    <value>לנסות שוב</value>
+  </data>
+  <data name="ReportCenterOffline" xml:space="preserve">
+    <value>אין חיבור לשירות הדיווחים. בדקו את החיבור לאינטרנט.</value>
+  </data>
+  <data name="ReportCenterBlocked" xml:space="preserve">
+    <value>הסינון של הרשת שלכם חסם את החיבור. בקשו מספק הסינון לאשר את שירות הדיווחים.</value>
+  </data>
+  <data name="ReportCenterTooMany" xml:space="preserve">
+    <value>מהרשת הזו הגיעו יותר מדי בקשות. נסו שוב מאוחר יותר.</value>
+  </data>
+  <data name="ReportCenterTooManyMinutes" xml:space="preserve">
+    <value>מהרשת הזו הגיעו יותר מדי בקשות. נסו שוב בעוד &#x2068;{0}&#x2069; דק'.</value>
+  </data>
+  <data name="ReportCenterServer" xml:space="preserve">
+    <value>יש כרגע בעיה בשירות הדיווחים. נסו שוב מאוחר יותר.</value>
+  </data>
+  <data name="ReportCenterUnsupported" xml:space="preserve">
+    <value>שירות הדיווחים עוד לא מאפשר את זה. נסו שוב ביום אחר.</value>
+  </data>
+  <data name="ReportCenterUnknownIssue" xml:space="preserve">
+    <value>אין דיווח כזה, או שהוא נמחק.</value>
+  </data>
+  <data name="ReportCenterNumber" xml:space="preserve">
+    <value>דיווח מספר &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ReportCenterAuthorUser" xml:space="preserve">
+    <value>משתמש &#x2066;Andruna&#x2069;</value>
+  </data>
+  <data name="ReportCenterAuthorReporter" xml:space="preserve">
+    <value>מי ששלח את הדיווח</value>
+  </data>
+  <data name="ReportCenterAuthorDeveloper" xml:space="preserve">
+    <value>&#x200F;&#x2068;{0}&#x2069;, המפתח של &#x2066;Andruna&#x2069;</value>
+  </data>
+  <data name="ReportCenterAuthorOther" xml:space="preserve">
+    <value>&#x200F;&#x2068;{0}&#x2069;, ב-&#x2066;GitHub&#x2069;</value>
+  </data>
+  <data name="ReportCenterPostHeader" xml:space="preserve">
+    <value>&#x200F;&#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;</value>
+  </data>
+  <data name="ReportCenterFollow" xml:space="preserve">
+    <value>מעקב</value>
+  </data>
+  <data name="ReportCenterUnfollow" xml:space="preserve">
+    <value>הסרה ממעקב</value>
+  </data>
+  <data name="ReportCenterClaim" xml:space="preserve">
+    <value>זה דיווח שלי</value>
+  </data>
+  <data name="ReportCenterUnclaim" xml:space="preserve">
+    <value>זה לא דיווח שלי</value>
+  </data>
+  <data name="ReportCenterOnGitHub" xml:space="preserve">
+    <value>פתיחה ב-&#x2066;GitHub&#x2069;</value>
+  </data>
+  <data name="ReportCenterLocked" xml:space="preserve">
+    <value>השיחה הזו סגורה לתגובות.</value>
+  </data>
+  <data name="ReportCenterNotAReport" xml:space="preserve">
+    <value>אפשר להגיב מתוך &#x2066;Andruna&#x2069; רק על דיווחים שנשלחו ממנה.</value>
+  </data>
+  <data name="ReportCenterNoRepliesYet" xml:space="preserve">
+    <value>שירות הדיווחים לא מקבל תגובות כרגע. אפשר להגיב ב-&#x2066;GitHub&#x2069;.</value>
+  </data>
+  <data name="ReportCenterReplyHeader" xml:space="preserve">
+    <value>התגובה שלכם</value>
+  </data>
+  <data name="ReportCenterReplyPublic" xml:space="preserve">
+    <value>התגובה גלויה לכולם: כל אחד באינטרנט יכול לקרוא אותה. היא תופיע בתור תגובה של "משתמש &#x2066;Andruna&#x2069;", בלי השם שלכם. אל תכתבו פרטים אישיים.</value>
+  </data>
+  <data name="ReportCenterReplyPublicReporter" xml:space="preserve">
+    <value>התגובה גלויה לכולם: כל אחד באינטרנט יכול לקרוא אותה. היא תופיע בתור תגובה של "משתמש &#x2066;Andruna&#x2069;" ששלח את הדיווח, בלי השם שלכם. אל תכתבו פרטים אישיים.</value>
+  </data>
+  <data name="ReportCenterReplySend" xml:space="preserve">
+    <value>שליחת התגובה</value>
+  </data>
+  <data name="ReportCenterReplySent" xml:space="preserve">
+    <value>התגובה פורסמה, ומעכשיו הדיווח הזה במעקב שלכם.</value>
+  </data>
+  <data name="ReportCenterReplyFailed" xml:space="preserve">
+    <value>התגובה לא נשלחה</value>
+  </data>
+  <data name="ReportCenterReplyUnknown" xml:space="preserve">
+    <value>לא ידוע אם התגובה הגיעה. שלחו אותה שוב: היא תפורסם רק פעם אחת.</value>
+  </data>
+  <data name="ReportCenterLinkTitle" xml:space="preserve">
+    <value>לפתוח את הכתובת הזו בדפדפן?</value>
+  </data>
+  <data name="ReportCenterLinkNote" xml:space="preserve">
+    <value>את הכתובת כתב מישהו אחר בדיווח. פתחו אותה רק אם אתם סומכים עליה.</value>
+  </data>
+  <data name="ReportCenterLinkOpen" xml:space="preserve">
+    <value>פתיחה</value>
+  </data>
+  <data name="ReportCenterPicture" xml:space="preserve">
+    <value>להציג את התמונה מ-&#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ReportCenterPictureFailed" xml:space="preserve">
+    <value>אי אפשר להציג את התמונה.</value>
+  </data>
+  <data name="ReportCenterDetails" xml:space="preserve">
+    <value>פרטים נוספים</value>
+  </data>
+  <data name="ReportCenterErrorTitle" xml:space="preserve">
+    <value>משהו השתבש</value>
+  </data>
+  <data name="ReportNewsReply" xml:space="preserve">
+    <value>יש תגובה חדשה בדיווח מספר &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ReportNewsClosed" xml:space="preserve">
+    <value>דיווח מספר &#x2068;{0}&#x2069; נסגר</value>
+  </data>
+  <data name="ReportNewsReopened" xml:space="preserve">
+    <value>דיווח מספר &#x2068;{0}&#x2069; נפתח מחדש</value>
+  </data>
+  <data name="ReportNewsSeveral" xml:space="preserve">
+    <value>יש חדש ב-&#x2068;{0}&#x2069; דיווחים שבמעקב שלכם</value>
+  </data>
+  <data name="ReportNewsOpen" xml:space="preserve">
+    <value>להציג</value>
+  </data>
+  <data name="SettingsReportsHeader" xml:space="preserve">
+    <value>דיווחים</value>
+  </data>
+  <data name="SettingsFollowTitle" xml:space="preserve">
+    <value>להודיע לי על תשובות לדיווחים שבמעקב</value>
+  </data>
+  <data name="SettingsFollowDescription" xml:space="preserve">
+    <value>כל עוד &#x2066;Andruna&#x2069; פתוחה, היא בודקת בשירות הדיווחים אחת לכמה שעות אם משהו השתנה. השירות לא מקבל מידע על הדיווחים שבמעקב שלכם.</value>
   </data>
 </root>
