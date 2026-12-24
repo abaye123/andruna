@@ -4158,6 +4158,9 @@ impl Supervisor {
     ) -> Result<(u32, bool), Failure> {
         let begun = self.begin_start(package, asked, key)?;
         let key = begun.key.clone();
+        if !background {
+            self.processes().begun_with_window(&key);
+        }
         // After a restore that was cut off and could not be ended at sysd's
         // start, the app must not run with half of its data.
         crate::backup::settle(&self.layout, package).map_err(|(c, m)| Failure::new(c, m))?;
@@ -5129,6 +5132,9 @@ impl Supervisor {
         let shutting_down = self.stopping.load(Ordering::SeqCst);
         // Asked before its window goes.
         let shown_since = self.windows.shown_since(package, r.pid);
+        if shown_since.is_some() {
+            self.processes().seen(package, r.ended);
+        }
         // Told before anything that waits for the disk: the window's place
         // and the permissions are files.
         info!(
@@ -5217,6 +5223,7 @@ impl Supervisor {
             if at_once {
                 self.tell_closed(
                     package,
+                    r.ended,
                     andruna_ipc::CrashDialog {
                         pid: r.pid,
                         exit_code: r.exit_code,
@@ -5288,10 +5295,16 @@ impl Supervisor {
         self.exited.notify_all();
     }
 
-    /// Tells the user that `package` closed, unless it shows itself again
-    /// in a moment or still does: an app that restarts itself ends its
-    /// processes, and the one that starts it anew.
-    fn tell_closed(self: &Arc<Self>, package: &str, dialog: andruna_ipc::CrashDialog) {
+    /// Tells the user that `package` closed with the run that ended at
+    /// `ended`, unless it shows itself again in a moment or still does: an
+    /// app that restarts itself ends its processes, and the one that starts
+    /// it anew.
+    fn tell_closed(
+        self: &Arc<Self>,
+        package: &str,
+        ended: Instant,
+        dialog: andruna_ipc::CrashDialog,
+    ) {
         let me = Arc::downgrade(self);
         let package = package.to_string();
         std::thread::spawn(move || {
@@ -5300,7 +5313,8 @@ impl Supervisor {
             if s.stopping.load(Ordering::SeqCst) {
                 return;
             }
-            if s.processes().is_starting(&package) || !s.windows.windows_of(&package).is_empty() {
+            if s.processes().is_back(&package, ended) || !s.windows.windows_of(&package).is_empty()
+            {
                 info!("app_restarted", package = package, pid = dialog.pid);
                 return;
             }
