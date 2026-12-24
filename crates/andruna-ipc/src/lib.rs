@@ -24,6 +24,7 @@
 //!
 //! See README.md for the message list.
 
+pub mod accessibility;
 pub mod account;
 pub mod broker;
 pub mod contacts;

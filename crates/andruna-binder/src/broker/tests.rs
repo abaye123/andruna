@@ -668,6 +668,51 @@ fn fd_passing() {
     assert_eq!(b.stats().buffers, 0);
 }
 
+/// More data than fits in any receiver fails the transaction, not the call
+/// that writes it, in both directions: the caller of a reply too large is
+/// told and does not wait for ever.
+#[test]
+fn too_large_transactions_fail() {
+    let b = Broker::new();
+    let sm = ctx_mgr(&b);
+    let a = proc(&b, 2, 1);
+    sm.looper(1);
+    let large = vec![0u8; (1 << 20) + 1];
+    let r = a.wr(5, W::new().tx(BC_TRANSACTION, 0, 1, 0, &large, &[]));
+    assert!(r.contains(&Br::Err(BR_FAILED_REPLY)), "{r:?}");
+    let r = a.wr(
+        5,
+        W::new().tx(BC_TRANSACTION, 0, 1, TF_ONE_WAY, &large, &[]),
+    );
+    assert!(r.contains(&Br::Err(BR_FAILED_REPLY)), "{r:?}");
+
+    let t = thread::spawn(move || {
+        let mut all = a.wr(5, W::new().tx(BC_TRANSACTION, 0, 1, 0, b"q", &[]));
+        while !all
+            .iter()
+            .any(|x| matches!(x, Br::Err(_) | Br::Reply { .. }))
+        {
+            all.extend(a.read(5));
+        }
+        all
+    });
+    let r = sm.read(1);
+    let Br::Tx { tr, .. } = &r[0] else {
+        panic!("{r:?}")
+    };
+    let r = sm.wr(
+        1,
+        W::new()
+            .cmd(BC_FREE_BUFFER)
+            .u64(tr.buffer)
+            .tx(BC_REPLY, 0, 0, 0, &large, &[]),
+    );
+    assert!(r.contains(&Br::Err(BR_FAILED_REPLY)), "{r:?}");
+    let r = t.join().unwrap();
+    assert!(r.contains(&Br::Err(BR_FAILED_REPLY)), "{r:?}");
+    assert_eq!(b.stats().transactions, 0);
+}
+
 /// Invalid input fails the transaction, not the broker.
 #[test]
 fn invalid_transactions_fail() {

@@ -5,6 +5,7 @@
 //! `ANDRUNA_BLESS=1 cargo test -p andruna-ipc --test golden_broker`
 //! rewrites it after an intended change.
 
+use andruna_ipc::accessibility;
 use andruna_ipc::account;
 use andruna_ipc::broker::{
     Call, Caller, ChooseTarget, Clip, ClipImage, ClipItem, DocumentInfo, DownloadArea,
@@ -926,6 +927,28 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
             "notice.media_changed",
             0,
             Message::Notice(Notice::MediaChanged),
+        ),
+        (
+            "call.accessibility_update",
+            64,
+            Message::Call(Call::AccessibilityUpdate {
+                caller: c.clone(),
+                update: Secret::new(accessibility::Update::Acted { seq: 5, done: true }.encode()),
+            }),
+        ),
+        (
+            "notice.accessibility",
+            0,
+            Message::Notice(Notice::Accessibility {
+                package: c.package.clone(),
+                pid: 4242,
+                request: Secret::new(accessibility::Request::Windows { seq: 1 }.encode()),
+            }),
+        ),
+        (
+            "notice.screen_reader",
+            0,
+            Message::Notice(Notice::ScreenReader { on: true }),
         ),
         (
             "call.drag_accept",

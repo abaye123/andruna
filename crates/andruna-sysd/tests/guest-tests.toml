@@ -57,6 +57,7 @@ services = [
     "download_app",
     "download_resume",
     "drag_in",
+    "screen_reader",
     "exit_records",
     "hello_app",
     "ime_uid",

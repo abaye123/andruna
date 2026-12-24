@@ -79,6 +79,7 @@ name = "andruna-compositor"
 version = "0.1.0-alpha.5"
 dependencies = [
  "andruna-gles",
+ "andruna-ipc",
  "andruna-seqpacket",
  "andruna-sysd",
  "windows",

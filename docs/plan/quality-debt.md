@@ -1858,7 +1858,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 - **System services of a PC** (ADR 0139) - `media_metrics` stays null
   (no media.metrics service runs);
-  Windows' assistive technology is not bridged to accessibility;
   `ACTION_BATTERY_CHANGED` is current when read but
   not sent on changes; the form of address an app sets for itself
   (`GrammaticalInflectionManager`) is not kept and changes no
@@ -2506,6 +2505,28 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **killBackgroundProcesses spares a process with a window**, also a
   minimized one: Android ends it and keeps its task, which a window on the PC
   cannot show. (java/services ActivityManagerService.java)
+
+## Screen readers (ADR 0269)
+
+- **Scrolling has no numbers** - Android says that a view can scroll further
+  and not how far, so the scroll position is told as 0, 50 or 100 percent.
+  Proper: `CollectionInfo` and the scroll events' positions where apps fill
+  them. (crates/andruna-compositor sys/uia_app.rs)
+- **Text without its layout** - a line is a paragraph, and no text range has
+  rectangles, so a reader's highlight frames the whole field. Proper: ask
+  with `EXTRA_DATA_TEXT_CHARACTER_LOCATION_KEY`. (a11y/text.rs, uia_app.rs)
+- **Every heading is of level 1** - Android has no levels.
+- **A long list without recycling is read slowly** - each of its rows is a
+  request once it is older than a second; about 1,000 rows took 4.5 to 11 s
+  in a debug build on a busy PC. Proper: ask for a row's neighbors with it.
+  (AccessibilityBridge.java `FETCH`)
+- **Containers named by their children** raise no name event when a child's
+  text changes. (a11y/mod.rs `changes`)
+- **Windows that sysd owns are not read** (`window_owner=sysd`). Proper: the
+  same provider over sysd's own windows, or the end of that owner.
+- **Narrator that crashed** leaves its running flag in the registry, and
+  accessibility stays on until it starts and ends again. Proper: look for its
+  process. (crates/andruna-sysd/src/wm/accessibility.rs)
 
 ## Google services
 

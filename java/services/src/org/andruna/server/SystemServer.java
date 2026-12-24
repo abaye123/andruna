@@ -116,7 +116,7 @@ public final class SystemServer {
         });
         control.addPackageListener(locales::forgetPackage);
         s.put(LocaleManagerService.NAME, locales);
-        s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService());
+        s.put(AccessibilityManagerService.NAME, new AccessibilityManagerService(control));
         s.put(TextServicesService.NAME, new TextServicesService());
         EmptyServices.addTo(s, control, packages);
         s.put(LegacyPermissionService.NAME, new LegacyPermissionService(control, packages));

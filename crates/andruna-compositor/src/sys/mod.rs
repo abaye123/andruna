@@ -15,5 +15,6 @@ pub mod time;
 pub mod toast;
 pub mod touch_keyboard;
 pub mod uia;
+pub mod uia_app;
 pub mod vsync;
 pub mod win;

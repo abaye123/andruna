@@ -3,11 +3,13 @@ package org.andruna.server;
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.content.pm.ParceledListSlice;
 import android.graphics.Color;
+import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
 import android.view.IWindow;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityWindowAttributes;
 import android.view.accessibility.IAccessibilityInteractionConnection;
 import android.view.accessibility.IAccessibilityManager;
 import android.view.accessibility.IAccessibilityManagerClient;
@@ -17,21 +19,19 @@ import org.andruna.server.gen.UnsupportedIAccessibilityManager;
 import java.util.List;
 
 /**
- * {@code accessibility} (ADR 0139): Android's accessibility manager with no
- * accessibility service installed or enabled. Windows' own assistive
- * technology (Narrator, screen readers) works with Windows' accessibility
- * interfaces, which Andruna does not bridge yet; to apps, accessibility is
- * off: no services, no touch exploration, events are accepted and go
- * nowhere. Clients (each app's AccessibilityManager) register and get the
- * state "nothing enabled"; their state listeners are never called, since
- * the state does not change.
+ * {@code accessibility}: Android's accessibility manager, whose one service
+ * is Windows' assistive technology ({@link AccessibilityBridge}, ADR 0269).
+ * While nothing in Windows listens, accessibility is off for apps: no
+ * services, no touch exploration, no connections of windows, no events.
  *
  * <p>Implemented: addClient, removeClient, getEnabledAccessibilityServiceList,
  * getInstalledAccessibilityServiceList, sendAccessibilityEvent, interrupt,
  * getRecommendedTimeoutMillis, getFocusStrokeWidth, getFocusColor,
  * getAccessibilityShortcutTargets, isAudioDescriptionByDefaultEnabled,
  * addAccessibilityInteractionConnection,
- * removeAccessibilityInteractionConnection, getWindowToken,
+ * removeAccessibilityInteractionConnection, setAccessibilityWindowAttributes,
+ * associateEmbeddedHierarchy, disassociateEmbeddedHierarchy (nothing acts on
+ * these three), getWindowToken,
  * setSystemAudioCaptioningEnabled, isSystemAudioCaptioningUiEnabled. Other
  * methods: Android's unsupported path.
  */
@@ -39,9 +39,12 @@ public final class AccessibilityManagerService extends UnsupportedIAccessibility
     public static final String NAME = "accessibility";
 
     private final Coverage mCoverage;
+    private final AccessibilityBridge mBridge;
 
-    public AccessibilityManagerService() {
+    public AccessibilityManagerService(Control control) {
         super(Permissions.Enforcer.INSTANCE);
+        mBridge = new AccessibilityBridge(control);
+        mBridge.start();
         mCoverage = new Coverage(NAME, getClass(), IAccessibilityManager.Stub.class);
     }
 
@@ -54,32 +57,33 @@ public final class AccessibilityManagerService extends UnsupportedIAccessibility
         return super.onTransact(code, data, reply, flags);
     }
 
-    /** The client's state flags (AccessibilityManager.STATE_FLAG_*): none set. */
+    /** The client's state flags (AccessibilityManager.STATE_FLAG_*) and event types. */
     @Override
     public long addClient(IAccessibilityManagerClient client, int userId) {
-        return 0;
+        return mBridge.addClient(client, Binder.getCallingPid(), Binder.getCallingUid());
     }
 
     @Override
     public boolean removeClient(IAccessibilityManagerClient client, int userId) {
-        return true;
+        return mBridge.removeClient(client, Binder.getCallingPid());
     }
 
     @Override
     public List<AccessibilityServiceInfo> getEnabledAccessibilityServiceList(int feedbackType,
             int userId) {
-        return List.of();
+        return mBridge.services(feedbackType, Binder.getCallingPid());
     }
 
     @Override
     public ParceledListSlice<AccessibilityServiceInfo> getInstalledAccessibilityServiceList(
             int userId) {
-        return ParceledListSlice.emptyList();
+        return new ParceledListSlice<>(mBridge.services(
+                AccessibilityServiceInfo.FEEDBACK_ALL_MASK, Binder.getCallingPid()));
     }
 
     @Override
     public void sendAccessibilityEvent(AccessibilityEvent event, int userId) {
-        // No service listens.
+        mBridge.event(event, Binder.getCallingUid());
     }
 
     @Override
@@ -115,12 +119,28 @@ public final class AccessibilityManagerService extends UnsupportedIAccessibility
     @Override
     public int addAccessibilityInteractionConnection(IWindow window, IBinder leashToken,
             IAccessibilityInteractionConnection connection, String packageName, int userId) {
-        // No service queries windows; the window id is not used.
-        return -1;
+        return mBridge.addConnection(window != null ? window.asBinder() : null, connection,
+                Binder.getCallingPid(), Binder.getCallingUid());
+    }
+
+    /** A window's title is taken from its LayoutParams. */
+    @Override
+    public void setAccessibilityWindowAttributes(int displayId, int windowId, int userId,
+            AccessibilityWindowAttributes attributes) {
+    }
+
+    @Override
+    public void associateEmbeddedHierarchy(IBinder host, IBinder embedded) {
+    }
+
+    @Override
+    public void disassociateEmbeddedHierarchy(IBinder token) {
     }
 
     @Override
     public void removeAccessibilityInteractionConnection(IWindow window) {
+        mBridge.removeConnection(window != null ? window.asBinder() : null,
+                Binder.getCallingPid());
     }
 
     @Override

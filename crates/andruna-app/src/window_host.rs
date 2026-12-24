@@ -48,6 +48,8 @@ use andruna_compositor::input::{ImeEvent, InputEvent};
 use andruna_compositor::producer::Connection;
 use andruna_compositor::sys::gfx::Image;
 use andruna_compositor::sys::shm::Section;
+use andruna_compositor::sys::uia_app;
+use andruna_ipc::account::Secret;
 use andruna_ipc::window::{self as w, FromApp, ToApp};
 
 /// Who owns an app's task window (sysd's `window_owner` setting).
@@ -509,6 +511,13 @@ impl WindowHost {
                 c.close(w)?
             }
             ToApp::ImeCommitted { id } => c.ime_committed(id)?,
+            // What the app's views are, for UI Automation (ADR 0269).
+            ToApp::Accessibility(b) => {
+                match andruna_ipc::accessibility::Update::decode(b.expose()) {
+                    Ok(u) => uia_app::update(self.hwnd, u),
+                    Err(e) => eprintln!("andruna-app: accessibility update dropped: {e}"),
+                }
+            }
             // What the app drags itself (ADR 0274).
             ToApp::StartDrag {
                 id,
@@ -731,6 +740,10 @@ pub fn serve<R: Read, W: Write + Send + 'static>(
         }
     };
     let (host, connection) = WindowHost::open(&spec, send.clone())?;
+    let ask = send.clone();
+    uia_app::attach(host.hwnd(), move |r| {
+        ask(FromApp::Accessibility(Secret::new(r.encode())));
+    });
     opened(connection, host.hwnd());
     while let Some(m) = w::recv_to_app(&mut from_sysd)? {
         match host.apply(m) {

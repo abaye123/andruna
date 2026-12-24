@@ -69,6 +69,8 @@ features = [
 windows-core = "0.62"
 # Matrix types of DirectComposition transforms.
 windows-numerics = "0.3"
+# The accessibility messages of the window channel (ADR 0269).
+andruna-ipc = { path = "../andruna-ipc" }
 # InputChannel ends (ADR 0053).
 andruna-seqpacket = { path = "../andruna-seqpacket" }
 # `producer::RemoteSurface` as an EGL window target (app processes).

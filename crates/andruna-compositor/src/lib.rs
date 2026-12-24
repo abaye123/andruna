@@ -24,8 +24,11 @@
 //! - [`drive`]: input straight into a window's input path, for tests and
 //!   development tools (ADR 0164).
 //!
+//! - [`a11y`]: the app's views as UI Automation asks for them (ADR 0269).
+//!
 //! All `unsafe` code is in [`sys`].
 
+pub mod a11y;
 pub mod android;
 pub mod app_drag;
 pub mod channel;

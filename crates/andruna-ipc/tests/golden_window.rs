@@ -6,6 +6,8 @@
 //! validation. `ANDRUNA_BLESS=1 cargo test -p andruna-ipc --test
 //! golden_window` rewrites the file after an intended change.
 
+use andruna_ipc::accessibility::{Request, Update};
+use andruna_ipc::account::Secret;
 use andruna_ipc::window::{
     ActivitySpec, AndroidConfig, CHILD_INPUT_FOCUSABLE, CHILD_INPUT_TOUCH_MODAL,
     CHILD_INPUT_WATCH_OUTSIDE, Capture, ChromeText, Contact, Display, DragMotion, FromApp,
@@ -137,6 +139,10 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
             })),
         ),
         ("to_app.joystick_off", ToApp::Joystick(None)),
+        (
+            "to_app.accessibility",
+            ToApp::Accessibility(Secret::new(Update::Acted { seq: 5, done: true }.encode())),
+        ),
         (
             "to_app.set_caption_color",
             ToApp::SetCaptionColor(Some(0xAB_CDEF)),
@@ -384,6 +390,10 @@ pub fn from_app() -> Vec<(&'static str, FromApp)> {
         ("from_app.close_requested", FromApp::CloseRequested),
         ("from_app.location_indicator", FromApp::LocationIndicator),
         ("from_app.report_problem", FromApp::ReportProblem),
+        (
+            "from_app.accessibility",
+            FromApp::Accessibility(Secret::new(Request::Focus { seq: 4 }.encode())),
+        ),
         (
             "from_app.joystick_anchor",
             FromApp::JoystickAnchor { x: 0.5, y: 0.25 },

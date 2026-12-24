@@ -120,6 +120,8 @@ pub struct Broker {
     /// Drags over apps' windows: from Windows (ADR 0241) and the apps' own
     /// (ADR 0274).
     drags: Option<Arc<crate::drag::Drags>>,
+    /// The apps' windows, for their accessibility trees (ADR 0269).
+    windows: Option<Arc<crate::wm::WindowManager>>,
     /// The channel served now: the last one opened.
     current: Mutex<Option<Arc<SeqPacket>>>,
 }
@@ -252,6 +254,7 @@ impl Broker {
             print: None,
             pictures: None,
             drags: None,
+            windows: None,
             current: Mutex::new(None),
         }
     }
@@ -402,6 +405,13 @@ impl Broker {
         self
     }
 
+    /// Passes the accessibility trees of the apps' windows between them and
+    /// the system server (ADR 0269).
+    pub fn with_windows(mut self, windows: Arc<crate::wm::WindowManager>) -> Self {
+        self.windows = Some(windows);
+        self
+    }
+
     /// Tells the system server of drags from Windows (ADR 0241) and starts
     /// the apps' own (ADR 0274).
     pub fn with_drags(mut self, drags: Arc<crate::drag::Drags>) -> Self {
@@ -473,6 +483,7 @@ impl Broker {
             | Call::Wifi { caller, .. }
             | Call::Contacts { caller, .. }
             | Call::Media { caller, .. }
+            | Call::AccessibilityUpdate { caller, .. }
             | Call::Speech { caller, .. } => caller,
             Call::InstallWrite { caller, .. }
             | Call::InstallCopy { caller, .. }
@@ -966,6 +977,10 @@ impl Broker {
                 },
                 None => Reply::error(ErrorCode::Unsupported, "no camera window in this sysd"),
             },
+            // Served by the channel's reader ([`Broker::serve`]).
+            Call::AccessibilityUpdate { .. } => {
+                Reply::error(ErrorCode::Unsupported, "an update is not a call")
+            }
             Call::DragAccept { caller, drag, on } => match &self.drags {
                 Some(d) => {
                     d.accept(&caller.package, drag, on);
@@ -1033,6 +1048,9 @@ impl Broker {
         }
         if let Some(d) = &self.drags {
             d.set_sink(None);
+        }
+        if let Some(w) = &self.windows {
+            w.accessibility().set_sink(None);
         }
         if let Some(p) = &self.print {
             p.reset();
@@ -1125,6 +1143,14 @@ impl Broker {
                 s10.send(0, &Message::Notice(notice));
             })));
         }
+        if let Some(windows) = &self.windows {
+            let s12 = sender.clone();
+            windows
+                .accessibility()
+                .set_sink(Some(Arc::new(move |notice| {
+                    s12.send(0, &Message::Notice(notice));
+                })));
+        }
         if let Some(watch) = &self.contacts_changes {
             let s9 = sender.clone();
             watch(Arc::new(move || {
@@ -1163,6 +1189,13 @@ impl Broker {
                 };
                 match asm.push(&part) {
                     Ok(None) => {}
+                    // Here and not on a thread of its own: updates keep
+                    // their order, and nothing in it waits.
+                    Ok(Some((_, Message::Call(Call::AccessibilityUpdate { caller, update })))) => {
+                        if let Some(w) = &me.windows {
+                            w.accessibility_update(&caller.package, caller.pid, &update);
+                        }
+                    }
                     Ok(Some((seq, Message::Call(call)))) => {
                         let me = me.clone();
                         let peer = peer.clone();
