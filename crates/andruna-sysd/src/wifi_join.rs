@@ -199,6 +199,11 @@ impl Hooks for SysdHooks {
         Ok(())
     }
 
+    fn runs(&self, package: &str) -> bool {
+        let s = self.supervisor.upgrade();
+        s.is_some_and(|s| s.is_running(package))
+    }
+
     fn held(&self, held: Option<&Held>) {
         if held.is_none() {
             self.keep(None);

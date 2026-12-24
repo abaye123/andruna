@@ -318,12 +318,13 @@ impl Radio for Wlan {
         let first = std::mem::offset_of!(WLAN_BSS_LIST, wlanBssEntries);
         let now = system_time();
         let mut all: Vec<AccessPoint> = (0..count as usize)
-            .map_while(|i| i.checked_mul(size_of::<WLAN_BSS_ENTRY>())?.checked_add(first))
+            .map_while(|i| {
+                i.checked_mul(size_of::<WLAN_BSS_ENTRY>())?
+                    .checked_add(first)
+            })
             .take_while(|at| *at < total as usize)
             // SAFETY: the list is `dwTotalSize` bytes.
-            .filter_map(|at| unsafe {
-                access_point(m.0.cast::<u8>(), total as usize, at, now)
-            })
+            .filter_map(|at| unsafe { access_point(m.0.cast::<u8>(), total as usize, at, now) })
             .collect();
         all.sort_by_key(|a| -a.rssi);
         all.truncate(MAX_ACCESS_POINTS);
@@ -378,7 +379,12 @@ impl Radio for Wlan {
         // rounded up to whole u32s, which also aligns it.
         let n = join.bssids.len();
         let bytes = std::mem::offset_of!(DOT11_BSSID_LIST, BSSIDs) + n * 6;
-        let mut list = vec![0u32; bytes.div_ceil(4).max(size_of::<DOT11_BSSID_LIST>().div_ceil(4))];
+        let mut list = vec![
+            0u32;
+            bytes
+                .div_ceil(4)
+                .max(size_of::<DOT11_BSSID_LIST>().div_ceil(4))
+        ];
         let head = list.as_mut_ptr().cast::<DOT11_BSSID_LIST>();
         // SAFETY: `list` is large enough for the header and `n` addresses,
         // and aligned.
@@ -490,7 +496,10 @@ mod tests {
         assert_eq!(guid_text(&g), "{01234567-89AB-CDEF-0123-456789ABCDEF}");
         assert_eq!(guid_of(&guid_text(&g)).unwrap(), g);
         assert_eq!(guid_of("{0123}"), Err(Error::Gone));
-        assert_eq!(guid_of("{01234567-89AB-CDEF-0123-456789ABCDEG}"), Err(Error::Gone));
+        assert_eq!(
+            guid_of("{01234567-89AB-CDEF-0123-456789ABCDEG}"),
+            Err(Error::Gone)
+        );
     }
 
     /// A BSS list whose offsets and sizes are not to be trusted.

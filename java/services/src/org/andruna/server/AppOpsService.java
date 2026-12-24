@@ -239,6 +239,11 @@ public final class AppOpsService extends UnsupportedIAppOpsService {
                 : AppOpsManager.MODE_IGNORED;
     }
 
+    /** {@link #mode} for the other services; the system itself may always. */
+    int modeNow(int code, int uid) {
+        return UserHandle.isApp(uid) ? mode(code, uid, null) : AppOpsManager.MODE_ALLOWED;
+    }
+
     /** The mode that is set, which may be {@code MODE_FOREGROUND}. */
     private int rawMode(int code, int uid, String packageName) {
         int mode = setMode(code, uid, packageName);

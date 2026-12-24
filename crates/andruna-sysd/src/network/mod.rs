@@ -789,15 +789,16 @@ mod tests {
         };
         assert_eq!(step(s, Some(&j)), (vec![], vec![], Some((7, 101))));
         assert_eq!(step(alone(), None), (vec![102], vec![], None));
-        // Beside a cable, which stays the PC's network.
+        // Beside a cable, which stays the PC's network. The app's network is
+        // numbered first, as the monitor takes it first.
         let mut both = state(vec![cable.clone()], &[1, 2]);
         both.others = vec![wifi.clone()];
         j.id = 8;
         let r = step(both.clone(), Some(&j));
-        assert_eq!(r, (vec![103], vec![], Some((8, 104))));
+        assert_eq!(r, (vec![104], vec![], Some((8, 103))));
         // For every app: a new network in the same place.
         j.shared = true;
-        assert_eq!(step(both, Some(&j)), (vec![103], vec![105], None));
+        assert_eq!(step(both, Some(&j)), (vec![104], vec![105], None));
         assert_eq!(step(alone(), Some(&j)), (vec![105], vec![], None));
         let s = Snapshot {
             dead_ends: vec![wifi.clone()],

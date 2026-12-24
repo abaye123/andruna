@@ -482,13 +482,15 @@ impl Broker {
         // The system server asks for the radio for itself too (the
         // adapter's state, one scan for all apps): its caller is `android`.
         // So do the account manager (its own account list, ADR 0181) and
-        // the NFC service (the readers, ADR 0230). It also holds the files
+        // the NFC service (the readers, ADR 0230) and the Wi-Fi service (the
+        // radio's state and scans for all apps, ADR 0267). It also holds the files
         // dropped on apps' windows, and opens them for the apps it granted
         // them to (ADR 0241). The text to speech service asks for the list
         // of voices (ADR 0239), and the package installer says which sessions
         // it kept (ADR 0211).
         let system = matches!(&call, Call::Bluetooth { caller, .. } | Call::Sensor { caller, .. }
             | Call::Nfc { caller, .. }
+            | Call::Wifi { caller, .. }
             | Call::DocOpen { caller, .. } | Call::DocQuery { caller, .. }
             | Call::Speech { caller, .. }
             | Call::InstallSync { caller, .. }
@@ -708,7 +710,9 @@ impl Broker {
                 }
             }
             Call::Wifi { caller, request } => match &self.wifi {
-                Some(w) => Reply::Wifi(andruna_ipc::broker::Secret::new(w.handle(&caller.package, request.expose()))),
+                Some(w) => Reply::Wifi(andruna_ipc::broker::Secret::new(
+                    w.handle(&caller.package, request.expose()),
+                )),
                 None => Reply::error(ErrorCode::Unsupported, "no Wi-Fi service"),
             },
             Call::Nfc { caller: _, request } => {

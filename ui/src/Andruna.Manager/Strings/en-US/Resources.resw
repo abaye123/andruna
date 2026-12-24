@@ -465,6 +465,33 @@
   <data name="ChooserCancel" xml:space="preserve">
     <value>Cancel</value>
   </data>
+  <data name="WifiJoinWindowTitle" xml:space="preserve">
+    <value>Connect to a Wi-Fi network</value>
+  </data>
+  <data name="WifiJoinHeadingOne" xml:space="preserve">
+    <value>Connect this computer to ⁨{1}⁩ for ⁨{0}⁩?</value>
+  </data>
+  <data name="WifiJoinHeadingMany" xml:space="preserve">
+    <value>⁨{0}⁩ wants to use a Wi-Fi network. Choose one to connect to</value>
+  </data>
+  <data name="WifiJoinLeaves" xml:space="preserve">
+    <value>This computer leaves the Wi-Fi network it is on now, and has no internet through it meanwhile. It goes back when the app is done or closes.</value>
+  </data>
+  <data name="WifiJoinStays" xml:space="preserve">
+    <value>This computer is on no Wi-Fi network now. It leaves this one when the app is done or closes.</value>
+  </data>
+  <data name="WifiJoinSecured" xml:space="preserve">
+    <value>Secured</value>
+  </data>
+  <data name="WifiJoinOpen" xml:space="preserve">
+    <value>Open: others nearby can see what is sent</value>
+  </data>
+  <data name="WifiJoinNotHeard" xml:space="preserve">
+    <value>Not in range at the moment</value>
+  </data>
+  <data name="WifiJoinHiddenName" xml:space="preserve">
+    <value>Hidden network</value>
+  </data>
   <data name="AppSectionDefaults" xml:space="preserve">
     <value>Open by default</value>
   </data>

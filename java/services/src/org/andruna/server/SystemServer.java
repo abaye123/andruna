@@ -67,7 +67,12 @@ public final class SystemServer {
         s.put(ContentService.NAME, content);
         s.put(StorageManagerService.NAME, new StorageManagerService(packages));
         s.put(StorageStatsService.NAME, new StorageStatsService());
-        ConnectivityService connectivity = new ConnectivityService(control);
+        // The PC's Wi-Fi through sysd (ADR 0267).
+        WifiLink wifiLink = new WifiLink();
+        WifiInfos wifiInfos = new WifiInfos(control, packages, wifiLink, ops);
+        WifiRequests wifiRequests = new WifiRequests(wifiLink);
+        ConnectivityService connectivity =
+                new ConnectivityService(control, wifiInfos, wifiRequests);
         s.put(ConnectivityService.NAME, connectivity);
         // Network service discovery on Windows' mDNS responder (ADR 0212).
         s.put(NsdService.NAME, new NsdService(control, connectivity));
@@ -77,7 +82,9 @@ public final class SystemServer {
         s.put(ThermalService.NAME, new ThermalService());
         s.put(RestrictionsService.NAME, new RestrictionsService(control));
         s.put(WebViewUpdateService.NAME, new WebViewUpdateService());
-        s.put(WifiService.NAME, new WifiService(control));
+        WifiService wifi = new WifiService(control, wifiLink, wifiInfos, wifiRequests);
+        control.addPackageListener(wifi::forgetPackage);
+        s.put(WifiService.NAME, wifi);
         // TrafficStats and NetworkStatsManager (ADR 0155).
         s.put(NetworkStatsService.NAME, new NetworkStatsService(control));
         // Apps' shortcuts; the dynamic ones are kept across runs in the system server's data.
@@ -336,6 +343,10 @@ public final class SystemServer {
         // are known by now, and a broadcast parses the packages to find its
         // receivers, which asks the registered permission manager.
         whenRegistered.add(() -> connectivity.setBroadcaster(am::sendConnectivityBroadcast));
+        connectivity.setImportance(am::importanceOf);
+        wifi.setImportance(am::importanceOf);
+        whenRegistered.add(() -> wifi.setBroadcaster(am::sendSystemBroadcast,
+                am::sendStickySystemBroadcast));
         // Volume change broadcasts (ADR 0115).
         audio.setBroadcaster(am::sendSystemBroadcast);
         // What the user hears does not end.

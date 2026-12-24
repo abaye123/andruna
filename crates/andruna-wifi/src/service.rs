@@ -17,6 +17,8 @@ use crate::wire::{self, Current, Event, Heard, Reason, Response};
 /// Android's limit for an app in use: 4 scans in 2 minutes.
 const SCANS: usize = 4;
 const SCAN_WINDOW: Duration = Duration::from_secs(120);
+/// The package of the system server's own requests.
+const SYSTEM: &str = "android";
 /// The most networks one request names.
 const MAX_NETWORKS: usize = 64;
 /// The most requests to join that wait at a time.
@@ -26,6 +28,8 @@ const MAX_JOINS: usize = 16;
 pub trait Hooks: Send + Sync {
     /// Starts the process that puts the network back when sysd is gone.
     fn watcher(&self) -> std::io::Result<()>;
+    /// Whether a process of `package` runs: [`Service::app_ended`] follows.
+    fn runs(&self, package: &str) -> bool;
     /// Who has the adapter now.
     fn held(&self, held: Option<&Held>);
     /// Asks the user whether `package` may join one of the networks, for as
@@ -251,7 +255,8 @@ impl Service {
             wire::Request::Connection => self.connection(package).map(Response::Connection),
             wire::Request::Scan => {
                 let adapter = self.adapter()?;
-                {
+                // The system server's own are not an app's.
+                if package != SYSTEM {
                     let mut scans = lock(&self.scans);
                     scans.retain(|_, l| {
                         l.retain(|t| t.elapsed() < SCAN_WINDOW);
@@ -372,6 +377,11 @@ impl Service {
                 wanted: wanted.clone(),
             };
             j.insert(id, asked);
+        }
+        // Asked after the join is known, so that an app that ends now ends it.
+        if !self.hooks.runs(&r.package) {
+            lock(&self.joins).remove(&id);
+            return Err(wire::EAGAIN);
         }
         let me = self.clone();
         let spawned = std::thread::Builder::new()

@@ -118,7 +118,7 @@ Binder, and Rust (`binder` crate) without a kernel driver.
 Initial service list: `package`, `activity`, `activity_task`, `window`,
 `display`, `input`, `input_method`, `user`, `appops`, `permission`,
 `permission_checker`,
-`notification`, `alarm`, `jobscheduler`, `connectivity`, `wifi` (read-only),
+`notification`, `alarm`, `jobscheduler`, `connectivity`, `wifi`,
 `location`, `sensorservice`, `audio`, `media.*`, `camera`, `clipboard`,
 `account`, `content`, `settings` provider, `uimode`, `power`, `vibrator`
 (no-op only if the PC really has none and Android reports none),
@@ -203,6 +203,7 @@ On WoA this crate is not used: arm64 code runs natively.
 | Camera2 / CameraX | Media Foundation capture (`IMFCaptureEngine`/frame server), real characteristics of the real camera |
 | Location | `Windows.Devices.Geolocation` |
 | Sensors | `Windows.Devices.Sensors` (only sensors the PC really has) |
+| Wi-Fi networks | Windows' WLAN API, with temporary profiles ([ADR 0267](../decisions/0267-wifi-networks-for-apps.md)) |
 | Bluetooth | WinRT Bluetooth LE and RFCOMM APIs |
 | Biometrics | Windows Hello |
 | Passkeys / Credential Manager | Windows WebAuthn |

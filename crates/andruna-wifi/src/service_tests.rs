@@ -19,6 +19,9 @@ impl Hooks for TestHooks {
     fn watcher(&self) -> std::io::Result<()> {
         Ok(())
     }
+    fn runs(&self, package: &str) -> bool {
+        package != GONE
+    }
     fn held(&self, _: Option<&Held>) {}
     fn ask(
         &self,
@@ -48,6 +51,8 @@ struct Bench {
 
 const LAMP: &str = "com.example.lamp";
 const OTHER: &str = "com.example.other";
+/// An app without a process.
+const GONE: &str = "com.example.gone";
 
 impl Bench {
     fn new() -> Self {
@@ -241,6 +246,25 @@ fn scans() {
         l(Notice::ScanDone { ok: true });
     }
     assert_eq!(b.event(), Event::Scanned { ok: true });
+}
+
+#[test]
+fn the_system_scans_as_often_as_it_needs() {
+    let b = Bench::new();
+    for _ in 0..3 * SCANS {
+        assert_eq!(b.ask(SYSTEM, &wire::Request::Scan), Response::Status(0));
+    }
+    assert_eq!(b.ask(LAMP, &wire::Request::Scan), Response::Status(0));
+}
+
+#[test]
+fn an_app_that_does_not_run_joins_nothing() {
+    let b = Bench::new();
+    assert_eq!(b.join(GONE, 5), failed(wire::EAGAIN));
+    assert!(lock(&b.hooks.asked).is_empty());
+    // Nothing of it is left: the number can be used.
+    assert_eq!(b.join(LAMP, 5), Response::Status(0));
+    assert_eq!(b.event(), Event::Joined { id: 5 });
 }
 
 #[test]

@@ -134,11 +134,20 @@ pub enum Response {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// The PC is on the network of join `id`.
-    Joined { id: u32 },
-    Unavailable { id: u32, reason: Reason },
+    Joined {
+        id: u32,
+    },
+    Unavailable {
+        id: u32,
+        reason: Reason,
+    },
     /// The network of join `id` ended without a [`Request::Leave`].
-    Lost { id: u32 },
-    Scanned { ok: bool },
+    Lost {
+        id: u32,
+    },
+    Scanned {
+        ok: bool,
+    },
     /// The adapter connected, disconnected, came or went.
     Changed,
 }
@@ -225,7 +234,11 @@ impl<'a> R<'a> {
         (0..n).map(|_| item(self)).collect()
     }
     fn end<T>(self, v: T) -> Result<T, Malformed> {
-        if self.0.is_empty() { Ok(v) } else { Err(Malformed) }
+        if self.0.is_empty() {
+            Ok(v)
+        } else {
+            Err(Malformed)
+        }
     }
 }
 
@@ -447,7 +460,10 @@ pub fn golden() -> Vec<(&'static str, Vec<u8>)> {
         ("response.denied", Response::Status(-EACCES).encode()),
         ("response.done", Response::Status(0).encode()),
         ("response.state", Response::State(ON).encode()),
-        ("response.connection_none", Response::Connection(None).encode()),
+        (
+            "response.connection_none",
+            Response::Connection(None).encode(),
+        ),
         (
             "response.connection",
             Response::Connection(Some(Current {

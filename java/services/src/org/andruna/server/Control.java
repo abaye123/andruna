@@ -190,6 +190,24 @@ public final class Control {
         }
     }
 
+    private volatile java.util.function.BiConsumer<Integer, NetworkState> mJoinedListener;
+
+    /**
+     * Gets the network joined for one app (sysd's {@code network-app} line,
+     * ADR 0267): the join's number and the network, null for none. It only
+     * posts.
+     */
+    void setJoinedListener(java.util.function.BiConsumer<Integer, NetworkState> l) {
+        mJoinedListener = l;
+    }
+
+    private volatile Runnable mWifiListener;
+
+    /** Told when the {@code wifi} line changed ({@link #wifi}). It only posts. */
+    void setWifiListener(Runnable l) {
+        mWifiListener = l;
+    }
+
     /** The PC's power state (sysd's {@code power} line, ADR 0123). */
     public static final class PowerSpec {
         /** On AC power; false on battery or unknown. */
@@ -1327,6 +1345,23 @@ public final class Control {
                     }
                     return true;
                 }
+                case "network-app": {
+                    // network-app <join> <package>, then as "network".
+                    if (w.length < 4) {
+                        return false;
+                    }
+                    int join = Integer.parseUnsignedInt(w[1]);
+                    String[] rest = Arrays.copyOfRange(w, 2, w.length);
+                    List<NetworkState> n = NetworkState.parse(rest);
+                    if (n == null || n.size() > 1) {
+                        return false;
+                    }
+                    java.util.function.BiConsumer<Integer, NetworkState> l = mJoinedListener;
+                    if (l != null) {
+                        l.accept(join, n.isEmpty() ? null : n.get(0));
+                    }
+                    return true;
+                }
                 case "network-others": {
                     List<NetworkState> n = NetworkState.parse(w);
                     if (n == null) {
@@ -1380,6 +1415,9 @@ public final class Control {
                     }
                     mWifi = new WifiSpec(w[1], w[2].equals("-") ? null : w[2]);
                     notifyAll();
+                    if (mWifiListener != null) {
+                        mWifiListener.run();
+                    }
                     return true;
                 case "media-button": {
                     // Windows' media controls for a package's shown session

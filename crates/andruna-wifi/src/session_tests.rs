@@ -456,7 +456,10 @@ fn a_hidden_network_and_chosen_access_points() {
         *offered.lock().unwrap() = Some(o[0].rssi);
         Some(0)
     });
-    assert_eq!((got, *offered.lock().unwrap()), (Err(Fail::Failed), Some(None)));
+    assert_eq!(
+        (got, *offered.lock().unwrap()),
+        (Err(Fail::Failed), Some(None))
+    );
     let mut r = lamp(2);
     r.networks[0].1 = vec![[2, 0, 0, 0, 0, 2]];
     assert_eq!(s.join(&r).unwrap().rssi, Some(-60));
@@ -597,7 +600,9 @@ fn a_network_that_goes_away_or_is_left_by_the_user() {
     s.join(&lamp(1)).unwrap();
     // The device restarts: its network is gone.
     pc.put_on(None);
-    until("back", || s.sessions.held().is_none() && !Journal::new(&dir).exists());
+    until("back", || {
+        s.sessions.held().is_none() && !Journal::new(&dir).exists()
+    });
     assert_eq!(pc.network().as_deref(), Some("Home"));
     assert_eq!(lock(&s.host.told).ended, [(1, End::Lost)]);
     // The user chooses another network in Windows: it stays.
@@ -606,7 +611,9 @@ fn a_network_that_goes_away_or_is_left_by_the_user() {
         profile: "Work".into(),
         ..home()
     }));
-    until("ended", || s.sessions.held().is_none() && !Journal::new(&dir).exists());
+    until("ended", || {
+        s.sessions.held().is_none() && !Journal::new(&dir).exists()
+    });
     assert_eq!(pc.network().as_deref(), Some("Work"));
     pc.assert_clean();
 }

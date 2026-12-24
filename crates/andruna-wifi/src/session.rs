@@ -214,10 +214,7 @@ pub fn put_back(radio: &dyn Radio, journal: &Journal, t: &Timing) -> Result<Back
     } else {
         back = go_back(radio, &e, on_ours, t)?;
     }
-    for name in radio
-        .own_profiles(&e.adapter)
-        .map_err(|e| e.to_string())?
-    {
+    for name in radio.own_profiles(&e.adapter).map_err(|e| e.to_string())? {
         radio
             .delete_own_profile(&e.adapter, &name)
             .map_err(|e| e.to_string())?;
@@ -228,7 +225,13 @@ pub fn put_back(radio: &dyn Radio, journal: &Journal, t: &Timing) -> Result<Back
 
 fn go_back(radio: &dyn Radio, e: &Entry, on_ours: bool, t: &Timing) -> Result<Back, String> {
     let stored = match &e.back_to {
-        Some(p) if radio.has_profile(&e.adapter, p).map_err(|e| e.to_string())? => Some(p),
+        Some(p)
+            if radio
+                .has_profile(&e.adapter, p)
+                .map_err(|e| e.to_string())? =>
+        {
+            Some(p)
+        }
         _ => None,
     };
     if let Some(p) = stored {
