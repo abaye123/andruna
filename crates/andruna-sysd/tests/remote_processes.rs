@@ -814,6 +814,8 @@ fn an_activity_whose_process_ends_at_its_start_starts_again() {
         ("remote-ending-one", keycode::NUM_3, 2, true),
         // Each one ends: given up.
         ("remote-ending-all", keycode::NUM_4, 3, false),
+        // Each one starts it anew and ends.
+        ("remote-ending-anew", keycode::NUM_6, 3, false),
         ("remote-ending-crash", keycode::NUM_5, 1, false),
     ] {
         let Some(t) = T::new(test) else {

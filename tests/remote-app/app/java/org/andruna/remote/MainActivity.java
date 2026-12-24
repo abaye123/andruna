@@ -330,6 +330,9 @@ public class MainActivity extends Activity {
             case KeyEvent.KEYCODE_5:
                 startActivity(new Intent(this, EndingPage.class).putExtra("throws", true));
                 return true;
+            case KeyEvent.KEYCODE_6:
+                startActivity(new Intent(this, EndingPage.class).putExtra("anew", true));
+                return true;
             case KeyEvent.KEYCODE_K:
                 for (ActivityManager.RunningAppProcessInfo p : others()) {
                     App.report("kills " + p.pid);
