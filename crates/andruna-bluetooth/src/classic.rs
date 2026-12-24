@@ -83,6 +83,10 @@ pub trait Listener: Send + Sync {
 }
 
 pub trait Classic: Send + Sync {
+    /// Whether this is the PC's radio, whose changes Windows tells.
+    fn is_pc(&self) -> bool {
+        false
+    }
     fn adapter(&self) -> Result<Option<Adapter>>;
     fn bonded(&self) -> Result<Vec<Bonded>>;
     /// Looks for devices until it is through or the guard is dropped, which

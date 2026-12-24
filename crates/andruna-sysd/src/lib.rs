@@ -33,6 +33,7 @@ pub mod apps;
 pub mod auto_time;
 pub mod backup;
 pub mod binder;
+pub mod bluetooth;
 pub mod broker;
 pub mod chooser;
 pub mod clipboard;

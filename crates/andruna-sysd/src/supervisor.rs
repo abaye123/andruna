@@ -226,7 +226,7 @@ pub struct Supervisor {
     /// [`Supervisor::set_nfc_readers`]).
     nfc_readers: Mutex<Arc<dyn andruna_nfc::pcsc::Readers>>,
     /// The classic Bluetooth radio (ADR 0268; [`Supervisor::set_bluetooth`]).
-    bluetooth: Mutex<Arc<dyn andruna_bluetooth::classic::Classic>>,
+    bluetooth: Mutex<Option<Arc<dyn andruna_bluetooth::classic::Classic>>>,
     /// The PC's Wi-Fi for apps (ADR 0267), made on first use, and what it
     /// is made of ([`Supervisor::set_wifi`]).
     wifi: std::sync::OnceLock<Arc<andruna_wifi::service::Service>>,
@@ -480,7 +480,7 @@ impl Supervisor {
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
             nfc_readers: Mutex::new(andruna_nfc::system_readers()),
-            bluetooth: Mutex::new(Arc::new(andruna_bluetooth::win::Windows)),
+            bluetooth: Mutex::new(None),
             wifi: std::sync::OnceLock::new(),
             wifi_parts: Mutex::new(None),
             google: std::sync::OnceLock::new(),
@@ -529,7 +529,7 @@ impl Supervisor {
     /// The Bluetooth radio of system servers started from now on, in place
     /// of the PC's (tests bring a synthetic one; its LE part stays the PC's).
     pub fn set_bluetooth(&self, radio: Arc<dyn andruna_bluetooth::classic::Classic>) {
-        *self.bluetooth.lock().unwrap_or_else(|e| e.into_inner()) = radio;
+        *self.bluetooth.lock().unwrap_or_else(|e| e.into_inner()) = Some(radio);
     }
 
     fn bluetooth(&self) -> Arc<dyn andruna_bluetooth::classic::Classic> {
@@ -537,6 +537,7 @@ impl Supervisor {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+            .unwrap_or_else(crate::bluetooth::default_radio)
     }
 
     /// The Wi-Fi of apps, in place of the PC's (tests bring a synthetic

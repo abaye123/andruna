@@ -1691,7 +1691,7 @@ impl SystemServer {
             None,
             false,
             &*andruna_nfc::system_readers(),
-            &andruna_bluetooth::win::Windows,
+            &*crate::bluetooth::default_radio(),
             &[],
         )
     }

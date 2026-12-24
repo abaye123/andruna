@@ -492,6 +492,10 @@ impl Drop for Stop {
 }
 
 impl Classic for Windows {
+    fn is_pc(&self) -> bool {
+        true
+    }
+
     fn adapter(&self) -> Result<Option<Adapter>> {
         crate::adapter()
     }

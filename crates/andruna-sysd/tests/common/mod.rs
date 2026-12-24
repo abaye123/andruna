@@ -10,6 +10,7 @@
 #![allow(dead_code)]
 
 pub mod app_world;
+pub mod bluetooth;
 pub mod camera_image;
 pub mod keyboard;
 pub mod printer;
@@ -113,12 +114,14 @@ pub fn guest() -> Option<(PathBuf, PathBuf)> {
 /// builds open it beside the executable (andruna-webview's build script
 /// leaves it beside the built one), the MSVC builds link it statically.
 ///
-/// It also gives this process's supervisors a PC without a Wi-Fi adapter:
-/// the system server asks for the radio's state when it starts, and a test
-/// must not depend on the PC's, or touch it. A test of Wi-Fi brings its own
-/// ([`andruna_sysd::Supervisor::set_wifi`]).
+/// It also gives this process's supervisors a PC without a Wi-Fi adapter and
+/// a Bluetooth radio: the system server asks for their state when it starts,
+/// and a test must not depend on the PC's, or touch them. A test of one
+/// brings its own ([`andruna_sysd::Supervisor::set_wifi`],
+/// [`andruna_sysd::Supervisor::set_bluetooth`]).
 pub fn host_config(root: &Path, art_root: &Path, map_boot_image: bool) -> Option<HostConfig> {
     andruna_sysd::wifi_join::set_default(wifi::PlayedRadio::default().parts());
+    andruna_sysd::bluetooth::set_default(std::sync::Arc::new(bluetooth::NoRadio));
     let src = app_exe()?;
     let install = root.join("install");
     std::fs::create_dir_all(&install).unwrap();

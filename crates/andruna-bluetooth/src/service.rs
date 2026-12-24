@@ -332,7 +332,9 @@ impl Service {
             }
             Request::Info => match self.classic.adapter() {
                 Ok(Some(a)) => {
-                    self.watch_radio();
+                    if self.classic.is_pc() {
+                        self.watch_radio();
+                    }
                     Response::Info {
                         state: if a.on { wire::ON } else { wire::OFF },
                         low_energy: a.low_energy,

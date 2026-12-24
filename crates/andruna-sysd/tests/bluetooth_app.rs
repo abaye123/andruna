@@ -194,6 +194,8 @@ fn the_app_uses_the_pcs_bluetooth_after_asking() {
         )
         .unwrap(),
     );
+    // This test is about the PC's own radio; others have none.
+    sup.set_bluetooth(Arc::new(andruna_bluetooth::win::Windows));
     sup.enable_framework(FrameworkRuntime::new(
         binder.server().clone(),
         system
