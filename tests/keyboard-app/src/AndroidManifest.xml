@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.typing">
+    <!-- 34: the framework makes room for the keyboard itself (adjustResize). -->
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+    <application android:label="Typing" android:hasCode="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- Opens with the keyboard. -->
+        <activity android:name=".WritingActivity"
+            android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
+        <!-- Does not, though its field has the focus. -->
+        <activity android:name=".ReadingActivity"
+            android:windowSoftInputMode="stateHidden|adjustResize" />
+    </application>
+</manifest>

@@ -91,6 +91,7 @@ use andruna_compositor::sys::toast::{
     ToastPresenter, monitor_anchor_of, primary_anchor, window_anchor,
 };
 use andruna_compositor::toast::{Anchor, Toast};
+use andruna_compositor::touch_keyboard::Cover;
 
 use crate::framework::ActivityApplied;
 use crate::processes::{ProcessKey, Run};
@@ -106,6 +107,7 @@ mod placements;
 mod report;
 pub mod settings;
 mod starting;
+mod touch_keyboard;
 pub mod window_state;
 
 pub mod app_drive;
@@ -274,6 +276,9 @@ pub enum WindowNotice {
     },
     /// The window is gone.
     Closed { run: Run },
+    /// Windows' touch keyboard at the window, after its request `asked`
+    /// (ADR 0271).
+    Keyboard { run: Run, asked: u32, cover: Cover },
 }
 
 /// Receives [`WindowNotice`]s, on the compositor's event thread.
@@ -417,6 +422,8 @@ pub struct WindowManager {
     requests: app_drive::Requests,
     /// What the apps drag themselves (ADR 0274).
     drags: app_drag::AppDrags,
+    /// What the apps asked of the touch keyboard (ADR 0271).
+    keyboards: touch_keyboard::Asked,
 
     /// The window watcher and sysd's location indicators of app-owned
     /// windows ([`crate::hardening`], [`hardened`]), started with the
@@ -497,6 +504,7 @@ impl WindowManager {
 
             requests: Default::default(),
             drags: Default::default(),
+            keyboards: Default::default(),
             hardening: std::sync::OnceLock::new(),
             ime: Mutex::new(ImeApps {
                 broker: crate::ime::ImeBroker::system(),
@@ -1821,6 +1829,11 @@ impl WindowManager {
             Event::Drag { window, motion } => {
                 self.app_dragged(window, app_drag::step_of(motion));
             }
+            Event::TouchKeyboard {
+                window,
+                asked,
+                cover,
+            } => self.keyboard_changed(window, asked, cover),
             Event::LocationIndicator { window } => {
                 let task = self
                     .state()
@@ -1951,6 +1964,7 @@ impl WindowManager {
             }
             Event::Destroyed { window } => {
                 self.drag_window_gone(window);
+                self.keyboards.forget(window);
                 let gone = self.state().tasks.remove(&window);
                 if let Some(t) = gone {
                     info!("task_window_closed", package = t.package, window = window.0);
@@ -2409,6 +2423,7 @@ impl WindowManager {
                     }
                     self.ime_close(window);
                     self.drag_window_gone(window);
+                    self.keyboards.forget(window);
                     self.state().tasks.remove(&window);
                     self.slots().remove(&window);
                     info!("task_window_closed", package = package, window = window.0);
@@ -2442,6 +2457,11 @@ impl WindowManager {
                 Effect::Other(FromApp::Drag(m)) => {
                     self.app_dragged(window, app_drag::step_of_app(m));
                 }
+                Effect::Other(FromApp::Keyboard {
+                    asked,
+                    visible,
+                    bottom,
+                }) => self.keyboard_changed(window, asked, Cover { visible, bottom }),
                 Effect::Other(m) => {
                     // The driver's answers go to their requests.
                     let Some(m) = self.driver_answer(window, m) else {

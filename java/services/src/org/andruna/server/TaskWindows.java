@@ -224,6 +224,14 @@ public final class TaskWindows {
         mSurfaceOwners.values().removeIf(o -> o.window == window);
     }
 
+    /** The insets of the task window of {@code run} changed: its windows are laid out again. */
+    public synchronized void insetsChanged(ProcessRun run) {
+        Window w = get(run);
+        if (w != null) {
+            resized(w);
+        }
+    }
+
     /** Called with this object locked; the report is a oneway call. */
     private void resized(Window w) {
         Owner owner = mSurfaceOwners.get(w.run);

@@ -137,7 +137,7 @@ one Windows window per task, one DirectComposition visual per surface.
 - Vsync for Choreographer from the compositor clock of the monitor the
   window is on.
 - Freeform windowing config: window bounds (the client area below the
-  title bar, no insets: ADR 0163), density per monitor,
+  title bar, no insets: ADR 0163, but for the touch keyboard: ADR 0271), density per monitor,
   `resizeableActivity` and minimum sizes.
 - Splash, letterboxing, back button and title bar color (D-2 to D-4).
 

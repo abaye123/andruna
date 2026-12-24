@@ -1455,7 +1455,9 @@ impl Supervisor {
     fn window_notice(&self, n: crate::wm::WindowNotice) {
         use crate::wm::WindowNotice;
         let package = match &n {
-            WindowNotice::Layout { run, .. } | WindowNotice::Closed { run } => run.package(),
+            WindowNotice::Layout { run, .. }
+            | WindowNotice::Closed { run }
+            | WindowNotice::Keyboard { run, .. } => run.package(),
         };
         if !self.is_framework_app(package) {
             return;
@@ -1470,6 +1472,7 @@ impl Supervisor {
                 layout,
             } => server.window(run, &framework::WindowInfo::from_layout(surface.0, layout)),
             WindowNotice::Closed { run } => server.window_closed(run),
+            WindowNotice::Keyboard { run, asked, cover } => server.keyboard(run, *asked, *cover),
         };
         if let Err(e) = r {
             warn!("window_service_unreachable", package = package, error = e);
@@ -1711,6 +1714,9 @@ impl Supervisor {
                         if let Some(w) = sup.windows.window_of_run(&run) {
                             sup.windows.set_app_color(w, color);
                         }
+                    }
+                    framework::Request::Keyboard { run, asked, show } => {
+                        sup.windows.keyboard(&run, asked, show);
                     }
                     // Taken in the order of the lines, before this.
                     framework::Request::Secure { .. } => {}

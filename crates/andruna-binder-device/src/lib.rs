@@ -29,7 +29,7 @@ use andruna_lx::errno::{Errno, SysResult};
 use andruna_lx::fd::{FDS, FileOps, OpenFile};
 use andruna_lx::linux::fcntl::O_RDWR;
 use andruna_lx::linux::stat::{S_IFCHR, StatData};
-use andruna_lx::passed;
+use andruna_lx::{hostsock, passed};
 
 use andruna_binder::sys;
 use andruna_binder::transport::*;
