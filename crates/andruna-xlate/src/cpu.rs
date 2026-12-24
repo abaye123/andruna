@@ -121,14 +121,6 @@ pub struct Cpu {
     /// The guest frame of the host call in progress (setjmp needs the
     /// caller's callee-saved registers).
     pub(crate) last_event: XlEvent,
-    /// The innermost host call guest code made on this thread
-    /// ([`Self::call_host_with`]) and the call depth it was made at (null
-    /// outside one).
-    host_call: (*const HostFrame, u32),
-    /// The signal of a fault in that call's host function, whose frames
-    /// were given up for the guest's handler (`signal::abandon_host_call`):
-    /// the run loop delivers it at the call.
-    pub(crate) abandoned: Option<signal::Abandoned>,
     /// The guest stack pointer of the signal frame of a handler run as a
     /// nested call (`signal::deliver_nested`), 0 outside one.
     pub(crate) nested_signal_sp: u64,
@@ -136,6 +128,33 @@ pub struct Cpu {
 
 thread_local! {
     static CPU: CpuSlot = const { CpuSlot(Cell::new(core::ptr::null_mut())) };
+}
+
+// What the signal path reads and writes while a host function runs. Not in
+// `Cpu`: the caller of that function has the `&mut Cpu`, by which the
+// compiler knows that nothing else reads or writes the CPU's fields during
+// the call, and an optimized build leaves such a store out.
+thread_local! {
+    /// The innermost host call guest code made on this thread
+    /// ([`Cpu::call_host_with`]) and the call depth it was made at (null
+    /// outside one).
+    static HOST_CALL: Cell<(*const HostFrame, u32)> =
+        const { Cell::new((core::ptr::null(), 0)) };
+    /// The signal of a fault in that call's host function, whose frames
+    /// were given up for the guest's handler (`signal::abandon_host_call`):
+    /// the run loop delivers it at the call.
+    static ABANDONED: Cell<Option<signal::Abandoned>> = const { Cell::new(None) };
+}
+
+/// Leaves the signal `a` to the run loop, which delivers it at the host call
+/// in progress on this thread.
+pub(crate) fn set_abandoned(a: signal::Abandoned) {
+    ABANDONED.set(Some(a));
+}
+
+/// Whether the host call just made was given up.
+fn is_abandoned() -> bool {
+    ABANDONED.get().is_some()
 }
 
 struct CpuSlot(Cell<*mut Cpu>);
@@ -224,8 +243,6 @@ impl Cpu {
             parked: Vec::new(),
             spares: Vec::new(),
             last_event: XlEvent::default(),
-            host_call: (core::ptr::null(), 0),
-            abandoned: None,
             nested_signal_sp: 0,
         })
     }
@@ -246,7 +263,7 @@ impl Cpu {
     /// code made: the innermost such call, provided no guest code was
     /// entered since (that code's own calls would be the innermost).
     pub(crate) fn host_call_in_progress(&self) -> Option<*const HostFrame> {
-        let (f, depth) = self.host_call;
+        let (f, depth) = HOST_CALL.get();
         (!f.is_null() && depth == self.depth).then_some(f)
     }
 
@@ -265,10 +282,10 @@ impl Cpu {
         s
     }
 
-    /// Delivers the signal of an abandoned host call (see
-    /// [`Self::abandoned`]) with the guest registers `s` of the call.
+    /// Delivers the signal of an abandoned host call ([`ABANDONED`]) with
+    /// the guest registers `s` of the call.
     fn deliver_abandoned(&mut self, s: XlState) {
-        if let Some(a) = self.abandoned.take() {
+        if let Some(a) = ABANDONED.take() {
             signal::deliver_abandoned(self, a, s);
         }
     }
@@ -455,7 +472,7 @@ impl Cpu {
                     if site == intrinsics::return_address() {
                         return;
                     }
-                    if self.abandoned.is_some() {
+                    if is_abandoned() {
                         // A host call from inside the JIT faulted
                         // (`cb_host_call`): the registers are still
                         // those of the call.
@@ -470,7 +487,7 @@ impl Cpu {
                     } else {
                         self.host_call(site, &c);
                     }
-                    if self.abandoned.is_some() {
+                    if is_abandoned() {
                         let s = self.state_at_call(site, &c);
                         self.deliver_abandoned(s);
                     }
@@ -499,7 +516,7 @@ impl Cpu {
             Target::Plain => {}
         }
         let ret = self.call_host_with(f, c);
-        if self.abandoned.is_none() {
+        if !is_abandoned() {
             self.set_return(&ret, c.lr);
         }
     }
@@ -558,12 +575,12 @@ impl Cpu {
         // The signal path may give up the host function's frames if it
         // faults (`signal::abandon_host_call`): it finds the call here.
         let p: *mut HostFrame = &mut hf;
-        let outer = core::mem::replace(&mut self.host_call, (p.cast_const(), self.depth));
+        let outer = HOST_CALL.replace((p.cast_const(), self.depth));
         // SAFETY: guest code called `f`, which is not guest code: a host
         // function with the System V convention, given the arguments of the
         // guest call; `p` is the frame above, live for the call.
         unsafe { asm::call_host(p) };
-        self.host_call = outer;
+        HOST_CALL.set(outer);
         GuestRet {
             x0: hf.rax,
             x1: hf.rdx,
@@ -772,7 +789,7 @@ unsafe extern "C" fn cb_host_call(_: *mut c_void, pc: u64) -> bool {
         cpu.inline_depth += 1;
         let ret = cpu.call_host_with(site, &c);
         cpu.inline_depth -= 1;
-        if cpu.abandoned.is_some() {
+        if is_abandoned() {
             // The host function faulted and was given up: the run loop
             // delivers the signal, with the registers of the call.
             return false;

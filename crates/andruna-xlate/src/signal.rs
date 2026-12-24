@@ -174,6 +174,7 @@ extern "sysv64" fn relay(sig: i32, info: *const u8, uc: *mut u8) {
 
 /// The signal of a fault in a host function that guest code called, to
 /// be delivered at the call once the function's frames are given up.
+#[derive(Clone, Copy)]
 pub(crate) struct Abandoned {
     sig: i32,
     si: [u8; 128],
@@ -224,7 +225,7 @@ unsafe fn abandon_host_call(
              is given up and the guest handler runs at it"
         );
     }
-    cpu.abandoned = Some(Abandoned {
+    cpu::set_abandoned(Abandoned {
         sig,
         si: *si,
         action: *a,
