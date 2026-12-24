@@ -298,6 +298,20 @@ fn in_container(sid: &Sid) -> Vec<u32> {
     appcontainer::container_pids(sid).expect("its processes")
 }
 
+/// Waits until no process of the container `sid` is left: Windows ends the
+/// processes of a job one after another, some after the app's own is gone.
+fn programs_end(sid: &Sid) {
+    let end = Instant::now() + STEP;
+    loop {
+        let left = in_container(sid);
+        if left.is_empty() {
+            return;
+        }
+        assert!(Instant::now() < end, "its programs go on: {left:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// A program that an app started ends with the app's process.
 #[test]
 fn a_program_ends_with_its_app() {
@@ -310,7 +324,7 @@ fn a_program_ends_with_its_app() {
     assert!(in_container(&sid).len() > before);
     t.env.supervisor.stop(APP).expect("stop");
     t.until(&[], STEP);
-    assert!(in_container(&sid).is_empty(), "the program goes on");
+    programs_end(&sid);
 }
 
 /// Starts `image` with `args` as a child of the process `parent`, as native
@@ -545,7 +559,7 @@ fn isolated_services_are_strangers_to_their_app() {
     // Nobody needs them: they end at once, and the next ones are new.
     t.ask(keycode::N, "main isolated unbound");
     t.until(&[APP], STEP);
-    assert!(in_container(&sid).is_empty(), "its program goes on");
+    programs_end(&sid);
     let end = Instant::now() + STEP;
     while !folders().is_empty() {
         assert!(Instant::now() < end, "left: {:?}", folders());
@@ -934,7 +948,7 @@ fn clearing_data_waits_for_no_browser_and_leaves_none() {
         matches!(r, andruna_ipc::Response::DataCleared { .. }),
         "{r:?}"
     );
-    assert!(in_container(&sid).is_empty(), "its browser goes on");
+    programs_end(&sid);
     assert_eq!(std::fs::read_dir(&data).unwrap().count(), 0);
     t.main_lives();
 }
