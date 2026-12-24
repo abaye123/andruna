@@ -60,8 +60,7 @@ use std::path::{Path, PathBuf};
 use andruna_compositor::config::{Placement, SizePreset};
 use andruna_compositor::input::joystick::JoystickConfig;
 use andruna_ipc::is_valid_package_name;
-
-use crate::task_windows::MAX_FURTHER_WINDOWS;
+use andruna_ipc::window::MAX_FURTHER_WINDOWS;
 
 /// Who creates and owns a task window's Windows window (ADR 0172).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -17,15 +17,15 @@ use std::hash::Hash;
 use std::ops::Deref;
 use std::sync::{Mutex, MutexGuard};
 
-pub use andruna_ipc::window::{FIRST_WINDOW, SURFACE_BITS, split_surface_id, surface_id};
+pub use andruna_ipc::window::{
+    FIRST_WINDOW, MAX_FURTHER_WINDOWS, SURFACE_BITS, split_surface_id, surface_id,
+};
 
 use crate::processes::{ProcessKey, Run};
 
 /// The largest number: surface ids stay in 31 bits, as Android's layer ids
 /// are.
 pub const MAX_NUMBER: u32 = (1 << (31 - SURFACE_BITS)) - 1;
-/// How many further windows all apps have together.
-pub const MAX_FURTHER_WINDOWS: usize = 32;
 
 /// A window of an app process, over all its runs.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

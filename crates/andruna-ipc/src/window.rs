@@ -74,6 +74,8 @@ use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// The number of the window sysd gives a process itself.
 pub const FIRST_WINDOW: u32 = 1;
+/// How many further windows all apps have together.
+pub const MAX_FURTHER_WINDOWS: usize = 32;
 /// How many bits of a surface id are the window's own.
 pub const SURFACE_BITS: u32 = 20;
 

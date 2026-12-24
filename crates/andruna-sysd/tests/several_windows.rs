@@ -476,10 +476,12 @@ fn a_web_view_is_in_its_document_s_window() {
     let views = |w: WindowId| {
         let mut n = 0;
         let mut last = None;
-        // SAFETY: walks the child windows of a window; a stale one ends it.
-        while let Ok(h) =
-            unsafe { FindWindowExW(Some(t.hwnd(w)), last, w!("Andruna.WebView"), PCWSTR::null()) }
-        {
+        let next = |last: Option<HWND>| {
+            let (parent, class) = (Some(t.hwnd(w)), w!("Andruna.WebView"));
+            // SAFETY: walks the child windows of a window; a stale one ends it.
+            unsafe { FindWindowExW(parent, last, class, PCWSTR::null()) }
+        };
+        while let Ok(h) = next(last) {
             n += 1;
             last = Some(h);
         }
