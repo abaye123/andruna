@@ -1134,6 +1134,13 @@ pub fn process_start_time(pid: u32) -> io::Result<Option<u64>> {
     win::process_start_time(pid)
 }
 
+/// The ids of the processes in the container `sid`: its app's, the programs
+/// that one started and WebView2's.
+pub fn container_pids(sid: &Sid) -> io::Result<Vec<u32>> {
+    let all = crate::sys::processes_in_container(sid)?;
+    Ok(all.iter().map(|p| p.pid).collect())
+}
+
 /// [`process_sid`] of process `pid`.
 pub fn pid_sid(pid: u32) -> Result<Option<Sid>, SandboxError> {
     let h = win::open_process_for_query(pid).map_err(SandboxError::Identity)?;

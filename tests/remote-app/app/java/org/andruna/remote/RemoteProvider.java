@@ -33,7 +33,7 @@ public class RemoteProvider extends ContentProvider {
 
     @Override
     public String getType(Uri u) {
-        return null;
+        return "text/x-remote";
     }
 
     @Override

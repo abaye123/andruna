@@ -22,6 +22,8 @@
 
 use std::io;
 use std::os::windows::io::{AsHandle, BorrowedHandle, OwnedHandle};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use windows::Win32::System::JobObjects::{
     JOB_OBJECT_UILIMIT_DESKTOP, JOB_OBJECT_UILIMIT_DISPLAYSETTINGS, JOB_OBJECT_UILIMIT_EXITWINDOWS,
@@ -160,7 +162,62 @@ impl PackageJob {
     pub fn handle(&self) -> BorrowedHandle<'_> {
         self.0.as_handle()
     }
+
+    /// Ends every process in the job and waits until none is left.
+    pub fn end_all(&self) -> io::Result<()> {
+        self.until_none(|| {
+            win::terminate_job(self.0.as_handle())?;
+            Ok(self.pids()?.is_empty())
+        })
+    }
+
+    /// Ends the processes in the job that run `exe` (compared without
+    /// regard to case), and those they start meanwhile, and waits until none
+    /// is left. When some still are after [`PROGRAMS_LIMIT`], the whole job
+    /// ends.
+    pub fn end_programs(&self, exe: &Path) -> io::Result<()> {
+        let exe = exe.to_string_lossy().to_lowercase();
+        let start = Instant::now();
+        self.until_none(|| {
+            if start.elapsed() > PROGRAMS_LIMIT {
+                win::terminate_job(self.0.as_handle())?;
+                return Ok(self.pids()?.is_empty());
+            }
+            let mut none = true;
+            for pid in self.pids()? {
+                // One that cannot be opened ended meanwhile, or is seen
+                // again in the next round.
+                let Ok(p) = crate::sys::open_process(pid) else {
+                    none = false;
+                    continue;
+                };
+                // Its id may be another process's by now.
+                if p.image.to_string_lossy().to_lowercase() == exe
+                    && self.contains(p.process()).unwrap_or(false)
+                {
+                    none = false;
+                    p.terminate(100);
+                }
+            }
+            Ok(none)
+        })
+    }
+
+    fn until_none(&self, round: impl Fn() -> io::Result<bool>) -> io::Result<()> {
+        let (start, mut told) = (Instant::now(), false);
+        while !round()? {
+            if !told && start.elapsed() > Duration::from_secs(10) {
+                told = true;
+                crate::warn!("package_job_stays", pids = format!("{:?}", self.pids()));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(())
+    }
 }
+
+/// How long [`PackageJob::end_programs`] tries before it ends the job.
+const PROGRAMS_LIMIT: Duration = Duration::from_secs(5);
 
 /// Whether `process` runs in `job` (or in a job nested in it).
 pub fn process_in_job(job: BorrowedHandle<'_>, process: BorrowedHandle<'_>) -> io::Result<bool> {
@@ -247,6 +304,77 @@ mod tests {
     fn the_clipboard_limits_follow_their_switch() {
         let with = limits() & CLIPBOARD_LIMITS == CLIPBOARD_LIMITS;
         assert_eq!(with, CLIPBOARD_LIMITS_ON);
+    }
+
+    /// `cmd` with a `ping` below it, both in `job`.
+    fn cmd_and_ping(job: &PackageJob) -> std::process::Child {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // It waits for a line, so that nothing starts before it is in the
+        // job.
+        let mut c = std::process::Command::new("cmd.exe")
+            .args([
+                "/c",
+                "set /p x= & ping -n 120 127.0.0.1 & ping -n 120 127.0.0.1",
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        job.assign(c.as_handle()).unwrap();
+        use std::io::Write;
+        c.stdin.take().unwrap().write_all(b"go\r\n").unwrap();
+        let end = Instant::now() + Duration::from_secs(20);
+        while pings(job).is_empty() {
+            assert!(Instant::now() < end, "no ping");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        c
+    }
+
+    fn pings(job: &PackageJob) -> Vec<std::path::PathBuf> {
+        let mut v: Vec<_> = job
+            .pids()
+            .unwrap()
+            .into_iter()
+            .filter_map(|p| crate::sys::open_process(p).ok())
+            .map(|p| p.image)
+            .collect();
+        v.retain(|i| i.to_string_lossy().to_lowercase().ends_with("ping.exe"));
+        v
+    }
+
+    #[test]
+    fn a_job_ends_with_all_its_processes() {
+        let job = PackageJob::new().unwrap();
+        job.end_all().unwrap();
+        let mut cmd = cmd_and_ping(&job);
+        job.end_all().unwrap();
+        assert!(job.pids().unwrap().is_empty());
+        cmd.wait().unwrap();
+    }
+
+    /// The programs of an app end, also one that starts while they do, and
+    /// other processes (WebView2's) go on.
+    #[test]
+    fn programs_end_and_others_stay() {
+        let job = PackageJob::new().unwrap();
+        let mut cmd = cmd_and_ping(&job);
+        let ping = pings(&job).remove(0);
+        // cmd starts the second ping when the first one ends.
+        let start = Instant::now();
+        job.end_programs(&ping).unwrap();
+        assert!(start.elapsed() < PROGRAMS_LIMIT, "the whole job was ended");
+        let _ = cmd.wait();
+        assert!(pings(&job).is_empty());
+
+        let mut cmd = cmd_and_ping(&job);
+        job.end_programs(Path::new(r"C:\nowhere\andruna-app.exe"))
+            .unwrap();
+        assert_eq!(pings(&job).len(), 1);
+        job.end_all().unwrap();
+        cmd.wait().unwrap();
     }
 
     #[test]
