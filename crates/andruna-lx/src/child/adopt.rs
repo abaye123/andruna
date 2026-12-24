@@ -56,6 +56,7 @@ pub fn adopt(handle: &str) -> Result<Adopted, String> {
     drop(h);
     let s = ChildStart::decode(&rec).map_err(|_| "malformed start record".to_string())?;
     apply(&s)?;
+    crate::process::set_child_program();
     Ok(Adopted {
         exe: path(&s.exe),
         search: s.search.iter().map(|d| path(d)).collect(),

@@ -21,7 +21,7 @@ use crate::sys::child as os;
 pub(super) unsafe fn execve(path: &[u8], argv: usize, envp: usize) -> SysResult<i64> {
     // An app's process has its windows and services, which no other
     // program takes over. Other threads would have to end first.
-    if !crate::process::is_program() || crate::signal::other_threads() {
+    if !crate::process::is_child_program() || crate::signal::other_threads() {
         return Err(Errno::ENOSYS);
     }
     // SAFETY: contract.
