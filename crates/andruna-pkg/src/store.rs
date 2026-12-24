@@ -311,9 +311,12 @@ fn remove_tree(p: &Path) {
     }
     let trash = p.with_file_name(format!(".trash-{}", random_hex(8)));
     // What cannot be moved is deleted in place.
-    let _ = Moves::new().move_tree(p, &trash);
+    let _ = Moves::new().move_tree_around_held(p, &trash);
     let _ = std::fs::remove_dir_all(&trash);
     let _ = std::fs::remove_dir_all(p);
+    if p.exists() {
+        tree::remove_empty_dirs(p);
+    }
 }
 
 /// The OBB directory of `package` in its data directory (the guest's
@@ -403,6 +406,12 @@ fn presentation(base: &ParsedApk, framework: Option<&ResTable>) -> Result<Presen
 /// waits to be removed ([`Store::finish_removals`]). Until then the
 /// package name is reserved: an install of it is refused.
 pub const REMOVED_MARKER: &str = ".removed";
+
+/// Before the package's name: the file beside its data directory that says
+/// the data is to be deleted. It is there from before the package goes until
+/// the data is gone. The app cannot reach it. Of an installed package it
+/// says nothing: that uninstall did not happen.
+const REMOVED_DATA: &str = ".removed-";
 
 /// The phrase of the error when another program holds a package's files
 /// open (sysd reports it as busy).
@@ -771,7 +780,45 @@ impl Store {
                 waiting.push(package);
             }
         }
+        for e in std::fs::read_dir(self.cfg.root.join("data"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(package) = name.strip_prefix(REMOVED_DATA)
+                && manifest::is_valid_package_name(package)
+                && !self.finish_data_removal(package)
+                && !waiting.iter().any(|w| w == package)
+            {
+                waiting.push(package.to_string());
+            }
+        }
         waiting
+    }
+
+    fn removed_data_marker(&self, package: &str) -> PathBuf {
+        self.data_dir(package)
+            .with_file_name(format!("{REMOVED_DATA}{package}"))
+    }
+
+    /// Deletes the data of an uninstalled `package` that [`REMOVED_DATA`]
+    /// marks, but for files another program holds; whether nothing is left
+    /// (also when there was nothing to delete).
+    fn finish_data_removal(&self, package: &str) -> bool {
+        let marker = self.removed_data_marker(package);
+        if !marker.is_file() {
+            return true;
+        }
+        let data = self.data_dir(package);
+        if self.get(package).is_none() {
+            remove_tree(&data);
+            if std::fs::symlink_metadata(&data).is_ok() {
+                return false;
+            }
+        }
+        let _ = std::fs::remove_file(&marker);
+        true
     }
 
     /// [`Store::finish_removals`] for one package directory: whether
@@ -1535,6 +1582,14 @@ impl Store {
                 &held,
             ));
         }
+        if !self.finish_data_removal(&package) {
+            let dir = self.data_dir(&package);
+            return Err(held_error(
+                &format!("cannot install {package}: the data of its removed version remains"),
+                &dir,
+                &tree::files(&dir).unwrap_or_default(),
+            ));
+        }
         let db = self.db.packages();
         let old = db.get(&package).cloned();
         if old.is_some() && running(&package) {
@@ -2081,6 +2136,18 @@ impl Store {
     /// ([`REMOVED_MARKER`]) and removed once the program lets go
     /// ([`Store::finish_removals`]).
     pub fn uninstall(&self, package: &str, keep_data: bool) -> Result<PackageRecord> {
+        self.uninstall_after(package, keep_data, |_| Ok(()))
+    }
+
+    /// [`Store::uninstall`] that calls `end` first, to end what still runs
+    /// of the package: starts of it wait from before that until it is gone.
+    /// An error of `end` leaves the package as it is.
+    pub fn uninstall_after(
+        &self,
+        package: &str,
+        keep_data: bool,
+        end: impl FnOnce(&PackageRecord) -> Result<()>,
+    ) -> Result<PackageRecord> {
         if !manifest::is_valid_package_name(package) {
             return Err(Error::new(
                 Code::NotInstalled,
@@ -2094,6 +2161,7 @@ impl Store {
             .get(package)
             .ok_or_else(|| Error::new(Code::NotInstalled, format!("{package} is not installed")))?;
         self.before_change(package)?;
+        end(&rec)?;
         // Move the files aside first. A file another program holds stays
         // and is removed later; any other failure changes nothing.
         let app_dir = self.app_dir(package);
@@ -2120,11 +2188,31 @@ impl Store {
                 }
             }
         }
+        let marker = self.removed_data_marker(package);
+        if keep_data {
+            // One of an uninstall that was cut off would delete the data.
+            if let Err(e) = std::fs::remove_file(&marker)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                moves.undo();
+                let _ = std::fs::remove_file(app_dir.join(REMOVED_MARKER));
+                let _ = std::fs::remove_dir_all(&trash);
+                return Err(Error::new(
+                    Code::Io,
+                    format!("cannot keep the data of {package}: {e}"),
+                ));
+            }
+        } else {
+            // Without it the data is deleted below all the same, but what is
+            // held stays.
+            let _ = std::fs::write(&marker, b"");
+        }
         let on_desktop = match self.db.remove(package) {
             // As it is now: the user can have changed it since `rec`.
             Ok(last) => last.and_then(|r| r.desktop_shortcut),
             Err(e) => {
                 moves.undo();
+                let _ = std::fs::remove_file(&marker);
                 let _ = std::fs::remove_file(app_dir.join(REMOVED_MARKER));
                 let _ = std::fs::remove_dir_all(&trash);
                 return Err(e);
@@ -2155,6 +2243,7 @@ impl Store {
         let _ = std::fs::remove_dir_all(&trash);
         if !keep_data {
             remove_tree(&self.data_dir(package));
+            self.finish_data_removal(package);
         }
         Ok(rec)
     }
