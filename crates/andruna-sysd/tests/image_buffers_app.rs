@@ -19,7 +19,7 @@ const STEPS: &[(&str, &str)] = &[
     (
         "buffer",
         "64x48 format 1 layers 1 usage 103 closed false true IllegalStateException, \
-         yuv true, protected false",
+         yuv true, yuv for the GPU false, protected false",
     ),
     ("parcel", "64x48 format 4 same"),
     ("canvas", "red green blue white"),
@@ -42,6 +42,11 @@ const STEPS: &[(&str, &str)] = &[
         "video in buffers",
         "30 frames, of the size 30, at another time 0, gray",
     ),
+    (
+        "player limits",
+        "refused 4 of 4 pitch 1.5, prepared refused 4 of 4 pitch 1.5 playing false",
+    ),
+    ("player held up", "completes, answers at once"),
     ("load", "ok"),
     ("opengl", "red green blue white at 1234567"),
     ("sampled", "red green blue white"),
