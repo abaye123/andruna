@@ -326,7 +326,7 @@ task window (`window_owner = "app"`, ADR 0172). Frames have the layout
 above with their own version (`WINDOW_PROTOCOL_VERSION`, 2) and an id of
 0. Optional values are a `u8` tag (0 absent, 1 present) followed by the
 value only when present, and `f32` is its IEEE bits, so each message has
-one encoding. Golden payloads: `tests/golden/window-v2.txt`. Both ends
+one encoding. Golden payloads: `tests/golden/window-v3.txt`. Both ends
 are built from the same tree, so the version changes only when an
 existing kind's encoding changes; a new kind keeps it, and a side that
 does not know a kind refuses the message and ends the channel.

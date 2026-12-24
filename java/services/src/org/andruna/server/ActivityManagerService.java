@@ -1036,11 +1036,11 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         ComponentName cn = mPackages.resolve(pkg, activity);
         ActivityInfo info = cn != null ? mPackages.activityInfo(cn, 0) : null;
         p.window = true;
-        mAtm.windowOpened(p.pid);
+        mAtm.windowOpened(p.run());
         if (info == null) {
             Control.reply("failed " + pkg + " " + p.processName + " " + p.seq + " " + (activity == null
                     ? "it has no launcher activity" : "it has no activity " + activity));
-            mAtm.nothingToShow(pkg, p.pid);
+            mAtm.nothingToShow(p.run());
             return;
         }
         Slog.i(TAG, "process " + p.pid + " of " + pkg + " has a window for "

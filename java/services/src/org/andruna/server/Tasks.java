@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Objects;
+import java.util.function.IntPredicate;
 
 /**
  * The tasks and their back stacks: which activity is above which, what
@@ -12,10 +13,10 @@ import java.util.Objects;
  *
  * <p>The tasks are ordered, the front one last. A task holds activities of
  * one package, and of others that were started into it (for a result, or
- * without {@code FLAG_ACTIVITY_NEW_TASK}). Each activity shows in its own
- * process's window: a window shows the activities of its process, those of
- * the front task on top ({@link #stack}). Which task an activity goes to is
- * {@link ActivityStarts}' decision.
+ * without {@code FLAG_ACTIVITY_NEW_TASK}). Each activity shows in a window of
+ * its own process ({@link AppWindows} says which one): a window shows its
+ * activities, those of the front task on top ({@link #stack}). Which task an
+ * activity goes to is {@link ActivityStarts}' decision.
  *
  * <p>An activity counts as finishing from {@link #finish} on, and stays
  * known until {@link #remove}. One whose process is not attached yet has
@@ -39,6 +40,9 @@ final class Tasks<A> {
 
     /** The process of an activity that waits for its process to start. */
     static final int NO_PROCESS = 0;
+
+    /** For the questions about a window: every window of the process. */
+    static final int ANY_WINDOW = -1;
 
     /** What an unhandled Back does. */
     enum Back {
@@ -81,12 +85,20 @@ final class Tasks<A> {
         final A activity;
         final Spec spec;
         int pid;
+        /** The window of the process it shows in, or {@link AppWindows#NONE}. */
+        int window;
         boolean finishing;
 
         Entry(A activity, Spec spec, int pid) {
             this.activity = activity;
             this.spec = spec;
             this.pid = pid;
+            this.window = pid != NO_PROCESS ? AppWindows.FIRST : AppWindows.NONE;
+        }
+
+        /** Whether it is in {@code w}, or for {@link #ANY_WINDOW} in any one, of {@code p}. */
+        boolean in(int p, int w) {
+            return pid == p && (w == ANY_WINDOW || window == w);
         }
     }
 
@@ -97,6 +109,8 @@ final class Tasks<A> {
         private Spec mBase;
         /** The document it shows ({@code FLAG_ACTIVITY_NEW_DOCUMENT}), or null. */
         private final Object mDocument;
+        /** What its activity set last (ActivityManager.TaskDescription), or null. */
+        Object description;
         /** Bottom to top. */
         private final List<Entry<A>> mStack = new ArrayList<>();
 
@@ -215,8 +229,61 @@ final class Tasks<A> {
     void attached(A a, int pid) {
         Task<A> t = taskOf(a);
         if (t != null) {
-            t.entry(a).pid = pid;
+            Entry<A> e = t.entry(a);
+            e.pid = pid;
+            if (e.window == AppWindows.NONE) {
+                e.window = AppWindows.FIRST;
+            }
         }
+    }
+
+    /** {@code a} shows in the window {@code window} of its process from now on. */
+    void moveToWindow(A a, int window) {
+        Task<A> t = taskOf(a);
+        if (t != null) {
+            t.entry(a).window = window;
+        }
+    }
+
+    /**
+     * The window of the other activities {@code a}'s task has in the process
+     * {@code pid}, the topmost one's that {@code usable} takes, or
+     * {@link AppWindows#NONE}.
+     */
+    int windowOfTask(A a, int pid, IntPredicate usable) {
+        Task<A> t = taskOf(a);
+        for (int i = t != null ? t.mStack.size() - 1 : -1; i >= 0; i--) {
+            Entry<A> e = t.mStack.get(i);
+            if (e.activity != a && e.pid == pid && usable.test(e.window)) {
+                return e.window;
+            }
+        }
+        return AppWindows.NONE;
+    }
+
+    /** The window of the process {@code pid} in which the user was last, or NONE. */
+    int frontWindow(int pid) {
+        for (int i = mTasks.size() - 1; i >= 0; i--) {
+            List<Entry<A>> all = mTasks.get(i).mStack;
+            for (int j = all.size() - 1; j >= 0; j--) {
+                if (all.get(j).pid == pid && !all.get(j).finishing
+                        && all.get(j).window != AppWindows.NONE) {
+                    return all.get(j).window;
+                }
+            }
+        }
+        return AppWindows.NONE;
+    }
+
+    /** Every activity, those of the front task first, each task's from its root. */
+    List<A> frontFirst() {
+        List<A> out = new ArrayList<>();
+        for (int i = mTasks.size() - 1; i >= 0; i--) {
+            for (Entry<A> e : mTasks.get(i).mStack) {
+                out.add(e.activity);
+            }
+        }
+        return out;
     }
 
     /** Brings {@code t} to the front; false when it was there already. */
@@ -474,17 +541,18 @@ final class Tasks<A> {
     }
 
     /**
-     * The window of the process {@code pid} closes: its activities finish,
-     * and in each task what is above the lowest of them, other packages'
-     * activities included. Those that were not finishing, top first.
+     * The window {@code window} of the process {@code pid} closes: its
+     * activities finish, and in each task what is above the lowest of them,
+     * other packages' activities included. Those that were not finishing, top
+     * first.
      */
-    List<A> finishWindow(int pid) {
+    List<A> finishWindow(int pid, int window) {
         List<A> out = new ArrayList<>();
         for (int i = mTasks.size() - 1; i >= 0; i--) {
             Task<A> t = mTasks.get(i);
             for (int j = 0; j < t.mStack.size(); j++) {
                 Entry<A> e = t.mStack.get(j);
-                if (e.pid == pid && !e.finishing) {
+                if (e.in(pid, window) && !e.finishing) {
                     out.addAll(t.finishFrom(j));
                     break;
                 }
@@ -554,7 +622,7 @@ final class Tasks<A> {
 
     /**
      * Whether an activity of another window is above {@code a} in its task,
-     * another package's or of another process of its own (ADR 0262):
+     * another package's, or in another window of its own (ADR 0262):
      * {@code a} stays paused, though its window may show beside that one's.
      */
     boolean underAnotherWindow(A a) {
@@ -565,7 +633,7 @@ final class Tasks<A> {
         Entry<A> mine = t.entry(a);
         for (int i = t.mStack.indexOf(mine) + 1; i < t.mStack.size(); i++) {
             Entry<A> e = t.mStack.get(i);
-            if (!e.finishing && (e.pid != mine.pid
+            if (!e.finishing && (!e.in(mine.pid, mine.window)
                     || !e.spec.packageName.equals(mine.spec.packageName))) {
                 return true;
             }
@@ -575,8 +643,8 @@ final class Tasks<A> {
 
     /**
      * One activity of each window that shows {@code a}'s task, {@code a}
-     * for its own: a window is a process's (ADR 0262), and one where another
-     * task is on top does not show this one.
+     * for its own: a task has one in each process it is in (ADR 0262, ADR
+     * 0270), and one where another task is on top does not show this one.
      */
     List<A> shownBy(A a) {
         List<A> out = new ArrayList<>();
@@ -585,10 +653,10 @@ final class Tasks<A> {
         if (t == null) {
             return out;
         }
-        int own = t.entry(a).pid;
+        Entry<A> own = t.entry(a);
         for (Entry<A> e : t.mStack) {
-            if (e.pid != own && e.pid != NO_PROCESS
-                    && top(e.spec.packageName, e.pid) == e.activity) {
+            if (!e.in(own.pid, own.window) && e.pid != NO_PROCESS
+                    && top(e.spec.packageName, e.pid, e.window) == e.activity) {
                 out.add(e.activity);
             }
         }
@@ -603,12 +671,15 @@ final class Tasks<A> {
 
     // --- one window --------------------------------------------------------------
 
-    /** The process's activities, bottom to top, the finishing ones included. */
-    List<A> stack(String packageName, int pid) {
+    /**
+     * The activities in the window {@code window} of the process, bottom to
+     * top, the finishing ones included.
+     */
+    List<A> stack(String packageName, int pid, int window) {
         List<A> out = new ArrayList<>();
         for (Task<A> t : mTasks) {
             for (Entry<A> e : t.mStack) {
-                if (e.pid == pid && e.spec.packageName.equals(packageName)) {
+                if (e.in(pid, window) && e.spec.packageName.equals(packageName)) {
                     out.add(e.activity);
                 }
             }
@@ -616,12 +687,13 @@ final class Tasks<A> {
         return out;
     }
 
-    /** The activity on top in the process's window that is not finishing, or null. */
-    A top(String packageName, int pid) {
+    /** The activity on top in the window that is not finishing, or null. */
+    A top(String packageName, int pid, int window) {
         A top = null;
         for (Task<A> t : mTasks) {
             for (Entry<A> e : t.mStack) {
-                if (e.pid == pid && !e.finishing && e.spec.packageName.equals(packageName)) {
+                if (e.in(pid, window) && !e.finishing
+                        && e.spec.packageName.equals(packageName)) {
                     top = e.activity;
                 }
             }
@@ -629,16 +701,17 @@ final class Tasks<A> {
         return top;
     }
 
-    /** Whether the process has an activity that is not finishing. */
-    boolean running(String packageName, int pid) {
-        return top(packageName, pid) != null;
+    /** Whether the window has an activity that is not finishing. */
+    boolean running(String packageName, int pid, int window) {
+        return top(packageName, pid, window) != null;
     }
 
-    /** Whether the process still has a finishing activity that is not destroyed. */
-    boolean finishing(String packageName, int pid) {
+    /** Whether the window still has a finishing activity that is not destroyed. */
+    boolean finishing(String packageName, int pid, int window) {
         for (Task<A> t : mTasks) {
             for (Entry<A> e : t.mStack) {
-                if (e.pid == pid && e.finishing && e.spec.packageName.equals(packageName)) {
+                if (e.in(pid, window) && e.finishing
+                        && e.spec.packageName.equals(packageName)) {
                     return true;
                 }
             }

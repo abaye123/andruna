@@ -55,7 +55,7 @@ location is asked of it.
   `input_method` (ADR 0054), by the rules of Android's input method service on
   a large screen.
 - **Several windows and processes.** Each task window has its own keyboard
-  state, by process (ADR 0262). A dialog without a field that takes the focus,
+  state, by process (ADR 0262) and window (ADR 0270). A dialog without a field that takes the focus,
   and a window that hides, close it; one with `FLAG_ALT_FOCUSABLE_IM` (an
   `AlertDialog`) leaves it to the window below, as on Android.
 - **Back** in the title bar or the bottom bar closes the keyboard first.

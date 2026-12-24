@@ -351,6 +351,7 @@ enum Cmd {
     SetActivity(WindowId, ActivitySpec),
     SetAppProcess(WindowId, usize),
     SetTitle(WindowId, String),
+    SetIcon(WindowId, Vec<u8>),
     LocationUsed(WindowId, LocationUse),
     /// The window's app makes its child windows itself (ADR 0172).
     ClipChildWindows(WindowId),
@@ -777,6 +778,12 @@ impl Compositor {
 
     pub fn set_title(&self, w: WindowId, title: &str) -> io::Result<()> {
         self.send(Cmd::SetTitle(w, title.to_owned()))
+    }
+
+    /// The window's icon from an `.ico` file's bytes; empty: the one of its
+    /// [`WindowSpec`] again. Bytes that are no icon change nothing.
+    pub fn set_icon(&self, w: WindowId, ico: &[u8]) -> io::Result<()> {
+        self.send(Cmd::SetIcon(w, ico.to_vec()))
     }
 
     /// The app drew its first frame: the splash fades out.
@@ -1511,6 +1518,25 @@ fn command(c: Cmd) {
             }) {
                 win::set_title(h, &t);
                 relayout(h);
+            }
+        }
+        Cmd::SetIcon(w, ico) => {
+            let at = with_window(w, |_, win| (win.hwnd, win.dpi, win.spec.clone()));
+            if let Some((h, dpi, spec)) = at {
+                let icons = if ico.is_empty() {
+                    spec_icons(&spec, dpi)
+                } else {
+                    let (small, big) = icon_sizes(dpi);
+                    let r = shell::load_icon_bytes(&ico, small)
+                        .and_then(|s| Ok((s, shell::load_icon_bytes(&ico, big)?)));
+                    r.inspect_err(|e| eprintln!("andruna-compositor: a task's icon: {e}"))
+                        .ok()
+                };
+                if let Some((s, b)) = icons {
+                    shell::set_window_icons(h, &s, &b);
+                    // The ones before go only now: the window used them.
+                    with_window(w, |_, win| win._icons = Some((s, b)));
+                }
             }
         }
         Cmd::FirstFrame(w) => {
@@ -2275,6 +2301,34 @@ fn create_window(spec: WindowSpec) -> io::Result<WindowId> {
     programmatic(|| create_window_inner(spec))
 }
 
+/// SM_CXSMICON and SM_CXICON at `dpi`.
+fn icon_sizes(dpi: u32) -> (u32, u32) {
+    (16 * dpi / 96, 32 * dpi / 96)
+}
+
+/// The small and the big icon of a window's spec.
+fn spec_icons(spec: &WindowSpec, dpi: u32) -> Option<(shell::Icon, shell::Icon)> {
+    let (small, big) = icon_sizes(dpi);
+    let loaded = match (spec.icon.as_deref(), spec.icon_bytes.as_deref()) {
+        (Some(p), _) => Some((
+            shell::load_icon(p, small).and_then(|s| Ok((s, shell::load_icon(p, big)?))),
+            p.display().to_string(),
+        )),
+        (None, Some(b)) => Some((
+            shell::load_icon_bytes(b, small).and_then(|s| Ok((s, shell::load_icon_bytes(b, big)?))),
+            "(bytes)".to_string(),
+        )),
+        (None, None) => None,
+    };
+    loaded.and_then(|(r, name)| match r {
+        Ok(icons) => Some(icons),
+        Err(e) => {
+            eprintln!("andruna-compositor: icon {name}: {e}");
+            None
+        }
+    })
+}
+
 fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
     // Size from the work area of the monitor the window opens on (the
     // saved placement's, or the default one) at its DPI; the window is
@@ -2360,30 +2414,10 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
     {
         eprintln!("andruna-compositor: AppUserModelID {id}: {e}");
     }
-    // SM_CXSMICON and SM_CXICON at the window's DPI.
-    let small = 16 * dpi / 96;
-    let big = 32 * dpi / 96;
-    let loaded = match (spec.icon.as_deref(), spec.icon_bytes.as_deref()) {
-        (Some(p), _) => Some((
-            shell::load_icon(p, small).and_then(|s| Ok((s, shell::load_icon(p, big)?))),
-            p.display().to_string(),
-        )),
-        (None, Some(b)) => Some((
-            shell::load_icon_bytes(b, small).and_then(|s| Ok((s, shell::load_icon_bytes(b, big)?))),
-            "(bytes)".to_string(),
-        )),
-        (None, None) => None,
-    };
-    let icons = loaded.and_then(|(r, name)| match r {
-        Ok((s, b)) => {
-            shell::set_window_icons(hwnd, &s, &b);
-            Some((s, b))
-        }
-        Err(e) => {
-            eprintln!("andruna-compositor: icon {name}: {e}");
-            None
-        }
-    });
+    let icons = spec_icons(&spec, dpi);
+    if let Some((s, b)) = &icons {
+        shell::set_window_icons(hwnd, s, b);
+    }
 
     let id = with_state(|s| -> io::Result<WindowId> {
         let tree = s.gfx.create_tree(hwnd)?;

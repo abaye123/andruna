@@ -104,6 +104,7 @@ fn a_webview_is_created_as_a_child_of_the_window_the_app_owns() {
                 clip: None,
                 main: true,
                 holes: Vec::new(),
+                window: 0,
             },
             settings: Settings {
                 javascript: true,

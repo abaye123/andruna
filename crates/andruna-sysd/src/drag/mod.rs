@@ -36,7 +36,7 @@ use andruna_ipc::broker::{Clip, ClipItem, DragStep, Notice, OWN_DRAG};
 
 use crate::clipboard::{Content, clip_of};
 use crate::documents::{Documents, mime};
-use crate::processes::ProcessKey;
+use crate::task_windows::WindowKey;
 use crate::{info, warn};
 
 /// The package that holds the grants of dropped files: the system. No app
@@ -150,10 +150,10 @@ pub struct OwnDrag {
 
 /// The windows apps drag in: the window manager's.
 pub trait Windows: Send + Sync {
-    /// The pointer that is down in `process`'s window drags from now on;
+    /// The pointer that is down in `window` drags from now on;
     /// returns where it is, or `None` when there is no drag. The drag's
     /// steps go to [`Drags::own`], also before this returns.
-    fn start_drag(&self, process: &ProcessKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)>;
+    fn start_drag(&self, window: &WindowKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)>;
     /// The drag is over: its picture goes.
     fn end_drag(&self, drag: u64);
     /// Every drag is over.
@@ -165,7 +165,7 @@ pub type Sink = Arc<dyn Fn(Notice) + Send + Sync>;
 
 /// The window the drag is over.
 struct Over {
-    window: ProcessKey,
+    window: WindowKey,
     since: Instant,
     /// Whether a view takes the drop, once the app answered.
     answer: Option<bool>,
@@ -183,7 +183,7 @@ impl Over {
 struct Current {
     id: u64,
     /// The windows that were told of it and not yet of its end.
-    told: Vec<ProcessKey>,
+    told: Vec<WindowKey>,
     over: Option<Over>,
 }
 
@@ -258,14 +258,14 @@ impl Drags {
             .upgrade()
     }
 
-    /// `process` drags something of its own, which the system server calls
+    /// The app of `window` drags something of its own, which the system server calls
     /// `drag`. Returns where the pointer is, or `None` when there is no
     /// drag.
-    pub fn start(&self, process: &ProcessKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
+    pub fn start(&self, window: &WindowKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
         if drag < OWN_DRAG {
             return None;
         }
-        self.windows()?.start_drag(process, drag, d)
+        self.windows()?.start_drag(window, drag, d)
     }
 
     /// The system server ended the drag `drag`, or its app did.
@@ -275,16 +275,16 @@ impl Drags {
         }
     }
 
-    /// The pointer of `process`'s own drag `drag` did `step`.
-    pub fn own(&self, drag: u64, process: &ProcessKey, step: DragStep) {
-        self.send(drag, process, step);
+    /// The pointer of the own drag of `window`'s app, `drag` did `step`.
+    pub fn own(&self, drag: u64, window: &WindowKey, step: DragStep) {
+        self.send(drag, window, step);
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn send(&self, drag: u64, window: &ProcessKey, step: DragStep) {
+    fn send(&self, drag: u64, window: &WindowKey, step: DragStep) {
         let _ = self
             .queue
             .lock()
@@ -293,6 +293,7 @@ impl Drags {
                 drag,
                 package: window.package.clone(),
                 process: window.process.clone(),
+                window: window.number,
                 step,
             });
     }
@@ -301,7 +302,7 @@ impl Drags {
     /// Returns whether it is taken there.
     pub fn enter(
         &self,
-        window: &ProcessKey,
+        window: &WindowKey,
         source: Option<Source>,
         offer: &Offer,
         at: (i32, i32),
@@ -351,7 +352,7 @@ impl Drags {
 
     /// The drag is at `at` over `window`, which it entered.
     /// Returns whether a view there takes it.
-    pub fn over(&self, window: &ProcessKey, at: (i32, i32)) -> bool {
+    pub fn over(&self, window: &WindowKey, at: (i32, i32)) -> bool {
         let mut s = self.lock();
         let Some((id, o)) = s
             .current
@@ -371,12 +372,12 @@ impl Drags {
     }
 
     /// The drag left `window`.
-    pub fn leave(&self, window: &ProcessKey) {
+    pub fn leave(&self, window: &WindowKey) {
         self.left(Some(window));
     }
 
     /// It left the window it was over, when that is `window` or any.
-    fn left(&self, window: Option<&ProcessKey>) {
+    fn left(&self, window: Option<&WindowKey>) {
         let mut s = self.lock();
         if let Some(c) = &mut s.current
             && let Some(o) = c.over.take_if(|o| window.is_none_or(|w| o.window == *w))
@@ -392,7 +393,7 @@ impl Drags {
     /// them only here). Returns whether the app got it.
     pub fn drop_at(
         &self,
-        window: &ProcessKey,
+        window: &WindowKey,
         source: Option<Source>,
         offer: &Offer,
         at: (i32, i32),
@@ -492,15 +493,16 @@ fn check(source: Option<Source>, offer: &Offer) -> Result<Clip, &'static str> {
 /// The next notice to send: of a drag's moves in a row over one app only
 /// the last. `ahead` keeps the one read after them.
 fn next(rx: &Receiver<Notice>, ahead: &mut Option<Notice>) -> Option<Notice> {
-    /// The drag and the process, of a move.
-    fn moves(n: &Notice) -> Option<(u64, &str, &str)> {
+    /// The drag, the process and its window, of a move.
+    fn moves(n: &Notice) -> Option<(u64, &str, &str, u32)> {
         match n {
             Notice::Drag {
                 drag,
                 package,
                 process,
+                window,
                 step: DragStep::Move { .. },
-            } => Some((*drag, package, process)),
+            } => Some((*drag, package, process, *window)),
             _ => None,
         }
     }

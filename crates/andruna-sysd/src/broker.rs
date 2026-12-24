@@ -32,6 +32,7 @@ use crate::dialogs::{self, RequestError};
 use crate::documents::{self, DocError, Documents};
 use crate::keystore::KeystoreService;
 use crate::processes::ProcessKey;
+use crate::task_windows::WindowKey;
 use crate::{info, warn};
 
 /// The process handles are duplicated into: the system server.
@@ -991,6 +992,7 @@ impl Broker {
             Call::DragStart {
                 caller,
                 process,
+                window,
                 drag,
                 device,
                 pointer,
@@ -999,7 +1001,10 @@ impl Broker {
                 per_mille,
             } => match &self.drags {
                 Some(d) => Reply::DragStarted(d.start(
-                    &ProcessKey::new(&caller.package, &process),
+                    &WindowKey {
+                        key: ProcessKey::new(&caller.package, &process),
+                        number: window,
+                    },
                     drag,
                     &crate::drag::OwnDrag {
                         device,
@@ -1191,9 +1196,16 @@ impl Broker {
                     Ok(None) => {}
                     // Here and not on a thread of its own: updates keep
                     // their order, and nothing in it waits.
-                    Ok(Some((_, Message::Call(Call::AccessibilityUpdate { caller, update })))) => {
+                    Ok(Some((
+                        _,
+                        Message::Call(Call::AccessibilityUpdate {
+                            caller,
+                            window,
+                            update,
+                        }),
+                    ))) => {
                         if let Some(w) = &me.windows {
-                            w.accessibility_update(&caller.package, caller.pid, &update);
+                            w.accessibility_update(&caller.package, caller.pid, window, &update);
                         }
                     }
                     Ok(Some((seq, Message::Call(call)))) => {

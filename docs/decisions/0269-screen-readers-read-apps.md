@@ -77,6 +77,12 @@ reported from them, are told only while a screen
 reader runs, not to any program that reads windows. Secure windows are read,
 as on Android: `FLAG_SECURE` is about pictures.
 
+**Several task windows of a process** (ADR 0270) are a tree each: requests
+and updates name the window, a window's client gets only what is in it, and
+whoever listened to it is gone when it closes. Accessibility itself is on or
+off for the process, as its `AccessibilityManager` is. What the app says
+without a view is told once, at the window in front.
+
 **Windows of a task** are children of the Windows window, the top one last;
 below a modal dialog nothing is listed, as on Android. Layouts are in the raw view only. Positions
 are physical pixels, right to left as laid out.

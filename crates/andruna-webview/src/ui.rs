@@ -796,7 +796,7 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
         }
         None => return,
     }
-    let placement = placement(id, &crate::host::parent().0);
+    let placement = placement(id, &crate::host::place(bounds.window).parent);
     let (ex_style, style, parent) = host_window_style(&placement);
     // SAFETY: a hidden window of the class registered by this thread: a
     // popup, or a child of the app's own task window (a stale parent
@@ -865,11 +865,12 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
     // The compositor reparents the window and sends it messages: wait for
     // its answer on another thread while this one pumps.
     let raw = hwnd.0 as isize;
+    let parent = crate::host::place(0).parent;
     let wake_hwnd = with_ui(|ui| ui.shared.wake.load(Ordering::Acquire)).unwrap_or(0);
     let spawned = std::thread::Builder::new()
         .name("andruna-webview-adopt".into())
         .spawn(move || {
-            let ok = match crate::host::parent().0 {
+            let ok = match parent {
                 Parent::Adopted(a) => a(raw),
                 _ => false,
             };
@@ -936,7 +937,7 @@ pub(crate) fn placement(id: u32, parent: &Parent) -> Placement {
 /// window becomes a child of it, or a hidden popup. The controllers stay:
 /// their window is the host window.
 fn rehome() {
-    let (parent, change) = crate::host::parent();
+    let change = crate::host::last_change();
     let views: Vec<(u32, HWND, Option<ICoreWebView2Controller>, Bounds)> = with_ui(|ui| {
         ui.views
             .iter()
@@ -945,42 +946,58 @@ fn rehome() {
     })
     .unwrap_or_default();
     for (id, hwnd, controller, bounds) in views {
-        let to = match placement(id, &parent) {
-            Placement::Child(h) => Some(h),
-            Placement::TopLevel => None,
-            // A window of sysd's is there for the life of the process.
-            Placement::Adopted => continue,
-        };
-        // SAFETY: style and parent changes of this thread's own window; a
-        // stale parent handle makes SetParent fail, which leaves the
-        // window hidden.
-        unsafe {
-            let child = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CHILD.0 != 0;
-            let style = |from: WINDOW_STYLE, to: WINDOW_STYLE| {
-                let st = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-                SetWindowLongW(hwnd, GWL_STYLE, ((st & !from.0) | to.0) as i32);
-            };
-            let _ = ShowWindow(hwnd, SW_HIDE);
-            match to {
-                Some(h) => {
-                    style(WS_POPUP, WS_CHILD | WS_CLIPSIBLINGS);
-                    if let Err(e) = SetParent(hwnd, Some(HWND(h as *mut _))) {
-                        log(format_args!("view {id}: not moved to the window: {e}"));
-                        continue;
-                    }
-                }
-                None if child => {
-                    if let Err(e) = SetParent(hwnd, None) {
-                        log(format_args!("view {id}: not taken out of the window: {e}"));
-                    }
-                    style(WS_CHILD, WS_POPUP);
-                }
-                None => {}
-            }
+        if move_home(id, hwnd, bounds.window) {
+            place(hwnd, controller.as_ref(), &bounds);
         }
-        place(hwnd, controller.as_ref(), &bounds);
     }
     crate::host::moved(change);
+}
+
+/// Puts the host window of view `id` into the task window the view is in
+/// ([`Bounds::window`]) unless it is there, hidden until it is placed.
+/// False: it was not moved, and stays hidden.
+fn move_home(id: u32, hwnd: HWND, window: u32) -> bool {
+    let to = match placement(id, &crate::host::place(window).parent) {
+        Placement::Child(h) => Some(h),
+        Placement::TopLevel => None,
+        // A window of sysd's is there for the life of the process.
+        Placement::Adopted => return true,
+    };
+    // SAFETY: style and parent changes of this thread's own window; a
+    // stale parent handle makes SetParent fail, which leaves the window
+    // hidden.
+    unsafe {
+        let child = GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_CHILD.0 != 0;
+        let now = child
+            .then(|| GetParent(hwnd).ok())
+            .flatten()
+            .map(|p| p.0 as isize);
+        if child && now == to {
+            return true;
+        }
+        let style = |from: WINDOW_STYLE, to: WINDOW_STYLE| {
+            let st = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            SetWindowLongW(hwnd, GWL_STYLE, ((st & !from.0) | to.0) as i32);
+        };
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        match to {
+            Some(h) => {
+                style(WS_POPUP, WS_CHILD | WS_CLIPSIBLINGS);
+                if let Err(e) = SetParent(hwnd, Some(HWND(h as *mut _))) {
+                    log(format_args!("view {id}: not moved to the window: {e}"));
+                    return false;
+                }
+            }
+            None if child => {
+                if let Err(e) = SetParent(hwnd, None) {
+                    log(format_args!("view {id}: not taken out of the window: {e}"));
+                }
+                style(WS_CHILD, WS_POPUP);
+            }
+            None => {}
+        }
+    }
+    true
 }
 
 /// The extended style, style and parent a host window is created with:
@@ -1013,7 +1030,7 @@ fn adopted(id: u32, child: bool) {
             let st = (st & !WS_POPUP.0) | WS_CHILD.0 | WS_CLIPSIBLINGS.0;
             SetWindowLongW(hwnd, GWL_STYLE, st as i32);
         }
-    } else if placement(id, &crate::host::parent().0) == Placement::Adopted {
+    } else if placement(id, &crate::host::place(0).parent) == Placement::Adopted {
         log(format_args!(
             "view {id}: the task window did not take its window"
         ));
@@ -1107,6 +1124,7 @@ pub(crate) fn to_client(b: &Bounds, area: Option<ContentArea>, in_task_window: b
         clip: (clip != [0, 0, width, height] && !empty).then_some(clip),
         main: b.main,
         holes: b.holes.iter().copied().map(r).collect(),
+        window: b.window,
     }
 }
 
@@ -1114,8 +1132,9 @@ pub(crate) fn to_client(b: &Bounds, area: Option<ContentArea>, in_task_window: b
 /// view's frame in app pixels.
 fn place(hwnd: HWND, controller: Option<&ICoreWebView2Controller>, b: &Bounds) {
     // Shown without a task window only where there never is one (tests).
-    let in_task_window = !matches!(crate::host::parent().0, Parent::None);
-    let b = &to_client(b, crate::host::content(), in_task_window);
+    let home = crate::host::place(b.window);
+    let in_task_window = !matches!(home.parent, Parent::None);
+    let b = &to_client(b, home.area, in_task_window);
     let (w, h) = (b.width.max(0), b.height.max(0));
     let show = b.visible && w > 0 && h > 0;
     // SAFETY: Win32 calls on this thread's own window; the region is
@@ -1130,7 +1149,7 @@ fn place(hwnd: HWND, controller: Option<&ICoreWebView2Controller>, b: &Bounds) {
             h.max(1),
             SWP_NOACTIVATE | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW },
         );
-        match window_region(b, &crate::host::occluders()) {
+        match window_region(b, &home.occluders) {
             Some((base, holes)) if show => {
                 let rgn = CreateRectRgn(base[0], base[1], base[2], base[3]);
                 for o in holes {
@@ -1316,13 +1335,23 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
     // live across each call.
     unsafe {
         match c {
-            Command::Bounds { bounds, .. } => {
-                with_ui(|ui| {
-                    if let Some(v) = ui.views.get_mut(&id) {
+            Command::Bounds { mut bounds, .. } => {
+                let was = with_ui(|ui| {
+                    ui.views.get_mut(&id).map(|v| {
+                        let was = v.bounds.window;
+                        if bounds.window == 0 {
+                            // Not in a window now: it stays where it is.
+                            bounds.window = was;
+                        }
                         v.bounds = bounds.clone();
-                    }
-                });
-                place(hwnd, Some(&controller), &bounds);
+                        was
+                    })
+                })
+                .flatten();
+                // The app may show the view in another of its windows.
+                if was == Some(bounds.window) || move_home(id, hwnd, bounds.window) {
+                    place(hwnd, Some(&controller), &bounds);
+                }
                 progress::visible(bounds.visible);
             }
             Command::Settings { settings, .. } => {
@@ -2991,6 +3020,7 @@ mod tests {
             clip: Some([0, 10, 450, 300]),
             main: false,
             holes: vec![[402, 0, 450, 48]],
+            window: 0,
         };
         let area = |rect, scale| Some(ContentArea { rect, scale });
         let c = to_client(&b, area([0, 48, 618, 1300], 1.0), true);
@@ -3022,6 +3052,7 @@ mod tests {
             clip: None,
             main: true,
             holes: Vec::new(),
+            window: 0,
         };
         let c = to_client(&b, area, true);
         assert_eq!((c.x, c.y, c.width, c.height), (0, 48, 618, 1252));
@@ -3070,6 +3101,7 @@ mod tests {
             clip: None,
             main: true,
             holes: Vec::new(),
+            window: 0,
         };
         assert_eq!(window_region(&b, &[]), None);
         // A dialog over the middle; another away from the view.

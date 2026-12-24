@@ -8,7 +8,7 @@ import java.util.Set;
 /**
  * Windows' touch keyboard as the apps' windows see it (ADR 0271): which
  * window asked for {@code WindowInsets.Type.ime()}, and what the keyboard
- * covers of the process's task window. sysd is asked with
+ * covers of a task window ({@link ProcessRun#window}). sysd is asked with
  * {@code keyboard <run> <asked> <show|hide>} and says with
  * {@code keyboard <run> <asked> <hidden|shown> <bottom>} what came of it.
  *
@@ -120,9 +120,14 @@ public final class TouchKeyboard<W> {
         }
     }
 
-    /** The task window or the process of {@code run} is gone. */
+    /** The task window {@code run} is gone. */
     public synchronized void closed(ProcessRun run) {
         mTasks.remove(run);
+    }
+
+    /** The process of {@code run} is gone, with all its task windows. */
+    public synchronized void ended(ProcessRun run) {
+        mTasks.keySet().removeIf(w -> w.process().equals(run.process()));
     }
 
     /** A control line {@code keyboard ...}; false when it is malformed. */

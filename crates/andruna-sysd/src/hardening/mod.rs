@@ -57,7 +57,9 @@ pub struct Hardening {
 struct App {
     package: String,
     look: Look,
-    indicator: Option<Indicator>,
+    /// Of each of its task windows, by the window manager's number: the
+    /// window and its indicator.
+    windows: HashMap<u64, (isize, Indicator)>,
 }
 
 impl Hardening {
@@ -78,21 +80,27 @@ impl Hardening {
     /// The app's process exists: its windows (and those of the processes
     /// in its job) are watched from now on.
     pub fn app_started(&self, package: &str, pid: u32, job: Option<Arc<PackageJob>>, look: Look) {
+        let mut apps = self.apps();
+        if apps.contains_key(&pid) {
+            // It gets a further window (ADR 0270).
+            self.watcher.expect(pid);
+            return;
+        }
         self.watcher.watch(package, pid, job);
-        self.apps().insert(
+        apps.insert(
             pid,
             App {
                 package: package.to_string(),
                 look,
-                indicator: None,
+                windows: HashMap::new(),
             },
         );
     }
 
-    /// The app reported its task window (`FromApp::Created`). Refused when
+    /// The app reported its task window `window` (`FromApp::Created`). Refused when
     /// the window is not a top-level window of the app's process: the
     /// handle comes from the app.
-    pub fn window_created(&self, pid: u32, hwnd: isize) -> io::Result<()> {
+    pub fn window_created(&self, pid: u32, window: u64, hwnd: isize) -> io::Result<()> {
         let mut apps = self.apps();
         let app = apps
             .get_mut(&pid)
@@ -106,20 +114,21 @@ impl Hardening {
         self.watcher.sanction(pid, hwnd);
         let click = self.on_location_click.clone();
         let name = app.package.clone();
-        app.indicator = Some(Indicator::start(
+        let indicator = Indicator::start(
             &app.package,
             pid,
             hwnd,
             app.look.clone(),
             Arc::new(move || click(&name)),
-        )?);
+        )?;
+        app.windows.insert(window, (hwnd, indicator));
         Ok(())
     }
 
     /// The location broker's report of a use by `package`.
     pub fn location_used(&self, package: &str, u: LocationUse) {
         for a in self.apps().values().filter(|a| a.package == package) {
-            if let Some(i) = &a.indicator {
+            for (_, i) in a.windows.values() {
                 i.location_used(u);
             }
         }
@@ -130,19 +139,26 @@ impl Hardening {
     pub fn set_look(&self, package: &str, look: Look) {
         for a in self.apps().values_mut().filter(|a| a.package == package) {
             a.look = look.clone();
-            if let Some(i) = &a.indicator {
+            for (_, i) in a.windows.values() {
                 i.set_look(look.clone());
             }
         }
     }
 
-    /// The task window of the process `pid` is gone (`FromApp::Destroyed`).
-    pub fn window_destroyed(&self, pid: u32) {
-        let indicator = self.apps().get_mut(&pid).and_then(|a| a.indicator.take());
+    /// The task window `window` of the process `pid` is gone
+    /// (`FromApp::Destroyed`).
+    pub fn window_destroyed(&self, pid: u32, window: u64) {
+        let gone = self
+            .apps()
+            .get_mut(&pid)
+            .and_then(|a| a.windows.remove(&window));
+        let Some((hwnd, indicator)) = gone else {
+            return;
+        };
         // Joined outside the lock: the indicator's thread may be in the
         // click handler.
         drop(indicator);
-        self.watcher.unsanction(pid);
+        self.watcher.unsanction(pid, hwnd);
     }
 
     /// The app's process `pid` ended.
@@ -162,7 +178,7 @@ impl Hardening {
         self.apps()
             .values()
             .filter(|a| a.package == package)
-            .find_map(|a| a.indicator.as_ref())
-            .map(Indicator::snapshot)
+            .find_map(|a| a.windows.values().next())
+            .map(|(_, i)| i.snapshot())
     }
 }

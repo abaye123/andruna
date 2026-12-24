@@ -4,10 +4,11 @@ use std::sync::mpsc;
 
 use super::*;
 use crate::dialogs::Dialogs;
+use crate::processes::ProcessKey;
 
 const APP: &str = "com.example.notes";
-fn app() -> ProcessKey {
-    ProcessKey::new(APP, APP)
+fn app() -> WindowKey {
+    WindowKey::first(ProcessKey::new(APP, APP))
 }
 
 const USER: Option<Source> = Some(Source {
@@ -267,7 +268,7 @@ fn every_app_the_drag_came_over_hears_its_end_once() {
     let f = Fixture::new("apps");
     let offer = text("t");
     let other = "com.example.notes:mail";
-    let second = ProcessKey::new(other, other);
+    let second = WindowKey::first(ProcessKey::new(other, other));
     assert!(!f.drags.is_over());
     assert!(f.drags.enter(&app(), USER, &offer, (0, 0)));
     assert!(f.drags.is_over());
@@ -304,7 +305,7 @@ fn what_is_over_one_window_does_not_reach_another() {
     let file = f.file("a.txt", "a");
     let offer = of(&[&file]);
     // Another window of the same app (ADR 0262).
-    let second = ProcessKey::new(APP, "com.example.notes:mail");
+    let second = WindowKey::first(ProcessKey::new(APP, "com.example.notes:mail"));
     assert!(f.drags.enter(&app(), USER, &offer, (0, 0)));
     assert!(matches!(f.step(), DragStep::Enter { .. }));
     // A late call of another window's drop target.
@@ -334,6 +335,7 @@ fn of_moves_in_a_row_the_last_is_sent() {
         drag: 1,
         package: APP.into(),
         process: APP.into(),
+        window: 1,
         step,
     };
     for s in [
@@ -369,7 +371,7 @@ impl Dragging {
 }
 
 impl Windows for Dragging {
-    fn start_drag(&self, process: &ProcessKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
+    fn start_drag(&self, process: &WindowKey, drag: u64, d: &OwnDrag) -> Option<(i32, i32)> {
         let n = drag - OWN_DRAG;
         self.0.lock().unwrap().push(format!("{process} starts {n}"));
         (d.device != 9).then_some(d.hot)
@@ -435,6 +437,7 @@ fn moves_are_joined_within_one_drag_only() {
         drag,
         package: APP.into(),
         process: process.into(),
+        window: 1,
         step,
     };
     let at = |x| DragStep::Move { x, y: 0 };

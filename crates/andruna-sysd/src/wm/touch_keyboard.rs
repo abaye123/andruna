@@ -14,7 +14,7 @@ use andruna_compositor::touch_keyboard::Cover;
 use andruna_ipc::window::ToApp;
 
 use super::{WindowManager, WindowNotice};
-use crate::processes::Run;
+use crate::task_windows::WindowRun;
 use crate::{info, warn};
 
 /// A window's last request: the process and its number.
@@ -35,10 +35,10 @@ impl Asked {
 }
 
 impl WindowManager {
-    /// The process `run` asks for the touch keyboard at its task window or
-    /// lets go of it. Requests come on threads of their own:
+    /// The app asks for the touch keyboard at its task window `run` or lets
+    /// go of it. Requests come on threads of their own:
     /// one that a later one (`asked`) overtook is dropped.
-    pub fn keyboard(&self, run: &Run, asked: u32, show: bool) {
+    pub fn keyboard(&self, run: &WindowRun, asked: u32, show: bool) {
         let Some(window) = self.window_of_run(run) else {
             return;
         };
@@ -69,11 +69,11 @@ impl WindowManager {
             .state()
             .tasks
             .get(&window)
-            .map(|t| (t.process.clone(), t.pid));
+            .filter(|t| t.pid.is_some())
+            .map(super::Task::run);
         // Without a process nobody listens yet; it hears of a keyboard that
         // is open with its first request.
-        if let Some((key, Some(pid))) = task {
-            let run = Run { key, pid };
+        if let Some(run) = task {
             info!(
                 "touch_keyboard",
                 package = run.package(),
@@ -91,6 +91,8 @@ impl WindowManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::processes::Run;
+    use crate::task_windows::FIRST_WINDOW;
     use crate::wm::broker::AppLink;
     use crate::wm::{TaskSpec, WindowOwner, WindowSettings};
     use andruna_ipc::window::FromApp;
@@ -101,8 +103,15 @@ mod tests {
     const APP: &str = "org.example.typing";
     const PID: u32 = 4242;
 
-    fn run(package: &str, pid: u32) -> Run {
-        Run::new(package, package, pid)
+    fn run(package: &str, pid: u32) -> WindowRun {
+        window(package, pid, FIRST_WINDOW)
+    }
+
+    fn window(package: &str, pid: u32, number: u32) -> WindowRun {
+        WindowRun {
+            run: Run::new(package, package, pid),
+            number,
+        }
     }
 
     /// Keeps the requests the app gets.
@@ -182,6 +191,43 @@ mod tests {
         told(5, true, 300);
         assert!(says(false, 0));
         told(5, false, 0);
+
+        // Its second window has a keyboard, and requests, of its own.
+        let second = window(APP, PID, 2);
+        wm.reserve(&second).unwrap();
+        let w2 = wm
+            .open_task(&TaskSpec {
+                package: APP.into(),
+                further: Some((PID, 2)),
+                ..Default::default()
+            })
+            .unwrap()
+            .window;
+        let link2 = Arc::new(Link(Mutex::default()));
+        wm.connect(w2, link2.clone()).unwrap();
+        let own2 = crate::sys::TestWindow::new().unwrap();
+        assert!(wm.app_message(
+            w2,
+            FromApp::Created {
+                hwnd: own2.0 as u64
+            }
+        ));
+        wm.keyboard(&second, 6, true);
+        wm.keyboard(&run(APP, PID), 7, false);
+        assert_eq!(*link2.0.lock().unwrap(), [(6, true)]);
+        assert_eq!(link.0.lock().unwrap().last(), Some(&(7, false)));
+        let shown = FromApp::Keyboard {
+            asked: 6,
+            visible: true,
+            bottom: 200,
+        };
+        assert!(wm.app_message(w2, shown));
+        let (visible, bottom) = (true, 200);
+        assert_eq!(
+            notices.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (second, 6, Cover { visible, bottom })
+        );
+
         assert!(!says(false, 7), "a hidden keyboard that covers something");
         assert!(notices.try_recv().is_err());
         wm.close_package(APP, None);

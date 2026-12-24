@@ -149,6 +149,7 @@ public final class SystemServer {
         s.put(UriGrantsManagerService.NAME, new UriGrantsManagerService(control, uriGrants));
         atm.setUriGrants(uriGrants);
         // Files and text dragged from Windows onto apps' windows (ADR 0241).
+        WindowSession.setActivityWindows(atm::windowOf);
         DragDrop drags = new DragDrop(packages, uriGrants, atm::record,
                 WindowSession::dropWindows);
         drags.start();
@@ -244,7 +245,29 @@ public final class SystemServer {
 
             @Override
             public void onWindowOpened(ProcessRun run, String activity) {
-                atm.inOrder(() -> am.windowOpened(run, activity));
+                atm.inOrder(() -> {
+                    // One the activities asked for, or a process's first.
+                    if (run.window != AppWindows.FIRST) {
+                        atm.windowOpened(run);
+                    } else {
+                        am.windowOpened(run, activity);
+                    }
+                });
+            }
+
+            @Override
+            public void onWindowRefused(ProcessRun run, String reason) {
+                atm.inOrder(() -> atm.windowRefused(run, reason));
+            }
+
+            @Override
+            public void onWindowClosed(ProcessRun run) {
+                atm.inOrder(() -> atm.windowClosed(run));
+            }
+
+            @Override
+            public void onTaskWindows(String packageName, boolean several) {
+                atm.setSeveralWindows(packageName, several);
             }
 
             @Override

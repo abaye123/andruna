@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.documents">
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <application android:label="Documents" android:hasCode="true">
+        <activity android:name=".HomeActivity" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".DocumentActivity"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <!-- A document each time it is started, whatever the flags say. -->
+        <activity android:name=".AlwaysActivity" android:documentLaunchMode="always"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <activity android:name=".PageActivity"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <!-- A task of its own, of which there is one. -->
+        <activity android:name=".OnlyActivity" android:launchMode="singleInstance"
+            android:taskAffinity="org.andruna.documents.only"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+    </application>
+</manifest>

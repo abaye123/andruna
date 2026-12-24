@@ -432,7 +432,9 @@ a process carries `<package> <process> <pid>` instead of the package
 3, services, receivers, providers and jobs run in the process their manifest
 names; `process-limits` and `process-memory` tell the system server what to
 keep. New lines are documented in fw's module comment and in Control.
-`<task>` is 1 until stage 9 gives a package more than one window.
+The words are those of the stages' designs. As built, a line names a run of
+a process (`<package> <process> <pid>`, ADR 0262) and `<pid>/<n>` a further
+window of it; there is no `<task>` (stage 9, ADR 0270).
 
 | Line | Direction | Meaning | Stage |
 | --- | --- | --- | --- |
@@ -449,6 +451,10 @@ keep. New lines are documented in fw's module comment and in Control.
 | `window-opened <package> <pid> <activity\|->` | to the system server | A running process got a window: launch the activity there | 6 |
 | `process-state <package> <pid> <state>` | to sysd | For the idle timeout, efficiency mode and the manager | 8 |
 | `memory <low\|normal>` | to the system server | Windows' notification | 8 |
+| `task-windows <package> <one\|several>` | to the system server | The user's choice, before the package's start and its first window | 9 |
+| `open-window <run>` | to sysd | A task needs the window `<pid>/<n>`; `window-opened` or `window-refused` answers | 9 |
+| `window-refused <run> <reason>` | to the system server | It does not come: the task shares a window | 9 |
+| `task-title <run> <label hex\|-> <icon base64\|->` | to sysd | What the task's `TaskDescription` says | 9 |
 
 Other protocols: the host protocol gets `ToHost::Window` (stage 6). The
 window protocol does not change before stage 9, where a window needs an id
@@ -988,6 +994,10 @@ Findings and corrections:
   app's compositor connection take a window id. App-owned only. Until
   then such tasks share the package's window.
 - Closes "App-owned windows: one window per app" for task windows.
+- Built: [ADR 0270](../decisions/0270-several-windows-per-app.md).
+  `AppWindows.java` chooses the window, `task_windows.rs` and
+  `wm/task_windows_of.rs` have sysd's side, andruna-app's `task_windows.rs`
+  the connections. The guest test is `several_windows`.
 
 ### Stage 10: Processes of one package
 
@@ -1005,7 +1015,7 @@ Each stage edits the entries it closes in
 
 | Entry | Resolved by | Deferred |
 | --- | --- | --- |
-| Started services and activity stacks (later "Activity stacks started at once"; closed) | 1, 3 | Other tasks of a package share its window until 9 |
+| Started services and activity stacks (later "Activity stacks started at once"; closed) | 1, 3 | Other tasks of a package shared its window until 9 |
 | Starting activities | 1, 3, 4 | |
 | Background processes (closed; the rest is "Broadcast options") | 6, 7, 8 | Broadcast options beyond the two named in 7 |
 | App services without process priorities (closed; "Isolated services" and "Background start rules, the rest") | 7, 8 | Isolated instances, to 10 |

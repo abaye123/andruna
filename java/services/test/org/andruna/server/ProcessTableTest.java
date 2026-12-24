@@ -59,7 +59,15 @@ public final class ProcessTableTest {
         same(r.words(), "a.b a.b:push 7", "words");
         same(r.equals(new ProcessRun(k, 7)), true, "same run");
         same(r.equals(new ProcessRun(k, 8)), false, "another run");
-        for (String bad : new String[] {"window a.b 7", "window a.b a.b x", "window"}) {
+        ProcessRun w = ProcessRun.parse("window a.b a.b:push 7/3 1".split(" "), 1);
+        same(w.words(), "a.b a.b:push 7/3", "the words of another window");
+        same(w.equals(r), false, "another window");
+        same(w.process().equals(r), true, "of the same run");
+        same(w.anyRun().equals(ProcessRun.parse("w a.b a.b:push 8/3".split(" "), 1).anyRun()),
+                true, "the same window of the next run");
+        for (String bad : new String[] {"window a.b 7", "window a.b a.b x", "window",
+                "window a.b a.b 7/", "window a.b a.b 7/1", "window a.b a.b 7/x",
+                "window a.b a.b /2"}) {
             try {
                 ProcessRun.parse(bad.split(" "), 1);
             } catch (NumberFormatException e) {

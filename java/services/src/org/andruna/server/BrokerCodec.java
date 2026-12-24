@@ -21,7 +21,7 @@ import java.util.Objects;
  * a {@code u8} flag and the value.
  */
 public final class BrokerCodec {
-    public static final int VERSION = 2;
+    public static final int VERSION = 3;
     public static final int PART_HEADER = 9;
     public static final int PART_BODY = 60 * 1024;
     public static final int MAX_MESSAGE = 64 * 1024 * 1024;
@@ -636,6 +636,8 @@ public final class BrokerCodec {
         public long drag;
         /** DRAG: the process whose window it is over. */
         public String process;
+        /** The number of that process's window (ADR 0270). */
+        public int window = 1;
         public int x;
         public int y;
         public int device;
@@ -789,10 +791,10 @@ public final class BrokerCodec {
                     PASSWORDS_REPLY, CONTACTS_REPLY, MEDIA_REPLY, NSD_REPLY, NSD_EVENT, NFC_REPLY,
                     NFC_EVENT, SPEECH_REPLY, WIFI_REPLY, WIFI_EVENT ->
                     w.bytes(m.data);
-            case ACCESSIBILITY -> w.str(m.name).u32(m.request).bytes(m.data);
+            case ACCESSIBILITY -> w.str(m.name).u32(m.request).u32(m.window).bytes(m.data);
+            case ACCESSIBILITY_UPDATE -> w.caller(m.caller).u32(m.window).bytes(m.data);
             case SCREEN_READER -> w.bool(m.flag);
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH, WIFI,
-                    ACCESSIBILITY_UPDATE ->
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH, WIFI ->
                     w.caller(m.caller).bytes(m.data);
             case ACCOUNTS_CHANGED, PASSWORDS_CHANGED, CONTACTS_CHANGED, MEDIA_CHANGED -> { }
             case PERM_REQUEST -> w.caller(m.caller).strs(m.permissions);
@@ -821,7 +823,7 @@ public final class BrokerCodec {
             case INSTALL_ABANDON, SHARE_ABANDON -> w.caller(m.caller).u32(m.request);
             case TAKE_PICTURE -> w.caller(m.caller);
             case DRAG_ACCEPT -> w.caller(m.caller).u64(m.drag).bool(m.flag);
-            case DRAG_START -> w.caller(m.caller).str(m.process).u64(m.drag).u64(m.device).u64(m.pointer)
+            case DRAG_START -> w.caller(m.caller).str(m.process).u32(m.window).u64(m.drag).u64(m.device).u64(m.pointer)
                     .u64(m.shadow).u64(m.x).u64(m.y).u32(m.perMille);
             case DRAG_FINISH -> w.caller(m.caller).u64(m.drag);
             case DRAG_STARTED -> {
@@ -831,7 +833,7 @@ public final class BrokerCodec {
                 }
             }
             case DRAG -> {
-                w.u64(m.drag).str(m.name).str(m.process).u8(m.action);
+                w.u64(m.drag).str(m.name).str(m.process).u32(m.window).u8(m.action);
                 if (m.action == DRAG_ENTER || m.action == DRAG_MOVE || m.action == DRAG_DROP) {
                     w.u64(m.x).u64(m.y);
                 }
@@ -1183,11 +1185,16 @@ public final class BrokerCodec {
             case ACCESSIBILITY -> {
                 m.name = r.str();
                 m.request = r.u32();
+                m.window = (int) r.u32();
+                m.data = r.bytes();
+            }
+            case ACCESSIBILITY_UPDATE -> {
+                m.caller = r.caller();
+                m.window = (int) r.u32();
                 m.data = r.bytes();
             }
             case SCREEN_READER -> m.flag = r.bool();
-            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH, WIFI,
-                    ACCESSIBILITY_UPDATE -> {
+            case BLUETOOTH, SENSOR, ACCOUNT, PASSWORDS, CONTACTS, MEDIA, NSD, NFC, SPEECH, WIFI -> {
                 m.caller = r.caller();
                 m.data = r.bytes();
             }
@@ -1262,6 +1269,7 @@ public final class BrokerCodec {
             case DRAG_START -> {
                 m.caller = r.caller();
                 m.process = r.str();
+                m.window = r.size();
                 m.drag = r.u64();
                 m.device = r.pixel();
                 m.pointer = r.pixel();
@@ -1285,6 +1293,7 @@ public final class BrokerCodec {
                 m.drag = r.u64();
                 m.name = r.str();
                 m.process = r.str();
+                m.window = r.size();
                 m.action = r.u8();
                 if (m.action < DRAG_ENTER || m.action > DRAG_END) {
                     throw new DecodeException("drag step " + m.action);

@@ -38,6 +38,10 @@ pub struct Bounds {
     /// they show, as the view's window is above all composed content.
     #[serde(default)]
     pub holes: Vec<[i32; 4]>,
+    /// The number of the process's task window the view is in (ADR 0270);
+    /// 0 when no window shows it.
+    #[serde(default)]
+    pub window: u32,
 }
 
 fn yes() -> bool {
@@ -647,6 +651,7 @@ mod tests {
                     clip: None,
                     main: true,
                     holes: Vec::new(),
+                    window: 0,
                 },
                 settings: Settings {
                     javascript: true,

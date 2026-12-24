@@ -1,8 +1,8 @@
 //! The accessibility tree of app-owned windows between the app's process,
 //! which answers Windows' UI Automation, and the system server's
 //! `accessibility` service (ADR 0269). sysd passes the app's requests on
-//! with the package and process they came from, and the service's answers
-//! to the windows of that process only; it keeps none of either. It also
+//! with the package, process and window they came from, and the service's
+//! answers to that window only; it keeps none of either. It also
 //! tells the service whether a screen reader runs in Windows.
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -77,12 +77,13 @@ impl Accessibility {
     }
 
     /// A checked request ([`andruna_ipc::window::FromApp::validate`]) of
-    /// the process `pid` of `package`.
-    pub fn request(&self, package: String, pid: u32, request: Secret) {
+    /// the process `pid` of `package`, from its task window `window`.
+    pub fn request(&self, package: String, pid: u32, window: u32, request: Secret) {
         if let Some(sink) = self.sink() {
             sink(Notice::Accessibility {
                 package,
                 pid,
+                window,
                 request,
             });
         }
@@ -177,15 +178,26 @@ mod tests {
     fn a_request_goes_with_its_process() {
         let a = Accessibility::default();
         let got: Arc<Mutex<Vec<Notice>>> = Arc::default();
-        a.request("org.example.a".into(), 7, Secret::new(vec![2, 1, 0, 0, 0]));
+        a.request(
+            "org.example.a".into(),
+            7,
+            2,
+            Secret::new(vec![2, 1, 0, 0, 0]),
+        );
         let g = got.clone();
         *a.sink.lock().unwrap() = Some(Arc::new(move |n| g.lock().unwrap().push(n)));
-        a.request("org.example.a".into(), 7, Secret::new(vec![2, 1, 0, 0, 0]));
+        a.request(
+            "org.example.a".into(),
+            7,
+            2,
+            Secret::new(vec![2, 1, 0, 0, 0]),
+        );
         assert_eq!(
             *got.lock().unwrap(),
             [Notice::Accessibility {
                 package: "org.example.a".into(),
                 pid: 7,
+                window: 2,
                 request: Secret::new(vec![2, 1, 0, 0, 0]),
             }]
         );

@@ -26,12 +26,15 @@
 //! its connections itself at all times: a thread's Choreographer opens one
 //! connection and keeps it, while windows open and close (ADR 0187, stage
 //! 6). While there is a window the vsyncs are the compositor clock's at the
-//! rate of the window's display ([`follow_window`]), else the timer's
+//! rate of the window's display ([`follow_window`]; with several windows the
+//! fastest of their displays, ADR 0270), else the timer's
 //! ([`window_gone`]). Only with sysd's compositor is the connection opened
 //! on the window channel. [`check`] opens a connection the same way and
 //! waits for vsyncs (`andruna-app --window-host --check-display-events`).
 
+use std::collections::BTreeMap;
 use std::os::windows::io::OwnedHandle;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -50,15 +53,33 @@ const REGISTERED_MODE_CHANGES: u32 = 1 << 0;
 /// process's window is there, else from this process's own server.
 /// `flags`: the receiver's `EventRegistration` bits.
 fn open_handle(flags: u32) -> Result<OwnedHandle, Errno> {
-    crate::sysd_compositor()
+    crate::task_windows::sysd_compositor()
         .and_then(|c| c.open_display_events(OPEN_WAIT))
         .map_or_else(|| open_local(flags), Ok)
 }
 
-/// The clock of the process's own server; `None` until a window set it:
-/// the timer.
-static CLOCK: Mutex<Option<Clock>> = Mutex::new(None);
+/// The displays of the process's own windows, by window; without one the
+/// process's server runs from the timer.
+static CLOCKS: Mutex<BTreeMap<u64, Clock>> = Mutex::new(BTreeMap::new());
 static SERVER: OnceLock<Option<DisplayEventServer>> = OnceLock::new();
+
+/// The clock for windows on the displays `clocks`: a thread has one
+/// Choreographer for all of them, so the fastest display's, and no window
+/// draws at less than its own rate. A rate that is not known counts as the
+/// slowest.
+fn clock_for(clocks: &BTreeMap<u64, Clock>) -> Clock {
+    let period = |c: &Clock| match c {
+        Clock::Display {
+            period_ns: Some(p), ..
+        } => *p,
+        _ => i64::MAX,
+    };
+    clocks
+        .values()
+        .copied()
+        .min_by_key(period)
+        .unwrap_or_else(timer)
+}
 
 fn timer() -> Clock {
     Clock::Timer(andruna_compositor::vsync::primary_period_ns())
@@ -69,17 +90,22 @@ fn timer() -> Clock {
 fn local_server() -> Option<&'static DisplayEventServer> {
     SERVER
         .get_or_init(|| {
-            let g = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
-            DisplayEventServer::start_with(g.unwrap_or_else(timer)).ok()
+            let g = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+            DisplayEventServer::start_with(clock_for(&g)).ok()
         })
         .as_ref()
 }
 
-fn follow(clock: Clock) {
+/// `window` is on the display `clock` stands for, or gone (`None`).
+fn follow(window: u64, clock: Option<Clock>) {
     // Held while the server is told, so the last clock set is the one it
     // has. A server that starts meanwhile reads it under the same lock.
-    let mut g = CLOCK.lock().unwrap_or_else(|e| e.into_inner());
-    *g = Some(clock);
+    let mut g = CLOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    match clock {
+        Some(c) => g.insert(window, c),
+        None => g.remove(&window),
+    };
+    let clock = clock_for(&g);
     if let Some(Some(s)) = SERVER.get() {
         s.follow(clock);
         return;
@@ -92,15 +118,22 @@ fn follow(clock: Clock) {
     }
 }
 
-/// The process's own window is on the display `target` with the refresh
-/// period `period_ns`.
-pub(crate) fn follow_window(target: Option<TargetId>, period_ns: Option<i64>) {
-    follow(Clock::Display { target, period_ns });
+/// A key for [`follow_window`] no other window of the process has.
+pub(crate) fn new_window() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// The process's own window is gone: the connections go on from the timer.
-pub(crate) fn window_gone() {
-    follow(timer());
+/// The process's own window `window` is on the display `target` with the
+/// refresh period `period_ns`.
+pub(crate) fn follow_window(window: u64, target: Option<TargetId>, period_ns: Option<i64>) {
+    follow(window, Some(Clock::Display { target, period_ns }));
+}
+
+/// The process's own window `window` is gone: the connections go on from
+/// the displays of the others, or from the timer.
+pub(crate) fn window_gone(window: u64) {
+    follow(window, None);
 }
 
 /// A connection to [`local_server`]: the app's end.
@@ -233,9 +266,18 @@ mod tests {
                 }
             }
         };
-        follow_window(None, Some(11_111_111));
+        let (a, b) = (new_window(), new_window());
+        assert_ne!(a, b);
+        follow_window(a, None, Some(11_111_111));
         assert_eq!(next(), 11_111_111);
-        window_gone();
+        // Two windows: the faster display, until its window is gone.
+        follow_window(b, None, Some(8_333_333));
+        assert_eq!(next(), 8_333_333);
+        follow_window(a, None, Some(11_111_111));
+        assert_eq!(next(), 8_333_333);
+        window_gone(b);
+        assert_eq!(next(), 11_111_111);
+        window_gone(a);
         assert_eq!(next(), andruna_compositor::vsync::primary_period_ns());
     }
 }

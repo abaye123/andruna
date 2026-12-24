@@ -6,8 +6,9 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * The apps' task windows as sysd announced them (ADR 0085): one per
- * process that has one, by its {@link ProcessRun} (ADR 0262), with the compositor surface sysd handed to the app's process
+ * The apps' task windows as sysd announced them (ADR 0085): one or
+ * more per process that has any, by their {@link ProcessRun} (ADR 0262, ADR
+ * 0270), with the compositor surface sysd handed to the app's process
  * and the window's frame and density. The frame is the app's window,
  * below the task window's title bar: it has no insets (ADR 0163). Control
  * lines:
@@ -61,7 +62,8 @@ public final class TaskWindows {
         }
     }
 
-    private final Map<ProcessKey, Window> mWindows = new HashMap<>();
+    /** By window, whichever run of its process it is of. */
+    private final Map<ProcessRun, Window> mWindows = new HashMap<>();
     private final Map<Long, Long> mInputReplies = new HashMap<>();
     private final java.util.Set<Long> mAbandoned = new java.util.HashSet<>();
     private long mNextToken = 1;
@@ -86,7 +88,7 @@ public final class TaskWindows {
                     if (win.width <= 0 || win.height <= 0 || win.density <= 0) {
                         return false;
                     }
-                    Window old = mWindows.put(win.run.key, win);
+                    Window old = mWindows.put(win.run.anyRun(), win);
                     Slog.i(TAG, "task window: " + win);
                     notifyAll();
                     if (old != null && !old.run.equals(win.run)) {
@@ -103,7 +105,7 @@ public final class TaskWindows {
                     }
                     Window old = get(ProcessRun.parse(w, 1));
                     if (old != null) {
-                        mWindows.remove(old.run.key);
+                        mWindows.remove(old.run.anyRun());
                         closed(old);
                     }
                     notifyAll();
@@ -247,23 +249,24 @@ public final class TaskWindows {
 
     /** The task window of {@code run}, or null (headless, also for a null run). */
     public synchronized Window get(ProcessRun run) {
-        Window w = run != null ? mWindows.get(run.key) : null;
+        Window w = run != null ? mWindows.get(run.anyRun()) : null;
         return w != null && w.run.equals(run) ? w : null;
     }
 
-    /** The task window of the process {@code pid}, or null. */
+    /** The first task window of the process {@code pid}, or null. */
     public synchronized Window of(int pid) {
+        Window first = null;
         for (Window w : mWindows.values()) {
-            if (w.run.pid == pid) {
-                return w;
+            if (w.run.pid == pid && (first == null || w.run.window < first.run.window)) {
+                first = w;
             }
         }
-        return null;
+        return first;
     }
 
-    /** The task window of {@code key}'s process, whichever run it is, or null. */
-    public synchronized Window current(ProcessKey key) {
-        return mWindows.get(key);
+    /** The task window {@code run}, whichever run of its process it is of, or null. */
+    public synchronized Window current(ProcessRun run) {
+        return mWindows.get(run.anyRun());
     }
 
     /**

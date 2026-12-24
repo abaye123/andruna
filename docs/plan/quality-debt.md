@@ -194,7 +194,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   stage says nothing about typing there. Proper: the background driver's
   focus, tap, keys and text, as `crates/andruna-sysd/tests/common/
   keyboard.rs` does. (xtask/src/app_sweep.rs, ADR 0164, ADR 0172)
-- **App-owned windows: one window per app** - the broker keeps one
+- **App-owned windows: only task windows** - the broker keeps one
   checked window handle per task window; the dialogs and WebView hosts an
   app creates are not reported, so sysd's list of an app's windows (for
   toasts, focus and the window watcher) has only the task window.
@@ -2532,6 +2532,27 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Narrator that crashed** leaves its running flag in the registry, and
   accessibility stays on until it starts and ends again. Proper: look for its
   process. (crates/andruna-sysd/src/wm/accessibility.rs)
+
+## Several windows per app (ADR 0270)
+
+- **A task's icon only as a picture** - `TaskDescription` with a resource id or
+  an icon file shows the app's icon. Proper: load it from the app's resources
+  in the system server. (java/services TaskTitles.java)
+- **The user's choice is read at a start** - turning several windows on counts
+  from the app's next start, as sysd sends `task-windows` with it. Proper: send
+  the line when the settings file changes.
+  (crates/andruna-sysd/src/supervisor.rs)
+- **A document's place is not its own** - the second window open at a time
+  opens where the second one was last, whatever it shows, and an app's windows
+  do not come back together after a restart.
+  (crates/andruna-sysd/src/wm/placements.rs)
+- **A window that the app destroys itself** - native code that calls
+  `DestroyWindow` on a task window takes its picture away, and the system
+  server goes on counting the window. Proper: sysd treats it as the user's
+  close. (crates/andruna-sysd/src/wm/mod.rs `Event::Destroyed`)
+- **`setLaunchBounds` is ignored** - a new window opens at the app's size, not
+  at the bounds the app asked for. (java/services
+  ActivityTaskManagerService.java)
 
 ## Google services
 

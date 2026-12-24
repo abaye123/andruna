@@ -31,6 +31,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 
 /**
  * Windows' assistive technology as Android's one accessibility service
@@ -44,6 +45,10 @@ import java.util.Map;
  * Windows, or while a UI Automation client listens to its window; touch
  * exploration only while a screen reader runs. Otherwise the process has no
  * connection and sends no events.
+ *
+ * <p>A process can have several task windows (ADR 0270). Each is asked for by
+ * itself, and hears only of what is in it; that accessibility is on is one
+ * state for the process, as its AccessibilityManager is.
  *
  * <p>Everything is kept per process run ({@link ProcessRun}). Calls into
  * apps are one way: an app that does not answer keeps nothing waiting but
@@ -65,7 +70,7 @@ final class AccessibilityBridge {
     /** The most windows, and AccessibilityManagers, of one process. */
     private static final int MAX_WINDOWS = 64;
     private static final int MAX_CLIENTS = 16;
-    /** The most events of one process on their way to its window. */
+    /** The most events of one task window on their way to it. */
     private static final int MAX_TOLD = 64;
     /** The most requests of one process that wait for it to register. */
     private static final int MAX_WAITING = 32;
@@ -96,6 +101,8 @@ final class AccessibilityBridge {
         final int uid;
         final IBinder window;
         final IAccessibilityInteractionConnection connection;
+        /** The task window it is in; null until the window service knows. */
+        private ProcessRun task;
         /** Its nodes are asked for one by one. */
         boolean alone;
 
@@ -107,6 +114,28 @@ final class AccessibilityBridge {
             this.window = window;
             this.connection = connection;
         }
+
+        /** The task window it is in; the process's first one while that is not known. */
+        ProcessRun task() {
+            if (task == null) {
+                task = WindowSession.taskWindowOf(window);
+            }
+            return task != null && task.process().equals(run) ? task : run;
+        }
+    }
+
+    /** One task window of a process, for a UI Automation client that listens to it. */
+    private static final class Screen {
+        final ProcessRun run;
+        /** Changes not told yet: the key's kind, window and node. */
+        final Map<Change, Boolean> changes = new LinkedHashMap<>();
+        boolean flushing;
+        /** Events posted and not sent. */
+        int told;
+
+        Screen(ProcessRun run) {
+            this.run = run;
+        }
     }
 
     /** One process with an AccessibilityManager. */
@@ -115,16 +144,11 @@ final class AccessibilityBridge {
         /** -1 until its AccessibilityManager comes. */
         int uid = -1;
         final Map<IBinder, IAccessibilityManagerClient> clients = new HashMap<>();
-        /** A UI Automation client listens to its window. */
-        boolean listening;
+        /** The task windows a UI Automation client listens to, by number. */
+        final Map<Integer, Screen> listening = new TreeMap<>();
         /** The state flags its clients were told. */
         int state;
         int pending;
-        /** Changes not told yet: the key's kind, window and node. */
-        final Map<Change, Boolean> changes = new LinkedHashMap<>();
-        boolean flushing;
-        /** Events posted and not sent. */
-        int told;
 
         App(ProcessRun run) {
             this.run = run;
@@ -156,13 +180,16 @@ final class AccessibilityBridge {
     /** A question to a window. */
     private static final class Pending {
         final App app;
+        /** The task window whose client asks. */
+        final ProcessRun task;
         final AccessibilityWire.Request request;
         final int window;
         /** Asked again without the nodes below. */
         boolean again;
 
-        Pending(App app, AccessibilityWire.Request request, int window) {
+        Pending(App app, ProcessRun task, AccessibilityWire.Request request, int window) {
             this.app = app;
+            this.task = task;
             this.request = request;
             this.window = window;
         }
@@ -191,7 +218,20 @@ final class AccessibilityBridge {
                 mEarly.ended(pid);
             }
         });
+        mControl.setWindowClosedListener(this::windowClosed);
         Broker.addStandingListener(this::notice);
+    }
+
+    /** The task window {@code run} is gone, and with it whoever listened to it. */
+    private void windowClosed(ProcessRun run) {
+        synchronized (mLock) {
+            mEarly.closed(run.pid, run.window);
+            App a = mApps.get(run.pid);
+            if (a != null && a.run.equals(run.process())
+                    && a.listening.remove(run.window) != null) {
+                updateLocked(a);
+            }
+        }
     }
 
     /** Started when the first request or event comes, not before. */
@@ -224,8 +264,9 @@ final class AccessibilityBridge {
             }
             String pkg = m.name;
             int pid = (int) m.request;
+            int window = m.window;
             long until = SystemClock.uptimeMillis() + CONNECT_MS;
-            handler().post(() -> request(pkg, pid, q, until));
+            handler().post(() -> request(pkg, pid, window, q, until));
         }
     }
 
@@ -233,7 +274,7 @@ final class AccessibilityBridge {
 
     private int stateLocked(App a) {
         int s = 0;
-        if (mScreenReader || a.listening) {
+        if (mScreenReader || !a.listening.isEmpty()) {
             s |= AccessibilityManager.STATE_FLAG_ACCESSIBILITY_ENABLED;
         }
         if (mScreenReader) {
@@ -295,7 +336,9 @@ final class AccessibilityBridge {
             // Those that ended before their AccessibilityManager came.
             mApps.values().removeIf(x -> !x.run.equals(mControl.runs().of(x.run.pid)));
             a = new App(run);
-            a.listening = mEarly.take(run);
+            for (int window : mEarly.take(run)) {
+                a.listening.put(window, new Screen(run.inWindow(window)));
+            }
             a.state = stateLocked(a);
             mApps.put(run.pid, a);
         }
@@ -428,7 +471,9 @@ final class AccessibilityBridge {
             }
             return -1;
         }
-        windowsChanged(run);
+        synchronized (mLock) {
+            windowsChangedLocked(c.task());
+        }
         return c.id;
     }
 
@@ -442,33 +487,33 @@ final class AccessibilityBridge {
                 Connection c = mConnections.valueAt(i);
                 if (c.run.equals(run) && c.window.equals(window)) {
                     mConnections.removeAt(i);
+                    windowsChangedLocked(c.task());
                 }
             }
         }
-        windowsChanged(run);
     }
 
-    private void windowsChanged(ProcessRun run) {
-        synchronized (mLock) {
-            App a = mApps.get(run.pid);
-            if (a == null || !a.run.equals(run) || !a.listening) {
-                return;
-            }
-            changeLocked(a, new Change(AccessibilityWire.WINDOWS_CHANGED, -1, 0));
+    private void windowsChangedLocked(ProcessRun task) {
+        App a = mApps.get(task.pid);
+        Screen s = a != null && a.run.equals(task.process()) ? a.listening.get(task.window) : null;
+        if (s != null) {
+            changeLocked(s, new Change(AccessibilityWire.WINDOWS_CHANGED, -1, 0));
         }
     }
 
     // Requests.
 
-    private void request(String pkg, int pid, AccessibilityWire.Request q, long until) {
+    /** The request {@code q} of the task window {@code number} of a process. */
+    private void request(String pkg, int pid, int number, AccessibilityWire.Request q,
+            long until) {
         if (q.op == AccessibilityWire.LISTEN) {
-            listen(pkg, pid, q.on);
+            listen(pkg, pid, number, q.on);
             return;
         }
         ProcessRun run = mControl.runs().of(pid);
         if (run == null) {
             // The process did not attach yet, or ended.
-            again(pkg, pid, q, until);
+            again(pkg, pid, number, q, until);
             return;
         }
         if (!run.key.packageName.equals(pkg)) {
@@ -479,30 +524,31 @@ final class AccessibilityBridge {
         synchronized (mLock) {
             a = appLocked(run);
         }
+        ProcessRun task = run.inWindow(number);
         switch (q.op) {
             case AccessibilityWire.WINDOWS -> {
-                List<AccessibilityWire.Window> windows = windows(a, !late(until));
+                List<AccessibilityWire.Window> windows = windows(task, !late(until));
                 if (windows == null) {
-                    again(pkg, pid, q, until);
+                    again(pkg, pid, number, q, until);
                 } else {
-                    send(a, AccessibilityWire.windows(q.seq, windows));
+                    send(a, task, AccessibilityWire.windows(q.seq, windows));
                 }
             }
             case AccessibilityWire.FOCUS -> {
-                List<AccessibilityWire.Window> windows = windows(a, !late(until));
+                List<AccessibilityWire.Window> windows = windows(task, !late(until));
                 if (windows == null) {
-                    again(pkg, pid, q, until);
+                    again(pkg, pid, number, q, until);
                     return;
                 }
                 for (AccessibilityWire.Window w : windows) {
                     if (w.focused) {
-                        ask(a, w.id, q);
+                        ask(a, task, w.id, q);
                         return;
                     }
                 }
-                send(a, AccessibilityWire.focus(q.seq, -1, List.of()));
+                send(a, task, AccessibilityWire.focus(q.seq, -1, List.of()));
             }
-            default -> ask(a, q.window, q);
+            default -> ask(a, task, q.window, q);
         }
     }
 
@@ -510,16 +556,20 @@ final class AccessibilityBridge {
      * Said once, when the first client looks or the last one left, so it
      * is kept for a process that did not attach yet.
      */
-    private void listen(String pkg, int pid, boolean on) {
+    private void listen(String pkg, int pid, int window, boolean on) {
         synchronized (mLock) {
             // Under the lock: a process that attaches after this look makes
             // its entry, and takes what is kept, after it too.
             ProcessRun run = mControl.runs().of(pid);
             if (run == null) {
-                mEarly.listen(pkg, pid, on);
+                mEarly.listen(pkg, pid, window, on);
             } else if (run.key.packageName.equals(pkg)) {
                 App a = appLocked(run);
-                a.listening = on;
+                if (!on) {
+                    a.listening.remove(window);
+                } else if (!a.listening.containsKey(window)) {
+                    a.listening.put(window, new Screen(run.inWindow(window)));
+                }
                 updateLocked(a);
             } else {
                 Slog.w(TAG, "a request of " + pkg + " names the process " + run);
@@ -531,7 +581,8 @@ final class AccessibilityBridge {
         return SystemClock.uptimeMillis() >= until;
     }
 
-    private void again(String pkg, int pid, AccessibilityWire.Request q, long until) {
+    private void again(String pkg, int pid, int number, AccessibilityWire.Request q,
+            long until) {
         int waiting = mWaiting.getOrDefault(pid, 0);
         if (late(until) || waiting >= MAX_WAITING) {
             return;
@@ -541,28 +592,28 @@ final class AccessibilityBridge {
             if (mWaiting.merge(pid, -1, Integer::sum) <= 0) {
                 mWaiting.remove(pid);
             }
-            request(pkg, pid, q, until);
+            request(pkg, pid, number, q, until);
         }, CONNECT_POLL_MS);
     }
 
     /**
-     * The process's shown windows, top first, down to one that is modal:
+     * The shown windows in {@code run}, top first, down to one that is modal:
      * Android tells a service no window below it either. Null when
      * {@code all} and one has not registered yet.
      */
-    private List<AccessibilityWire.Window> windows(App a, boolean all) {
+    private List<AccessibilityWire.Window> windows(ProcessRun run, boolean all) {
         List<AccessibilityWire.Window> out = new ArrayList<>();
-        TaskWindows.Window task = TaskWindows.INSTANCE.current(a.run.key);
-        if (task == null || !task.run.equals(a.run)) {
+        TaskWindows.Window task = TaskWindows.INSTANCE.get(run);
+        if (task == null) {
             return out;
         }
         boolean focused = false;
-        for (WindowSession.Shown s : WindowSession.shownWindows(a.run, task)) {
+        for (WindowSession.Shown s : WindowSession.shownWindows(run, task)) {
             Connection c = null;
             synchronized (mLock) {
                 for (int i = 0; i < mConnections.size() && c == null; i++) {
                     Connection x = mConnections.valueAt(i);
-                    if (x.run.equals(a.run) && x.window.equals(s.window)) {
+                    if (x.run.equals(run.process()) && x.window.equals(s.window)) {
                         c = x;
                     }
                 }
@@ -592,14 +643,17 @@ final class AccessibilityBridge {
         return out;
     }
 
-    /** Asks the window {@code window}, which answers {@link #mCallback}. */
-    private void ask(App a, int window, AccessibilityWire.Request q) {
+    /**
+     * Asks the window {@code window}, which answers {@link #mCallback}, for
+     * the task window {@code task} it is in.
+     */
+    private void ask(App a, ProcessRun task, int window, AccessibilityWire.Request q) {
         Connection c;
         int id = 0;
         int flags = FETCH;
         synchronized (mLock) {
             c = mConnections.get(window);
-            if (c != null && !c.run.equals(a.run)) {
+            if (c != null && !c.task().equals(task)) {
                 c = null;
             }
             if (c != null) {
@@ -612,7 +666,7 @@ final class AccessibilityBridge {
                     flags &= ~AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID;
                 }
                 id = mNextInteraction++;
-                mPending.put(id, new Pending(a, q, window));
+                mPending.put(id, new Pending(a, task, q, window));
             }
             if (mScreenReader) {
                 // Views marked for assistive technology only.
@@ -620,7 +674,7 @@ final class AccessibilityBridge {
             }
         }
         if (c == null) {
-            gone(a, window, q);
+            gone(a, task, window, q);
             return;
         }
         int interaction = id;
@@ -649,7 +703,7 @@ final class AccessibilityBridge {
             }
         } catch (RemoteException e) {
             if (take(id) != null) {
-                gone(a, window, q);
+                gone(a, task, window, q);
             }
         }
     }
@@ -676,8 +730,8 @@ final class AccessibilityBridge {
     }
 
     /** The answer of a window that is not there. */
-    private void gone(App a, int window, AccessibilityWire.Request q) {
-        send(a, switch (q.op) {
+    private void gone(App a, ProcessRun task, int window, AccessibilityWire.Request q) {
+        send(a, task, switch (q.op) {
             case AccessibilityWire.NODES -> AccessibilityWire.nodes(q.seq, window, List.of());
             case AccessibilityWire.FOCUS -> AccessibilityWire.focus(q.seq, -1, List.of());
             default -> AccessibilityWire.acted(q.seq, false);
@@ -784,7 +838,7 @@ final class AccessibilityBridge {
             Pending p = answered(interactionId, getCallingUid(), true);
             if (p != null) {
                 handler().post(() ->
-                        send(p.app, AccessibilityWire.acted(p.request.seq, succeeded)));
+                        send(p.app, p.task, AccessibilityWire.acted(p.request.seq, succeeded)));
             }
         }
 
@@ -798,7 +852,7 @@ final class AccessibilityBridge {
     };
 
     private void found(Pending p, List<AccessibilityNodeInfo> infos) {
-        TaskWindows.Window task = TaskWindows.INSTANCE.current(p.app.run.key);
+        TaskWindows.Window task = TaskWindows.INSTANCE.get(p.task);
         List<AccessibilityWire.Node> out = new ArrayList<>();
         for (AccessibilityNodeInfo info : infos) {
             if (info == null) {
@@ -821,9 +875,9 @@ final class AccessibilityBridge {
             }
         }
         if (p.request.op == AccessibilityWire.FOCUS) {
-            send(p.app, AccessibilityWire.focus(p.request.seq, p.window, out));
+            send(p.app, p.task, AccessibilityWire.focus(p.request.seq, p.window, out));
         } else {
-            send(p.app, AccessibilityWire.nodes(p.request.seq, p.window, out));
+            send(p.app, p.task, AccessibilityWire.nodes(p.request.seq, p.window, out));
         }
     }
 
@@ -985,63 +1039,98 @@ final class AccessibilityBridge {
             return;
         }
         int type = e.getEventType();
+        boolean said = type == AccessibilityEvent.TYPE_ANNOUNCEMENT
+                || type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED;
+        ProcessRun front = said ? front(uid) : null;
         synchronized (mLock) {
             if (e.isAccessibilityDataSensitive() && !mScreenReader) {
                 // Of a view whose node is not told either (ask).
                 return;
             }
             App a = null;
+            Screen s = null;
             Connection c = mConnections.get(e.getWindowId());
             if (c != null && c.uid == uid) {
                 a = mApps.get(c.run.pid);
-            } else if (type == AccessibilityEvent.TYPE_ANNOUNCEMENT
-                    || type == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+                s = a != null && a.run.equals(c.run) ? a.listening.get(c.task().window) : null;
+            } else if (said) {
                 // Said by no view (AccessibilityManager's events, a toast).
                 for (App x : mApps.values()) {
-                    if (x.uid == uid && x.listening) {
-                        a = x;
+                    if (x.uid != uid) {
+                        continue;
+                    }
+                    // Once, in the window the user is in when there is one.
+                    for (Screen y : x.listening.values()) {
+                        if (s == null || y.run.equals(front)) {
+                            a = x;
+                            s = y;
+                        }
                     }
                 }
             }
-            if (a == null || !a.listening) {
+            if (s == null) {
                 return;
             }
             int window = c != null && c.uid == uid ? c.id : -1;
             long node = e.getSourceNodeId();
             switch (type) {
                 case AccessibilityEvent.TYPE_VIEW_FOCUSED ->
-                        tellLocked(a, AccessibilityWire.FOCUSED, window, node, null);
+                        tellLocked(a, s, AccessibilityWire.FOCUSED, window, node, null);
                 case AccessibilityEvent.TYPE_VIEW_SELECTED ->
-                        tellLocked(a, AccessibilityWire.SELECTED, window, node, null);
+                        tellLocked(a, s, AccessibilityWire.SELECTED, window, node, null);
                 case AccessibilityEvent.TYPE_VIEW_CLICKED ->
-                        tellLocked(a, AccessibilityWire.CLICKED, window, node, null);
+                        tellLocked(a, s, AccessibilityWire.CLICKED, window, node, null);
                 case AccessibilityEvent.TYPE_ANNOUNCEMENT ->
-                        tellLocked(a, AccessibilityWire.ANNOUNCEMENT, window, node, words(e));
+                        tellLocked(a, s, AccessibilityWire.ANNOUNCEMENT, window, node, words(e));
                 case AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> {
                     // A notification is Windows' own and is read there.
                     if (!(e.getParcelableData() instanceof android.app.Notification)) {
-                        tellLocked(a, AccessibilityWire.ANNOUNCEMENT, window, node, words(e));
+                        tellLocked(a, s, AccessibilityWire.ANNOUNCEMENT, window, node, words(e));
                     }
                 }
                 case AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED ->
-                        changeLocked(a, new Change(AccessibilityWire.TEXT, window, node));
+                        changeLocked(s, new Change(AccessibilityWire.TEXT, window, node));
                 case AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED ->
-                        changeLocked(a, new Change(AccessibilityWire.SELECTION, window, node));
+                        changeLocked(s, new Change(AccessibilityWire.SELECTION, window, node));
                 case AccessibilityEvent.TYPE_VIEW_SCROLLED ->
-                        changeLocked(a, new Change(AccessibilityWire.SCROLLED, window, node));
+                        changeLocked(s, new Change(AccessibilityWire.SCROLLED, window, node));
                 case AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ->
-                        changeLocked(a, new Change(AccessibilityWire.CONTENT, window, node));
+                        changeLocked(s, new Change(AccessibilityWire.CONTENT, window, node));
                 case AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
                     if (e.getContentChangeTypes() != 0) {
                         // A pane of the window came or went.
-                        changeLocked(a, new Change(AccessibilityWire.CONTENT, window, node));
+                        changeLocked(s, new Change(AccessibilityWire.CONTENT, window, node));
                     } else {
-                        changeLocked(a, new Change(AccessibilityWire.WINDOWS_CHANGED, -1, 0));
+                        changeLocked(s, new Change(AccessibilityWire.WINDOWS_CHANGED, -1, 0));
                     }
                 }
                 default -> { }
             }
         }
+    }
+
+    /**
+     * The task window of {@code uid} that somebody listens to and the user is
+     * in, or null. Not with the lock held: the control channel calls here
+     * with its own.
+     */
+    private ProcessRun front(int uid) {
+        List<ProcessRun> heard = new ArrayList<>();
+        synchronized (mLock) {
+            for (App x : mApps.values()) {
+                if (x.uid == uid) {
+                    for (Screen y : x.listening.values()) {
+                        heard.add(y.run);
+                    }
+                }
+            }
+        }
+        for (ProcessRun run : heard) {
+            if (mControl.windowState(run) == Lifecycle.Window.FOCUSED) {
+                return run;
+            }
+        }
+        return null;
     }
 
     private static CharSequence words(AccessibilityEvent e) {
@@ -1060,69 +1149,76 @@ final class AccessibilityBridge {
     }
 
     /** Told at once, after the changes that were before it. */
-    private void tellLocked(App a, int kind, int window, long node, CharSequence text) {
-        if (a.told >= MAX_TOLD) {
+    private void tellLocked(App a, Screen s, int kind, int window, long node, CharSequence text) {
+        if (s.told >= MAX_TOLD) {
             return;
         }
-        flushLocked(a);
-        a.told++;
+        flushLocked(s);
+        s.told++;
         byte[] update = AccessibilityWire.event(kind, window, node, text);
         handler().post(() -> {
             synchronized (mLock) {
-                a.told--;
+                s.told--;
             }
-            send(a, update);
+            send(a, s.run, update);
         });
     }
 
-    private void changeLocked(App a, Change c) {
-        if (a.changes.size() >= MAX_CHANGED && !a.changes.containsKey(c)) {
+    private void changeLocked(Screen s, Change c) {
+        if (s.changes.size() >= MAX_CHANGED && !s.changes.containsKey(c)) {
             // Too many to name: all of the window.
             List<Integer> windows = new ArrayList<>();
-            for (Change x : a.changes.keySet()) {
+            for (Change x : s.changes.keySet()) {
                 if (!windows.contains(x.window) && windows.size() < MAX_CHANGED / 2) {
                     windows.add(x.window);
                 }
             }
-            a.changes.clear();
+            s.changes.clear();
             for (int w : windows) {
-                a.changes.put(new Change(AccessibilityWire.CONTENT, w,
+                s.changes.put(new Change(AccessibilityWire.CONTENT, w,
                         AccessibilityNodeInfo.ROOT_NODE_ID), true);
             }
         }
-        a.changes.put(c, true);
-        if (!a.flushing) {
-            a.flushing = true;
+        s.changes.put(c, true);
+        if (!s.flushing) {
+            s.flushing = true;
             handler().postDelayed(() -> {
                 synchronized (mLock) {
-                    a.flushing = false;
-                    flushLocked(a);
+                    s.flushing = false;
+                    flushLocked(s);
                 }
             }, EVENTS_MS);
         }
     }
 
-    private void flushLocked(App a) {
-        for (Change c : a.changes.keySet()) {
-            byte[] update = AccessibilityWire.event(c.kind, c.window, c.node, null);
-            handler().post(() -> send(a, update));
+    private void flushLocked(Screen s) {
+        App a = mApps.get(s.run.pid);
+        if (a == null || a.listening.get(s.run.window) != s) {
+            // Nobody listens any more.
+            s.changes.clear();
+            return;
         }
-        a.changes.clear();
+        for (Change c : s.changes.keySet()) {
+            byte[] update = AccessibilityWire.event(c.kind, c.window, c.node, null);
+            handler().post(() -> send(a, s.run, update));
+        }
+        s.changes.clear();
     }
 
     /** On the handler's thread, so updates go in their order. */
-    private void send(App a, byte[] update) {
+    private void send(App a, ProcessRun task, byte[] update) {
         Broker b = Broker.get(0);
         if (b == null) {
             return;
         }
         BrokerCodec.Message m = BrokerCodec.call(BrokerCodec.ACCESSIBILITY_UPDATE,
                 new BrokerCodec.Caller(a.uid, a.run.key.packageName, a.run.pid));
+        m.window = task.window;
         m.data = update;
         try {
             b.post(m);
         } catch (IOException e) {
-            Slog.w(TAG, "an update of " + a.run + " was not sent: " + e.getMessage());
+            Slog.w(TAG, "an update of " + task + " was not sent: " + e.getMessage());
         }
     }
 }

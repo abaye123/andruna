@@ -19,8 +19,8 @@ import java.util.function.Supplier;
  * the flags do to that task, and last whether the top activity takes the
  * intent itself.
  *
- * <p>A package has one window for all its tasks (ADR 0088), so a task that
- * Android would show in another window comes to the front of that one.
+ * <p>Which window a task shows in is {@link AppWindows}' decision; one that
+ * shares its window with others comes to the front of that one.
  * {@code allowTaskReparenting} is not followed.
  *
  * <p>Not thread-safe: {@link ActivityTaskManagerService} calls it under its

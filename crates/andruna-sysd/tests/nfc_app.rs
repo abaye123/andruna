@@ -148,6 +148,7 @@ impl Run {
             if let Some(s) = self.sup.system_server() {
                 let pid = self.sup.host_pid(PACKAGE).unwrap_or(0);
                 let run = andruna_sysd::processes::Run::new(PACKAGE, PACKAGE, pid);
+                let run = andruna_sysd::task_windows::WindowRun::first(run);
                 let _ = s.task_changed(&run, &TaskChange::State(TaskWindowState::Focused));
             }
             let log = std::fs::read_to_string(&self.log_file).unwrap_or_default();

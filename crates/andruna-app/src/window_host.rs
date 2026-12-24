@@ -329,6 +329,9 @@ pub struct WindowHost {
     /// The further windows' surfaces sysd added on the window channel
     /// (`crate::window_surface`).
     surfaces: Mutex<Vec<SurfaceId>>,
+    /// The window among those whose displays the vsyncs follow
+    /// (`crate::display`).
+    display: u64,
 }
 
 /// The main surface's id. sysd names it to the window service without
@@ -394,9 +397,10 @@ impl WindowHost {
         let replacing = Arc::new(AtomicBool::new(spec.starting_window.is_some()));
         let weak = Arc::downgrade(&compositor);
         let r = replacing.clone();
+        let display = crate::display::new_window();
         let thread = std::thread::Builder::new()
             .name("window-events".into())
-            .spawn(move || forward(rx, weak, window, main, r, events))?;
+            .spawn(move || forward(rx, weak, window, main, r, display, events))?;
         Ok((
             WindowHost {
                 compositor: Some(compositor),
@@ -410,6 +414,7 @@ impl WindowHost {
                 replacing,
                 events: Some(thread),
                 surfaces: Mutex::new(Vec::new()),
+                display,
             },
             connection,
         ))
@@ -468,6 +473,7 @@ impl WindowHost {
             // is laid out again (size compatibility, the letterbox).
             ToApp::Activity(a) => c.set_activity(w, activity(&a))?,
             ToApp::SetTitle(t) => c.set_title(w, &t)?,
+            ToApp::SetIcon(ico) => c.set_icon(w, &ico)?,
             ToApp::SetCaptionColor(rgb) => self.set_caption(|g| g.app = rgb)?,
             ToApp::Settings(s) => self.set_caption(|g| g.settings = s)?,
             ToApp::LocationUsed(u) => c.location_used(w, location_use(u))?,
@@ -507,7 +513,7 @@ impl WindowHost {
             }
             ToApp::Close => {
                 // The app's WebViews may outlive the window.
-                crate::withdraw_webviews();
+                crate::task_windows::withdraw_webviews(self.hwnd);
                 c.close(w)?
             }
             ToApp::ImeCommitted { id } => c.ime_committed(id)?,
@@ -563,7 +569,7 @@ impl WindowHost {
 impl Drop for WindowHost {
     fn drop(&mut self) {
         // sysd may be gone without a Close.
-        crate::withdraw_webviews();
+        crate::task_windows::withdraw_webviews(self.hwnd);
         // The last strong reference: the compositor thread ends, its
         // windows with it, and the event thread sees its channel close.
         drop(self.compositor.take());
@@ -571,7 +577,7 @@ impl Drop for WindowHost {
             let _ = t.join();
         }
         // After the last event of the window, which may name its display.
-        crate::display::window_gone();
+        crate::display::window_gone(self.display);
     }
 }
 
@@ -670,6 +676,7 @@ fn forward(
     window: WindowId,
     main: SurfaceId,
     replacing: Arc<AtomicBool>,
+    followed: u64,
     events: impl WindowEvents,
 ) {
     let mut display = w::Display::default();
@@ -697,7 +704,7 @@ fn forward(
             ..
         } = &e
         {
-            crate::display::follow_window(*target, *refresh_period_ns);
+            crate::display::follow_window(followed, *target, *refresh_period_ns);
         }
         let Some(m) = report_of(e, &mut display, &mut first_frame) else {
             continue;

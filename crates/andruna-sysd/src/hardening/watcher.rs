@@ -181,8 +181,10 @@ struct Watched {
     job: Option<Arc<PackageJob>>,
     /// The process and those in its job, as of the last refresh.
     pids: Vec<u32>,
-    task_window: Option<isize>,
-    /// When the watch started ([`awaited`]).
+    /// Its task windows: one, or several (ADR 0270).
+    task_windows: Vec<isize>,
+    /// The app is to report one more ([`awaited`]), since then.
+    awaits: bool,
     since: Instant,
 }
 
@@ -194,7 +196,7 @@ struct Owner {
     /// The window belongs to the app's own process, not to another
     /// process of its job.
     app_process: bool,
-    /// The app has reported a task window.
+    /// The app has reported every task window it is to have.
     reported: bool,
     watched_for: Duration,
 }
@@ -245,9 +247,9 @@ impl Shared {
         own.or_else(|| apps.values().find(|w| w.pids.contains(&pid)))
             .map(|w| Owner {
                 package: w.package.clone(),
-                task_window: w.task_window == Some(hwnd),
+                task_window: w.task_windows.contains(&hwnd),
                 app_process: own.is_some(),
-                reported: w.task_window.is_some(),
+                reported: !w.awaits,
                 watched_for: w.since.elapsed(),
             })
     }
@@ -384,24 +386,36 @@ impl Watcher {
                 package: package.to_string(),
                 job,
                 pids: vec![pid],
-                task_window: None,
+                task_windows: Vec::new(),
+                awaits: true,
                 since: Instant::now(),
             },
         );
         self.shared.refresh();
     }
 
-    /// The process's task window, which the watcher leaves alone.
-    pub fn sanction(&self, pid: u32, hwnd: isize) {
+    /// The process is to have one more task window.
+    pub fn expect(&self, pid: u32) {
         if let Some(w) = self.shared.apps().get_mut(&pid) {
-            w.task_window = Some(hwnd);
+            w.awaits = true;
+            w.since = Instant::now();
         }
     }
 
-    /// The process has no task window any more.
-    pub fn unsanction(&self, pid: u32) {
+    /// A task window of the process, which the watcher leaves alone.
+    pub fn sanction(&self, pid: u32, hwnd: isize) {
         if let Some(w) = self.shared.apps().get_mut(&pid) {
-            w.task_window = None;
+            w.awaits = false;
+            if !w.task_windows.contains(&hwnd) {
+                w.task_windows.push(hwnd);
+            }
+        }
+    }
+
+    /// `hwnd` is no task window of the process any more.
+    pub fn unsanction(&self, pid: u32, hwnd: isize) {
+        if let Some(w) = self.shared.apps().get_mut(&pid) {
+            w.task_windows.retain(|h| *h != hwnd);
         }
     }
 

@@ -25,7 +25,7 @@ public final class TouchKeyboardTest {
                 @Override
                 public void insets(ProcessRun run) {
                     TouchKeyboard.Cover c = mKeyboard.cover(run);
-                    mLog.add("insets " + run.pid + " " + c.visible + " " + c.bottom);
+                    mLog.add("insets " + run.pid + (run.window == 1 ? "" : "/" + run.window) + " " + c.visible + " " + c.bottom);
                 }
 
                 @Override
@@ -116,11 +116,40 @@ public final class TouchKeyboardTest {
         check();
     }
 
+    /** Two task windows of one process (ADR 0270). */
+    private void severalTaskWindows() {
+        ProcessRun second = RUN.inWindow(2);
+        mKeyboard.requested(RUN, "one", true);
+        mKeyboard.requested(second, "two", true);
+        check("keyboard a.b a.b 7 1 show", "keyboard a.b a.b 7/2 2 show");
+        line(true, "keyboard a.b a.b 7/2 2 shown 100");
+        check("insets 7/2 true 100");
+        if (mKeyboard.cover(RUN).visible) {
+            throw new AssertionError("the other window is not covered");
+        }
+        // A dialog in one leaves the other's request alone.
+        mKeyboard.focused(RUN, "dialog");
+        check("one lets go", "keyboard a.b a.b 7 3 hide");
+        mKeyboard.closed(second);
+        line(true, "keyboard a.b a.b 7/2 2 hidden 0");
+        check();
+        mKeyboard.requested(RUN, "one", true);
+        check("keyboard a.b a.b 7 4 show");
+        // The process ended with both.
+        mKeyboard.requested(second, "two", true);
+        check("keyboard a.b a.b 7/2 5 show");
+        mKeyboard.ended(RUN);
+        line(true, "keyboard a.b a.b 7 4 hidden 0");
+        line(true, "keyboard a.b a.b 7/2 5 hidden 0");
+        check();
+    }
+
     public static void main(String[] args) {
         new TouchKeyboardTest().showAndHide();
         new TouchKeyboardTest().refusedAndClosedByTheUser();
         new TouchKeyboardTest().openedByTheUser();
         new TouchKeyboardTest().severalWindowsAndProcesses();
+        new TouchKeyboardTest().severalTaskWindows();
         TouchKeyboardTest t = new TouchKeyboardTest();
         for (String bad : new String[] {"keyboard a.b a.b 7 1 shown", "keyboard a.b a.b 7 1 open 0",
                 "keyboard a.b a.b 7 1 shown -1", "keyboard a.b a.b 7 1 hidden 5",
