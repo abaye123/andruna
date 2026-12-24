@@ -7,9 +7,10 @@
 //! runs:
 //!
 //! - [`scan`] finds the `syscall` instructions of an object's code: those
-//!   in the functions `.eh_frame` describes (each decoded from its start)
-//!   and those on the paths of recursive descent from the object's entry
-//!   points. A byte pair `0f 05` that neither decodes as an instruction is
+//!   in the functions `.eh_frame` describes (each decoded from its start),
+//!   those on the paths of recursive descent from the object's entry
+//!   points, and those in code that neither covers whose neighbours are
+//!   those of a call ([`is_call_context`]). Any other byte pair `0f 05` is
 //!   left alone, and so is an instruction in bytes that look encrypted or
 //!   compressed (entropy above [`ENTROPY_LIMIT`]).
 //! - [`trap_object`] replaces each with `ud2` (also two bytes) after
@@ -87,6 +88,23 @@ impl<'a> Text<'a> {
                 &r.bytes[lo as usize..hi as usize]
             })
             .unwrap_or(&[])
+    }
+
+    /// The bytes before the pair at `addr` and those after it, up to
+    /// [`CONTEXT`] on each side.
+    fn around(&self, addr: u64) -> (&'a [u8], &'a [u8]) {
+        self.ranges
+            .iter()
+            .find(|r| addr >= r.addr && addr - r.addr < r.bytes.len() as u64)
+            .map(|r| {
+                let (before, rest) = r.bytes.split_at((addr - r.addr) as usize);
+                let after = rest.get(2..).unwrap_or(&[]);
+                (
+                    &before[before.len().saturating_sub(CONTEXT)..],
+                    &after[..after.len().min(CONTEXT)],
+                )
+            })
+            .unwrap_or((&[], &[]))
     }
 }
 
@@ -235,7 +253,9 @@ pub fn scan(ranges: &[Range<'_>], roots: &[u64], functions: &[(u64, u64)]) -> Sc
         funcs[..i].iter().rev().take(4).find(|f| a < f.1).copied()
     };
     // Candidates in a function that decodes are decided by its sweep; the
-    // rest by recursive descent.
+    // rest by recursive descent and, where no path from the roots leads, by
+    // their neighbours. Go's runtime makes a quarter of its calls in
+    // functions that only a pointer leads to.
     let mut sites: BTreeSet<u64> = BTreeSet::new();
     let mut swept: std::collections::HashMap<u64, Option<Vec<u64>>> = Default::default();
     let mut open = vec![];
@@ -260,7 +280,10 @@ pub fn scan(ranges: &[Range<'_>], roots: &[u64], functions: &[(u64, u64)]) -> Sc
             &code,
             roots.iter().copied().chain(funcs.iter().map(|f| f.0)),
         );
-        sites.extend(open.iter().filter(|c| reached.contains(c)));
+        sites.extend(open.iter().filter(|c| {
+            let (before, after) = code.around(**c);
+            reached.contains(c) || is_call_context(before, after)
+        }));
     }
     let mut out = Scan::default();
     for s in sites {
@@ -294,7 +317,8 @@ const NUMBERS: u32 = 600;
 /// Whether the bytes around a pair `0f 05` (or the `ud2` that replaced it)
 /// say that it is a system call: an instruction right before it loads the
 /// number, or the comparison with Linux's error range follows it. There is
-/// no entry point to decode generated code from, so this takes the place of
+/// no entry point to decode generated code from, nor for a function of an
+/// object that is called through a pointer only, so this takes the place of
 /// the scan's decoding. It asks for at least four fixed bytes besides the
 /// pair, which other code or data has by chance about once in 2^31 places.
 fn is_call_context(before: &[u8], after: &[u8]) -> bool {
@@ -818,7 +842,26 @@ mod tests {
         let b = [0xeb, 0x02, 0x0f, 0x05, 0xc3];
         assert_eq!(scan_one(&b, &[0x1000], &[]), Scan::default());
         // Nor without any root or function.
-        assert_eq!(scan_one(&GETPID, &[], &[]), Scan::default());
+        assert_eq!(scan_one(&b, &[], &[]), Scan::default());
+    }
+
+    #[test]
+    fn a_call_only_a_pointer_leads_to_is_a_site() {
+        // Go's runtime.usleep and runtime.Syscall6, which the library calls
+        // through pointers and has no `.eh_frame` for: ret; the functions.
+        // mov eax, 35; syscall; add rsp, 16; pop rbp; ret
+        let mut b = vec![0xc3, 0xb8, 0x23, 0, 0, 0, 0x0f, 0x05];
+        b.extend_from_slice(&[0x48, 0x83, 0xc4, 0x10, 0x5d, 0xc3]);
+        // mov rdi, rbx; syscall; cmp rax, -4095
+        b.extend_from_slice(&[0x48, 0x89, 0xdf, 0x0f, 0x05]);
+        b.extend_from_slice(&[0x48, 0x3d, 0x01, 0xf0, 0xff, 0xff, 0xc3]);
+        assert_eq!(scan_one(&b, &[0x1000], &[]).sites, vec![0x1006, 0x1011]);
+        // A described function decides about its own bytes: the pair is the
+        // immediate of mov eax, imm32 behind what looks like a number.
+        let b = [0xb8, 0xb8, 0x0f, 0x05, 0, 0xc3];
+        let within = [0xb9, 0xb8, 0x23, 0, 0, 0x90, 0xc3];
+        assert_eq!(scan_one(&b, &[], &[(0x1000, 0x1006)]), Scan::default());
+        assert_eq!(scan_one(&within, &[], &[(0x1000, 0x1007)]), Scan::default());
     }
 
     #[test]
@@ -836,15 +879,19 @@ mod tests {
     #[test]
     fn a_function_that_does_not_decode_decides_nothing() {
         // An invalid opcode (0x06 in 64-bit mode) before the pair: the
-        // sweep fails, and with no root the pair stays.
-        let mut b = vec![0x06];
-        b.extend_from_slice(&GETPID);
-        assert_eq!(scan_one(&b, &[], &[(0x1000, 0x1009)]), Scan::default());
+        // sweep fails, and with no root the pair stays, as nothing around
+        // it says that it is a call.
+        let b = [0x06, 0x89, 0xf8, 0x0f, 0x05, 0xc3];
+        assert_eq!(scan_one(&b, &[], &[(0x1000, 0x1006)]), Scan::default());
         // A root that reaches it still finds it.
         assert_eq!(
-            scan_one(&b, &[0x1001], &[(0x1000, 0x1009)]).sites,
-            vec![0x1006]
+            scan_one(&b, &[0x1001], &[(0x1000, 0x1006)]).sites,
+            vec![0x1003]
         );
+        // So does the number loaded before it.
+        let mut b = vec![0x06];
+        b.extend_from_slice(&GETPID);
+        assert_eq!(scan_one(&b, &[], &[(0x1000, 0x1009)]).sites, vec![0x1006]);
     }
 
     #[test]

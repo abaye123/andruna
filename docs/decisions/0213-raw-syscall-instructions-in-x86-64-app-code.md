@@ -108,6 +108,22 @@ load-time scan had left (the entropy rule), and it reached NT.
 - A site in such memory is checked again each time it is reached, as the
   app may have written other code there.
 
+### Amendment, 2026-12-24: calls in functions that only a pointer leads to
+A library made with Go has no `.eh_frame` for its Go code, and much of its
+runtime is called through pointers, so neither rule for finding
+instructions reaches it: of about 41 calls in the `libgojni.so` of
+`proton.android.pass.fdroid` 1.43.0, 30 were trapped and the log said
+nothing of the others. Those reached NT. The app ended a second after it
+loaded the library, with the status `STATUS_INVALID_HANDLE` and no fault to
+report: NT's service 15, for one, is `NtClose`, and Linux's call 15 is
+`rt_sigreturn`.
+
+- **In code of an object that no path reaches, the neighbours decide,** as
+  in memory the app makes executable: a pair `0f 05` right after an
+  instruction that loads a system call number, or right before the
+  comparison with Linux's error range. A function `.eh_frame` describes
+  still decides about its own bytes, and the entropy rule still applies.
+
 ## Verification
 `andruna-linker`'s `rawsys` tests: the scan on hand-made code (pairs
 inside an instruction, past a jump, in a function that does not decode,
