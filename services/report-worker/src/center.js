@@ -1,42 +1,20 @@
 // The report center's side of the worker (ADR 0266): reading the public
 // issues through a cache all users share, and replies from the program.
 
-import { ACTIVITY_PAGE, COMMENTS_PAGE, MAX_ACTIVITY_PAGE, MAX_PAGE, PAGE, activityPage, commentRow, isReport, issueRow, pageOf, searchQuery, wholeIssue } from "./reader.js";
-import { HOUR, allow, answer, countedAs, github, githubApi, hex, later, ledger, logGithub, network, repository, sha256 } from "./http.js";
+import { COMMENTS_PAGE, MAX_ACTIVITY_PAGE, MAX_PAGE, commentRow, isReport, pageOf, searchQuery } from "./reader.js";
+import { answer, countedAs, forgetBot, github, hex, later, ledger, repository, sha256, writer } from "./http.js";
 import { parseReply, replyBody, reporterOf, validateReply } from "./replies.js";
+import { refusal } from "./reads.js";
+
+export { forgetBot };
 
 const ISSUE_PATH = /^\/issues\/([1-9]\d{0,8})(\/comments|\/replies)?$/;
 export const MAX_REPLY_BODY = 16 * 1024;
 /** Seconds an answer is given again without asking GitHub. */
 const KEPT = { list: 120, issue: 60, activity: 300 };
-/** Reads of GitHub per hour: the token allows 5,000, and filing reports must always have its share. */
-const READS_PER_NETWORK = 600;
-const READS = 3000;
-/** GitHub takes 30 searches a minute. */
-const SEARCHES_PER_MINUTE = 20;
-
-let bot = null;
-
-/** For tests: forgets which account the worker writes as. */
-export function forgetBot() {
-  bot = null;
-}
 
 export function isCenterPath(path) {
   return path === "/issues" || path === "/activity" || ISSUE_PATH.test(path);
-}
-
-/** The account the token belongs to, which writes every issue and comment of the worker; null when GitHub does not say. */
-async function writer(env) {
-  if (!bot) {
-    try {
-      const r = await githubApi(env)("GET", "/user");
-      bot = r.ok ? ((await r.json()).login ?? null) : null;
-    } catch (e) {
-      console.error("github user", String(e));
-    }
-  }
-  return bot;
 }
 
 export async function center(request, url, ip, env, ctx) {
@@ -46,6 +24,10 @@ export async function center(request, url, ip, env, ctx) {
   }
   if (request.method !== "GET") {
     return answer(405, { error: "method_not_allowed" });
+  }
+  if (!env.LEDGER) {
+    // Nothing else could keep the readers from using up the token.
+    return answer(503, { error: "not_configured" });
   }
   if (m) {
     return m[2] ? comments(request, Number(m[1]), url, ip, env, ctx) : issue(request, Number(m[1]), ip, env, ctx);
@@ -58,28 +40,22 @@ const issueKey = (n) => `issue/${n}`;
 const commentsKey = (n, page) => `comments/${n}/${page}`;
 
 /**
- * An answer from the shared cache, or made by `load`, which gives the fields
- * or a finished answer (an error, which is not kept). Only what has to ask
- * GitHub counts against the limits: behind one address there can be
- * thousands of users who read the same page.
+ * An answer from the cache of this data center, or from the one object that
+ * reads GitHub (src/reads.js). Only what has to ask GitHub counts against
+ * the limits: behind one address there can be thousands of users who read
+ * the same page.
  */
-async function cached(request, name, seconds, ip, ctx, limits, load) {
+async function cached(request, name, seconds, ip, env, ctx, kind, args) {
   const cache = caches.default;
   const key = cacheKey(name);
-  let text = null;
   const hit = await cache.match(key);
-  if (hit) {
-    text = await hit.text();
-  } else {
-    const reads = [{ key: `read/${network(ip)}`, limit: READS_PER_NETWORK }, { key: "read-all", limit: READS }];
-    if (!(await allow(limits, ctx, 60)) || !(await allow(reads, ctx, HOUR))) {
-      return answer(429, { error: "too_many" }, { "Retry-After": "120" });
+  let text = hit ? await hit.text() : null;
+  if (!hit) {
+    const r = await ledger(env, "read", { name, seconds, kind, args, address: await countedAs(ip, env) }, "reads");
+    if (r.error) {
+      return failed(r);
     }
-    const made = await load();
-    if (made instanceof Response) {
-      return made;
-    }
-    text = JSON.stringify({ ok: true, error: null, ...made });
+    text = r.text;
     await later(ctx, cache.put(key, new Response(text, { headers: { "Cache-Control": `max-age=${seconds}` } })));
   }
   const etag = `"${(await sha256(text)).slice(0, 32)}"`;
@@ -88,16 +64,8 @@ async function cached(request, name, seconds, ip, ctx, limits, load) {
   return known.includes(etag) ? new Response(null, { status: 304, headers }) : new Response(text, { status: 200, headers });
 }
 
-/** GitHub's refusal as an answer: gone, busy, or failed. */
-async function refused(r) {
-  if (r.status === 404 || r.status === 410) {
-    return answer(404, { error: "unknown_issue" });
-  }
-  await logGithub(r);
-  const wait = r.headers.get("Retry-After");
-  return r.status === 429 || (r.status === 403 && (wait || r.headers.get("X-RateLimit-Remaining") === "0"))
-    ? answer(429, { error: "too_many" }, { "Retry-After": /^\d+$/.test(wait ?? "") ? wait : "300" })
-    : answer(502, { error: "github_error" });
+function failed({ status, error, retry }) {
+  return answer(status, { error }, retry ? { "Retry-After": String(retry) } : {});
 }
 
 async function list(request, url, ip, env, ctx) {
@@ -107,53 +75,25 @@ async function list(request, url, ip, env, ctx) {
     return answer(400, { error: "invalid_query" });
   }
   const query = searchQuery(repository(env), state, url.searchParams.get("q"));
-  const name = `list/${page}/${encodeURIComponent(query)}`;
-  return cached(request, name, KEPT.list, ip, ctx, [{ key: "search", limit: SEARCHES_PER_MINUTE }], async () => {
-    const r = await githubApi(env)("GET", `/search/issues?q=${encodeURIComponent(query)}&sort=updated&order=desc&per_page=${PAGE}&page=${page}`);
-    if (!r.ok) {
-      return refused(r);
-    }
-    const found = await r.json();
-    const total = Math.min(found.total_count ?? 0, PAGE * MAX_PAGE);
-    return { issues: found.items.filter((i) => !i.pull_request).map(issueRow), page, total, more: page * PAGE < total };
-  });
+  return cached(request, `list/${page}/${encodeURIComponent(query)}`, KEPT.list, ip, env, ctx, "list", { query, page });
 }
 
 function issue(request, number, ip, env, ctx) {
-  return cached(request, issueKey(number), KEPT.issue, ip, ctx, [], async () => {
-    const [r, login] = await Promise.all([github(env)("GET", `/issues/${number}`), writer(env)]);
-    if (!r.ok) {
-      return refused(r);
-    }
-    const found = await r.json();
-    return found.pull_request ? answer(404, { error: "unknown_issue" }) : { issue: wholeIssue(found, login) };
-  });
+  return cached(request, issueKey(number), KEPT.issue, ip, env, ctx, "issue", { number });
 }
 
 function comments(request, number, url, ip, env, ctx) {
   const page = pageOf(url.searchParams.get("page"), 999);
-  if (page === null) {
-    return answer(400, { error: "invalid_query" });
-  }
-  return cached(request, commentsKey(number, page), KEPT.issue, ip, ctx, [], async () => {
-    const [r, login] = await Promise.all([github(env)("GET", `/issues/${number}/comments?per_page=${COMMENTS_PAGE}&page=${page}`), writer(env)]);
-    if (!r.ok) {
-      return refused(r);
-    }
-    const found = await r.json();
-    return { comments: found.map((c) => commentRow(c, login)), page, more: found.length === COMMENTS_PAGE };
-  });
+  return page === null
+    ? answer(400, { error: "invalid_query" })
+    : cached(request, commentsKey(number, page), KEPT.issue, ip, env, ctx, "comments", { number, page });
 }
 
 function activity(request, url, ip, env, ctx) {
   const page = pageOf(url.searchParams.get("page"), MAX_ACTIVITY_PAGE);
-  if (page === null) {
-    return answer(400, { error: "invalid_query" });
-  }
-  return cached(request, `activity/${page}`, KEPT.activity, ip, ctx, [], async () => {
-    const r = await github(env)("GET", `/issues?state=all&sort=updated&direction=desc&per_page=${ACTIVITY_PAGE}&page=${page}`);
-    return r.ok ? activityPage(await r.json()) : refused(r);
-  });
+  return page === null
+    ? answer(400, { error: "invalid_query" })
+    : cached(request, `activity/${page}`, KEPT.activity, ip, env, ctx, "activity", { page });
 }
 
 /** A reply from the program: one comment, whatever happens to the answer on its way back. */
@@ -200,6 +140,10 @@ async function reply(request, number, ip, env, ctx) {
   try {
     const mark = (await sha256(`${number} ${id}`)).slice(0, 32);
     const login = await writer(env);
+    if (!login) {
+      // An earlier try could not be recognized, nor the reporter.
+      return answer(502, { error: "github_error" });
+    }
     if (turn.check) {
       const found = await findReply(gh, number, mark, login, turn.check);
       if (found === undefined) {
@@ -214,7 +158,7 @@ async function reply(request, number, ip, env, ctx) {
     // Fresh, not from the cache: it may have been locked a moment ago.
     const r = await gh("GET", `/issues/${number}`);
     if (!r.ok) {
-      return refused(r);
+      return failed(await refusal(r));
     }
     const target = await r.json();
     count = target.comments ?? 0;
@@ -230,7 +174,7 @@ async function reply(request, number, ip, env, ctx) {
     if (!p.ok) {
       // 4xx: GitHub did not take it. 5xx: nobody knows.
       posted = p.status >= 500;
-      return refused(p);
+      return failed(await refusal(p));
     }
     result = { comment: commentRow(await p.json(), login) };
     return answer(201, result);
@@ -242,7 +186,7 @@ async function reply(request, number, ip, env, ctx) {
     if (result) {
       // Who replied reads the page again at once.
       const pages = [issueKey(number), commentsKey(number, Math.floor(count / COMMENTS_PAGE) + 1), "activity/1"];
-      await later(ctx, Promise.all(pages.map((name) => caches.default.delete(cacheKey(name)))));
+      await later(ctx, Promise.all([ledger(env, "forget", { names: pages }, "reads"), ...pages.map((name) => caches.default.delete(cacheKey(name)))]));
     }
   }
 }
@@ -274,10 +218,10 @@ async function findReply(gh, number, mark, login, since) {
  */
 async function proven(gh, issue, comment, secret, login) {
   const digest = hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(secret)));
-  if (login && issue.user?.login === login && reporterOf(issue.body) === digest) {
+  if (issue.user?.login === login && reporterOf(issue.body) === digest) {
     return "opened";
   }
-  if (login && comment > 0) {
+  if (comment > 0) {
     const r = await gh("GET", `/issues/comments/${comment}`);
     const c = r.ok ? await r.json() : null;
     if (c && c.user?.login === login && String(c.issue_url).endsWith(`/issues/${issue.number}`) && reporterOf(c.body) === digest) {

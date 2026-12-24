@@ -16,6 +16,12 @@ export function reporterHash(input) {
   return v === undefined || v === null ? "" : typeof v === "string" && SECRET.test(v) ? v : null;
 }
 
+/** The name a report's sends share: `""` when none was sent, null when malformed. Unlike the hash it never becomes public. */
+export function requestId(input) {
+  const v = input?.request_id;
+  return v === undefined || v === null ? "" : typeof v === "string" && ID.test(v) ? v : null;
+}
+
 /**
  * The hidden line that keeps the hash with the report itself. The secret is
  * 256 random bits made for this one report, so its hash gives nothing away.

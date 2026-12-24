@@ -1,6 +1,6 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_FILES, MAX_FILES_BYTES, MIB, PART_BYTES, announcedFiles, fileKey, filesRoom, filesText, partCount, partSize } from "../src/files.js";
+import { MAX_FILES, MAX_FILES_BYTES, MIB, PART_BYTES, announcedFiles, filesRoom, filesText, partCount, partSize } from "../src/files.js";
 import { MAX_ISSUE_BODY, MAX_LOG } from "../src/report.js";
 import worker from "../src/worker.js";
 import { fakeBucket, fakeCache, fakeGithub, fakeLedger, composite, sha256 } from "../testing/fakes.js";
@@ -80,7 +80,7 @@ test("announced files: absent, empty, and everything malformed", () => {
 test("a report without files gets the answer it always got", async () => {
   const r = await report(undefined);
   assert.deepEqual(Object.keys(r.json), ["ok", "issue", "url", "duplicate", "error"]);
-  assert.equal(env.LEDGER.data.size, 0);
+  assert.ok([...env.LEDGER.data.keys()].every((k) => k.startsWith("count/")));
 });
 
 for (const count of [1, 5]) {
@@ -148,7 +148,7 @@ test("a wrong ticket opens nothing, and says nothing of what is stored", async (
     }
   }
   assert.equal((await call("GET", "/files?ticket=x", undefined, { "X-Report-Key": "no" })).status, 401);
-  assert.equal((await call("GET", `/files/${fileKey(f.told).slice(6)}`)).status, 400, "no address serves a file");
+  assert.equal((await call("GET", `/files/${"0a".repeat(16)}/0`)).status, 400, "no address serves a file");
 });
 
 test("a part must have the announced size and number, and a file the announced content", async () => {
@@ -206,7 +206,7 @@ test("a stored file is not sent again, while it has time left", async () => {
   assert.equal(kept().length, 2);
 
   // 25 days old: it would be gone before the developer looks.
-  bucket.objects.get(fileKey(f.told)).at -= 25 * DAY;
+  bucket.objects.get(kept()[0]).at -= 25 * DAY;
   ip = "203.0.113.11";
   const three = await report([f]);
   assert.equal((await state(three.json.files.upload)).json.files[0].stored, false);
@@ -358,4 +358,184 @@ test("a full log leaves room for every file's line", async () => {
   assert.ok(textOf(filed).length <= MAX_ISSUE_BODY, String(textOf(filed).length));
   const told = files.map((f) => f.told);
   assert.ok(filesText("0".repeat(32), told).length <= filesRoom(told));
+});
+
+/** What the ledger says is taken today. */
+const taken = () => [...env.LEDGER.data].filter(([k]) => k.startsWith("day/")).reduce((sum, [, v]) => sum + v.bytes, 0);
+
+/** Runs `work` while the clock stands `ms` later. */
+async function later(ms, work) {
+  const real = Date.now;
+  Date.now = () => real() + ms;
+  try {
+    return await work();
+  } finally {
+    Date.now = real;
+  }
+}
+
+/** Holds the calls of `name` on a multipart upload until `go`; `reached` is over when the first is there. */
+function hold(name, more = {}) {
+  let go;
+  let there;
+  const wait = new Promise((r) => (go = r));
+  const reached = new Promise((r) => (there = r));
+  const real = bucket.resumeMultipartUpload;
+  let first = true;
+  bucket.resumeMultipartUpload = (key, id) => {
+    const upload = real(key, id);
+    const own = upload[name];
+    return { ...upload, ...more, [name]: async (...args) => {
+      if (first) {
+        first = false;
+        there();
+        await wait;
+      }
+      return own(...args);
+    } };
+  };
+  return { go, reached };
+}
+
+test("the parts of a file that could not be put together do not stay", async () => {
+  const f = apk("base.apk", PART_BYTES + 5);
+  const ticket = (await report([f])).json.files.upload;
+  await sendAll(ticket, [f]);
+  bucket.failing.add("complete");
+  assert.equal((await finish(ticket)).json.error, "incomplete");
+  bucket.failing.clear();
+  assert.equal(bucket.uploads.size, 0);
+  await sendAll(ticket, [f]);
+  assert.equal((await finish(ticket)).status, 200);
+  assert.equal(bucket.uploads.size, 0);
+});
+
+test("stopping after a file was put together deletes it before its room is free", async () => {
+  const f = apk("base.apk", 100);
+  const ticket = (await report([f])).json.files.upload;
+  await put(ticket, 0, 1, f.bytes);
+  // The worker is stopped after R2 made the file and before the ledger heard of it.
+  const t = env.LEDGER.data.get(`ticket/${ticket}`);
+  await bucket.resumeMultipartUpload(t.files[0].key, t.files[0].upload).complete([{ partNumber: 1, etag: t.files[0].received[1] }]);
+  assert.equal(taken(), 100);
+
+  const real = bucket.delete;
+  bucket.delete = async () => {
+    throw new Error("delete failed");
+  };
+  const failed = await call("DELETE", `/files?ticket=${ticket}`);
+  assert.deepEqual([failed.status, failed.json.cancelled, taken()], [503, undefined, 100], "not free while it is there, and not said to be deleted");
+  assert.equal((await put(ticket, 0, 1, f.bytes)).json.error, "unknown_ticket");
+  bucket.delete = real;
+  await worker.scheduled({}, env, { waitUntil: (p) => (env.done = p) });
+  await env.done;
+  assert.deepEqual([kept(), taken(), [...env.LEDGER.data.keys()].filter((k) => k.startsWith("ticket/"))], [[], 0, []]);
+
+  const other = (await report([f], { package: "com.example.b" })).json.files.upload;
+  await put(other, 0, 1, f.bytes);
+  const again = env.LEDGER.data.get(`ticket/${other}`).files[0];
+  await bucket.resumeMultipartUpload(again.key, again.upload).complete([{ partNumber: 1, etag: again.received[1] }]);
+  assert.equal((await call("DELETE", `/files?ticket=${other}`)).json.cancelled, true);
+  assert.deepEqual([kept(), taken()], [[], 0]);
+});
+
+test("a finish that takes over a minute, and the one that comes meanwhile, count and answer once", async () => {
+  const files = [apk("base.apk", 100), apk("never.apk", 50, 2)];
+  const filed = await report(files);
+  const ticket = filed.json.files.upload;
+  await put(ticket, 0, 1, files[0].bytes);
+  const { go, reached } = hold("complete");
+  const slow = finish(ticket, "&partial=1");
+  await reached;
+  const second = await later(61_000, () => finish(ticket, "&partial=1"));
+  assert.deepEqual([second.status, second.json.files, taken()], [200, [true, false], 100]);
+  go();
+  assert.deepEqual((await slow).json.files, [true, false]);
+  assert.equal(taken(), 100, "given back once");
+  assert.deepEqual((await finish(ticket)).json.files, [true, false]);
+  assert.equal(kept().length, 1);
+  assert.equal(textOf(filed).split("### Installation files").length, 2);
+});
+
+test("a finish that comes back after the user stopped leaves nothing", async () => {
+  const f = apk("base.apk", 100);
+  const filed = await report([f]);
+  const ticket = filed.json.files.upload;
+  await put(ticket, 0, 1, f.bytes);
+  // The end was asked of R2 before the upload could be aborted.
+  const { go, reached } = hold("complete", { abort: async () => {} });
+  const slow = finish(ticket);
+  await reached;
+  assert.equal((await later(61_000, () => call("DELETE", `/files?ticket=${ticket}`))).json.cancelled, true);
+  go();
+  assert.equal((await slow).json.error, "unknown_ticket");
+  assert.deepEqual([kept(), taken()], [[], 0]);
+  assert.ok(!textOf(filed).includes("Installation files"));
+});
+
+test("nothing another upload does touches a stored file", async () => {
+  const f = apk("base.apk", 100);
+  const one = (await report([f])).json.files.upload;
+  await sendAll(one, [f]);
+  await finish(one);
+  const [key] = kept();
+  const whole = sha256(bucket.objects.get(key).bytes);
+  const intact = () => assert.equal(sha256(bucket.objects.get(key).bytes), whole);
+
+  // The public hashes with a size of 1, and with the true size but other bytes.
+  ip = "203.0.113.10";
+  const small = (await report([{ ...f.told, size: 1 }])).json.files.upload;
+  await put(small, 0, 1, Buffer.from("x"));
+  await finish(small, "&partial=1");
+  intact();
+  // The object is older than what is used again, so the file is asked for.
+  bucket.objects.get(key).at -= 25 * DAY;
+  ip = "203.0.113.11";
+  const fake = (await report([f])).json.files.upload;
+  await put(fake, 0, 1, Buffer.alloc(100, 9));
+  assert.equal((await finish(fake)).json.error, "incomplete");
+  intact();
+  await call("DELETE", `/files?ticket=${fake}`);
+  intact();
+
+  // Who uses a stored file again and stops does not delete it either.
+  bucket.objects.get(key).at = Date.now();
+  ip = "203.0.113.12";
+  const shared = (await report([f])).json.files.upload;
+  assert.equal((await state(shared)).json.files[0].stored, true);
+  assert.equal((await call("DELETE", `/files?ticket=${shared}`)).json.cancelled, true);
+  intact();
+});
+
+test("a ticket is good for so many parts and no more", async () => {
+  const f = apk("base.apk", 100);
+  const ticket = (await report([f])).json.files.upload;
+  let sent = 0;
+  while ((await put(ticket, 0, 1, f.bytes)).status === 200 && sent < 500) {
+    sent++;
+  }
+  assert.equal(sent, 44);
+  assert.equal((await put(ticket, 0, 1, f.bytes)).json.error, "too_many_parts");
+  assert.equal((await finish(ticket)).status, 200, "what is here still counts");
+});
+
+test("a stop is refused once the issue may name the files", async () => {
+  const f = apk("base.apk", 100);
+  const filed = await report([f]);
+  const ticket = filed.json.files.upload;
+  await put(ticket, 0, 1, f.bytes);
+  const real = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const r = await real(url, init);
+    if (init.method === "PATCH") {
+      throw new Error("the connection was cut");
+    }
+    return r;
+  };
+  assert.equal((await finish(ticket)).status, 500);
+  globalThis.fetch = real;
+  assert.ok(textOf(filed).includes("base.apk"));
+  assert.equal((await call("DELETE", `/files?ticket=${ticket}`)).json.cancelled, false);
+  assert.equal((await finish(ticket)).status, 200);
+  assert.equal(kept().length, 1);
 });
