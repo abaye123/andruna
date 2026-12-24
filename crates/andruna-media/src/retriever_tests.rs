@@ -170,3 +170,32 @@ fn a_layout_that_makes_no_sense_is_refused() {
         assert_eq!(upright(&raw(&ints), 0), Err(errno::EIO), "{more:?}");
     }
 }
+
+/// A layout that says more than the decoder gave is an error before memory
+/// for its picture is taken: 65536 x 65536 pixels are 16 GiB.
+#[test]
+fn a_layout_larger_than_its_picture_is_refused() {
+    let raw = |w: i32, h: i32, stride: i32, slice: i32| {
+        let mut layout = Format::new();
+        layout.set_int(mf::WIDTH, w);
+        layout.set_int(mf::HEIGHT, h);
+        layout.set_int(mf::STRIDE, stride);
+        layout.set_int(mf::SLICE_HEIGHT, slice);
+        Raw {
+            nv12: vec![128; 16 * 16 * 3 / 2],
+            layout,
+            time_us: 0,
+        }
+    };
+    assert!(upright(&raw(16, 16, 16, 16), 0).is_ok());
+    for (w, h, stride, slice) in [
+        (1 << 16, 1 << 16, 1 << 16, 1 << 16),
+        (1 << 16, 1 << 16, 0, 0),
+        (32, 16, 16, 16),
+        (16, 32, 16, 16),
+        (16, 17, 16, 17),
+    ] {
+        let got = upright(&raw(w, h, stride, slice), 0).map(|p| (p.width, p.height));
+        assert_eq!(got, Err(errno::EIO), "{w}x{h}, {stride}, {slice}");
+    }
+}

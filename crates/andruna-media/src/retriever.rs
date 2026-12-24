@@ -378,6 +378,14 @@ fn upright(raw: &Raw, degrees: i32) -> Result<Picture, i32> {
         ),
         full_range: raw.layout.int(mf::COLOR_RANGE) == Some(mf::COLOR_RANGE_FULL),
     };
+    // Checked before the memory of the picture is taken: then it is at most
+    // four times what the decoder gave.
+    if layout.stride < width
+        || layout.slice_height < height
+        || raw.nv12.len() < layout.stride as usize * height as usize
+    {
+        return Err(errno::EIO);
+    }
     let mut rgba = vec![0; w as usize * h as usize * 4];
     if rgba.is_empty() || !yuv::nv12_to_rgba(&raw.nv12, &layout, (x, y, w, h), &mut rgba, w) {
         return Err(errno::EIO);
