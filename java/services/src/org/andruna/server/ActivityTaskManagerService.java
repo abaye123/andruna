@@ -2191,7 +2191,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             r.configuration = mConfigurations.getOrDefault(packageName, 0);
             r.launch = ++mLaunches;
             TaskConfig task = mControl.taskConfig(r.run());
-            Configuration global = processConfiguration(r.process, r.pid);
+            Configuration global = processConfiguration(r.process, r.pid, r, task);
             Configuration override = LocaleManagerService.overrideConfiguration(task,
                     packageName);
             r.global = global;
@@ -2235,7 +2235,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
         @Override
         public boolean stop(ActivityRecord r) {
-            return send(r, new StopActivityItem(r.token));
+            boolean sent = send(r, new StopActivityItem(r.token));
+            // A change it did not get before: the process does not wait
+            // for it any more (onTaskConfig).
+            follow(r.process, r.pid, r.app);
+            return sent;
         }
 
         @Override
@@ -2271,9 +2275,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return false;
             }
             r.configuration = latest;
-            // The process first, as WindowProcessController does.
-            follow(r.process, r.pid, r.app);
             TaskConfig task = mControl.taskConfig(r.run());
+            // The process first, as WindowProcessController does, and from
+            // the same report of the window.
+            follow(r.process, r.pid, r.app, r, task);
             Configuration global = PROCESS_CONFIG.get(r.pid);
             if (global == null) {
                 // The process ended.
@@ -3520,11 +3525,20 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     @Override
     public void onTaskConfig(ProcessRun run, TaskConfig task) {
-        synchronized (this) {
-            // At once, also while its activities are stopped.
-            follow(run.pid);
-        }
         configurationChanged(run.key.packageName);
+        synchronized (this) {
+            // The process gets it together with the activity it follows, so
+            // that the two never disagree; a stopped one gets it only when
+            // it starts again, and the process at once.
+            ActivityRecord last = lastLaunched(run.pid);
+            ActivityLife.State state = last != null ? last.life.state() : null;
+            if (last == null || state == ActivityLife.State.STOPPING
+                    || state == ActivityLife.State.STOPPED
+                    || last.configuration
+                            == mConfigurations.getOrDefault(run.key.packageName, 0)) {
+                follow(run.pid);
+            }
+        }
     }
 
     /** sysd answered that {@code run} has no task window: its launch goes on. */
@@ -3558,6 +3572,22 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * lock held.
      */
     private Configuration processConfiguration(ProcessKey key, int pid) {
+        return processConfiguration(key, pid, null, null);
+    }
+
+    /** The same, with {@code task} as what the window of {@code r} reported last. */
+    private Configuration processConfiguration(ProcessKey key, int pid, ActivityRecord r,
+            TaskConfig task) {
+        ActivityRecord last = lastLaunched(pid);
+        return last != null
+                ? LocaleManagerService.processConfiguration(mControl.displayFor(last.run()),
+                        last == r ? task : mControl.taskConfig(last.run()), key.packageName)
+                : LocaleManagerService.processConfiguration(
+                        mControl.displayFor((ProcessKey) null), null, key.packageName);
+    }
+
+    /** The activity whose window the process {@code pid} follows, or null. */
+    private ActivityRecord lastLaunched(int pid) {
         ActivityRecord last = null;
         for (ActivityRecord r : mActivities.values()) {
             if (r.pid == pid && r.launch > (last != null ? last.launch : 0)
@@ -3565,11 +3595,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 last = r;
             }
         }
-        return last != null
-                ? LocaleManagerService.processConfiguration(mControl.displayFor(last.run()),
-                        mControl.taskConfig(last.run()), key.packageName)
-                : LocaleManagerService.processConfiguration(
-                        mControl.displayFor((ProcessKey) null), null, key.packageName);
+        return last;
     }
 
     /** {@link #follow(ProcessKey, int, IApplicationThread)} for a process with activities. */
@@ -3587,12 +3613,18 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * than the one it has. With the lock held.
      */
     private void follow(ProcessKey key, int pid, IApplicationThread app) {
+        follow(key, pid, app, null, null);
+    }
+
+    /** The same, with {@code task} as what the window of {@code r} reported last. */
+    private void follow(ProcessKey key, int pid, IApplicationThread app, ActivityRecord r,
+            TaskConfig task) {
         Configuration last = PROCESS_CONFIG.get(pid);
         if (last == null) {
             // The process ended.
             return;
         }
-        Configuration now = processConfiguration(key, pid);
+        Configuration now = processConfiguration(key, pid, r, task);
         if (last.diff(now) == 0) {
             return;
         }
