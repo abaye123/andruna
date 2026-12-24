@@ -2335,6 +2335,35 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   not answer, the drag stops for that time. Proper: ask on another thread and
   answer when it is known. (crates/andruna-sysd/src/drag/mod.rs)
 
+## Windows' touch keyboard (ADR 0271)
+
+- **A window the keyboard covers wholly stays there** - its insets are its
+  whole height; Android moves a freeform window up. Proper: move the task
+  window while the keyboard shows and back after it.
+  (crates/andruna-compositor/src/touch_keyboard.rs)
+- **No animation of the insets** - they change at once, and an app gets no
+  control over them (`controlWindowInsetsAnimation` for `ime()`,
+  `WindowInsetsAnimation` callbacks). Proper: an insets control with a leash
+  that follows Windows' animation. (java/services WindowSession.java `fill`)
+- **The keyboard does not suit the field** - a number or an address field gets
+  the usual layout. Proper: `EditorInfo.inputType` as a TSF input scope.
+  (aosp/guest/input/inputd/inputd.cpp, crates/andruna-compositor/src/sys/ime.rs)
+- **It does not come back with its window** - Android opens the keyboard again
+  for a window that had it when a dialog over it closes or the app returns.
+  Proper: `shouldRestoreImeVisibility`.
+  (aosp/guest/input/inputd/soft_input.h)
+- **Its place is asked for every 300 ms** while it shows - Windows says nothing
+  when the user moves or docks it. Proper: an event, if Windows gets one.
+  (crates/andruna-compositor/src/compositor.rs `KEYBOARD_PLACE_MS`)
+- **The user's "Never" is read from an undocumented value** - Proper: an
+  interface of Windows, if one comes.
+  (crates/andruna-compositor/src/sys/touch_keyboard.rs `never_shown`)
+- **The insets of an app-owned window are not tested with a keyboard** - the
+  guest test's stand-in reaches sysd's compositor only; for the app's process
+  the refusal, the messages and sysd's side are tested. Proper: a stand-in the
+  test can put into the app's process.
+  (crates/andruna-sysd/tests/touch_keyboard.rs)
+
 ## An app's own proxy and adapter (ADR 0250)
 
 - **What passes a chosen adapter by** - programs an app starts, Windows'

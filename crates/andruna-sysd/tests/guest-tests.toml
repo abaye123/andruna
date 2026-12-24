@@ -83,6 +83,7 @@ services = [
     "system_services",
     "texture_frames",
     "toast_app",
+    "touch_keyboard",
     "uri_grants",
     "wifi_app",
     "window_activity_app_owned",

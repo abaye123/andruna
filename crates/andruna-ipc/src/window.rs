@@ -62,7 +62,10 @@
 //!    [`ToApp::LayoutSurface`], [`ToApp::DimSurface`] and
 //!    [`ToApp::RemoveSurface`] for it. After [`ToApp::StartDrag`] the app
 //!    reports [`FromApp::Drag`], until a drop, a cancellation or a refusal;
-//!    sysd ends the drag with [`ToApp::EndDrag`].
+//!    sysd ends the drag with [`ToApp::EndDrag`]. Any time after
+//!    [`FromApp::Created`]: sysd sends [`ToApp::Keyboard`], and the app
+//!    reports [`FromApp::Keyboard`], also when the user opened or closed
+//!    the touch keyboard (ADR 0271).
 //! 7. Any time: the app asks for its windows' accessibility tree
 //!    ([`FromApp::Accessibility`]) and sysd passes on what the system
 //!    server's service says ([`ToApp::Accessibility`], ADR 0269).
@@ -140,6 +143,7 @@ mod kind {
     pub const JOYSTICK: u16 = 0x0221;
     pub const START_DRAG: u16 = 0x0222;
     pub const END_DRAG: u16 = 0x0223;
+    pub const KEYBOARD: u16 = 0x0224;
     pub const ACCESSIBILITY: u16 = 0x0225;
 
     pub const CREATED: u16 = 0x0281;
@@ -163,6 +167,7 @@ mod kind {
     pub const REPORT_PROBLEM: u16 = 0x0293;
     pub const DRAG_STARTED: u16 = 0x0294;
     pub const DRAG: u16 = 0x0295;
+    pub const KEYBOARD_COVER: u16 = 0x0296;
     pub const ACCESSIBILITY_REQUEST: u16 = 0x0297;
 }
 
@@ -583,6 +588,12 @@ pub enum ToApp {
     },
     /// The drag is over: its picture goes.
     EndDrag,
+    /// The app asks for Windows' touch keyboard or lets go of it (ADR
+    /// 0271); [`FromApp::Keyboard`] with this number says what came of it.
+    Keyboard {
+        asked: u32,
+        show: bool,
+    },
 }
 
 /// What the pointer of a drag did ([`FromApp::Drag`]). Positions are in
@@ -711,6 +722,14 @@ pub enum FromApp {
     /// The app's drag, from [`ToApp::StartDrag`] to its drop or
     /// cancellation. It may come before the answer to the start.
     Drag(DragMotion),
+    /// Windows' touch keyboard, after the request `asked` (0: none yet):
+    /// whether it shows, and how many of the app's pixels it covers from
+    /// the bottom of the app's window (0 for a floating one).
+    Keyboard {
+        asked: u32,
+        visible: bool,
+        bottom: i32,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1256,6 +1275,12 @@ impl ToApp {
                 w.0
             }
             Self::EndDrag => W::new(kind::END_DRAG).0,
+            Self::Keyboard { asked, show } => {
+                let mut w = W::new(kind::KEYBOARD);
+                w.u32(*asked);
+                w.bool(*show);
+                w.0
+            }
         }
     }
 
@@ -1391,6 +1416,10 @@ impl ToApp {
                 per_mille: r.u16()?,
             },
             kind::END_DRAG => Self::EndDrag,
+            kind::KEYBOARD => Self::Keyboard {
+                asked: r.u32()?,
+                show: r.bool()?,
+            },
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
@@ -1582,6 +1611,17 @@ impl FromApp {
                 }
                 w.0
             }
+            Self::Keyboard {
+                asked,
+                visible,
+                bottom,
+            } => {
+                let mut w = W::new(kind::KEYBOARD_COVER);
+                w.u32(*asked);
+                w.bool(*visible);
+                w.i32(*bottom);
+                w.0
+            }
         }
     }
 
@@ -1719,6 +1759,11 @@ impl FromApp {
                 4 => DragMotion::Cancel,
                 t => return Err(DecodeError::UnknownKind(u16::from(t))),
             }),
+            kind::KEYBOARD_COVER => Self::Keyboard {
+                asked: r.u32()?,
+                visible: r.bool()?,
+                bottom: r.i32()?,
+            },
             k => return Err(DecodeError::UnknownKind(k)),
         };
         r.end()?;
@@ -1863,6 +1908,17 @@ impl FromApp {
             | Self::Drag(DragMotion::Move { x, y } | DragMotion::Drop { x, y }) => {
                 check_coord("x", *x)?;
                 check_coord("y", *y)
+            }
+            // A hidden keyboard covers nothing.
+            Self::Keyboard {
+                asked: _,
+                visible,
+                bottom,
+            } => {
+                if *bottom < 0 || *bottom > MAX_EXTENT || (!visible && *bottom != 0) {
+                    return Err(Invalid::Field("bottom"));
+                }
+                Ok(())
             }
             Self::Accessibility(b) => crate::accessibility::Request::decode(b.expose())
                 .map(|_| ())

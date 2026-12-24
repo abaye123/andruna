@@ -87,7 +87,7 @@ DirGo also in ADR 0140. -->
 | Screen readers | Narrator and other Windows screen readers can read an app's window and use it: buttons, text fields, lists, check boxes, sliders and web pages, as far as the app describes them for Android's own screen readers. This is new, and we have not yet tested it by ear. |
 | Dialogs and menus | An app's dialogs, pop-up menus and drop-down lists open in its window and take input. |
 | Graphics | Apps that draw through `SurfaceView`, `GLSurfaceView` or `TextureView`, or with OpenGL ES from native code, show their content in the window. |
-| Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. On a precision touchpad, pinching zooms and two fingers scroll. For games that take only touch, the arrow keys can steer the game's on-screen stick (off by default, on the app's page). |
+| Input | Mouse, touch, keyboard and text typing, including Hebrew with the Windows keyboard layout. On a tablet without a keyboard, tapping a text field opens Windows' touch keyboard, and the app makes room for it. On a precision touchpad, pinching zooms and two fingers scroll. For games that take only touch, the arrow keys can steer the game's on-screen stick (off by default, on the app's page). |
 | Sound | Apps play sound through Windows: music and media players, game sounds and tones, and audio files (WAV, MP3, AAC, FLAC, Ogg Vorbis and Opus). Each app has its own entry, under its name, in the Windows volume mixer. When an app changes its media volume it changes your PC's volume, as on a phone; media apps pause or lower their sound for each other as on a phone. |
 | Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC when its Windows extension is installed) and with Andruna's own for VP8, VP9 and AV1, on every PC, from files and from the internet; video plays in the app's window. Apps can also make video and sound files (H.264 and AAC in MP4), for example to shorten a video before sending it. |
 | PDF documents | Apps that show PDF documents in their own viewer (with Android's `PdfRenderer`: invoices, tickets, manuals, statements) show the pages inside the app, rendered on your PC as on a phone. |
@@ -150,7 +150,7 @@ App window below the title bar and its color: ADR 0163, 0166. Links: ADR
 Hello: ADR 0169 (crates/andruna-sysd/tests/hello.rs). Sending a report:
 ADR 0161. Shared storage and all files access: ADR 0146 and its
 amendment, 0236, 0255, 0256 (crates/andruna-sysd/tests/shared_media_app.rs). Proxy and CA stores: ADR 0148. Installed from Google Play: ADR
-0174. Installs by apps: ADR 0211. Touchpad: ADR 0217. Location through
+0174. Installs by apps: ADR 0211. Touchpad: ADR 0217. Touch keyboard: ADR 0271. Location through
 Google services and the gps provider: ADR 0209, 0210. Network service
 discovery: ADR 0212. Updates: ADR 0193. -->
 

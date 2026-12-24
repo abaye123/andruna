@@ -268,6 +268,13 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
             },
         ),
         ("to_app.end_drag", ToApp::EndDrag),
+        (
+            "to_app.keyboard",
+            ToApp::Keyboard {
+                asked: 3,
+                show: true,
+            },
+        ),
         ("to_app.ime_committed", ToApp::ImeCommitted { id: 77 }),
         (
             "to_app.activity",
@@ -419,6 +426,14 @@ pub fn from_app() -> Vec<(&'static str, FromApp)> {
             FromApp::Drag(DragMotion::Drop { x: 7, y: 900 }),
         ),
         ("from_app.drag_cancel", FromApp::Drag(DragMotion::Cancel)),
+        (
+            "from_app.keyboard",
+            FromApp::Keyboard {
+                asked: 3,
+                visible: true,
+                bottom: 420,
+            },
+        ),
         (
             "from_app.ime_composing",
             FromApp::ImeEvent(ImeEvent::Composing {

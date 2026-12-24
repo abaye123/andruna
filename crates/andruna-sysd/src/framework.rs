@@ -34,6 +34,9 @@
 //! window <run> <surface> <left> <top> <width> <height> <density>
 //!                                                     the app's task window: its surface and frame
 //! window-closed <run>                                 the task window is gone
+//! keyboard <run> <asked> <hidden|shown> <bottom>      Windows' touch keyboard at the task window, after
+//!                                                     the request `asked` (0: none), and how many pixels
+//!                                                     of the window it covers from the bottom (ADR 0271)
 //! input-channel <token> <handle|->                    the answer to an input-channel request
 //! surface <token> <surface|->                         the answer to a surface request (ADR 0108)
 //! child-input <token> <id> <handle> | <token> -       the answer to a child-input request (ADR 0108)
@@ -142,6 +145,8 @@
 //!                                                     window, keep the process (ADR 0187)
 //! @andruna caption <run> <RRGGBB|->                   the title bar color of the process's resumed
 //!                                                     activity, or none (ADR 0166)
+//! @andruna keyboard <run> <asked> <show|hide>         a window of the process asks for the touch
+//!                                                     keyboard or lets go of it (ADR 0271)
 //! @andruna link <seq> delivered <package> | start <package> <activity> | choose <package,...> | none
 //!                                                     what became of an open-link (ADR 0199)
 //! @andruna shortcuts <package> [<id hex>:<label hex>:<icon>]...
@@ -498,6 +503,9 @@ pub enum Request {
     Caption { run: Run, color: Option<u32> },
     /// Whether a window of `run` has `FLAG_SECURE` (ADR 0261).
     Secure { run: Run, secure: bool },
+    /// A window of `run` asks for the touch keyboard or lets go of it (ADR
+    /// 0271), answered with [`SystemServer::keyboard`].
+    Keyboard { run: Run, asked: u32, show: bool },
     /// An activity was started in `run`, whose window is open: it comes
     /// forward (ADR 0187).
     Focus { run: Run },
@@ -526,6 +534,7 @@ impl Request {
             | Request::ChildInputHide { run, .. }
             | Request::Caption { run, .. }
             | Request::Secure { run, .. }
+            | Request::Keyboard { run, .. }
             | Request::Focus { run }
             | Request::TaskToBack { run }
             | Request::TaskEmpty { run } => Some(run),
@@ -763,6 +772,15 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
             secure: match w.next()? {
                 "0" => false,
                 "1" => true,
+                _ => return None,
+            },
+        }),
+        "keyboard" => Reply::Window(Request::Keyboard {
+            run: parse_run(&mut w)?,
+            asked: w.next()?.parse().ok()?,
+            show: match w.next()? {
+                "show" => true,
+                "hide" => false,
                 _ => return None,
             },
         }),
@@ -1180,6 +1198,21 @@ pub fn window_line(run: &Run, w: &WindowInfo) -> String {
 /// The control line saying a package's task window is gone.
 pub fn window_closed_line(run: &Run) -> String {
     format!("window-closed {}\n", run.words())
+}
+
+/// The control line saying what the touch keyboard covers of a process's
+/// task window.
+pub fn keyboard_line(
+    run: &Run,
+    asked: u32,
+    cover: andruna_compositor::touch_keyboard::Cover,
+) -> String {
+    let state = if cover.visible { "shown" } else { "hidden" };
+    format!(
+        "keyboard {} {asked} {state} {}\n",
+        run.words(),
+        cover.bottom
+    )
 }
 
 /// The control line saying how Windows shows a package's task window.
@@ -2498,6 +2531,17 @@ impl SystemServer {
         self.send(&window_closed_line(run))
     }
 
+    /// Tells the window service of the touch keyboard at a process's task
+    /// window (ADR 0271).
+    pub fn keyboard(
+        &self,
+        run: &Run,
+        asked: u32,
+        cover: andruna_compositor::touch_keyboard::Cover,
+    ) -> io::Result<()> {
+        self.send(&keyboard_line(run, asked, cover))
+    }
+
     /// Answers a child-input request (ADR 0108).
     pub fn child_input_reply(&self, token: u64, channel: Option<(u64, u64)>) -> io::Result<()> {
         self.send(&child_input_line(token, channel))
@@ -3057,6 +3101,34 @@ mod tests {
         assert_eq!(
             parse_reply("@andruna caption com.example.app com.example.app 42 red"),
             None
+        );
+        for (word, show) in [("show", true), ("hide", false)] {
+            assert_eq!(
+                parse_reply(&format!(
+                    "@andruna keyboard com.example.app com.example.app 42 7 {word}"
+                )),
+                Some(Reply::Window(Request::Keyboard {
+                    run: run("com.example.app", 42),
+                    asked: 7,
+                    show
+                }))
+            );
+        }
+        assert_eq!(
+            parse_reply("@andruna keyboard com.example.app com.example.app 42 7 open"),
+            None
+        );
+        let cover = |visible, bottom| {
+            let c = andruna_compositor::touch_keyboard::Cover { visible, bottom };
+            keyboard_line(&run("com.example.app", 42), 7, c)
+        };
+        assert_eq!(
+            cover(true, 300),
+            "keyboard com.example.app com.example.app 42 7 shown 300\n"
+        );
+        assert_eq!(
+            cover(false, 0),
+            "keyboard com.example.app com.example.app 42 7 hidden 0\n"
         );
         for (flag, secure) in [("0", false), ("1", true)] {
             assert_eq!(

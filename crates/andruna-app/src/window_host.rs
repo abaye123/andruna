@@ -540,6 +540,8 @@ impl WindowHost {
                 return Ok(Some(FromApp::DragStarted { id, at }));
             }
             ToApp::EndDrag => c.end_drag(w)?,
+            // Windows' touch keyboard (ADR 0271).
+            ToApp::Keyboard { asked, show } => c.show_touch_keyboard(w, asked, show)?,
             // The window's InputChannels, created here (task T5,
             // `crate::window_input`).
             ToApp::InputChannel { .. }
@@ -639,6 +641,11 @@ fn report_of(e: Event, display: &mut w::Display, first_frame: &mut bool) -> Opti
         Event::ReportProblem { .. } => FromApp::ReportProblem,
         Event::JoystickAnchor { x, y, .. } => FromApp::JoystickAnchor { x, y },
         Event::Drag { motion, .. } => FromApp::Drag(drag_motion(motion)),
+        Event::TouchKeyboard { asked, cover, .. } => FromApp::Keyboard {
+            asked,
+            visible: cover.visible,
+            bottom: cover.bottom,
+        },
         Event::Shown { .. } => FromApp::Shown,
         Event::Destroyed { .. } => FromApp::Destroyed,
         Event::SurfacePresented { at_ns, .. } if !*first_frame => {
@@ -961,6 +968,49 @@ mod tests {
                 Some(FromApp::Drag(want))
             );
         }
+    }
+
+    /// Nobody touched the window: the keyboard does not open, and sysd
+    /// hears that, with the number of its request.
+    #[test]
+    fn a_keyboard_nobody_tapped_for_is_refused() {
+        let s = w::Spec {
+            starting_window: None,
+            icon: Vec::new(),
+            placement: None,
+            client_size: Some((400, 600)),
+            no_activate: true,
+            ..spec()
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (host, connection) = WindowHost::open(&s, move |m: FromApp| {
+            let _ = tx.send(m);
+        })
+        .unwrap();
+        let ask = ToApp::Keyboard {
+            asked: 9,
+            show: true,
+        };
+        assert!(matches!(host.apply(ask), Ok(None)));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let answer = loop {
+            let left = end.saturating_duration_since(std::time::Instant::now());
+            let m = rx.recv_timeout(left).expect("an answer");
+            if matches!(m, FromApp::Keyboard { .. }) {
+                break m;
+            }
+        };
+        assert_eq!(
+            answer,
+            FromApp::Keyboard {
+                asked: 9,
+                visible: false,
+                bottom: 0
+            }
+        );
+        host.apply(ToApp::Close).unwrap();
+        drop(connection);
+        drop(host);
     }
 
     /// Without a pointer down there is nothing to drag with: the answer

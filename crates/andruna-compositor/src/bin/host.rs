@@ -466,6 +466,9 @@ fn main() {
                 println!("event=report_problem window={}", window.0);
             }
             Event::Drag { motion, .. } => println!("event=drag motion={motion:?}"),
+            Event::TouchKeyboard { asked, cover, .. } => {
+                println!("event=touch_keyboard asked={asked} {cover:?}");
+            }
             Event::JoystickAnchor { x, y, .. } => {
                 println!("event=joystick_anchor x={x} y={y}");
             }
