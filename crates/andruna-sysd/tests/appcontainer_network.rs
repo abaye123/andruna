@@ -334,6 +334,48 @@ mod probe {
         Ok(Ok(ip))
     }
 
+    /// A raw DNS query for the A records of `host` (netd's `resnsend`, as
+    /// `android_res_nquery` sends it): the last address of the answer.
+    pub fn raw_query(host: &str) -> Result<IpAddr, i32> {
+        let mut q = vec![0x41, 0x6e, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0];
+        for l in host.split('.') {
+            q.push(l.len() as u8);
+            q.extend_from_slice(l.as_bytes());
+        }
+        q.extend_from_slice(&[0, 0, 1, 0, 1]);
+        let digits = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut text = String::new();
+        for c in q.chunks(3) {
+            let v = c.iter().fold(0u32, |v, &b| v << 8 | u32::from(b)) << (8 * (3 - c.len()));
+            for i in 0..4 {
+                let d = digits[(v >> (18 - 6 * i) & 63) as usize] as char;
+                text.push(if i <= c.len() { d } else { '=' });
+            }
+        }
+        let fd = socket(AF_UNIX, SOCK_STREAM)?;
+        let mut sa = 1u16.to_ne_bytes().to_vec();
+        sa.extend_from_slice(b"/dev/socket/dnsproxyd\0");
+        connect_raw(&fd, &sa)?;
+        send(&fd, format!("resnsend 0 0 {text}\0").as_bytes(), None)?;
+        let mut a = Vec::new();
+        loop {
+            let b = recv(&fd)?;
+            if b.is_empty() {
+                break;
+            }
+            a.extend_from_slice(&b);
+        }
+        let be = |i: usize| i32::from_be_bytes(a[i..i + 4].try_into().unwrap());
+        match be(0) {
+            // The answer's length and message, with at least one record.
+            0 if a[14..16] != [0, 0] => Ok(IpAddr::from(
+                <[u8; 4]>::try_from(&a[a.len() - 4..]).unwrap(),
+            )),
+            e if e < 0 => Err(-e),
+            _ => Err(-3),
+        }
+    }
+
     /// One datagram to `to`.
     pub fn udp_send(to: &SocketAddr) -> Result<(), i32> {
         let fd = socket(family(to), SOCK_DGRAM | SOCK_NONBLOCK)?;
@@ -468,6 +510,10 @@ fn child_probes() {
             "resolve" => match probe::resolve(arg) {
                 Ok(Ok(ip)) => format!("ok {ip}"),
                 Ok(Err(code)) => format!("eai {code}"),
+                Err(e) => outcome::<()>(Err(e)),
+            },
+            "raw" => match probe::raw_query(arg) {
+                Ok(ip) => format!("ok {ip}"),
                 Err(e) => outcome::<()>(Err(e)),
             },
             "selfloop" => {
@@ -761,6 +807,7 @@ fn without_internet_the_app_gets_androids_errors() {
         s("udp4"),
         s("unix"),
         s("resolve=localhost"),
+        s("raw=localhost"),
         format!("resolve={PUBLIC_NAME}"),
         format!("tcp={PUBLIC}:443"),
         format!("udpdns={PUBLIC}:53"),
@@ -795,11 +842,13 @@ fn internet_gives_dns_tcp_udp_and_tls() {
         s("socket6"),
         s("udp4"),
         s("resolve=localhost"),
+        s("raw=localhost"),
     ];
     let online = internet();
     if online {
         probes.extend([
             format!("resolve={PUBLIC_NAME}"),
+            format!("raw={PUBLIC_NAME}"),
             format!("tcp={PUBLIC}:443"),
             format!("tls={PUBLIC}:443"),
             format!("udpdns={PUBLIC}:53"),
@@ -814,16 +863,20 @@ fn internet_gives_dns_tcp_udp_and_tls() {
         .position(|p| p == "resolve=localhost")
         .unwrap();
     assert!(r[i].0 == "ok ::1" || r[i].0 == "ok 127.0.0.1", "{}", r[i].0);
+    let i = probes.iter().position(|p| p == "raw=localhost").unwrap();
+    assert_eq!(r[i].0, "ok 127.0.0.1");
     if online {
-        let i = probes
-            .iter()
-            .position(|p| *p == format!("resolve={PUBLIC_NAME}"))
-            .unwrap();
-        assert!(
-            r[i].0 == "ok 1.1.1.1" || r[i].0 == "ok 1.0.0.1",
-            "{}",
-            r[i].0
-        );
+        for how in ["resolve", "raw"] {
+            let i = probes
+                .iter()
+                .position(|p| *p == format!("{how}={PUBLIC_NAME}"))
+                .unwrap();
+            assert!(
+                r[i].0 == "ok 1.1.1.1" || r[i].0 == "ok 1.0.0.1",
+                "{how}: {}",
+                r[i].0
+            );
+        }
     }
 }
 
