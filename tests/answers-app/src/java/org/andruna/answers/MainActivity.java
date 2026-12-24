@@ -186,7 +186,8 @@ public class MainActivity extends Activity {
             }
             return b + "of " + wifi.getMaxSignalLevel();
         });
-        ask("2.4 GHz", wifi::is24GHzBandSupported);
+        ask("2.4 GHz", () -> wifi.is24GHzBandSupported()
+                == getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI));
     }
 
     void user() {

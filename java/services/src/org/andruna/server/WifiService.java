@@ -343,8 +343,9 @@ public final class WifiService extends UnsupportedIWifiManager {
         return level;
     }
 
+    /** Every Wi-Fi adapter has it; a PC without one has no band. */
     @Override
     public boolean is24GHzBandSupported() {
-        return true;
+        return !wifi().link.equals("absent");
     }
 }
