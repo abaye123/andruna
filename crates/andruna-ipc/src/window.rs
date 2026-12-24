@@ -56,7 +56,8 @@
 //!    [`FromApp::ChildInput`], [`ToApp::AddSurface`] with
 //!    [`FromApp::SurfaceAdded`], [`ToApp::StartDrag`] with
 //!    [`FromApp::DragStarted`].
-//! 6. Any time after a child's channel exists: sysd sends
+//! 6. Any time: sysd says which main channel has the focus
+//!    ([`ToApp::FocusInputChannel`]). After a child's channel exists: sysd sends
 //!    [`ToApp::BindChildInput`], [`ToApp::UnplaceChildInput`] and
 //!    [`ToApp::RemoveChildInput`] for it. Any time after a further
 //!    window's surface exists (a dialog, a popup; ADR 0108): sysd sends
@@ -170,6 +171,7 @@ mod kind {
     pub const KEYBOARD: u16 = 0x0224;
     pub const ACCESSIBILITY: u16 = 0x0225;
     pub const SET_ICON: u16 = 0x0226;
+    pub const FOCUS_INPUT_CHANNEL: u16 = 0x0227;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -548,6 +550,13 @@ pub enum ToApp {
     /// [`FromApp::InputChannel`].
     InputChannel {
         id: u32,
+    },
+    /// The main InputChannel that has the focus and gets the keys: the one
+    /// made for [`ToApp::InputChannel`] `id`. `None`: no activity can take
+    /// them yet, and keys wait. Before the first of these messages none has
+    /// them.
+    FocusInputChannel {
+        id: Option<u32>,
     },
     /// Create an InputChannel for a further window of the app (ADR 0108);
     /// answered by [`FromApp::ChildInput`].
@@ -1237,6 +1246,11 @@ impl ToApp {
                 w.u32(*id);
                 w.0
             }
+            Self::FocusInputChannel { id } => {
+                let mut w = W::new(kind::FOCUS_INPUT_CHANNEL);
+                w.opt(*id, W::u32);
+                w.0
+            }
             Self::ChildInput { id } => {
                 let mut w = W::new(kind::CHILD_INPUT);
                 w.u32(*id);
@@ -1429,6 +1443,7 @@ impl ToApp {
             kind::IME_COMMITTED => Self::ImeCommitted { id: r.u32()? },
             kind::ACTIVITY => Self::Activity(read_activity(&mut r)?),
             kind::INPUT_CHANNEL => Self::InputChannel { id: r.u32()? },
+            kind::FOCUS_INPUT_CHANNEL => Self::FocusInputChannel { id: r.opt(R::u32)? },
             kind::CHILD_INPUT => Self::ChildInput { id: r.u32()? },
             kind::BIND_CHILD_INPUT => Self::BindChildInput {
                 child: r.u64()?,

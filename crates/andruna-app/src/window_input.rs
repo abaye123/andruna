@@ -75,11 +75,15 @@ impl WindowHost {
         match m {
             ToApp::InputChannel { id } => {
                 let handle = self
-                    .create_input_channel()
+                    .create_input_channel(Some(u64::from(id)))
                     .inspect_err(|e| eprintln!("andruna-app: no InputChannel: {e}"))
                     .ok();
                 Ok(Some(FromApp::InputChannel { id, handle }))
             }
+            ToApp::FocusInputChannel { id } => self
+                .compositor()
+                .focus_input_channel(self.window(), id.map(u64::from))
+                .map(|()| None),
             ToApp::ChildInput { id } => {
                 let channel = self
                     .create_child_input()
@@ -105,8 +109,8 @@ impl WindowHost {
     /// later one takes over from an earlier one, which gets input again
     /// when the later one closes). Returns the value of the app's end's
     /// handle in this process, for sysd to take.
-    pub fn create_input_channel(&self) -> io::Result<u64> {
-        let end = self.compositor().create_input_channel(self.window())?;
+    pub fn create_input_channel(&self, id: Option<u64>) -> io::Result<u64> {
+        let end = self.compositor().create_input_channel(self.window(), id)?;
         Ok(give_up(end.into_handle()))
     }
 

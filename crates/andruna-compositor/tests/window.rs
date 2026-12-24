@@ -896,3 +896,111 @@ fn closed_compositors_leave_no_handles() {
     let grown = seen[11].saturating_sub(seen[3]);
     assert!(grown < 8, "handles per compositor: {seen:?}");
 }
+
+/// What an activity's end of its channel got: focus changes and keys.
+#[derive(Debug, PartialEq)]
+enum Got {
+    Focus(bool),
+    /// The action, the code and whether it is canceled.
+    Key(i32, i32, bool),
+}
+
+fn got(app: &andruna_seqpacket::SeqPacket) -> Vec<Got> {
+    use andruna_compositor::inputmsg::{self, Message};
+    let mut all = Vec::new();
+    while let Ok(b) = app.recv(Some(Duration::from_millis(300))) {
+        match inputmsg::decode(&b).unwrap() {
+            Message::Focus { has_focus, .. } => all.push(Got::Focus(has_focus)),
+            Message::Key { body, .. } => all.push(Got::Key(
+                body.action,
+                body.key_code,
+                body.flags & key::FLAG_CANCELED != 0,
+            )),
+            _ => {}
+        }
+    }
+    all
+}
+
+/// Keys and the focus go to the activity's window that the window service
+/// names. While none can take them they wait, neither lost nor for the one
+/// that was in front before, but not for ever.
+#[test]
+fn keys_wait_for_the_window_that_gets_the_focus() {
+    use andruna_compositor::drive::Step;
+    use key::{ACTION_DOWN, ACTION_UP};
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna key focus test".into(),
+            client_size: Some(Size::new(400, 300)),
+            no_activate: true,
+            ..Default::default()
+        })
+        .expect("window");
+    config_of(&rx, w).expect("configuration");
+    let press = |code, down| c.drive(w, Step::Key { code, down }).unwrap();
+    let typed = |code| {
+        press(code, true);
+        press(code, false);
+    };
+    let whole = |code| {
+        [
+            Got::Key(ACTION_DOWN, code, false),
+            Got::Key(ACTION_UP, code, false),
+        ]
+    };
+
+    // The first activity: a key pressed before its window is laid out.
+    let home = c.create_input_channel(w, Some(1)).unwrap();
+    typed(keycode::A);
+    assert_eq!(got(&home), []);
+    c.focus_input_channel(w, Some(1)).unwrap();
+    let mut want = vec![Got::Focus(true)];
+    want.extend(whole(keycode::A));
+    assert_eq!(got(&home), want);
+
+    // Another one starts: what is typed is for it, from the first key on.
+    c.focus_input_channel(w, None).unwrap();
+    typed(keycode::B);
+    let page = c.create_input_channel(w, Some(2)).unwrap();
+    typed(keycode::BACK);
+    assert_eq!(got(&page), []);
+    c.focus_input_channel(w, Some(2)).unwrap();
+    let mut want = vec![Got::Focus(true)];
+    want.extend(whole(keycode::B));
+    want.extend(whole(keycode::BACK));
+    assert_eq!(got(&page), want);
+    assert_eq!(got(&home), [Got::Focus(false)]);
+
+    // A press closes it. The release is not for the one below, though its
+    // window is there still.
+    press(keycode::BACK, true);
+    c.focus_input_channel(w, None).unwrap();
+    press(keycode::BACK, false);
+    typed(keycode::C);
+    c.focus_input_channel(w, Some(1)).unwrap();
+    let mut want = vec![Got::Focus(true)];
+    want.extend(whole(keycode::C));
+    assert_eq!(got(&home), want);
+    assert_eq!(
+        got(&page),
+        [
+            Got::Key(ACTION_DOWN, keycode::BACK, false),
+            Got::Focus(false),
+            Got::Key(ACTION_UP, keycode::BACK, true),
+        ]
+    );
+    drop(page);
+    typed(keycode::D);
+    assert_eq!(got(&home), whole(keycode::D));
+
+    // Nobody takes the focus for longer than Android waits.
+    c.focus_input_channel(w, None).unwrap();
+    typed(keycode::A);
+    std::thread::sleep(Duration::from_millis(5500));
+    c.focus_input_channel(w, Some(1)).unwrap();
+    assert_eq!(got(&home), [Got::Focus(false), Got::Focus(true)]);
+    c.close(w).unwrap();
+}

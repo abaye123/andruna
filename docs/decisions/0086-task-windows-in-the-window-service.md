@@ -40,6 +40,13 @@ over its control channel (ADR 0051) and receives handles as
     app's end of the window's pipe into the system server and answers
     `input-channel <token> <handle>`, and the service wraps it
     (`InputChannels.fromHandle`); if that fails, the old local pair;
+  - of the activities in a task window, the topmost one that does not
+    finish has the focus and gets the keys, once it has resumed and its
+    window was laid out (`InputFocus`, `@andruna input-focus <run>
+    <token>`). While there is none (`-`) the compositor keeps what the user
+    types for the next one, for 5 seconds, as Android's dispatcher does. The
+    release of a key goes to the window that got the press, canceled when
+    that one lost the focus;
   - `relayout` returns the frame (frame and parent frame = the bounds,
     display frame = the display), an `InsetsState` with the caption bar
     source over the top `caption` pixels, the configuration the activity
