@@ -27,6 +27,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   both only when it is unknown. (crates/andruna-bluetooth/src/service.rs
   `OTHER_TYPE_AFTER`, branch fix/gesher-checks)
 
+- **`fallocate` in its plain form only** - holes, zeroed or moved ranges
+  and space past the end of a file (`FALLOC_FL_*`) are `EOPNOTSUPP`, as on
+  a file system without them. Proper: `FSCTL_SET_ZERO_DATA` on a sparse
+  file for the first two. (crates/andruna-lx/src/fs/data.rs)
+
+- **A pipe with a name works within one process** - `mkfifo` makes the
+  file, and what this process opens by the name is one pipe; another
+  process of the app that opens it gets a pipe of its own, so the two do
+  not hear each other. A descriptor that is open for both directions
+  cannot be passed to another process. Proper: the pipe's data and counts
+  in a named section, given up when a process ends.
+  (crates/andruna-lx/src/fs/fifo.rs)
+
+- **`sync` and `syncfs` flush this process's open files** - what the app
+  wrote and closed is left to Windows' cache, which writes it by itself;
+  a whole volume is flushed for administrators only. Proper: a flush by
+  sysd of the app's files written since the last one.
+  (crates/andruna-lx/src/fs/data.rs)
+
 - **Boot image bounds not measured** - the boot image step runs dex2oat
   in a job with a 4 GiB memory limit, at most 4 compiler threads, 1 GiB
   of output and 10 minutes; none of these numbers is measured against

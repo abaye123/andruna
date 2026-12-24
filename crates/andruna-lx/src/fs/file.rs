@@ -222,6 +222,26 @@ impl FileOps for RegularFile {
         }
     }
 
+    /// NTFS gives a file the space of its whole length, so a length of
+    /// `end` is what is asked for. A section longer than the file makes it
+    /// that long; setting the length instead could cut off what another
+    /// writer adds at the same time.
+    fn allocate(&self, end: u64) -> SysResult<()> {
+        use crate::sys::section::extend_file;
+        use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+        if end <= self.size()? {
+            return Ok(());
+        }
+        match extend_file(self.handle.raw(), end) {
+            // Opened for writing only; a section reads as well.
+            Err(Errno::EACCES) => {
+                let h = os::reopen(self.handle.raw(), GENERIC_READ.0 | GENERIC_WRITE.0)?;
+                extend_file(h.raw(), end)
+            }
+            r => r,
+        }
+    }
+
     /// A handle without write access cannot be flushed on Windows; Linux
     /// allows `fsync` on any descriptor, so that case succeeds (nothing was
     /// written through it).
