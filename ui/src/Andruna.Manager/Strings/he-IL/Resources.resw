@@ -2806,7 +2806,7 @@
     <value>&#x200F;&#x2068;{0}&#x2069;, ב-&#x2066;GitHub&#x2069;</value>
   </data>
   <data name="ReportCenterPostHeader" xml:space="preserve">
-    <value>&#x200F;&#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;</value>
+    <value>&#x200F;&#x2068;{0}&#x2069;&#x200F;, &#x2068;{1}&#x2069;</value>
   </data>
   <data name="ReportCenterFollow" xml:space="preserve">
     <value>מעקב</value>
