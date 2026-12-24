@@ -447,17 +447,19 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: drop them from opengl_es1.cpp (keeping the *Bounds functions)
   with the next change of the hwui stage, which rebuilds it anyway.
   (fix-sweep-stale-runtime)
-- **Missing public libraries** - libvulkan, libcamera2ndk,
-  libneuralnetworks, libOpenMAXAL and libwebviewchromium_plat_support are
-  not shipped (libRS is, since ADR 0222; see "RenderScript's limits"); an app that needs one fails to load with "library not
-  found". libamidi.so refuses every call, since there is no MIDI service.
+- **Missing public libraries** - libvulkan, libneuralnetworks,
+  libOpenMAXAL and libwebviewchromium_plat_support are not shipped (libRS
+  is, since ADR 0222; see "RenderScript's limits"); an app that needs one
+  fails to load with "library not found". libamidi.so refuses every call, since there is no MIDI service,
+  and libcamera2ndk.so lists no camera, since the PC's have hardware level
+  LEGACY: an app whose only camera code is native finds none.
   libjnigraphics.so is built in the framework stage
   against libhwui.so by soname through a link-only placeholder, with
   AImageDecoder forwarded to libandruna_view.so (p5-native-graphics,
   p5-surface-control, ADR 0121). Proper: libjnigraphics in the hwui stage
-  (see the entry above); libcamera2ndk on the in-process camera service
-  (ADR 0156); MIDI on Windows' MIDI API; libvulkan as
-  ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
+  (see the entry above); libcamera2ndk's devices, requests and sessions on
+  the in-process camera device of ADR 0156, and the list with them; MIDI on
+  Windows' MIDI API; libvulkan as ADR 0121 describes. libstdc++.so needs libc++.so.1 (the guest
   link default); bionic's needs only libc. (p5-native-libs, ADR 0112,
   ADR 0113, ADR 0198)
 - **RenderScript's limits** - RenderScript runs on the CPU reference

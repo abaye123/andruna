@@ -92,9 +92,9 @@ libraries in the APK, and the class loader's path names
   and RetroArch needs libz.so. libEGL, libGLESv1_CM, libGLESv2 and
   libGLESv3 are andruna-gles' guest libraries; libOpenSLES.so and
   libaaudio.so play through WASAPI (ADR 0114).
-- Public libraries Andruna does not ship yet (libvulkan, libcamera2ndk,
-  libneuralnetworks; libjnigraphics came with ADR 0121, libmediandk, libsync
-  and libamidi with ADR 0198, libRS with ADR 0222) are not found: the app gets Android's own failure for a
+- Public libraries Andruna does not ship yet (libvulkan and
+  libneuralnetworks; libjnigraphics came with ADR 0121, libmediandk, libsync,
+  libamidi and libcamera2ndk with ADR 0198, libRS with ADR 0222) are not found: the app gets Android's own failure for a
   missing library, never a stand-in.
 - Not done: the class loader's `uses-native-library` shared libraries
   (sonameList); native bridge. ClassLoaderFactory makes the namespace since
