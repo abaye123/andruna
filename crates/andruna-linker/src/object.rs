@@ -377,7 +377,10 @@ impl Object {
             let Ok(vd) = self.read::<Verdef>(at) else {
                 break;
             };
-            if let Ok(aux) = self.read::<Verdaux>(at + u64::from(vd.vd_aux))
+            // The base definition is the file's own version, no symbol has it.
+            // The version of the symbols may have the same name.
+            if vd.vd_flags & VER_FLG_BASE == 0
+                && let Ok(aux) = self.read::<Verdaux>(at + u64::from(vd.vd_aux))
                 && vd.vd_hash == req.hash
                 && self.string(u64::from(aux.vda_name)).ok() == Some(&req.name[..])
             {
@@ -572,5 +575,87 @@ mod tests {
         let mut v = base.clone();
         v.insert(0, e(DT_NULL, 0));
         assert!(DynamicInfo::from_entries(&v, "t").is_err());
+    }
+
+    /// A library with one symbol, `reason`, of version `libown.so`, the
+    /// name of the file itself: a build with `<soname> { ... };` as its
+    /// version script.
+    fn versioned_as_the_file() -> Vec<u8> {
+        const NAMES: &[u8] = b"\0libown.so\0reason\0";
+        let mut b = vec![0u8; 0x400];
+        let mut put = |at: usize, v: &[u8]| b[at..at + v.len()].copy_from_slice(v);
+        put(0, b"\x7fELF\x02\x01\x01");
+        for (at, v) in [(16, ET_DYN), (18, EM_NATIVE), (52, 64), (54, 56), (56, 2)] {
+            put(at, &v.to_le_bytes());
+        }
+        put(20, &1u32.to_le_bytes());
+        put(32, &64u64.to_le_bytes());
+        // Program headers: the whole file, and the dynamic section.
+        for (at, kind, start, size) in
+            [(64, PT_LOAD, 0u64, 0x400u64), (120, PT_DYNAMIC, 0x100, 160)]
+        {
+            put(at, &kind.to_le_bytes());
+            put(at + 4, &(PF_R | PF_W).to_le_bytes());
+            for (i, v) in [start, start, start, size, size, 0x1000]
+                .into_iter()
+                .enumerate()
+            {
+                put(at + 8 + i * 8, &v.to_le_bytes());
+            }
+        }
+        let dynamic = [
+            (DT_STRTAB, 0x240),
+            (DT_STRSZ, NAMES.len() as u64),
+            (DT_SYMTAB, 0x200),
+            (DT_HASH, 0x280),
+            (DT_VERSYM, 0x2a0),
+            (DT_VERDEF, 0x2b0),
+            (DT_VERDEFNUM, 2),
+            (DT_NULL, 0),
+        ];
+        for (i, (tag, v)) in dynamic.into_iter().enumerate() {
+            put(0x100 + i * 16, &tag.to_le_bytes());
+            put(0x108 + i * 16, &v.to_le_bytes());
+        }
+        // `reason`: a global object in section 1.
+        put(0x218, &11u32.to_le_bytes());
+        put(0x21c, &[STB_GLOBAL << 4 | 1, 0, 1, 0]);
+        put(0x220, &0x300u64.to_le_bytes());
+        put(0x228, &8u64.to_le_bytes());
+        put(0x240, NAMES);
+        for (i, v) in [1u32, 2, 1, 0, 0].into_iter().enumerate() {
+            put(0x280 + i * 4, &v.to_le_bytes());
+        }
+        put(0x2a2, &2u16.to_le_bytes());
+        // Two versions of one name: the file's, and the symbols'.
+        for (at, flags, index, next) in [(0x2b0, VER_FLG_BASE, 1u16, 28u32), (0x2cc, 0, 2, 0)] {
+            for (i, v) in [1, flags, index, 1].into_iter().enumerate() {
+                put(at + i * 2, &v.to_le_bytes());
+            }
+            for (i, v) in [elf_hash(b"libown.so"), 20, next, 1, 0]
+                .into_iter()
+                .enumerate()
+            {
+                put(at + 8 + i * 4, &v.to_le_bytes());
+            }
+        }
+        b
+    }
+
+    #[test]
+    fn a_version_named_as_the_file_is_the_symbols_version() {
+        let mut linker = crate::linker::Linker::new(crate::linker::Config::default());
+        let id = linker
+            .map_bytes("libown.so", &versioned_as_the_file())
+            .unwrap();
+        let lib = linker.get(id).unwrap();
+        let of = |version: &[u8]| VersionReq {
+            name: version.to_vec(),
+            hash: elf_hash(version),
+        };
+        let found = |req: Option<&VersionReq>| lib.lookup(b"reason", req).map(|(i, _)| i);
+        assert_eq!(found(None), Some(1));
+        assert_eq!(found(Some(&of(b"libown.so"))), Some(1));
+        assert_eq!(found(Some(&of(b"another"))), None);
     }
 }
