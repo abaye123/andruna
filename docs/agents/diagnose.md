@@ -1,0 +1,119 @@
+# Diagnosing a problem with an app
+
+Follow the rules in `AGENTS.md` beside this file. You need no build of
+Andruna: the evidence is in this folder, and the source can be read.
+
+## 1. Read the evidence
+
+`facts.md` first, then `crash.txt`, then `log.txt`. The log has one event a
+line (`ts= level= event= package= ...`). Useful events:
+
+| Event | Meaning |
+| --- | --- |
+| `app_crashed` | An uncaught exception or a fault; `summary` has its start |
+| `app_exited` | The app ended itself; not a crash |
+| `app_killed` | Something outside ended it |
+| `launch_failed` | It was not started |
+| `app_output` | A line the app or its Android runtime printed |
+
+In PowerShell:
+
+```powershell
+Select-String -Path log.txt -Pattern 'event=(app_crashed|app_exited|app_killed|launch_failed) '
+Select-String -Path log.txt -Pattern 'FATAL EXCEPTION|Caused by:|guest fault'
+```
+
+The first exception counts, and in it the last `Caused by:`. Frames of a
+native fault name module, offset and the nearest symbol. Exact lines need
+symbols that are not published: give the frames as they are.
+
+A missing function is a lead, not a proof: many apps call some and work. A
+name such as `window.setInTouchMode` is a system service and its method. No
+match in the source is then normal: search for the service instead.
+
+## 2. Reproduce
+
+Ask the user for the shortest steps from opening the app to the problem, and
+to repeat them once. For newer logs they make a new folder: the crash window
+offers it again, and so does "Report a problem" in the menu of the app's
+window. Write down how often it happened: "2 of 2", not "always".
+
+An installed Andruna has no system call trace, no automation of app windows
+and no `xtask`. Do not look for them, and do not start `andruna-sysd.exe`
+yourself.
+
+## 3. Read the source of the same version
+
+With the user's yes (about 40 MB), using the version in `facts.md`:
+
+```powershell
+git clone --depth 1 --branch v<version> https://github.com/abaye123/andruna andruna-source
+```
+
+Search it for the exception's class, the method or the missing function:
+
+```powershell
+git -C andruna-source grep -n "<name>"
+```
+
+- `docs/user/en/status.md`: what is known not to work.
+- `docs/plan/quality-debt.md`: known shortcuts.
+- `docs/decisions/`: why something is as it is. Behavior a decision
+  describes is not a bug.
+- `docs/spec/03-components.md`: which part does what.
+
+Look for the same problem in the public reports, in Andruna under "Report
+center" or at <https://github.com/abaye123/andruna/issues>.
+
+## 4. Decide what it is
+
+| Verdict | When |
+| --- | --- |
+| **Andruna bug** | Android documents or does one thing, Andruna does another, and you can point to both |
+| **Not supported yet** | `status.md` or a decision says so |
+| **App bug** | The same would happen on a phone: the failing code is the app's, and Andruna answered it as Android does |
+| **Protection** | The app refuses on purpose: integrity, licence, root, emulator or install source checks, or windows that may not be captured. Stop here |
+| **This PC** | A driver, a full disk, no network, a filter, a security program |
+| **Unknown** | Anything else. Say what is missing to decide |
+
+Argue against your verdict once before you write it. A stack that ends in
+Android's code does not by itself make it Andruna's bug, and one that ends in
+the app's code does not clear Andruna.
+
+## 5. Write `diagnosis.md`
+
+In English, or in Hebrew if the user prefers:
+
+```markdown
+## Summary
+<At most 1,800 characters, plain text without links: verdict, how sure (high,
+medium, low), what happens, the steps and how often, the cause with file and
+line or the frames, and what was not checked.>
+
+## Evidence
+<The few log lines that matter, quoted.>
+
+## Cause
+<File and line in the source of this version; what Android does and where
+that is documented.>
+
+## Ruled out
+<What else it could have been, and why it is not.>
+
+## Not checked
+```
+
+Look through it for personal data: names, messages, addresses, accounts.
+
+Then show the user the summary. If they agree with it, they paste it into
+the description of the report in Andruna, or as an answer to their report in
+the report center, and send it themselves. Both take at most 2,000
+characters and are public.
+
+## 6. A fix
+
+Only for an Andruna bug you reproduced, and only if the user wants to: read
+`docs/agents/contribute.md` in the current source, not in the copy of the
+release. Tell them first that it needs a development setup and large
+downloads, and that a fix reaches their installed Andruna with a later
+release. A good diagnosis alone is a full contribution.
