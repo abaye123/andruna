@@ -142,6 +142,13 @@
   save and attach yourself, or a report you review and send from the app
   ([Reporting a problem](reporting-problems.md)). They are never sent
   automatically, not even after a crash.
+- **A folder for your own AI agent** is made only when you choose **Check
+  with an AI agent** and then **Create the folder**. It stays on your PC, and
+  Andruna sends nothing and starts no agent. An agent you open in it sends
+  what it reads to the company that runs it, under that company's terms. The
+  personal data Andruna recognizes is replaced in the texts, not in pictures,
+  and you can read all of it before the folder is made
+  ([Reporting a problem](reporting-problems.md#checking-a-problem-with-your-own-ai-agent)).
 - **Your data stays on your PC**, in your user profile
   ([Where your data lives](data.md)).
 

@@ -232,9 +232,30 @@ public class Screenshots
                              ("report-hide", "hide", ["--report", "com.example.notes", "--capture", capture], 1080, 900),
                              ("report-protected", string.Empty, ["--report", "com.example.bank", "--capture", "protected"], 1080, 1000),
                              ("report-sent", "sent-without-pictures", ["--report", "com.example.notes", "--capture", capture], 1080, 720),
+                             ("report-end", "end", ["--report", "com.example.notes", "--capture", capture], 1080, 900),
+                             // The folder for the user's own agent (ADR 0280).
+                             ("report-agent", "agent", ["--report", "com.example.notes", "--capture", capture], 1080, 720),
+                             ("report-agent-preview", "agent-preview", ["--report", "com.example.notes", "--capture", capture], 1080, 900),
+                             ("report-agent-ready", "agent-ready", ["--report", "com.example.notes", "--capture", capture], 1080, 720),
+                             ("report-agent-failed", "agent-failed", ["--report", "com.example.notes", "--capture", capture], 1080, 720),
+                             ("report-agent-narrow", "agent-ready", ["--report", "com.example.notes", "--capture", capture], 640, 480),
                              ("report-narrow", "end", ["--report", "com.example.notes", "--capture", capture], 640, 720),
                          })
                 {
+                    var agents = Path.Combine(root, "diagnostics", "agent");
+                    if (Directory.Exists(agents))
+                    {
+                        Directory.Delete(agents, recursive: true);
+                    }
+
+                    Directory.CreateDirectory(Path.GetDirectoryName(agents)!);
+                    File.Delete(agents);
+                    if (show == "agent-failed")
+                    {
+                        // A file where the folder goes.
+                        File.WriteAllText(agents, string.Empty);
+                    }
+
                     Directory.CreateDirectory(folder);
                     var file = Path.Combine(folder, capture + ".png");
                     File.Copy(WriteIcon(Path.Combine(work, "window.png"), 0x2E7D32, 420), file, overwrite: true);

@@ -59,6 +59,9 @@
     <Content Include="..\..\..\THIRD_PARTY_NOTICES" Link="THIRD_PARTY_NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\..\LICENSING.md" Link="LICENSING.md" CopyToOutputDirectory="PreserveNewest" />
+    <!-- What a folder for the user's own agent tells the agent (ADR 0280); read by AgentGuidance. -->
+    <Content Include="..\..\..\docs\agents\start.md" Link="agents\start.md" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\..\docs\agents\diagnose.md" Link="agents\diagnose.md" CopyToOutputDirectory="PreserveNewest" />
     <!-- The terms the installer shows, for Settings > About (ADR 0174). -->
     <Content Include="..\..\..\installer\lang\terms-en-US.txt" Link="terms-en-US.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\..\installer\lang\terms-he-IL.txt" Link="terms-he-IL.txt" CopyToOutputDirectory="PreserveNewest" />
