@@ -1829,7 +1829,7 @@ fn function_starts(o: &Object) -> Vec<u64> {
             v.push(o.addr(s.st_value));
         }
     }
-    if let Some(p) = o.headers.find(PT_GNU_EH_FRAME)
+    if let Some(p) = o.headers.eh_frame_hdr()
         && let Ok(hdr) = o.bytes(p.p_vaddr, p.p_memsz)
     {
         let base = o.addr(p.p_vaddr);

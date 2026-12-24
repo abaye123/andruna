@@ -137,7 +137,7 @@ $ElfMachine = @{ x64 = 62; arm64 = 183 }
 # What andruna-app needs in the ART root (crates/andruna-app/src/layout.rs:
 # BOOT_JARS, libart, bionic, dalvikvm, dex2oat, Conscrypt's JNI library and
 # the time zone data).
-$ArtRequired = @('lib64\libart.so', 'lib64\libc.so', 'bin\dalvikvm', 'bin\dex2oat',
+$ArtRequired = @('lib64\libart.so', 'lib64\libdexfile.so', 'lib64\libc.so', 'bin\dalvikvm', 'bin\dex2oat',
     'javalib\core-oj.jar', 'javalib\core-libart.jar', 'javalib\core-icu4j.jar', 'javalib\bouncycastle.jar',
     'javalib\conscrypt.jar', 'javalib\okhttp.jar', 'lib64\libjavacrypto.so', 'tzdata\etc\tz\tzdata')
 # What sysd needs in the ART root to start framework packages

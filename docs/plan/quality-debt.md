@@ -82,6 +82,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (crates/andruna-lx/src/child, crates/andruna-linker/src/vfork.rs,
   ADR 0225)
 
+- **Raw `syscall` instructions in memory of no object** - only the first
+  64 MiB of one `mprotect` are looked at, without a word about the rest; a
+  thread that already runs in the code may reach an instruction before it is
+  replaced; records of memory that was unmapped stay until an object is
+  unloaded at the same place, and those of an unloaded library go with it
+  though a copy of its code may still run. Proper: the scan before the pages
+  become executable, records dropped at `munmap`, the bytes of known sites
+  kept apart from where they were. (crates/andruna-linker/src/rawsys.rs,
+  ADR 0213)
+
 - **A program that replaces itself keeps its process** - `execve` of a
   program's own process (`env`, `nice`) starts the new program in a
   process of its own and waits for it: the program's pid is not the one
