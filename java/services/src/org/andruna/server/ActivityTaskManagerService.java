@@ -2179,8 +2179,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             // counts as one after it.
             r.configuration = mConfigurations.getOrDefault(packageName, 0);
             TaskConfig task = mControl.taskConfig(r.run());
-            Configuration global = LocaleManagerService.globalConfiguration(
-                    mControl.displayFor(r.run()), packageName);
+            Configuration global = LocaleManagerService.processConfiguration(
+                    mControl.displayFor(r.run()), task, packageName);
             Configuration override = LocaleManagerService.overrideConfiguration(task,
                     packageName);
             r.global = global;
@@ -2261,8 +2261,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             r.configuration = latest;
             TaskConfig task = mControl.taskConfig(r.run());
-            Configuration global = LocaleManagerService.globalConfiguration(
-                    mControl.displayFor(r.run()), packageName);
+            Configuration global = LocaleManagerService.processConfiguration(
+                    mControl.displayFor(r.run()), task, packageName);
             Configuration override = LocaleManagerService.overrideConfiguration(task,
                     packageName);
             Configuration last = r.merged();
@@ -2272,8 +2272,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             int changes = ConfigChanges.changes(last, now, r.buckets);
             Configuration processLast = mProcessConfig.get(r.app.asBinder());
             if (processLast == null || processLast.diff(global) != 0) {
-                // The monitor changed: the process gets its new global
-                // configuration first, as WindowProcessController does.
+                // The window or its monitor changed: the process gets its
+                // new configuration first, as WindowProcessController does.
                 send(r, new ConfigurationChangeItem(global, Context.DEVICE_ID_DEFAULT));
                 mProcessConfig.put(r.app.asBinder(), global);
             }
