@@ -1,0 +1,37 @@
+[package]
+name = "andruna-vulkan"
+description = "Vulkan for guest code: the PC's driver behind Android's libvulkan.so, swapchains on DirectComposition surfaces."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "andruna-vulkan-run"
+path = "src/bin/andruna-vulkan-run.rs"
+
+[dependencies]
+andruna-gles = { path = "../andruna-gles" }
+andruna-linker = { path = "../andruna-linker" }
+andruna-lx = { path = "../andruna-lx" }
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Security",
+    "Win32_System_Environment",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+]
+
+[lints]
+workspace = true

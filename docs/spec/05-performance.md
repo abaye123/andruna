@@ -40,7 +40,7 @@ fixed hardware (one x64, one ARM64 reference PC) and reported per release.
 - Hardware video decode into D3D11 textures shared with ANGLE: zero copies
   from decoder to screen.
 - ANGLE on D3D11 for HWUI by default; Vulkan for apps that use Vulkan
-  directly, on the real driver.
+  directly, on the real driver (ADR 0265).
 - Shader caches persisted per app.
 
 ### Native code

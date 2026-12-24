@@ -226,6 +226,12 @@ pub fn stage_graphics(system: &Path, app_exe: &Path) {
                 copy_if_changed(&e.path(), &dst.join(e.file_name()));
             }
         }
+        // libvulkan.so has its own directory (ADR 0265).
+        let vulkan = gles.join("vulkan").join("libvulkan.so");
+        if vulkan.is_file() {
+            std::fs::create_dir_all(dst.join("vulkan")).unwrap();
+            copy_if_changed(&vulkan, &dst.join("vulkan").join("libvulkan.so"));
+        }
     }
     // ANGLE in `angle` beside andruna-app, as installed (ADR 0076): with
     // the guest GLES libraries staged, HWUI needs an EGL display.

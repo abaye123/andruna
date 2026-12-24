@@ -97,6 +97,10 @@ public class DialogGoldenTests
         { "response.dialogs_accounts", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(15, "com.example.mail", "Mail", string.Empty, Accounts))) },
         { "response.dialogs_account_access", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(17, "com.example.tasks", "Tasks", string.Empty, new DialogBody.AccountAccess("dana", "Notes")))) },
         { "response.dialogs_media_request", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(18, "com.example.gallery", "Gallery", string.Empty, new DialogBody.MediaRequest(MediaAction.Delete, 3, ["a.jpg", "ד.jpg"])))) },
+        {
+            "response.dialogs_wifi_join", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(17, "org.example.lamp", "Lamp", string.Empty, new DialogBody.WifiJoin(
+                [new("Lamp-1", false, 4), new("מנורה", true, WifiJoinNetwork.NotHeard)], true))))
+        },
         { "response.dialogs_frame_image", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(17, "com.example.bank", "Bank", string.Empty, FrameImage))) },
         { "response.dialogs_take_picture", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(16, "com.example.chat", "Chat", string.Empty, TakePicture))) },
         { "response.dialogs_chooser", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(12, "com.example.bank", "Bank", string.Empty, Share))) },
@@ -634,6 +638,26 @@ public class PermissionPromptTests
         Assert.Equal([(ushort?)1, (ushort?)2], p.Entries.Select(e => p.Answer(e, false)));
         Assert.Equal(["AccountGoogle", "Notes"], p.Entries.Select(e => e.Detail));
         Assert.DoesNotContain("example", new DialogBody.Accounts(["a@example.org"], [string.Empty]).ToString(), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1, true, "WifiJoinHeadingOne", "WifiJoinLeaves")]
+    [InlineData(1, false, "WifiJoinHeadingOne", "WifiJoinStays")]
+    [InlineData(3, true, "WifiJoinHeadingMany", "WifiJoinLeaves")]
+    public void WifiJoin_NamesTheAppTheNetworksAndWhatStops(int count, bool leaves, string heading, string message)
+    {
+        WifiJoinNetwork[] all = [new("Lamp-1", false, 3), new("Lamp-2", true, 1), new(" ", true, WifiJoinNetwork.NotHeard)];
+        var body = new DialogBody.WifiJoin(all[..count], leaves);
+        var p = WifiJoinPrompt.For(new SysdDialog(4, "org.example.lamp", "Lamp", string.Empty, body), Strings);
+        Assert.StartsWith(heading, p.Heading, StringComparison.Ordinal);
+        Assert.Contains("Lamp", p.Heading, StringComparison.Ordinal);
+        Assert.Equal(count == 1, p.Heading.Contains("Lamp-1", StringComparison.Ordinal));
+        Assert.Equal(message, p.Message);
+        Assert.False(p.OfferAlways);
+        Assert.Equal(new[] { "Lamp-1", "Lamp-2", "WifiJoinHiddenName" }[..count], p.Entries.Select(e => e.Text));
+        Assert.Equal(new[] { "WifiJoinOpen", "WifiJoinSecured", "WifiJoinNotHeard" }[..count], p.Entries.Select(e => e.Detail));
+        Assert.Equal(new ushort?[] { 1, 2, 3 }[..count], p.Entries.Select(e => p.Answer(e, false)));
+        Assert.DoesNotContain("Lamp", body.ToString(), StringComparison.Ordinal);
     }
 
     [Fact]

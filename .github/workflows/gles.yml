@@ -13,6 +13,7 @@ on:
       - "aosp/angle/**"
       - "aosp/aosp.lock"
       - "crates/andruna-gles/**"
+      - "crates/andruna-vulkan/**"
       - "crates/andruna-compositor/**"
       - "crates/andruna-app/**"
       - "crates/andruna-sysd/**"
@@ -26,6 +27,7 @@ on:
       - "aosp/angle/**"
       - "aosp/aosp.lock"
       - "crates/andruna-gles/**"
+      - "crates/andruna-vulkan/**"
       - "crates/andruna-compositor/**"
       - "crates/andruna-app/**"
       - "crates/andruna-sysd/**"
@@ -153,7 +155,9 @@ jobs:
           path: .
 
       - name: Guest stubs and test
-        run: python crates/andruna-gles/tools/build_guest.py --arch ${{ matrix.arch }}
+        run: |
+          python crates/andruna-gles/tools/build_guest.py --arch ${{ matrix.arch }}
+          python crates/andruna-vulkan/tools/build_guest.py --arch ${{ matrix.arch }}
 
       - name: Test (WARP)
         env:
