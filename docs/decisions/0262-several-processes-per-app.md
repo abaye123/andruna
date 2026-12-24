@@ -112,8 +112,11 @@ name of the process everywhere, in sysd and in the system server.
 - **A run is a stranger** (`crates/andruna-sysd/src/apps/isolated.rs`). sysd
   gives it an id of 99000 to 99999, used again as late as possible, a new
   container with a random name, and a folder `isolated\<name>`. Both are
-  deleted after its end, or at sysd's next start. Windows starts no process
-  in a container without a profile, and making one takes 30 to 45 ms.
+  deleted after its end, or at sysd's next start. It has a job of its own: the
+  programs it started end with it, before its id and container are given up.
+  Those of an ordinary process end too; WebView2's end by themselves. Windows
+  starts no process in a container without a profile, and making one takes 30
+  to 45 ms.
 - **What it can reach**: the runtime, and the app's code by a capability only
   such processes have. Its container has no network capability; sysd gives it
   no microphone, camera, files of other apps, user folders or connections,
@@ -122,7 +125,10 @@ name of the process everywhere, in sysd and in the system server.
   It finds the services Android lets it find (`activity`, `display`,
   `webviewupdate`; the package and permission managers come with its start).
   What Android refuses with "Isolated process not allowed to call" is refused
-  the same way.
+  the same way. The type of another app's address, which the system asks for
+  in the caller's place, it is not told.
+- **Its process is not shared**: when the manifest gives another component the
+  same process name, the service is not started.
 - **To its app** it is another user id, so it is not among the app's running
   processes; for the limits and for being idle it counts as the app's.
 

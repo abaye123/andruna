@@ -34,5 +34,9 @@
         <!-- Without the app's data, permissions and user id. -->
         <service android:name=".IsolatedService" android:isolatedProcess="true"
             android:process=":box" />
+        <!-- A page with the name of an isolated service's process. -->
+        <service android:name=".TwinService" android:isolatedProcess="true" />
+        <activity android:name=".TwinPage" android:process=":org.andruna.remote.TwinService"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
     </application>
 </manifest>

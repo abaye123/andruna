@@ -103,6 +103,8 @@ public class MainActivity extends Activity {
                         mIsolated[1])
                 + " " + bindIsolatedService(i, Context.BIND_AUTO_CREATE, "two", getMainExecutor(),
                         mIsolated[2]));
+        App.report("isolated twin " + bindService(to(TwinService.class, "bind"), mConnection,
+                Context.BIND_AUTO_CREATE));
         try {
             bindIsolatedService(to(RemoteService.class, "bind"), Context.BIND_AUTO_CREATE, "one",
                     getMainExecutor(), mIsolated[1]);
@@ -257,6 +259,9 @@ public class MainActivity extends Activity {
                 return true;
             case KeyEvent.KEYCODE_I:
                 step("isolated", this::bindIsolated);
+                return true;
+            case KeyEvent.KEYCODE_V:
+                step("program", () -> App.report("program " + App.program()));
                 return true;
             case KeyEvent.KEYCODE_T:
                 step("tries", () -> {

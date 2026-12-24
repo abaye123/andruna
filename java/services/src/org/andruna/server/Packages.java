@@ -337,11 +337,22 @@ public final class Packages {
                         & android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS) != 0;
     }
 
-    /** Whether {@code process} is that of an isolated service of its package. */
+    /**
+     * Whether {@code process} is that of an isolated service of its package,
+     * and no other component is to run there: a manifest can give an
+     * activity the name such a process has, and the service must not run
+     * beside it, with the app's uid and data.
+     */
     boolean isIsolated(ProcessKey process) {
         PackageParser.Package p = get(process.packageName);
         return p != null && p.services.stream().anyMatch(s -> isolated(s.info)
-                && ServiceNames.isProcess(process(s.info).processName, process.processName));
+                && ServiceNames.isProcess(process(s.info).processName, process.processName))
+                && !process.equals(mainProcess(process.packageName))
+                && p.activities.stream().noneMatch(a -> process.equals(process(a.info)))
+                && p.receivers.stream().noneMatch(a -> process.equals(process(a.info)))
+                && p.providers.stream().noneMatch(a -> process.equals(process(a.info)))
+                && p.services.stream().noneMatch(
+                        s -> !isolated(s.info) && process.equals(process(s.info)));
     }
 
     /** Whether {@code info}, of an activity or a receiver, is a receiver's. */

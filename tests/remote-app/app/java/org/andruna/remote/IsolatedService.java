@@ -82,6 +82,10 @@ public class IsolatedService extends Service {
         attempt("service", () -> startService(new Intent(this, RemoteService.class)));
         attempt("provider", () -> getContentResolver().call(
                 Uri.parse("content://org.andruna.remote.one"), "who", null, null));
+        // Another process's provider: also not through the system.
+        attempt("type", () -> getContentResolver().getType(
+                Uri.parse("content://org.andruna.remote.one/x")));
+        attempt("program", App::program);
         attempt("permission", () -> checkSelfPermission(android.Manifest.permission.INTERNET));
         attempt("connectivity", () -> getSystemService(ConnectivityManager.class));
         attempt("package", () -> getPackageManager().getApplicationInfo(getPackageName(), 0).uid);

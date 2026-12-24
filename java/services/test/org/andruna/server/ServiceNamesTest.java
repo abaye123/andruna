@@ -16,7 +16,7 @@ public final class ServiceNamesTest {
         }
         ServiceNames.checkInstance(null);
         ServiceNames.checkInstance("A_z.09");
-        for (String bad : new String[] {"a b", "a:b", "a/b", "\u05d0"}) {
+        for (String bad : new String[] {"", "a b", "a:b", "a/b", "\u05d0"}) {
             try {
                 ServiceNames.checkInstance(bad);
             } catch (IllegalArgumentException e) {

@@ -3888,6 +3888,12 @@ impl Supervisor {
         // start, the app must not run with half of its data.
         crate::backup::settle(&self.layout, package).map_err(|(c, m)| Failure::new(c, m))?;
         let host = || self.processes().host(&key);
+        if host().is_some_and(|h| h.isolated != isolated) {
+            return Err(Failure::new(
+                ErrorCode::HostStartFailed,
+                format!("{key} is the name of an isolated process and of another one"),
+            ));
+        }
         if let Some(h) = host() {
             // The user just closed its window: it gets a new one after that.
             self.wait_closed(h.pid, CLOSE_LIMIT);

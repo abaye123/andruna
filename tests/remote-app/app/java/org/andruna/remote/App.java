@@ -39,6 +39,12 @@ public class App extends Application {
         }
     }
 
+    /** Starts a program that goes on by itself and holds this process's output. */
+    static boolean program() throws IOException {
+        return new ProcessBuilder("/system/bin/sh", "-c", "while :; do :; done").inheritIO()
+                .start().isAlive();
+    }
+
     /** The uid /proc says of the process {@code pid}, or -1. */
     static int uid(int pid) {
         try {

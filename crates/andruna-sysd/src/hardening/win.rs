@@ -28,7 +28,7 @@ use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
     JOB_OBJECT_UILIMIT, JOBOBJECT_BASIC_UI_RESTRICTIONS, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectBasicProcessIdList, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -153,6 +153,12 @@ pub fn create_job(ui_limits: u32, breakaway_ok: bool) -> io::Result<OwnedHandle>
 pub fn assign_to_job(job: BorrowedHandle<'_>, process: BorrowedHandle<'_>) -> io::Result<()> {
     // SAFETY: both handles are open for the call.
     unsafe { AssignProcessToJobObject(raw(job), raw(process)) }.map_err(to_io)
+}
+
+/// Ends every process in the job.
+pub fn terminate_job(job: BorrowedHandle<'_>) -> io::Result<()> {
+    // SAFETY: the job is open.
+    unsafe { TerminateJobObject(raw(job), 1) }.map_err(to_io)
 }
 
 /// The job's UI limits.

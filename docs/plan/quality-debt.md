@@ -2435,7 +2435,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (crates/andruna-sysd/src/apps/isolated.rs)
 - **A process named like an isolated one** - `android:process=":a.b.Service"`
   and the isolated service `a.b.Service` of the main process have the same
-  key; Android keeps the two apart. (java/services ServiceNames.java)
+  key, and the service is not started; Android keeps the two apart.
+  (java/services Packages.java `isIsolated`)
+- **Programs of an app without a job** - the programs an app started end
+  with its process, found in the app's job. With `window_owner=sysd` an app
+  has none, and they go on until sysd ends. Proper: a job in every case.
+  (crates/andruna-sysd/src/apps/mod.rs)
 - **A futex wake does not reach other processes** - a wait on shared memory
   looks at the word every 10 ms instead (every millisecond at first), and
   `FUTEX_WAKE` does not count waiters elsewhere. A wake without a change of
