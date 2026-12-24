@@ -1,6 +1,6 @@
 # 0065 - Guest name resolution through netd's DNS proxy protocol
 
-**Status:** accepted, 2026-11-29
+**Status:** accepted, 2026-11-29; amended 2026-12-25 (raw queries)
 
 ## Context
 Android apps resolve names with bionic's `getaddrinfo`, `gethostbyname`
@@ -37,6 +37,30 @@ policies.
   `AF_UNIX` stream socket to `/dev/socket/dnsproxyd`. Andruna ships a small
   library of its own that provides only that hook (no fwmark handling, no
   per-network selection); it is guest build work outside lx.
+- **Raw queries** (amendment of 2026-12-25). `android.net.DnsResolver` and
+  the NDK's `android_res_nquery`, `nsend`, `nresult` and `cancel` go the way
+  they go on Android: `libnetd_client.so` exports `resNetworkSend`,
+  `resNetworkQuery`, `resNetworkResult` and `resNetworkCancel`
+  (`aosp/guest/netd_client.h`), and libandroid.so and
+  libframework-connectivity-jni.so call them. A query is a connection of its
+  own that sends `resnsend <netid> <flags> <base64 of the message>`; its
+  descriptor becomes readable with the answer, a big-endian 32-bit negative
+  errno, or the response code, a length and the DNS message.
+  - lx reads the one question of the message, asks `DnsQuery_UTF8` and
+    writes an answer message from the records
+    (`andruna_lx::inet::dnsmsg`, `andruna_lx::sys::dns`). `DnsQueryRaw`,
+    which would give the server's message, is missing on Windows builds
+    Andruna supports. The hosts file, VPN rules and the cache hold as for
+    `getaddrinfo`; an address of a short name found with one of the PC's
+    suffixes is given under the name that was asked.
+  - A name that does not exist is response code 3 and an existing one
+    without such records code 0, both with an answer message without
+    records. No answer is a negative errno: `ETIMEDOUT`, `ESRCH` without a
+    name server, `ENETUNREACH`; a malformed query is `EINVAL`, and a 257th
+    query at a time `EBUSY`.
+  - `ANDROID_RESOLV_NO_CACHE_LOOKUP` and `NO_CACHE_STORE` pass Windows'
+    cache by. Windows has no way to keep the answer out of the cache, nor
+    to try once only (`ANDROID_RESOLV_NO_RETRY`).
 
 ## Consequences
 - Until the guest library exists, bionic uses its own resolver: andruna-app
@@ -45,9 +69,16 @@ policies.
   (no name server is configured), honestly.
 - Names resolve as Windows resolves them; Android's private DNS, DNS64 and
   per-network resolver settings do not apply. `netid` is ignored.
-- Other proxy commands (`resnsend` for `android_res_nsend`, `getdnsnetid`)
-  answer `500` and fail; apps using `DnsResolver` raw queries need more
-  work.
+- Other proxy commands (`getdnsnetid`) answer `500` and fail. (`resnsend`
+  did too until the amendment of 2026-12-25; every `DnsResolver` query
+  failed with `ENOSYS`, and an app that resolves names only that way had no
+  network.)
+- An answer to a raw query is Andruna's message, not the server's: no
+  DNSSEC records or AD flag, no EDNS options, and response code 4 (not
+  implemented) for the types Windows parses and Andruna does not write back
+  (RRSIG, DNSKEY, NSEC, NULL, ...) and for classes other than IN.
+- A canceled raw query ends for the app at once; its thread stays until
+  Windows' call returns.
 - Inside the AppContainer, Windows' resolver needs network access: without
   `internetClient` (ADR 0007, 0036) lookups of non-local names fail and the
   guest sees `EAI_NODATA`. Not yet verified inside a container.
@@ -57,4 +88,7 @@ policies.
 - Unverified: the exact error values netd writes after `401` (bionic does
   not read them), and whether newer bionic versions send other commands.
   The command and answer layouts above were checked against the pinned
-  bionic sources; netd's sources were not available locally.
+  bionic sources; netd's sources were not available locally. The layout of
+  `resnsend`'s answer, its errnos and netd's limit of 256 queries are from
+  knowledge of Android, not from a pinned source; `DnsResolver`'s use of the
+  descriptor was checked against the pinned framework classes.

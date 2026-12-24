@@ -94,6 +94,7 @@
 //!   Android's kernel requires, although Windows would allow it.
 
 pub mod dns;
+pub mod dnsmsg;
 pub mod ifaces;
 pub mod local;
 pub mod route;

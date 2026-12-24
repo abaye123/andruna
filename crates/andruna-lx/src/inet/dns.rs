@@ -19,7 +19,13 @@
 //!   addresses; strings and lists as big-endian lengths and bytes, each
 //!   list ended by a 0 length).
 //!
-//! A failure is `401\0`, a big-endian length 4 and the `EAI_*` (or
+//! - `resnsend <netid> <flags> <base64>` (`android.net.DnsResolver`,
+//!   `android_res_nsend`): a DNS query message. The answer has no status
+//!   text: a big-endian 32-bit value, a negative errno or the response
+//!   code, and after a response code the big-endian length and bytes of the
+//!   answer message ([`resnsend`]).
+//!
+//! A failure of the others is `401\0`, a big-endian length 4 and the `EAI_*` (or
 //! `h_errno`) value; bionic reports `EAI_NODATA` / `HOST_NOT_FOUND`
 //! whatever the value.
 //!
@@ -33,12 +39,19 @@
 //! (ADR 0100).
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::dnsmsg::{self, Query, Record, Section};
 use super::{from_win, linux_sockaddr};
 use crate::errno::SysResult;
 use crate::fd::OpenFile;
+use crate::linux::errno::{
+    EACCES, EBUSY, ECONNREFUSED, EILSEQ, EINVAL, EIO, EMSGSIZE, ENETUNREACH, ENOMEM, ESRCH,
+    ETIMEDOUT,
+};
 use crate::linux::fcntl::O_RDWR;
 use crate::socket::{MSG_NOSIGNAL, SendAnc, Socket};
+use crate::sys::dns::{self as windns, DnsError};
 use crate::sys::net as os;
 
 /// Where bionic's netd client connects.
@@ -74,21 +87,35 @@ const AF_INET: i32 = 2;
 const AF_INET6: i32 = 10;
 const WIN_AF_INET6: i32 = 23;
 
+/// The longest command, as netd's listener reads it.
+const COMMAND_MAX: usize = 4096;
+
+/// Asks for the records of a name and type; the flag passes the cache by.
+pub(super) type Ask = fn(&str, u16, bool) -> Result<Vec<Record>, DnsError>;
+
 /// One connection: reads the command, writes the answer, closes.
 fn serve(conn: Socket) {
+    serve_with(conn, windns::query);
+}
+
+pub(super) fn serve_with(conn: Socket, ask: Ask) {
     let file = OpenFile::new(Box::new(conn), O_RDWR);
     let Some(s) = file.downcast::<Socket>() else {
         return;
     };
     let mut cmd = Vec::new();
-    while !cmd.contains(&0) && cmd.len() < 4096 {
-        match s.recv(&file, 4096, 0) {
+    while !cmd.contains(&0) && cmd.len() < COMMAND_MAX {
+        match s.recv(&file, COMMAND_MAX, 0) {
             Ok(r) if !r.data.is_empty() => cmd.extend_from_slice(&r.data),
             _ => return,
         }
     }
-    let end = cmd.iter().position(|&b| b == 0).unwrap_or(cmd.len());
-    let reply = answer(&cmd[..end]);
+    let end = cmd.iter().position(|&b| b == 0);
+    let reply = match cmd.strip_prefix(b"resnsend ") {
+        Some(_) if end.is_none() => (-EMSGSIZE).to_be_bytes().to_vec(),
+        Some(args) => resnsend(&args[..end.unwrap_or(0) - 9], ask),
+        None => answer(&cmd[..end.unwrap_or(cmd.len())]),
+    };
     let _ = s.send(&file, &reply, SendAnc::default(), None, MSG_NOSIGNAL);
 }
 
@@ -145,7 +172,8 @@ fn num(words: &[&str], i: usize) -> Option<i32> {
     words.get(i)?.parse().ok()
 }
 
-/// The answer to one proxy command (without its NUL).
+/// The answer to one proxy command (without its NUL) other than
+/// `resnsend`.
 pub fn answer(cmd: &[u8]) -> Vec<u8> {
     let Ok(text) = core::str::from_utf8(cmd) else {
         return COMMAND_NOT_RECOGNIZED.to_vec();
@@ -262,4 +290,169 @@ fn gethostbyaddr(w: &[&str]) -> Option<Vec<u8>> {
     let sa = super::win_sockaddr(&SocketAddr::new(ip, 0));
     let name = os::host_name_of(&sa).ok()?;
     Some(hostent(&name, family, &[ip]))
+}
+
+// ---- resnsend ----------------------------------------------------------------
+
+// android/multinetwork.h's ResNsendFlags. A query is sent as Windows sends
+// it: there is no way to ask for one try only (ANDROID_RESOLV_NO_RETRY, 1),
+// nor to keep an answer out of Windows' cache; ANDROID_RESOLV_NO_CACHE_STORE
+// has only the other half of its meaning, not to look there.
+const NO_CACHE_STORE: u32 = 1 << 1;
+const NO_CACHE_LOOKUP: u32 = 1 << 2;
+
+/// The most queries of one app at a time, as netd's limit for a user id.
+/// It also bounds the threads of queries an app gave up: Windows' call
+/// cannot be ended early, its thread stays until Windows answers.
+pub(super) const QUERIES_MAX: usize = 256;
+
+pub(super) static QUERIES: AtomicUsize = AtomicUsize::new(0);
+
+/// A query under way.
+pub(super) struct Slot(&'static AtomicUsize);
+
+impl Slot {
+    pub(super) fn take(count: &'static AtomicUsize) -> Option<Self> {
+        let slot = Self(count);
+        // Given back by the drop when there was none left.
+        (count.fetch_add(1, Ordering::Relaxed) < QUERIES_MAX).then_some(slot)
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Base64 (RFC 4648) with its padding, as bionic's `b64_ntop` writes it.
+pub(super) fn base64(text: &[u8]) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(4) {
+        return None;
+    }
+    let pad = text.iter().rev().take_while(|&&b| b == b'=').count();
+    let digits = &text[..text.len() - pad];
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut have) = (0u32, 0);
+    for &b in digits {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6 | u32::from(v)) & 0xffff;
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            out.push((bits >> have) as u8);
+        }
+    }
+    // One "=" for two bytes left over, two for one; the bits after them
+    // are zero.
+    let whole = pad <= 2 && have == 2 * pad && bits & ((1 << have) - 1) == 0;
+    whole.then_some(out)
+}
+
+/// What a query that Windows could not answer with records comes to: the
+/// server's response code, or the errno.
+pub(super) fn failure(e: DnsError) -> Result<u8, i32> {
+    match e {
+        // DNS_ERROR_RCODE_*: FORMERR to NOTZONE.
+        9001..=9010 => Ok((e - 9000) as u8),
+        // DNS_INFO_NO_RECORDS: the name exists, not with this type.
+        9501 => Ok(0),
+        windns::TIMEOUT | 10060 => Err(ETIMEDOUT),
+        // DNS_ERROR_NO_DNS_SERVERS: netd's answer without a name server.
+        9852 => Err(ESRCH),
+        // ERROR_NETWORK_UNREACHABLE, ERROR_HOST_UNREACHABLE, WSAENETDOWN,
+        // WSAENETUNREACH, WSAEHOSTUNREACH.
+        1231 | 1232 | 10050 | 10051 | 10065 => Err(ENETUNREACH),
+        // ERROR_CONNECTION_REFUSED, WSAECONNREFUSED; RPC_S_SERVER_UNAVAILABLE
+        // and EPT_S_NOT_REGISTERED: Windows' DNS client does not run.
+        1225 | 10061 | 1722 | 1753 => Err(ECONNREFUSED),
+        // A name or query Windows does not send: ERROR_INVALID_PARAMETER,
+        // DNS_ERROR_INVALID_NAME, DNS_ERROR_INVALID_NAME_CHAR.
+        windns::INVALID_NAME | 87 | 9552 | 9560 => Err(EINVAL),
+        // ERROR_ACCESS_DENIED, WSAEACCES.
+        5 | 10013 => Err(EACCES),
+        // ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY.
+        8 | 14 => Err(ENOMEM),
+        _ => Err(EIO),
+    }
+}
+
+/// Windows found the addresses of a short name with a suffix of the PC, or
+/// of a name in its IDNA form: they are the answer for the name that was
+/// asked, as from `getaddrinfo`.
+fn own_name(q: &Query, records: &mut [Record]) {
+    let same = |r: &Record| {
+        let n = r.name.strip_suffix(b".").unwrap_or(&r.name);
+        n.eq_ignore_ascii_case(q.name.as_bytes())
+    };
+    let answers = || records.iter().filter(|r| r.section == Section::Answer);
+    if !matches!(q.qtype, dnsmsg::TYPE_A | dnsmsg::TYPE_AAAA) || answers().any(same) {
+        return;
+    }
+    let Some(first) = answers().next().map(|r| r.name.clone()) else {
+        return;
+    };
+    for r in records {
+        if r.section == Section::Answer && r.name.eq_ignore_ascii_case(&first) {
+            r.name = q.name.clone().into_bytes();
+        }
+    }
+}
+
+/// The response code and the answer message for a query message.
+fn resolve(message: &[u8], flags: u32, ask: Ask) -> Result<(u8, Vec<u8>), i32> {
+    let q = Query::parse(message).map_err(|_| EINVAL)?;
+    let (rcode, records) = if q.qclass != dnsmsg::CLASS_IN || windns::unsupported(q.qtype) {
+        (dnsmsg::RCODE_NOTIMP, Vec::new())
+    } else {
+        let _slot = Slot::take(&QUERIES).ok_or(EBUSY)?;
+        match ask(
+            &q.name,
+            q.qtype,
+            flags & (NO_CACHE_LOOKUP | NO_CACHE_STORE) != 0,
+        ) {
+            Ok(mut records) => {
+                own_name(&q, &mut records);
+                (0, records)
+            }
+            Err(e) => (failure(e)?, Vec::new()),
+        }
+    };
+    Ok((
+        rcode,
+        dnsmsg::answer(&q, rcode, &records, dnsmsg::MESSAGE_MAX),
+    ))
+}
+
+/// The answer to `resnsend` with the words `args`. The network id is not
+/// used: the guest checked that the network exists, and Windows resolves
+/// for all of them alike.
+pub(super) fn resnsend(args: &[u8], ask: Ask) -> Vec<u8> {
+    let run = || {
+        let text = core::str::from_utf8(args).map_err(|_| EINVAL)?;
+        let words: Vec<&str> = text.split(' ').collect();
+        let [netid, flags, message] = words[..] else {
+            return Err(EINVAL);
+        };
+        netid.parse::<u32>().map_err(|_| EINVAL)?;
+        let flags = flags.parse::<u32>().map_err(|_| EINVAL)?;
+        resolve(&base64(message.as_bytes()).ok_or(EILSEQ)?, flags, ask)
+    };
+    let mut out = Vec::new();
+    match run() {
+        Ok((rcode, message)) => {
+            be(&mut out, i32::from(rcode));
+            be(&mut out, message.len() as i32);
+            out.extend_from_slice(&message);
+        }
+        Err(e) => be(&mut out, -e),
+    }
+    out
 }
