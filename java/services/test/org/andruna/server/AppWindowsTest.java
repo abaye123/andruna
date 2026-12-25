@@ -266,8 +266,33 @@ public final class AppWindowsTest {
         same(lines, List.of("task-title " + P + " " + P + " 7 62 -"), "the newer one");
     }
 
+    /** A start and the end of a window that was empty a moment ago, in each order. */
+    private static void startsAndEnds() {
+        World w = new World(false);
+        String first = w.start("A", ActivityStarts.STANDARD, NEW, "", null);
+        w.tasks.finish(first);
+        same(w.tasks.running(P, PID, 1), false, "the window is seen empty");
+        String next = w.start("B", ActivityStarts.STANDARD, NEW, "", null);
+        same(w.windowOf(next), 1, "a start comes into it before it is given up");
+        same(w.windows.giveUpEmpty(PID, 1, n -> w.tasks.running(P, PID, n)), false, "it stays");
+        same(w.windows.usable(PID, 1), true, "with the new activity");
+        w.tasks.finish(next);
+        same(w.windows.giveUpEmpty(PID, 1, n -> w.tasks.running(P, PID, n)), true, "it goes");
+        same(w.windows.any(PID), false, "none is left");
+
+        ProcessKey app = new ProcessKey(P, P);
+        ProcessKey other = new ProcessKey(P, P + ":other");
+        long before = w.windows.closes();
+        same(w.windows.closedSince(app, before), false, "nothing closed");
+        w.windows.userClosed(app);
+        same(w.windows.closedSince(app, before), true, "closed after the start");
+        same(w.windows.closedSince(other, before), false, "not of the other process");
+        same(w.windows.closedSince(app, w.windows.closes()), false, "a start after the close");
+    }
+
     public static void main(String[] args) {
         combinations();
+        startsAndEnds();
         documents();
         sharing();
         limits();

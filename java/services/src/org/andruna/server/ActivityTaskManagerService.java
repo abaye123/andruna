@@ -806,11 +806,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * such activity.
      */
     boolean openApp(String packageName, String activity, boolean shown) {
-        return openApp(packageName, activity, shown, mControl.stops().now());
+        return openApp(packageName, activity, shown, mControl.stops().now(), 0);
     }
 
-    /** As above, for what the user did at that number of the stops. */
-    private boolean openApp(String packageName, String activity, boolean shown, long asked) {
+    /**
+     * As above, for what the user did at that number of the stops;
+     * {@code closes}: and, when {@code shown}, of the windows they closed.
+     */
+    private boolean openApp(String packageName, String activity, boolean shown, long asked,
+            long closes) {
         if (activity == null) {
             synchronized (this) {
                 ActivityRecord front = mTasks.front(packageName);
@@ -834,6 +838,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         s.shown = shown;
         s.running = shown;
         s.asked = asked;
+        s.closes = closes;
         start(List.of(s));
         return true;
     }
@@ -865,8 +870,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     @Override
     public void onStartActivity(String packageName, String activity, long asked) {
+        long closes;
+        synchronized (this) {
+            closes = mWindows.closes();
+        }
         inOrder(() -> {
-            if (!openApp(packageName, activity, true, asked)) {
+            if (!openApp(packageName, activity, true, asked, closes)) {
                 Slog.w(TAG, "the user started " + packageName + "/" + activity
                         + ": no such activity");
             }
@@ -922,6 +931,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
          * has no window any more, only this asks for one.
          */
         boolean running;
+        /** The last window the user closed before it, when {@link #running}. */
+        long closes;
         /**
          * Of an app the user does not see, into a task of its own: nothing
          * comes to the front for it.
@@ -1175,6 +1186,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     cancelResult(all.get(all.size() - 1));
                     return ActivityManager.START_ABORTED;
                 }
+                ProcessKey key = mPackages.process(s.info);
+                if (s.running && processOf(key) == null
+                        && mWindows.closedSince(key, s.closes)) {
+                    // The user closed the window that came forward for it,
+                    // and no other one is left: that is what they want now.
+                    return ActivityManager.START_ABORTED;
+                }
             }
             ActivityRecord before = null;
             for (Start s : all) {
@@ -1359,6 +1377,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             mWindows.giveUp(run.pid, run.window);
             Slog.w(TAG, "no window " + run + " (" + reason + ")");
+            if (!mWindows.any(run.pid)) {
+                emptied(run);
+            }
             // One that comes late closes again.
             Control.reply("task-empty " + run.words());
             List<ActivityRecord> waiting = new ArrayList<>();
@@ -1386,8 +1407,6 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 // Those below the task that comes into their window stop.
                 changed.addAll(mTasks.stack(run.key.packageName, run.pid, other));
                 focus(waiting.get(0).run());
-            } else if (!mWindows.any(run.pid)) {
-                emptied(run);
             }
         }
         reconcile(changed);
@@ -2420,16 +2439,16 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 return;
             }
             waiting = mTasks.stack(run.key.packageName, run.pid, run.window);
-        }
-        if (waiting.isEmpty()) {
-            // Who asked for it finished meanwhile.
-            giveUpWindow(run);
-        } else {
-            for (ActivityRecord r : waiting) {
-                reportTitle(r);
+            if (waiting.isEmpty()) {
+                // Who asked for it finished meanwhile.
+                giveUpWindow(run);
+                return;
             }
-            reconcile(run);
         }
+        for (ActivityRecord r : waiting) {
+            reportTitle(r);
+        }
+        reconcile(run);
     }
 
     /**
@@ -3050,15 +3069,20 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     || (late && mWindows.closing(pid, run.window))) {
                 return;
             }
+            giveUpWindow(run);
         }
-        giveUpWindow(run);
     }
 
-    /** Has sysd close the window {@code run}, which has no activity left. */
+    /**
+     * Has sysd close the window {@code run}, which has no activity left.
+     * Called with the lock held since that was looked at: a start in between
+     * would put its activity into a window that goes.
+     */
     private void giveUpWindow(ProcessRun run) {
         boolean last;
         synchronized (this) {
-            if (!mWindows.giveUp(run.pid, run.window)) {
+            if (!mWindows.giveUpEmpty(run.pid, run.window,
+                    w -> mTasks.running(run.key.packageName, run.pid, w))) {
                 return;
             }
             mWindowAttributes.remove(run);
@@ -3095,8 +3119,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             if (mTasks.running(run.key.packageName, run.pid, Tasks.ANY_WINDOW)) {
                 return;
             }
+            giveUpWindow(run);
         }
-        giveUpWindow(run);
     }
 
     /**
@@ -3262,8 +3286,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         String packageName = run.key.packageName;
         Set<ActivityRecord> changed = new HashSet<>();
         List<Intent> removed = new ArrayList<>();
-        boolean further;
         synchronized (this) {
+            mWindows.userClosed(run.key);
             for (ActivityRecord r : new ArrayList<>(mActivities.values())) {
                 // Those that wait for a further window have no app yet.
                 if ((r.app != null || run.window != AppWindows.FIRST) && r.run().equals(run)
@@ -3283,12 +3307,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 }
             }
             // One that never got an activity: nothing answers for it later.
-            further = (run.window != AppWindows.FIRST
-                    || mWindows.others(run.pid, run.window))
-                    && mWindows.usable(run.pid, run.window);
-        }
-        if (further) {
-            giveUpWindow(run);
+            if ((run.window != AppWindows.FIRST || mWindows.others(run.pid, run.window))
+                    && mWindows.usable(run.pid, run.window)) {
+                giveUpWindow(run);
+            }
         }
         Slog.i(TAG, "the window " + run + " closes");
         reconcile(changed);
