@@ -1,6 +1,6 @@
 # 0270 - Several windows per app
 
-**Status:** proposed, 2026-12-24 (stage 9 of
+**Status:** accepted, 2026-12-25 (stage 9 of
 [activity-process-model.md](../plan/activity-process-model.md); amends ADRs
 0088, 0109, 0172, 0187 and 0262)
 

@@ -1,6 +1,6 @@
 # 0269 - Windows' screen readers read and operate apps
 
-**Status:** proposed, 2026-12-24
+**Status:** accepted, 2026-12-25
 
 ## Context
 An app's window told Windows' assistive technology only about its title bar.

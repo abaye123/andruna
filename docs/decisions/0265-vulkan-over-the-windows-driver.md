@@ -1,6 +1,6 @@
 # 0265 - Vulkan for apps over the Windows driver
 
-**Status:** proposed, 2026-12-24. Carries out the Vulkan part of ADR 0121.
+**Status:** accepted, 2026-12-25. Carries out the Vulkan part of ADR 0121.
 
 ## Context
 Engines choose Vulkan when the device says it has it, and then have no way

@@ -1,6 +1,6 @@
 # 0274 - What an app drags in its own windows
 
-**Status:** proposed.
+**Status:** accepted, 2026-12-25.
 
 ## Context
 

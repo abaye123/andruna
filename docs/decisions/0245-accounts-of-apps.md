@@ -1,6 +1,6 @@
 # 0245 - Accounts that apps define
 
-**Status:** proposed, 2026-12-23 (the maintainer chose the capability on
+**Status:** accepted, 2026-12-25 (the maintainer chose the capability on
 2026-12-22).
 
 ## Context

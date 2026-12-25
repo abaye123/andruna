@@ -1,6 +1,6 @@
 # 0272 - Named local sockets between the processes of an app
 
-**Status:** proposed, until the maintainer's review. Built: stages 6 and 7 of
+**Status:** accepted, 2026-12-25. Built: stages 6 and 7 of
 [ADR 0262](0262-several-processes-per-app.md) for sockets with a name.
 
 ## Context

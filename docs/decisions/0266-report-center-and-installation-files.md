@@ -1,6 +1,6 @@
 # 0266 - A report center, replies, and installation files with a report
 
-**Status:** proposed. The maintainer decided on 2026-12-24 what is listed
+**Status:** accepted, 2026-12-25. The maintainer decided on 2026-12-24 what is listed
 first; the design below is for his review. The bucket is not turned on
 before he has settled copyright and price ("Open").
 

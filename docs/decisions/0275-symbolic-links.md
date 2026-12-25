@@ -1,6 +1,6 @@
 # 0275 - Symbolic links are made and followed by lx
 
-**Status:** proposed, 2026-12-24
+**Status:** accepted, 2026-12-25
 
 ## Context
 Apps make symbolic links in their own directories: programs they unpack

@@ -1,6 +1,6 @@
 # 0282 - "Sign in with Google" through Credential Manager
 
-**Status:** proposed, 2026-12-25. Extends ADR 0177, which answered every
+**Status:** accepted, 2026-12-25. Extends ADR 0177, which answered every
 request without a passkey with "no credential".
 
 ## Context
