@@ -593,10 +593,19 @@ pub fn assertion_json(a: &Assertion, client_data: &[u8]) -> String {
 
 // --- the service --------------------------------------------------------
 
-struct Active {
-    package: String,
-    request: u32,
-    cancel: Arc<Cancel>,
+struct Active;
+
+/// A request in [`PasskeyService::running`], until it is answered.
+struct Running<'a>(&'a PasskeyService, Arc<Cancel>);
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        self.0
+            .running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(_, _, c)| !Arc::ptr_eq(c, &self.1));
+    }
 }
 
 /// Frees the place of the request Windows showed, also after a panic.
@@ -624,6 +633,8 @@ pub struct PasskeyService {
     /// The request Windows shows now: one at a time, also one the app
     /// canceled and Windows did not end yet.
     active: Arc<Mutex<Option<Active>>>,
+    /// The requests that run, also those still checked: what cancels them.
+    running: Mutex<Vec<(String, u32, Arc<Cancel>)>>,
 }
 
 fn fail(error: &str) -> Reply {
@@ -647,6 +658,7 @@ impl PasskeyService {
             window_of,
             cache: Mutex::new(HashMap::new()),
             active: Arc::new(Mutex::new(None)),
+            running: Mutex::new(Vec::new()),
         })
     }
 
@@ -730,6 +742,12 @@ impl PasskeyService {
     }
 
     fn run(&self, caller: &Caller, request: u32, create: bool, json: &str) -> Reply {
+        let cancel = Arc::new(Cancel::default());
+        self.running
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((caller.package.clone(), request, cancel.clone()));
+        let _running = Running(self, cancel.clone());
         if json.len() > MAX_REQUEST {
             return fail(err::DATA);
         }
@@ -755,21 +773,23 @@ impl PasskeyService {
             Err(e) => return fail(e),
         };
         let client_data = client_data(create, challenge, &origin, &caller.package);
+        if cancel.is_canceled() {
+            return fail(err::ABORT);
+        }
         let Some(hwnd) = (self.window_of)(&caller.package) else {
             info!("passkey_no_window", package = caller.package);
             return fail(err::NOT_ALLOWED);
         };
-        let cancel = Arc::new(Cancel::default());
         {
             let mut a = self.active.lock().unwrap_or_else(|e| e.into_inner());
+            if cancel.is_canceled() {
+                // While the site was asked: Windows shows nothing.
+                return fail(err::ABORT);
+            }
             if a.is_some() {
                 return fail(err::NOT_ALLOWED);
             }
-            *a = Some(Active {
-                package: caller.package.clone(),
-                request,
-                cancel: cancel.clone(),
-            });
+            *a = Some(Active);
         }
         let showing = Showing(self.active.clone());
         let authenticator = self.authenticator.clone();
@@ -812,14 +832,13 @@ impl PasskeyService {
         }
     }
 
-    /// Cancels `caller`'s request `request` if it is the one showing.
+    /// Cancels `caller`'s request `request` if it runs.
     pub fn cancel(&self, caller: &Caller, request: u32) {
-        let a = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(a) = &*a
-            && a.package == caller.package
-            && a.request == request
-        {
-            a.cancel.cancel();
+        let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        for (package, number, cancel) in running.iter() {
+            if *package == caller.package && *number == request {
+                cancel.cancel();
+            }
         }
     }
 }
@@ -920,6 +939,54 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(10), "place not freed");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// A site that answers once the test says so.
+    struct Slow(
+        Mutex<std::sync::mpsc::Receiver<()>>,
+        std::sync::mpsc::Sender<()>,
+    );
+
+    impl AssetLinks for Slow {
+        fn fetch(&self, _: &str) -> Result<String, String> {
+            self.1.send(()).unwrap();
+            self.0.lock().unwrap().recv().unwrap();
+            let fp = vec!["AB"; 32].join(":");
+            Ok(format!(
+                r#"[{{"relation":["delegate_permission/common.get_login_creds"],
+                     "target":{{"namespace":"android_app","package_name":"com.example.bank",
+                     "sha256_cert_fingerprints":["{fp}"]}}}}]"#
+            ))
+        }
+    }
+
+    #[test]
+    fn a_cancel_while_the_site_is_asked_shows_nothing() {
+        let (answer, wait) = std::sync::mpsc::channel();
+        let (tx, asked) = std::sync::mpsc::channel();
+        let service = PasskeyService::new(
+            // Answers at once: with something else than the cancel.
+            Box::new(Deaf(Arc::new(true.into()))),
+            Arc::new(Slow(Mutex::new(wait), tx)),
+            Box::new(|_| vec!["ab".repeat(32)]),
+            Box::new(|_| panic!("a window for a canceled request")),
+        );
+        let caller = Caller {
+            uid: 10001,
+            package: "com.example.bank".into(),
+            pid: 0,
+        };
+        let get = r#"{"challenge":"AAAA","rpId":"example.com"}"#;
+        let (s, c) = (service.clone(), caller.clone());
+        let first = std::thread::spawn(move || s.call(&c, 7, false, get));
+        asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        service.cancel(&caller, 7);
+        answer.send(()).unwrap();
+        match first.join().expect("no window is asked for") {
+            Reply::Passkey { error, .. } => assert_eq!(error, err::ABORT),
+            r => panic!("{r:?}"),
+        }
+        assert!(service.running.lock().unwrap().is_empty());
     }
 
     #[test]
