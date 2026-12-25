@@ -2318,9 +2318,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   when the synthesis is complete, so a long text starts later (about 0.7 s
   for 4000 characters). Proper: synthesize sentence by sentence.
   (crates/andruna-sysd/src/speech.rs)
-- **Windows' voices run in sysd** - a voice that crashes ends sysd, and with
-  it every app. Proper: a helper process for the synthesis.
-  (crates/andruna-sysd/src/speech.rs)
+- **A voice's process has the user's rights** (ADR 0287) - it is apart from
+  sysd, but not in a container: a voice of another maker can do what a
+  program of the user's can, as in any Windows program that speaks. Proper:
+  an AppContainer, once every kind of voice is known to load in one.
+  (crates/andruna-sysd/src/speech/helper.rs)
 - **Rates below 0.5 and above 6, pitches above 2** - they are held to Windows'
   limits instead of refused. Proper: stretch the sound beyond them.
   (crates/andruna-sysd/src/speech.rs `RATE`, `PITCH`)

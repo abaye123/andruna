@@ -233,6 +233,16 @@ pub fn signal_inherited_event(value: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// A crash of this process ends it at once: Windows shows nothing about it
+/// and keeps no dump, which would have what the process worked on.
+pub fn end_quietly_on_a_crash() {
+    use windows::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+    };
+    // SAFETY: a plain call.
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
+}
+
 /// A job object that kills its processes when sysd's handle closes, so app
 /// processes never outlive sysd.
 pub struct Job(OwnedHandle);

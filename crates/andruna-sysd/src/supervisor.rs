@@ -396,6 +396,7 @@ impl Supervisor {
     ) -> io::Result<Self> {
         crate::winrt::keep();
         let layout_root = layout.root.clone();
+        let sysd = crate::speech::helper::sysd(&config.exe);
         let dialogs = Arc::new(Dialogs::default());
         let documents = Arc::new(Documents::new(
             layout.root.join("documents"),
@@ -478,7 +479,7 @@ impl Supervisor {
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
             contacts: Arc::new(crate::contacts::ContactsService::windows()),
-            speech: Arc::new(crate::speech::SpeechService::windows()),
+            speech: Arc::new(crate::speech::SpeechService::windows(&sysd)),
             defaults: crate::chooser::Defaults::new(&layout_root.join("system")),
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),

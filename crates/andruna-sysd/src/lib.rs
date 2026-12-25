@@ -236,6 +236,9 @@ pub enum Mode {
     SettleWifi {
         root: Option<PathBuf>,
     },
+    /// Lets Windows' voices speak for the sysd that started it
+    /// ([`speech::helper`], ADR 0287).
+    Speech,
     /// Ends this user's processes whose executable is in the folder (the
     /// installer's and uninstaller's step; [`uninstall::stop_processes_in`]).
     StopFolder(PathBuf),
@@ -275,6 +278,7 @@ usage: andruna-sysd [--instance <name>] [--root <dir>] [--idle-timeout-ms <n>] [
        andruna-sysd --remove-profiles [--root <dir>]
        andruna-sysd --reconcile-profiles [--root <dir>]
        andruna-sysd --settle-wifi [--root <dir>]
+       andruna-sysd --speech
        andruna-sysd --stop-folder <install dir>
        andruna-sysd --remove-registrations <install dir>";
 
@@ -346,6 +350,12 @@ pub fn parse_args(args: &[String]) -> Result<Mode, String> {
                     return Err("--remove-keystore-keys takes no other argument".into());
                 }
                 return Ok(Mode::RemoveKeystoreKeys);
+            }
+            speech::helper::ARGUMENT => {
+                if args.len() != 1 {
+                    return Err(format!("{a} takes no other argument"));
+                }
+                return Ok(Mode::Speech);
             }
             "--stop-folder" | "--remove-registrations" => {
                 if args.len() != 2 {
@@ -435,6 +445,7 @@ pub fn main_with_args(args: &[String]) -> i32 {
             Ok(l) => wifi_join::watch(&l.root),
             Err(_) => EXIT_STARTUP_FAILED,
         },
+        Ok(Mode::Speech) => speech::run_helper(),
         Ok(Mode::StopFolder(dir)) => stop_folder(&dir),
         Ok(Mode::RemoveRegistrations(dir)) => remove_registrations(&dir),
         Ok(Mode::Server(cfg)) => run_server(cfg),
@@ -1432,6 +1443,11 @@ mod tests {
             Mode::RemoveKeystoreKeys
         ));
         assert!(parse_args(&args(&["--remove-keystore-keys", "--root", "C:\\x"])).is_err());
+        assert!(matches!(
+            parse_args(&args(&["--speech"])).unwrap(),
+            Mode::Speech
+        ));
+        assert!(parse_args(&args(&["--speech", "--root", "C:\\x"])).is_err());
         assert!(parse_args(&args(&["--root", "C:\\x", "--remove-keystore-keys"])).is_err());
         match parse_args(&args(&["--stop-folder", "C:\\P\\Andruna"])).unwrap() {
             Mode::StopFolder(d) => assert_eq!(d, PathBuf::from("C:\\P\\Andruna")),
