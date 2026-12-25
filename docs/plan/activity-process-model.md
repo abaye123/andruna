@@ -442,7 +442,7 @@ window of it; there is no `<task>` (stage 9, ADR 0270).
 | `task-empty <package> <task> <pid>` | to sysd | No activity left: close the window, keep the process. Once per process | 1 |
 | `window-state <package> <task> <focused\|visible\|minimized>` | to the system server | From Windows, on change | 2 |
 | `close-request <package> <task>` | to the system server | The user closed the window | 2 |
-| `start-activity <package> <activity\|-> <origin>` | to the system server | A user start of a package that runs | 3 |
+| `start-activity <package> <activity\|-> <origin> <asked>` | to the system server | A user start of a package that runs, after the stop number `asked` | 3 |
 | `notification-click <package> <id> <tag>` | to the system server | Send its content intent | 3 |
 | `focus <package> <task>` | to sysd | Bring the window forward | 3 |
 | `process-exit <package> <pid> <seq> <code> <cause> <text>` | to the system server | Every app process end | 5 |
@@ -726,7 +726,8 @@ Findings and corrections:
 - **sysd still starts a package without a process at once** (no round
   trip). For one that runs it focuses the window and sends
   `start-activity`; the system server does nothing when the user only
-  opens the app again.
+  opens the app again. When the last activity finished meanwhile, that
+  window closes, and the system server asks for a new one with `start`.
 - **A click on a notification carries its id and tag** from the toast
   through `andruna-launch --notification` and `ClickNotification` to the
   notification service, which sends the content intent as the user and

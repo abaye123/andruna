@@ -30,7 +30,7 @@ import java.util.Map;
  * window-state &lt;run&gt; &lt;task&gt; focused|visible|minimized
  * window-input &lt;run&gt;   the background driver gives the window input
  * close-request &lt;run&gt; &lt;task&gt;
- * start-activity &lt;package&gt; &lt;activity|-&gt; user
+ * start-activity &lt;package&gt; &lt;activity|-&gt; user &lt;asked&gt;
  * notification-click &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt;
  * notification-action &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt; &lt;index&gt; &lt;key&gt; locked|unlocked &lt;text in hex|-&gt;
  * packages-known   every installed package was told (at the start)
@@ -53,7 +53,8 @@ import java.util.Map;
  * about a process name it alike.
  *
  * <p>{@code start-activity}: the user started a package that runs, whose
- * window sysd brought forward. {@code notification-click}: the user clicked
+ * window sysd brought forward; {@code asked} is the last stop before it
+ * ({@link PackageStops}). {@code notification-click}: the user clicked
  * a notification; its content intent says what starts.
  * {@code notification-action}: the user pressed one of its buttons, with
  * the text typed for it (ADR 0207). The system server
@@ -421,8 +422,11 @@ public final class Control {
         /** The user closed the task window of {@code run}. */
         default void onCloseRequest(ProcessRun run) {}
 
-        /** The user started a running package; {@code activity} may be null. */
-        default void onStartActivity(String packageName, String activity) {}
+        /**
+         * The user started a running package, after the stop {@code asked}
+         * ({@link PackageStops}); {@code activity} may be null.
+         */
+        default void onStartActivity(String packageName, String activity, long asked) {}
     }
 
     private static final String POST_NOTIFICATIONS =
@@ -1327,11 +1331,17 @@ public final class Control {
             return true;
         }
         if (w.length > 0 && w[0].equals("start-activity")) {
-            if (w.length != 4 || !w[3].equals("user")) {
+            if (w.length != 5 || !w[3].equals("user")) {
+                return false;
+            }
+            long asked;
+            try {
+                asked = Long.parseLong(w[4]);
+            } catch (NumberFormatException e) {
                 return false;
             }
             for (TaskListener l : listeners()) {
-                l.onStartActivity(w[1], w[2].equals("-") ? null : w[2]);
+                l.onStartActivity(w[1], w[2].equals("-") ? null : w[2], asked);
             }
             return true;
         }

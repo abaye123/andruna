@@ -3641,15 +3641,21 @@ impl Supervisor {
                 format!("`{a}` is not a valid activity name"),
             ));
         }
+        let asked = self.asked();
         let (pid, already_running) = self.start_with(package, activity, false, None)?;
         if already_running
             && !origin.server_has_activity()
             && let Some(server) = self.system_server()
-            && let Err(e) = server.open_activity(package, activity)
+            && let Err(e) = server.open_activity(package, activity, asked)
         {
             warn!("open_activity_failed", package = package, error = e);
         }
         Ok((pid, already_running))
+    }
+
+    /// The number of the last stop, for a start that is asked for now.
+    pub fn asked(&self) -> Asked {
+        self.processes().asked()
     }
 
     /// The user clicked the notification `id` with `tag` of `package`: the

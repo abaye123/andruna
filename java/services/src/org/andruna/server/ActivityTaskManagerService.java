@@ -832,6 +832,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
         Start s = openStart(info, activity == null);
         s.shown = shown;
+        s.running = shown;
         s.asked = asked;
         start(List.of(s));
         return true;
@@ -859,11 +860,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
 
     /**
      * sysd: the user started {@code packageName}, which runs, at
-     * {@code activity} or (null) as it is. sysd brought its window forward.
+     * {@code activity} or (null) as it is. sysd brought its window forward,
+     * which can be gone by now: a new one is asked for then.
      */
     @Override
-    public void onStartActivity(String packageName, String activity) {
-        long asked = mControl.stops().now();
+    public void onStartActivity(String packageName, String activity, long asked) {
         inOrder(() -> {
             if (!openApp(packageName, activity, true, asked)) {
                 Slog.w(TAG, "the user started " + packageName + "/" + activity
@@ -916,6 +917,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         UriGrants.Needed grants;
         /** Its window is in front already, or comes there with its process. */
         boolean shown;
+        /**
+         * sysd found its process running and does no more for it: when that
+         * has no window any more, only this asks for one.
+         */
+        boolean running;
         /**
          * Of an app the user does not see, into a task of its own: nothing
          * comes to the front for it.
@@ -1269,7 +1275,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     waiting.add(a);
                 }
             }
-            request(r, waiting, !s.shown, s.asked);
+            request(r, waiting, !s.shown || s.running, s.asked);
         } else if (severalWindows(r.component.getPackageName())
                 ? !s.unseen && !(s.source != null && s.source.run().equals(r.run()))
                 : !s.shown && (s.origin == Origin.USER || r.uid != s.asker
@@ -3059,13 +3065,17 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             WindowSession.INPUT_FOCUS.closed(run);
             mTitles.closed(run);
             last = !mWindows.any(run.pid);
+            if (last) {
+                emptied(run);
+            }
+            // With the lock held: the line of a start that finds the window
+            // gone comes after this one, or sysd would bring the window
+            // forward for it and then close it.
+            Control.reply("task-empty " + run.words());
         }
-        if (last) {
-            emptied(run);
-        } else {
+        if (!last) {
             Slog.i(TAG, "window " + run + " has no activity left");
         }
-        Control.reply("task-empty " + run.words());
     }
 
     /** The process of {@code run} has no window any more. */

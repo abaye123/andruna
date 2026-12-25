@@ -47,8 +47,9 @@
 //!                                                     how Windows shows the task window (ADR 0187)
 //! window-input <run>                                  the background driver gives the task window input
 //! close-request <run>                                 the user closed the task window (ADR 0187)
-//! start-activity <package> <activity|-> user          the user opened the running package (its start
-//!                                                     screen, or that activity; ADR 0187)
+//! start-activity <package> <activity|-> user <asked>  the user opened the running package (its start
+//!                                                     screen, or that activity; ADR 0187), after
+//!                                                     the stop number `asked`
 //! notification-click <package> <id> <tag hex|->       the user clicked that notification (ADR 0187)
 //! notification-action <package> <id> <tag hex|-> <index> <key> <locked|unlocked> <text hex|->
 //! shortcut-open <package> <id hex>               the user chose that shortcut of the app (ADR 0251)
@@ -1416,10 +1417,11 @@ pub fn close_request_line(run: &WindowRun) -> String {
 
 /// The control line saying the user opened `package` while it runs: its
 /// start screen, or `activity`.
-pub fn start_activity_line(package: &str, activity: Option<&str>) -> String {
+pub fn start_activity_line(package: &str, activity: Option<&str>, asked: Asked) -> String {
     format!(
-        "start-activity {package} {} user\n",
-        activity.unwrap_or("-")
+        "start-activity {package} {} user {}\n",
+        activity.unwrap_or("-"),
+        asked.0
     )
 }
 
@@ -2618,9 +2620,15 @@ impl SystemServer {
     }
 
     /// The user opened `package`, which runs: its start screen, or
-    /// `activity`.
-    pub fn open_activity(&self, package: &str, activity: Option<&str>) -> io::Result<()> {
-        self.send(&start_activity_line(package, activity))
+    /// `activity`. When it has no window any more, the system server asks
+    /// for one, unless the package was stopped since they `asked`.
+    pub fn open_activity(
+        &self,
+        package: &str,
+        activity: Option<&str>,
+        asked: Asked,
+    ) -> io::Result<()> {
+        self.send(&start_activity_line(package, activity, asked))
     }
 
     /// The user clicked the notification `id` with `tag` of `package`.
@@ -3198,12 +3206,12 @@ mod tests {
     #[test]
     fn opening_lines() {
         assert_eq!(
-            start_activity_line("org.example.app", None),
-            "start-activity org.example.app - user\n"
+            start_activity_line("org.example.app", None, Asked(0)),
+            "start-activity org.example.app - user 0\n"
         );
         assert_eq!(
-            start_activity_line("org.example.app", Some("org.example.app.Second")),
-            "start-activity org.example.app org.example.app.Second user\n"
+            start_activity_line("org.example.app", Some("org.example.app.Second"), Asked(4)),
+            "start-activity org.example.app org.example.app.Second user 4\n"
         );
         assert_eq!(
             notification_click_line("org.example.app", -5, "t 1"),
