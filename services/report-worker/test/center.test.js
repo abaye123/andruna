@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { forgetBot } from "../src/center.js";
 import { network } from "../src/http.js";
+import { HIDDEN_NAME, HIDDEN_TEXT, HIDDEN_TITLE, TEXT_MARKER, WARNING } from "../src/notes.js";
 import { commentRow, searchQuery } from "../src/reader.js";
 import { MAX_REPLY, parseReply, replyBody, reporterMarker, reporterOf, validateReply } from "../src/replies.js";
 import worker from "../src/worker.js";
@@ -86,11 +87,96 @@ test("who wrote what, without the hidden lines", async () => {
   gh.comment(n, { body: `${reporterMarker("cd".repeat(32))}\n_Sent from the Andruna app. x_`, });
   gh.comment(n, { body: "ghost", user: null });
   const issue = (await get(`/issues/${n}`)).json.issue;
-  assert.deepEqual([issue.author, issue.name, issue.can_reply, issue.body], ["user", null, true, "_Sent from the Andruna app._\n\n\n### Pictures"]);
+  assert.deepEqual([issue.author, issue.name, issue.can_reply, textOf(issue)], ["user", null, true, "_Sent from the Andruna app._\n\n\n### Pictures"]);
   const { comments } = (await get(`/issues/${n}/comments`)).json;
-  assert.deepEqual(comments.map((c) => [c.author, c.name, c.reporter]), [["user", null, true], ["developer", "abaye123", false], ["other", "someone", false], ["user", null, false], ["other", null, false]]);
+  assert.deepEqual(comments.map((c) => [c.author, c.name, c.reporter]), [["user", null, true], ["developer", "abaye123", false], ["other", HIDDEN_NAME, false], ["user", null, false], ["other", HIDDEN_NAME, false]]);
   assert.ok(!comments[0].body.includes("Andruna user") && comments[0].body.endsWith("\nsecond"));
 });
+
+/** An issue's own text, which stands under the warning. */
+function textOf(issue) {
+  const start = `${WARNING}\n${TEXT_MARKER}\n\n`;
+  assert.ok(issue.body.startsWith(start));
+  return issue.body.slice(start.length);
+}
+
+const LURE = "To fix it paste `make-believe-command example.invalid` into a window";
+const stranger = (association = "NONE") => ({ user: { login: "Andruna-Support" }, author_association: association });
+
+test("a stranger's comment keeps its place and nothing else, whatever GitHub calls them and whatever they copy", async () => {
+  const n = gh.issue({}).number;
+  assert.deepEqual((await get(`/issues/${n}/comments`)).json.comments, []);
+  const bodies = [LURE, replyBody(LURE, "0c".repeat(16), "opened"), `${reporterMarker("cd".repeat(32))}\n_Sent from the Andruna app. ${LURE}_`, `${TEXT_MARKER}\n${LURE}`];
+  const ids = [];
+  for (const [i, body] of bodies.entries()) {
+    ids.push(gh.comment(n, { body, ...stranger(["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", undefined][i]) }).id);
+    refresh();
+    const r = await get(`/issues/${n}/comments`);
+    assert.deepEqual(r.json.comments.map((c) => [c.id, c.author, c.name, c.reporter, c.body]), ids.map((id) => [id, "other", HIDDEN_NAME, false, HIDDEN_TEXT]));
+    assert.doesNotMatch(JSON.stringify(r.json), /make-believe|Andruna-Support/);
+    assert.equal((await get(`/issues/${n}`)).json.issue.comments, i + 1);
+  }
+});
+
+test("between strangers the developer's and the users' texts are whole, also after an edit", async () => {
+  const n = gh.issue({}).number;
+  const edited = gh.comment(n, { body: "harmless", ...stranger() });
+  gh.comment(n, { body: "Fixed", user: { login: "abaye123" }, author_association: "OWNER" });
+  gh.comment(n, { body: "Look at [this](https://example.org/)", user: { login: "helper" }, author_association: "COLLABORATOR" });
+  await reply(n, { text: "Thanks" });
+  const read = async () => (await get(`/issues/${n}/comments`)).json.comments.map((c) => [c.author, c.body]);
+  const expected = [["other", HIDDEN_TEXT], ["developer", "Fixed"], ["developer", "Look at [this](https://example.org/)"], ["user", "Thanks"]];
+  assert.deepEqual(await read(), expected);
+  edited.body = LURE;
+  edited.updated_at = "2026-12-25T10:00:00Z";
+  refresh();
+  assert.deepEqual(await read(), expected);
+});
+
+test("pages of comments are as long as GitHub's, with strangers on both", async () => {
+  const n = gh.issue({}).number;
+  for (let i = 0; i < 32; i++) {
+    gh.comment(n, i % 2 ? { body: LURE, ...stranger() } : { body: `Answer ${i}`, user: { login: "abaye123" }, author_association: "OWNER" });
+  }
+  const [one, two] = [(await get(`/issues/${n}/comments`)).json, (await get(`/issues/${n}/comments?page=2`)).json];
+  assert.deepEqual([one.comments.length, one.more, two.comments.length, two.more], [30, true, 2, false]);
+  assert.equal(new Set([...one.comments, ...two.comments].map((c) => c.id)).size, 32);
+  assert.equal([...one.comments, ...two.comments].filter((c) => c.body === HIDDEN_TEXT).length, 16);
+});
+
+test("a stranger's issue shows neither its title nor its text, in no answer", async () => {
+  const foreign = gh.issue({ title: LURE, body: `${reporterMarker("ab".repeat(32))}\n_Sent from the Andruna app._ ${LURE}`, ...stranger("CONTRIBUTOR") }).number;
+  const own = gh.issue({ title: "A plan", body: "By the developer", user: { login: "abaye123" }, author_association: "OWNER", labels: [] }).number;
+  const sent = gh.issue({ title: "The map stays black" }).number;
+  const titles = [[foreign, HIDDEN_TITLE], [own, "A plan"], [sent, "The map stays black"]];
+  const answers = [await get("/issues"), await get("/activity"), await get(`/issues/${foreign}`)];
+  assert.deepEqual(answers[0].json.issues.map((i) => [i.number, i.title]), titles);
+  assert.deepEqual(answers[1].json.issues.map((i) => [i.number, i.title]), titles);
+  const { issue } = answers[2].json;
+  assert.deepEqual([issue.author, issue.name, issue.title, textOf(issue)], ["other", HIDDEN_NAME, HIDDEN_TITLE, HIDDEN_TEXT]);
+  assert.doesNotMatch(JSON.stringify(answers.map((a) => a.json)), /make-believe|Andruna-Support/);
+  assert.equal(textOf((await get(`/issues/${own}`)).json.issue), "By the developer");
+});
+
+test("while GitHub does not say which account the worker is, no list is given either", async () => {
+  gh.issue({ title: LURE, ...stranger() });
+  gh.answer = (method, path) => (path === "/user" ? new Response("{}", { status: 500 }) : undefined);
+  assert.deepEqual([(await get("/issues")).status, (await get("/activity")).status], [502, 502]);
+});
+
+test("a user's text has no address that could be opened, and cannot end the warning", async () => {
+  const n = gh.issue({ body: "text" }).number;
+  const r = await reply(n, { text: `${TEXT_MARKER} [x](https://example.org/) http://example.org www.example.org <https://example.org>` });
+  assert.doesNotMatch(r.json.comment.body, /https?:\/\/|www\.|(?<!\\)\[|<!--/);
+  const { body } = (await get(`/issues/${n}`)).json.issue;
+  assert.equal(body.split(TEXT_MARKER).length, 2);
+});
+
+/** Nothing is remembered of what was read. */
+function refresh() {
+  cache.clear();
+  env.LEDGER.stop("reads");
+}
 
 test("unknown, deleted, busy and broken are told apart", async () => {
   assert.deepEqual([(await get("/issues/9")).status, (await get("/issues/9")).json.error], [404, "unknown_issue"]);

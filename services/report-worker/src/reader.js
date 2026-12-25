@@ -3,6 +3,7 @@
 
 import { hasFrom, stripMarkers } from "./shape.js";
 import { parseReply } from "./replies.js";
+import { HIDDEN_NAME, HIDDEN_TEXT, HIDDEN_TITLE, TEXT_MARKER, WARNING } from "./notes.js";
 
 export const PAGE = 20;
 export const COMMENTS_PAGE = 30;
@@ -40,11 +41,11 @@ export function isReport(issue) {
   return !issue.pull_request && hasFrom(issue, "from-app") && !hasFrom(issue, "installer-source");
 }
 
-/** An issue as the lists show it. */
-export function issueRow(issue) {
+/** An issue as the lists show it. `bot`: the account this worker writes as. */
+export function issueRow(issue, bot) {
   return {
     number: issue.number,
-    title: String(issue.title ?? ""),
+    title: titleOf(issue, bot),
     state: issue.state === "closed" ? "closed" : "open",
     reason: issue.state_reason ?? null,
     comments: issue.comments ?? 0,
@@ -54,19 +55,26 @@ export function issueRow(issue) {
   };
 }
 
-/** One issue with its text. `bot`: the account this worker writes as. */
+/** One issue with its text, under the warning. */
 export function wholeIssue(issue, bot) {
   return {
-    ...issueRow(issue),
+    ...issueRow(issue, bot),
     url: issue.html_url,
     locked: Boolean(issue.locked),
     can_reply: isReport(issue) && !issue.locked,
     ...author(issue, bot, isReport(issue)),
-    body: stripMarkers(issue.body),
+    body: `${WARNING}\n${TEXT_MARKER}\n\n${isShown(issue, bot) ? stripMarkers(issue.body) : HIDDEN_TEXT}`,
   };
 }
 
+/**
+ * A comment. A stranger's keeps its place without its text, so that pages,
+ * counts and what is new stay as GitHub has them.
+ */
 export function commentRow(comment, bot) {
+  if (!isShown(comment, bot)) {
+    return { id: comment.id, created: comment.created_at, ...author(comment, bot, false), reporter: false, body: HIDDEN_TEXT };
+  }
   const reply = isBot(comment.user, bot) ? parseReply(comment.body) : null;
   const text = stripMarkers(comment.body);
   const report = isBot(comment.user, bot) && text.startsWith("_Sent from the Andruna app.");
@@ -83,17 +91,39 @@ function isBot(user, bot) {
   return Boolean(bot) && user?.login === bot;
 }
 
+function isDeveloper(item) {
+  return ["OWNER", "MEMBER", "COLLABORATOR"].includes(item.author_association);
+}
+
 /**
- * Who wrote it: `user` (through the program), `developer` or `other` with
- * their GitHub name. A marker proves nothing by itself, since anyone can
- * write one in a comment of their own.
+ * Whether its text is passed on: only what a developer wrote, or this
+ * worker's own account. Anyone can write on GitHub, and people trust what
+ * they read inside the program; no list of bad words or addresses would
+ * catch every harmful advice. A merged pull request (`CONTRIBUTOR`) makes
+ * nobody a developer.
+ */
+function isShown(item, bot) {
+  return isDeveloper(item) || isBot(item.user, bot);
+}
+
+function titleOf(issue, bot) {
+  return isShown(issue, bot) ? String(issue.title ?? "") : HIDDEN_TITLE;
+}
+
+/**
+ * Who wrote it: `developer` with their GitHub name, `user` (through the
+ * program), or `other`, whose text and name are not passed on. A marker
+ * proves nothing by itself, since anyone can write one in a comment of
+ * their own.
  */
 function author(item, bot, throughApp) {
   if (throughApp && isBot(item.user, bot)) {
     return { author: "user", name: null };
   }
-  const developer = ["OWNER", "MEMBER", "COLLABORATOR"].includes(item.author_association);
-  return { author: developer ? "developer" : "other", name: item.user?.login ?? null };
+  if (isDeveloper(item)) {
+    return { author: "developer", name: item.user?.login ?? null };
+  }
+  return isBot(item.user, bot) ? { author: "user", name: null } : { author: "other", name: HIDDEN_NAME };
 }
 
 /**
@@ -101,11 +131,11 @@ function author(item, bot, throughApp) {
  * for the ones it follows by itself, so nobody learns which these are.
  * `oldest` says how far back the page goes.
  */
-export function activityPage(issues) {
+export function activityPage(issues, bot) {
   return {
     issues: issues
       .filter((i) => !i.pull_request && !hasFrom(i, "installer-source"))
-      .map((i) => ({ number: i.number, title: String(i.title ?? ""), state: i.state === "closed" ? "closed" : "open", comments: i.comments ?? 0, updated: i.updated_at })),
+      .map((i) => ({ number: i.number, title: titleOf(i, bot), state: i.state === "closed" ? "closed" : "open", comments: i.comments ?? 0, updated: i.updated_at })),
     oldest: issues.length > 0 ? issues[issues.length - 1].updated_at : null,
     more: issues.length === ACTIVITY_PAGE,
   };

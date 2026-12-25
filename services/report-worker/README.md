@@ -13,6 +13,7 @@ Plain JavaScript (an ES module), no framework, no dependencies.
 | `src/pictures.js` | Pure functions of a report's pictures (ADR 0261): what a picture may be, its name, the issue text |
 | `src/files.js`, `src/upload.js` | The installation files of a report (ADR 0266): pure functions, and the upload with a ticket |
 | `src/reader.js`, `src/replies.js`, `src/shape.js`, `src/center.js` | The report center (ADR 0266): pure functions of reading issues and of replies, and their endpoints |
+| `src/notes.js` | The texts of the worker's own that users read in the report center, in English and Hebrew |
 | `src/reads.js` | Reading GitHub for the report center, once for everybody, inside a Durable Object |
 | `src/ledger.js` | The Durable Object that counts, and remembers uploads and what was posted |
 | `src/http.js` | What the endpoints share: answers, the GitHub client, the limits |
@@ -202,8 +203,23 @@ the same page at the same moment wait for one answer. Answers have an `ETag`;
 `/activity` is the same for everybody: the app looks for the issues it
 follows by itself, so the worker does not learn which these are. Pull
 requests and the automatic lists of ADR 0174 are left out. `author` is
-`user` (through the app), `developer` or `other`; that a text came through
-the app is believed only of the worker's own account.
+`user` (through the app), `developer` (GitHub calls them owner, member or
+collaborator) or `other`; that a text came through the app is believed only
+of the worker's own account.
+
+**Strangers' texts are not passed on.** People trust what they read inside the
+app, and anyone can comment on GitHub, for example a "fix" that is a command
+to paste. Of `other` (also contributors with merged pull requests) the title,
+the text and the name are replaced by fixed ones (`src/notes.js`). The comment
+stays in its place, so `comments`, pages and the app's marks of what is new
+agree with GitHub. Nothing is filtered by content: such a list is easily
+evaded. To show a stranger's useful comment, a developer quotes it.
+
+Texts sent through the app are shown, and anyone can send one. Their links and
+Markdown are broken when they are posted, but a command in one is still text
+that can be copied. So every issue's `body` starts with a warning, ended
+by the line `<!-- andruna-text -->`; an app with a warning of its own leaves
+out what stands before that line.
 
 Errors: 400 `invalid_query`, 404 `unknown_issue`, 429 `too_many` with
 `Retry-After`, 502 `github_error`, 503 `not_configured` without the ledger.
