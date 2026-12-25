@@ -444,11 +444,15 @@ impl Runtime {
 /// Whether andruna-app's exit code says that it crashed: a signal the
 /// process raises itself, or an exception in host code. An ordinary exit
 /// (the compiler refused its input) and a termination from outside are not
-/// crashes.
+/// crashes; neither is a program that Windows ended as the console closed or
+/// could not start as the session ended.
 fn is_crash(code: i32) -> bool {
     use andruna_lx::signal::{ExitStatus, decode_exit_code};
+    /// `STATUS_CONTROL_C_EXIT` and `STATUS_DLL_INIT_FAILED`.
+    const ENDED_BY_WINDOWS: [u32; 2] = [0xC000_013A, 0xC000_0142];
     match decode_exit_code(code as u32) {
         ExitStatus::Signaled { core, .. } => core,
+        ExitStatus::Other(c) if ENDED_BY_WINDOWS.contains(&c) => false,
         ExitStatus::Other(c) => (0xC000_0000..0xFFFF_FFFF).contains(&c),
         ExitStatus::Exited(_) => false,
     }
@@ -1108,8 +1112,19 @@ mod tests {
         for code in [0xE0A0_008B_u32, 0xE0A0_0086, 0xC000_0005, 0xC000_0409] {
             assert!(is_crash(code as i32), "{code:#x}");
         }
-        // Exits, SIGKILL, SIGTERM, a terminated job.
-        for code in [0_u32, 1, 2, 255, 0xE0A0_0009, 0xE0A0_000F, u32::MAX] {
+        // Exits, SIGKILL, SIGTERM, a terminated job, Ctrl+C or a closed
+        // console, a start while the session ends.
+        for code in [
+            0_u32,
+            1,
+            2,
+            255,
+            0xE0A0_0009,
+            0xE0A0_000F,
+            u32::MAX,
+            0xC000_013A,
+            0xC000_0142,
+        ] {
             assert!(!is_crash(code as i32), "{code:#x}");
         }
     }
