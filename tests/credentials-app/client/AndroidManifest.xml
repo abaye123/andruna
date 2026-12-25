@@ -16,6 +16,9 @@
         <activity android:name="org.andruna.credentials.client.TogetherActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name="org.andruna.credentials.client.LeavingActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity android:name="org.andruna.credentials.client.GoneActivity"
             android:exported="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
