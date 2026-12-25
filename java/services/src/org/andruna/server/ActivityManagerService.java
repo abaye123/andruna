@@ -1845,6 +1845,27 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
     }
 
+    /**
+     * Binds the speech recogniser {@code service} for the app {@code uid}
+     * that asks (ADR 0285): it may use the microphone while that app may.
+     * What that app may bind was checked.
+     */
+    boolean bindRecognizer(ComponentName service, String action, IServiceConnection connection,
+            int uid, String packageName) {
+        long asked = mStops.now();
+        android.content.pm.ServiceInfo info = mPackages.serviceInfo(service, 0);
+        // Without a pid: a one-way call does not tell which process asks.
+        if (info == null || mAppServices == null || mAppServices.bindApp(service,
+                new Intent(action).setComponent(service), connection,
+                android.content.Context.BIND_AUTO_CREATE
+                        | android.content.Context.BIND_INCLUDE_CAPABILITIES,
+                uid, 0, packageName, asked) == 0) {
+            return false;
+        }
+        ensureServiceProcess(mPackages.process(info), "service", asked);
+        return true;
+    }
+
     void unbindForSystem(IServiceConnection connection) {
         if (mAppServices != null) {
             mAppServices.unbindApp(connection, android.os.Process.SYSTEM_UID);

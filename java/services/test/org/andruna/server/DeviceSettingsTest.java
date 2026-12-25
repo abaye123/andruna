@@ -40,6 +40,7 @@ public final class DeviceSettingsTest {
         check(s, "global", "default_input_method", null);
         check(s, "secure", "airplane_mode_on", null);
         check(s, "secure", "enabled_input_methods", null);
+        check(s, "secure", "voice_recognition_service", null);
         check(s, "system", "device_name", null);
         check(s, "config", "device_name", null);
         System.out.println("DeviceSettingsTest: ok");

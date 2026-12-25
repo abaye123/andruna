@@ -93,6 +93,7 @@ DirGo also in ADR 0140. -->
 | Sound | Apps play sound through Windows: music and media players, game sounds and tones, and audio files (WAV, MP3, AAC, FLAC, Ogg Vorbis and Opus). Each app has its own entry, under its name, in the Windows volume mixer. When an app changes its media volume it changes your PC's volume, as on a phone; media apps pause or lower their sound for each other as on a phone. Apps that offer another playback speed play sound and video at it. |
 | Video and media | `MediaPlayer`, `MediaCodec` and `MediaExtractor` decode audio and video with the decoders Windows has (H.264 and the common sound formats; HEVC when its Windows extension is installed) and with Andruna's own for VP8, VP9 and AV1, on every PC, from files and from the internet; video plays in the app's window. Apps can also make video and sound files (H.264 and AAC in MP4), for example to shorten a video before sending it. |
 | Reading aloud | Apps that read text aloud use the voices installed in Windows, on your PC. Hebrew needs a Hebrew voice in Windows. |
+| Voice input | An app that listens to speech uses a speech recogniser that you installed as an app, in the languages it has. Andruna has none of its own. The microphone needs your permission in both apps. Tried with a test recogniser only so far. |
 | PDF documents | Apps that show PDF documents in their own viewer (with Android's `PdfRenderer`: invoices, tickets, manuals, statements) show the pages inside the app, rendered on your PC as on a phone. |
 | Printing | An app's print button opens Windows' print dialog, where you choose the printer, the paper, the copies and the pages. |
 | Camera | Apps see your PC's cameras (front and back) after you allow the camera, through Android's older camera interface and the newer one (Camera2, CameraX): preview, analysing frames, taking pictures and recording video. Andruna asks with the same dialog as for the microphone. An app that asks the phone's camera app for a picture gets it from a camera window of Andruna. Cameras with a focus motor focus for apps; this was not tried with a real one yet. Windows' camera privacy setting for desktop apps applies. |
@@ -137,7 +138,7 @@ the installer". Formats and checks: docs/plan/phase2/pkg.md; ui/README.md
 Phone shape and small screens: ADR 0264, 0284. Several windows: ADR 0270.
 Dialogs: ADR 0108. Graphics: ADR 0120, 0121; GLUtils merge f06f524;
 Vulkan: ADR 0265. Drag and drop: ADR 0241, 0274. Printing: ADR 0242.
-Reading aloud: ADR 0239. Playback speed: ADR 0114 "Speed and pitch", ADR
+Reading aloud: ADR 0239. Voice input: ADR 0285. Playback speed: ADR 0114 "Speed and pitch", ADR
 0150 amendment of 2026-12-23.
 Input: merge fe077da; app-sweep.md "Hebrew layout keys and Diary".
 Sound: ADR 0114, 0115, 0126 (Ogg Vorbis and Opus decoders, ducking);

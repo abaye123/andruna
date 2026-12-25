@@ -60,7 +60,8 @@ public final class SystemServer {
         s.put(AppOpsService.NAME, ops);
         control.addPackageListener(ops::forgetPackage);
         control.setOpsListener(ops::modesMayHaveChanged);
-        s.put(PermissionCheckerService.NAME, new PermissionCheckerService(ops));
+        PermissionCheckerService checker = new PermissionCheckerService(ops);
+        s.put(PermissionCheckerService.NAME, checker);
         s.put(UserManagerService.NAME, new UserManagerService(control));
         ContentService content = new ContentService();
         s.put(ContentService.NAME, content);
@@ -182,6 +183,12 @@ public final class SystemServer {
         device.model = android.os.Build.MODEL;
         device.autoTime = control::autoTime;
         device.autoTimeZone = control::autoTimeZone;
+        // Installed speech recognisers (ADR 0285).
+        Recognizers recognizers = new Recognizers(packages);
+        device.recognizer = () -> {
+            android.content.ComponentName c = recognizers.byDefault();
+            return c != null ? c.flattenToShortString() : null;
+        };
         SettingsProvider settings = new SettingsProvider(control, androidIds, packages, content,
                 new SystemSettings(new java.io.File(
                         android.os.Environment.getDataSystemDirectory(),
@@ -214,6 +221,19 @@ public final class SystemServer {
         });
         atm.setSpeech(speech);
         s.put(TextToSpeechManagerService.NAME, speech);
+        s.put(SpeechRecognitionService.NAME, new SpeechRecognitionService(control, recognizers,
+                checker, new RecognitionSession.Services() {
+                    @Override
+                    public boolean bind(android.content.ComponentName service, String action,
+                            int uid, String packageName, android.app.IServiceConnection conn) {
+                        return am.bindRecognizer(service, action, conn, uid, packageName);
+                    }
+
+                    @Override
+                    public void unbind(android.app.IServiceConnection conn, int uid) {
+                        am.unbindSpeechEngine(conn, uid);
+                    }
+                }, new android.os.Handler(android.os.Looper.getMainLooper())));
         // Which packages' manifest receivers take which broadcasts, kept
         // across runs in the system server's data (ADR 0187).
         am.broadcasts().setIndexFile(new java.io.File(

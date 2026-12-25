@@ -133,6 +133,8 @@ INTERFACES = [
     "android.nfc.INfcTag",
     # Text to speech with Windows' voices (ADR 0239).
     "android.speech.tts.ITextToSpeechManager",
+    # Speech recognition by installed apps (ADR 0285).
+    "android.speech.IRecognitionServiceManager",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
