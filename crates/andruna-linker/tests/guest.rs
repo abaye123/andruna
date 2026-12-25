@@ -101,6 +101,38 @@ fn linker_test_on_bionic() {
     );
 }
 
+/// The end of a thread unmaps nothing at address 0: on arm64 bionic would
+/// free a shadow call stack it never allocated there, and with it every
+/// mapping in the first 16 MB. Seen in the calls themselves, since lx
+/// refuses the whole range (`EINVAL`) when Windows has memory in it, and
+/// the mappings `linker_test` checks survive then.
+#[test]
+fn the_end_of_a_thread_unmaps_nothing_at_address_zero() {
+    let Some(exe) = object(arch(), "linker_test") else {
+        return;
+    };
+    let munmap = if cfg!(target_arch = "x86_64") {
+        "11"
+    } else {
+        "215"
+    };
+    let (code, out, err) = run_with(
+        &exe,
+        &[("ANDRUNA_STRACE", "1"), ("ANDRUNA_STRACE_ONLY", munmap)],
+    );
+    let calls: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains(&format!("syscall {munmap}(")))
+        .collect();
+    assert!(!calls.is_empty(), "no munmap was traced\n{err}");
+    let at_zero: Vec<&&str> = calls
+        .iter()
+        .filter(|l| l.contains(&format!("syscall {munmap}(0x0,")))
+        .collect();
+    assert!(at_zero.is_empty(), "{at_zero:#?}");
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+}
+
 #[test]
 fn cxx_exceptions_on_bionic() {
     let Some(exe) = object(arch(), "cxx_test") else {
