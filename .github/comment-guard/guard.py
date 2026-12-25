@@ -39,15 +39,15 @@ HELD_BACK = "_This text was held back automatically: it asks to run a command. T
 # Matched on the text of normalize().
 COMMANDS = [
     # PowerShell that runs what it downloads, or hides what it runs.
-    r"\b(iex|invoke-expression)\b\s*[(\s$&\"']",
+    r"\b(iex|invoke-expression)\b\s*([$&\"']|\(\s*([$&\"'(\[]|irm\b|iwr\b|curl\b|wget\b|invoke-|new-object\b))",
     r"\|\s*(iex|invoke-expression)\b",
     r"\b(irm|iwr|invoke-restmethod|invoke-webrequest)\s+(-\w+\s+)*[\"'(]*(\$|https?:|[\w-]+\.[\w-]+)",
     r"\bdownload(string|file|data)\s*\(\s*[\"'$(]",
     r"\bstart-bitstransfer\b|\bbitsadmin\b.{0,80}/transfer",
-    r"\bfrombase64string\b",
+    r"::\s*frombase64string\b",
     r"\b(powershell|pwsh)(\.exe)?\b[^\n]{0,120}\s-((e|ec|en|enc|encodedcommand)\s|(w|windowstyle)\s+(h|hidden|1)\b)",
     # Windows programs that run remote code.
-    r"\bmshta(\.exe)?\s+\S|\bcertutil\b[^\n]{0,80}-(urlcache|decode)",
+    r"\bmshta(\.exe)?\s+[\"']?(https?:|javascript:|vbscript:|\\\\|[\w-]+(\.[\w-]+)+/)|\bcertutil\b[^\n]{0,80}-(urlcache|decode)",
     r"\b(regsvr32|rundll32|msiexec|wscript|cscript)(\.exe)?\b[^\n]{0,80}https?:",
     # A download given to a shell or an interpreter.
     r"\b(curl|wget)\b[^\n|]{0,300}\|\s*(sudo\s+)?(ba|z|da)?sh\b",
@@ -111,6 +111,8 @@ def why_hidden(text, own_issue):
         if is_host(host, SHORTENERS):
             return "link"
         if host == "github.com" and ".." not in path and PROJECT.match(path):
+            continue
+        if host == "f-droid.org":
             continue
         if is_host(host, FILE_HOSTS) or PROGRAMS.search(path):
             return "download"
