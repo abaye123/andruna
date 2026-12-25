@@ -205,7 +205,7 @@ public final class BrokerProvider extends ContentProviderNative implements Syste
                 return new String[] {r.docs.get(0).displayName, r.docs.get(0).mimeType};
             }
         } catch (IOException | RuntimeException e) {
-            Slog.w(TAG, "the name of " + uri + ": " + e.getMessage());
+            Slog.w(TAG, "no name of a document: " + e.getClass().getSimpleName());
         }
         return new String[2];
     }
@@ -279,7 +279,7 @@ public final class BrokerProvider extends ContentProviderNative implements Syste
         } catch (IOException | RuntimeException e) {
             // Android's providers answer null for a document they cannot
             // describe to this caller.
-            Slog.w(TAG, "getType " + uri + ": " + e.getMessage());
+            Slog.w(TAG, "no type of a document: " + e.getClass().getSimpleName());
             return null;
         }
     }

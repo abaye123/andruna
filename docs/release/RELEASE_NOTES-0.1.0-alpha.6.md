@@ -70,6 +70,7 @@ this installer and run it once. Your apps and their data stay either way.
 - **An app you stopped** does not come back for a request from before the stop, and a service started in the background always gets its work.
 - Missing parts that ended apps: text direction natives, raw system calls in copied or generated code, a camera preview without a surface.
 - Passwords, tokens, cookies, keys and positions on the map are removed from a report before it is sent.
+- Andruna's own log lines no longer hold what an app plays (titles, artists, pictures), the names of its shortcuts and windows, the sites it opens in Windows, or the names of files. Earlier versions wrote some of these, and a report carries the log. What an app itself prints is still in the log.
 
 ## Good to know
 

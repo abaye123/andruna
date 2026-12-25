@@ -314,11 +314,8 @@ fn move_into(from: &Path, to: &Path) -> io::Result<(usize, usize)> {
         match r {
             Ok(()) => moved += 1,
             Err(err) => {
-                warn!(
-                    "user_folder_move_failed",
-                    path = e.path().display(),
-                    error = err
-                );
+                // Which file is the user's business.
+                warn!("user_folder_move_failed", error = err);
                 left += 1;
             }
         }
