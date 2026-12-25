@@ -1047,14 +1047,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   asked, over a change by another thread in between. Not seen with an app.
   Proper: a private copy for such mappings, and the protection read under
   lx's mapping lock. (ADR 0213, `rawsys::replace`)
-- **Alarms do not wake the PC and have no quota** - an alarm starts a
-  stopped Andruna (ADR 0234), but not a sleeping PC: the setting that lets
-  the task wake it is missing. Android limits how often an app's alarms
+- **Alarms have no quota** - Android limits how often an app's alarms
   allowed while idle go off; here an app that sets one exact alarm after
   another starts Andruna each time. An alarm is delivered at the start of
-  its window. Persisted jobs do not start Andruna. Proper: the setting in
-  the manager (`WakeToRun` of the task), Android's quotas, and jobs whose
-  deadline comes. (ADR 0105, 0234)
+  its window. Persisted jobs do not start Andruna. Proper: Android's quotas,
+  and jobs whose deadline comes. (ADR 0105, 0234)
 - **Exact alarm permission without a setting** - SCHEDULE_EXACT_ALARM for
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app
@@ -2163,10 +2160,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   got it with. Proper: give it when the job is scheduled, with the job as
   the owner, and end it when the job is done. (ADR 0196)
   (java/services/src/org/andruna/server/JobSchedulerService.java)
-- **Providers of a second process are not published** - an app has one
-  process here, so a provider declared for another one (`android:process`)
-  is not found by other apps. Proper: processes by name. (ADR 0196)
-  (java/services/src/org/andruna/server/Providers.java)
 - **Overlay windows stay in the app's window, and nothing follows
   Settings.System** - a `TYPE_APPLICATION_OVERLAY` window shows only inside
   its app's own task window, so a floating button is gone when that window
