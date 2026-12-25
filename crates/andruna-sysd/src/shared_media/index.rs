@@ -561,8 +561,8 @@ fn walk(
                 warn!(
                     "shared_media_not_listed",
                     folder = f.name,
-                    dir = at,
-                    error = e
+                    depth = dir.split('/').filter(|d| !d.is_empty()).count(),
+                    error = e.for_log()
                 );
                 unknown.insert((f.name.clone(), at));
                 continue;

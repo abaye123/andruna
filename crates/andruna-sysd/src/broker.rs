@@ -1224,7 +1224,11 @@ impl Broker {
                         }
                     }
                     Ok(Some((seq, m))) => {
-                        warn!("broker_unexpected", seq = seq, message = format!("{m:?}"));
+                        warn!(
+                            "broker_unexpected",
+                            seq = seq,
+                            message = andruna_ipc::variant(&m)
+                        );
                     }
                     Err(e) => {
                         warn!("broker_bad_message", error = e);

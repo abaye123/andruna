@@ -186,7 +186,8 @@ impl MediaControls {
                     "media_controls_shown",
                     package = package,
                     status = format!("{:?}", status(entry.shown.state)),
-                    title = entry.shown.title
+                    title_len = entry.shown.title.len(),
+                    art_bytes = entry.shown.art.as_ref().map_or(0, Vec::len)
                 );
             }
         }

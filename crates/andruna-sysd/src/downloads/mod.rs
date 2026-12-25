@@ -850,7 +850,11 @@ impl Downloads {
         let Some(p) = file else { return };
         let mut names = lock(&self.names);
         if let Err(e) = p.delete() {
-            warn!("download_cleanup_failed", path = p.path, error = e);
+            warn!(
+                "download_cleanup_failed",
+                id = job.request.id,
+                error = e.for_log()
+            );
         }
         names.remove(&name_of(&job.caller.package, job.request.area, &p.full()));
     }
@@ -924,7 +928,11 @@ impl Downloads {
             match deleted {
                 Ok(()) => info!("download_removed_late", package = r.package),
                 Err(DocError::NotFound) => {}
-                Err(e) => warn!("download_cleanup_failed", path = r.path, error = e),
+                Err(e) => warn!(
+                    "download_cleanup_failed",
+                    package = r.package,
+                    error = e.for_log()
+                ),
             }
         }
         drop(names);
@@ -1256,7 +1264,11 @@ impl Downloads {
             }
             Err(DocError::NotFound | DocError::Invalid(_)) => Ok(None),
             Err(e) => {
-                warn!("download_file_failed", path = part.path, error = e);
+                warn!(
+                    "download_file_failed",
+                    id = job.request.id,
+                    error = e.for_log()
+                );
                 Err(Ended::Failed(status::FILE_ERROR))
             }
         }
@@ -1273,7 +1285,11 @@ impl Downloads {
         let mut place = match self.place(&job.caller.package, job.request.area, wanted) {
             Ok(p) => p,
             Err(e) => {
-                warn!("download_place_failed", path = wanted, error = e);
+                warn!(
+                    "download_place_failed",
+                    id = job.request.id,
+                    error = e.for_log()
+                );
                 return failed;
             }
         };
@@ -1300,7 +1316,11 @@ impl Downloads {
                 // A folder of that name.
                 Err(_) if place.root.join(&place.path).is_dir() => {}
                 Err(e) => {
-                    warn!("download_file_failed", path = place.path, error = e);
+                    warn!(
+                        "download_file_failed",
+                        id = job.request.id,
+                        error = e.for_log()
+                    );
                     return failed;
                 }
             }

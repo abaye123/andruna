@@ -61,3 +61,13 @@ pub use proto::{
     MIN_BACKUP_PASSWORD,
 };
 pub use sys::{Sid, process_is_app_container};
+
+/// The name of an enum's variant, for a log that must not have what the
+/// message holds (typed text, names, pictures).
+pub fn variant(m: &impl std::fmt::Debug) -> String {
+    let all = format!("{m:?}");
+    let end = all
+        .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .unwrap_or(all.len());
+    all[..end].to_string()
+}
