@@ -58,6 +58,7 @@ this installer and run it once. Your apps and their data stay either way.
 - **Crash reports** say much more: faults below an app's code, the memory and registers, and where in an arm64 app the call came from.
 - **Apps with libraries made with Go** no longer end when they start (tried with Feeder).
 - **arm64 apps** that handle faults themselves go on instead of ending.
+- **Large arm64 apps take less memory**: Waze about 2.7 GB after its start instead of 4.9.
 - **arm64 apps that unpack or check their own code** no longer crash at start (for example Mercantile Business, #132).
 - **Apps with packed code on x64 PCs** start (Anker soundcore 5, #51, #64, #108, #143): system calls in code they unpack, copy or write themselves reach Andruna, and ART has the separate libraries Android has (ADR 0281). Checked up to its terms of use.
 - **Apps without a window of their own yet** are told that the PC has a touchscreen, where it has one.
