@@ -77,10 +77,26 @@ jobs:
           path: C:\tools\llvm-mingw
           key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
       - run: cargo xtask toolchain
+      # An environment variable or a browser argument to try.
+      - name: Variant
+        if: matrix.env || matrix.arg
+        run: |
+          if ('${{ matrix.env }}') {
+            $f = 'crates/andruna-sysd/src/appcontainer/mod.rs'
+            $s = Get-Content $f -Raw
+            $n = $s.Replace('env.push(format!("TEMP={}", temp.display()));', 'env.push(format!("TEMP={}", temp.display())); env.push("${{ matrix.env }}".to_string());')
+          } else {
+            $f = 'crates/andruna-webview/src/ui.rs'
+            $s = Get-Content $f -Raw
+            $n = $s.Replace('~NOTFOUND\" --disable-breakpad"', '~NOTFOUND\" ${{ matrix.arg }} --disable-breakpad"')
+          }
+          if ($n -ceq $s) { throw 'nothing replaced' }
+          Set-Content $f $n -NoNewline
+          git diff
       - name: Build
         run: cargo test --workspace --no-run --target aarch64-pc-windows-gnullvm
       - name: Repeat
-        run: ./.github/webview-hang/loop.ps1 -Mode ${{ matrix.mode }} -Load ${{ matrix.load }} -Minutes ${{ matrix.minutes }} -Out "$env:RUNNER_TEMP\hang" -Target aarch64-pc-windows-gnullvm
+        run: ./.github/webview-hang/loop.ps1 -Mode ${{ matrix.mode }} -Load ${{ matrix.load }} -Minutes ${{ matrix.minutes }} -Out "$env:RUNNER_TEMP\hang" -Target aarch64-pc-windows-gnullvm -Rescue "${{ matrix.rescue }}"
         env:
           ANDRUNA_REQUIRE_LLVM_MINGW: "1"
       - uses: actions/upload-artifact@v4

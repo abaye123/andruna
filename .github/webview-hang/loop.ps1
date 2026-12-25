@@ -1,7 +1,7 @@
 # Repeats test binaries in cargo's order until the time is up.
 # Mode: suite (the whole workspace once, then sysd and webview), pair (the
 # webview binaries up to appcontainer). Load: busy processes beside them.
-param([string]$Mode, [int]$Load, [int]$Minutes, [string]$Out, [string]$Target)
+param([string]$Mode, [int]$Load, [int]$Minutes, [string]$Out, [string]$Target, [string]$Rescue)
 $ErrorActionPreference = 'Continue'
 $PSNativeCommandUseErrorActionPreference = $false
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -27,8 +27,12 @@ $bins = $bins[0..$last]
 $sysd = $bins | Where-Object { $dirOf[(Split-Path $_ -Leaf)] -match 'andruna-(sysd|vulkan|webview)$' }
 $pair = $bins | Where-Object { $dirOf[(Split-Path $_ -Leaf)] -like '*andruna-webview' }
 
+$bins2 = Get-ChildItem "target\$Target\debug\deps\pipe_wait-*.exe"
+1..3 | ForEach-Object { & $bins2[0].FullName --nocapture 2>&1 | Select-String 'PIPEWAIT|panicked|result' | ForEach-Object { "$_" } }
+
 $stop = Join-Path $Out 'stop'
-$watch = Start-Process pwsh -PassThru -NoNewWindow -ArgumentList '-NoProfile', '-File', "$PSScriptRoot\watch.ps1", '-Out', $Out, '-Stop', $stop, '-Limit', $(if ($Load) { 24 } else { 14 })
+$extra = @(if ($Rescue) { '-Rescue' })
+$watch = Start-Process pwsh -PassThru -NoNewWindow -ArgumentList (@('-NoProfile', '-File', "$PSScriptRoot\watch.ps1", '-Out', $Out, '-Stop', $stop, '-Limit', $(if ($Load) { 20 } else { 14 })) + $extra)
 $busy = @(for ($i = 0; $i -lt $Load; $i++) { Start-Process pwsh -PassThru -NoNewWindow -ArgumentList '-NoProfile', '-Command', 'while ($true) {}' })
 
 function Invoke-Bin([string]$exe) {

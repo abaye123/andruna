@@ -1,12 +1,22 @@
 # Watches for a WebView2 probe that lives longer than it should and records
 # what its processes do, before anything ends them. Runs beside the tests.
-param([string]$Out, [int]$Limit = 14, [string]$Stop)
+param([string]$Out, [int]$Limit = 14, [string]$Stop, [switch]$Rescue)
 $ErrorActionPreference = 'Continue'
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 public static class Dump {
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern IntPtr OpenThread(uint access, bool inherit, uint tid);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CancelSynchronousIo(IntPtr thread);
+  public static string Cancel(uint tid) {
+    IntPtr h = OpenThread(0x1, false, tid);
+    if (h == IntPtr.Zero) return "OpenThread " + Marshal.GetLastWin32Error();
+    try { return CancelSynchronousIo(h) ? "cancelled" : "CancelSynchronousIo " + Marshal.GetLastWin32Error(); }
+    finally { CloseHandle(h); }
+  }
   [DllImport("dbghelp.dll", SetLastError = true)]
   static extern bool MiniDumpWriteDump(IntPtr p, uint pid, SafeFileHandle f, uint type, IntPtr a, IntPtr b, IntPtr c);
   [DllImport("kernel32.dll", SetLastError = true)]
@@ -53,12 +63,27 @@ while (-not (Test-Path $Stop)) {
     $old = Get-CimInstance Win32_Process -Filter "Name='andruna-webview-probe.exe'" | Where-Object { ($now - $_.CreationDate).TotalSeconds -gt $Limit -and -not $seen[[int]$_.ProcessId] }
     foreach ($probe in $old) {
         $seen[[int]$probe.ProcessId] = $true
+        if ($Rescue) {
+            # Ends the wait of the first thread of each browser process that never got past its start.
+            "HANG probe $($probe.ProcessId) $($probe.CommandLine)" | Tee-Object -Append (Join-Path $Out 'hangs.txt')
+            foreach ($p in Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { ($now - $_.CreationDate).TotalSeconds -gt 8 -and $_.CommandLine -match '--type=(\S+)' }) {
+                $kind = [regex]::Match($p.CommandLine, '--type=(\S+)').Groups[1].Value
+                $t = @((Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue).Threads | Sort-Object StartTime)
+                if ($t.Count -eq 0 -or $t.Count -gt 4 -or $t[0].ThreadState -ne 'Wait' -or $t[0].WaitReason -ne 'Executive') { continue }
+                $r = [Dump]::Cancel([uint32]$t[0].Id)
+                Start-Sleep -Milliseconds 1500
+                $after = @((Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue).Threads).Count
+                "RESCUE $kind $($p.ProcessId) $r threads $($t.Count) then $after" | Tee-Object -Append (Join-Path $Out 'hangs.txt')
+            }
+            continue
+        }
         $dir = Join-Path $Out "hang-$($probe.ProcessId)-$($now.ToString('HHmmss'))"
         New-Item -ItemType Directory $dir | Out-Null
         "HANG probe $($probe.ProcessId) $($probe.CommandLine)" | Tee-Object -Append (Join-Path $Out 'hangs.txt')
         Write-State | Out-File (Join-Path $dir 'state1.txt')
         Start-Sleep -Seconds 2
         Write-State | Out-File (Join-Path $dir 'state2.txt')
+        if ($seen.Count -gt 2) { continue }
         # The probe's own browser and its children, by the profile folder.
         $tree = @([int]$probe.ProcessId)
         $all = Get-CimInstance Win32_Process
