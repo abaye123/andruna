@@ -671,8 +671,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     int startPendingIntent(IntentSenders.Sender sender, Intent[] intents, String resolvedType,
             IntentSenders.Caller by) {
         ActivityRecord over = by.answer != null ? topOf(by.uid) : null;
-        if (by.answer != null && over == null) {
-            // No activity of the app to open it on.
+        if (by.answer != null && (over == null || leaving(over))) {
+            // No activity of the app to open it on, or one the user closed.
             return ActivityManager.START_CANCELED;
         }
         Origin origin = by.user ? Origin.USER : Origin.PENDING_INTENT;
@@ -2442,6 +2442,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             follow(run.pid);
         }
         Slog.w(TAG, "window " + run + " closed before its activities finished");
+    }
+
+    /** Whether {@code r} finishes, or its window closes. */
+    private synchronized boolean leaving(ActivityRecord r) {
+        return mTasks.isFinishing(r) || closing(r);
     }
 
     /** Whether the user closed the window of {@code r}. */

@@ -342,6 +342,23 @@ fn apps_get_the_credentials_of_a_provider_the_user_chose() {
     // The screens the app canceled were open, and closed.
     assert_eq!(run.provider("screen wait"), 4);
 
+    // A screen that finishes while the provider is asked: the provider's
+    // does not open on what is still there of it.
+    let opened = run.provider("screen ok");
+    run.sup
+        .start_activity(OTHER, "org.andruna.credentials.client.LeavingActivity")
+        .expect("start");
+    run.until(OTHER, "done", |_, l| panic!("a question: {l:?}"));
+    assert_eq!(
+        run.said(OTHER),
+        [
+            "before: token l1 0",
+            "leaving: android.credentials.GetCredentialException.TYPE_INTERRUPTED",
+            "done",
+        ]
+    );
+    assert_eq!(run.provider("screen ok"), opened + 1);
+
     // Two apps at once: each gets what the provider made for it.
     for package in [CLIENT, OTHER] {
         run.sup

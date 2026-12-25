@@ -14,7 +14,7 @@
 //!   ([`registration_json`], [`assertion_json`]), or the error's name
 //!   ([`andruna_ipc::broker::passkey`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -595,6 +595,18 @@ pub fn assertion_json(a: &Assertion, client_data: &[u8]) -> String {
 
 struct Active;
 
+/// A cancel whose request does not run: it comes yet, or was answered.
+struct Early {
+    package: String,
+    pid: u32,
+    request: u32,
+    at: Instant,
+}
+
+/// How long and how many of them are kept.
+const EARLY_KEPT: Duration = Duration::from_secs(10);
+const EARLY_MAX: usize = 32;
+
 /// A request in [`PasskeyService::running`], until it is answered.
 struct Running<'a>(&'a PasskeyService, Arc<Cancel>);
 
@@ -635,6 +647,9 @@ pub struct PasskeyService {
     active: Arc<Mutex<Option<Active>>>,
     /// The requests that run, also those still checked: what cancels them.
     running: Mutex<Vec<(String, u32, Arc<Cancel>)>>,
+    /// Cancels that came before their request: each call has a thread of its
+    /// own. Taken with `running` held.
+    early: Mutex<VecDeque<Early>>,
 }
 
 fn fail(error: &str) -> Reply {
@@ -659,6 +674,7 @@ impl PasskeyService {
             cache: Mutex::new(HashMap::new()),
             active: Arc::new(Mutex::new(None)),
             running: Mutex::new(Vec::new()),
+            early: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -743,11 +759,22 @@ impl PasskeyService {
 
     fn run(&self, caller: &Caller, request: u32, create: bool, json: &str) -> Reply {
         let cancel = Arc::new(Cancel::default());
-        self.running
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((caller.package.clone(), request, cancel.clone()));
+        {
+            let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+            running.push((caller.package.clone(), request, cancel.clone()));
+            let mut early = self.early.lock().unwrap_or_else(|e| e.into_inner());
+            early.retain(|e| e.at.elapsed() < EARLY_KEPT);
+            if let Some(i) = early.iter().position(|e| {
+                e.package == caller.package && e.pid == caller.pid && e.request == request
+            }) {
+                early.remove(i);
+                cancel.cancel();
+            }
+        }
         let _running = Running(self, cancel.clone());
+        if cancel.is_canceled() {
+            return fail(err::ABORT);
+        }
         if json.len() > MAX_REQUEST {
             return fail(err::DATA);
         }
@@ -832,13 +859,27 @@ impl PasskeyService {
         }
     }
 
-    /// Cancels `caller`'s request `request` if it runs.
+    /// Cancels `caller`'s request `request`, also when it comes after this.
     pub fn cancel(&self, caller: &Caller, request: u32) {
         let running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        let mut found = false;
         for (package, number, cancel) in running.iter() {
             if *package == caller.package && *number == request {
                 cancel.cancel();
+                found = true;
             }
+        }
+        if !found {
+            let mut early = self.early.lock().unwrap_or_else(|e| e.into_inner());
+            if early.len() >= EARLY_MAX {
+                early.pop_front();
+            }
+            early.push_back(Early {
+                package: caller.package.clone(),
+                pid: caller.pid,
+                request,
+                at: Instant::now(),
+            });
         }
     }
 }
@@ -987,6 +1028,38 @@ mod tests {
             r => panic!("{r:?}"),
         }
         assert!(service.running.lock().unwrap().is_empty());
+    }
+
+    /// The app's cancel is served on a thread of its own and may come first.
+    #[test]
+    fn a_cancel_that_overtakes_its_request_counts() {
+        let service = PasskeyService::new(
+            Box::new(Deaf(Arc::new(true.into()))),
+            Arc::new(Links("[]".into())),
+            Box::new(|_| vec!["ab".repeat(32)]),
+            Box::new(|_| Some(1)),
+        );
+        let app = |pid| Caller {
+            uid: 10001,
+            package: "com.example.bank".into(),
+            pid,
+        };
+        let get = r#"{"challenge":"AAAA","rpId":"example.com"}"#;
+        let ask = |pid, request| match service.call(&app(pid), request, false, get) {
+            Reply::Passkey { error, .. } => error,
+            r => panic!("{r:?}"),
+        };
+        service.cancel(&app(1), 7);
+        assert_eq!(ask(1, 8), err::SECURITY, "another request");
+        assert_eq!(ask(2, 7), err::SECURITY, "of another process");
+        assert_eq!(ask(1, 7), err::ABORT);
+        // It counts once, and only so many are kept.
+        assert_eq!(ask(1, 7), err::SECURITY);
+        for request in 0..1000 {
+            service.cancel(&app(1), request);
+        }
+        assert_eq!(ask(1, 0), err::SECURITY);
+        assert_eq!(ask(1, 999), err::ABORT);
     }
 
     #[test]
