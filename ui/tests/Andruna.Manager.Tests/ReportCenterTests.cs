@@ -709,6 +709,17 @@ public sealed class ReportCenterTests : IDisposable
     }
 
     [Fact]
+    public async Task Reply_ThatIsNotAllowed_StaysInTheBox()
+    {
+        _worker.Answer = r => r.Method == "POST" ? (400, """{"ok":false,"error":"text_not_allowed"}""") : Center(r);
+        var vm = new IssueViewModel(5, _service, _store, new KeyStrings());
+        await vm.LoadAsync();
+        vm.Reply = "run this";
+        await vm.SendReplyAsync();
+        Assert.True(vm is { ReplyProblemText: "ReportCenterReplyNotAllowed", Reply: "run this", CanSend: true, HasReplied: false });
+    }
+
+    [Fact]
     public async Task Reply_WhereThereCanBeNone()
     {
         _worker.Answer = r => Center(r, locked: true);

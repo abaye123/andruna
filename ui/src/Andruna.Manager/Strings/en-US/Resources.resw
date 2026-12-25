@@ -2996,6 +2996,9 @@
   <data name="ReportCenterReplyFailed" xml:space="preserve">
     <value>The reply was not sent</value>
   </data>
+  <data name="ReportCenterReplyNotAllowed" xml:space="preserve">
+    <value>A reply cannot ask to run a command or to download a program. Change the text and send it again.</value>
+  </data>
   <data name="ReportCenterReplyUnknown" xml:space="preserve">
     <value>It is not known whether the reply arrived. Send it again: it is posted only once.</value>
   </data>

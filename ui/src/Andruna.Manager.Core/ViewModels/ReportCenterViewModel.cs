@@ -630,6 +630,7 @@ public sealed class IssueViewModel(int number, ReportService? service, FollowSto
                 {
                     { Error: "locked" } => strings.Get("ReportCenterLocked"),
                     { Error: "not_a_report" } => strings.Get("ReportCenterNotAReport"),
+                    { Error: "text_not_allowed" } => strings.Get("ReportCenterReplyNotAllowed"),
                     { Error: "in_progress" } or { Failure: SendFailure.Timeout or SendFailure.Network } => strings.Get("ReportCenterReplyUnknown"),
                     _ => ReportTexts.Problem(answer, strings),
                 };

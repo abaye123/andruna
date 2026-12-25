@@ -2982,6 +2982,9 @@
   <data name="ReportCenterReplyFailed" xml:space="preserve">
     <value>התגובה לא נשלחה</value>
   </data>
+  <data name="ReportCenterReplyNotAllowed" xml:space="preserve">
+    <value>תגובה לא יכולה לבקש להריץ פקודה או להוריד תוכנה. שנו את הטקסט ושלחו שוב.</value>
+  </data>
   <data name="ReportCenterReplyUnknown" xml:space="preserve">
     <value>לא ידוע אם התגובה הגיעה. שלחו אותה שוב: היא תפורסם רק פעם אחת.</value>
   </data>
