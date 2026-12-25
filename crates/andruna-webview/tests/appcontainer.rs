@@ -9,7 +9,8 @@
 //!   `andruna_compositor::sys::win::adopt_child`, as sysd's compositor
 //!   does with a task window, and the page shows inside it (screenshot);
 //! - a page's camera and microphone requests get what the app grants (the
-//!   browser's fake devices; ADR 0117);
+//!   browser's fake devices; ADR 0117), and what it captures ends when the
+//!   app is left (ADR 0248);
 //! - without the `internetClient` capability (no `INTERNET` permission)
 //!   a page cannot reach a host on the internet.
 
@@ -394,6 +395,151 @@ fn a_contained_page_captures_only_what_is_granted() {
     );
     // The request of the page that left, and no other, was canceled.
     assert_eq!(canceled, [asked[asked.len() - 2]["token"].clone()]);
+}
+
+/// Captures while its app is in use and is not (`USES`), and so does a
+/// frame of another origin, which is this page again.
+const LEFT_PAGE: &str = r#"html:<title>left</title><body><script>
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const main = self === top;
+const say = m => main ? console.log('CAPTURE ' + m) : parent.postMessage(m, '*');
+const uses = async what => { console.log('USES ' + what); await sleep(1500); };
+let tracks = [];
+async function ask(name, constraints) {
+  const t0 = performance.now();
+  let result;
+  try {
+    const s = await navigator.mediaDevices.getUserMedia(constraints);
+    result = s.getTracks().map(t => t.kind + (/^fake/i.test(t.label) ? '' : ' REAL')).sort();
+    for (const t of s.getTracks()) {
+      t.onended = () => say(name + ' ended ' + t.kind);
+      tracks.push(t);
+    }
+  } catch (e) { result = e.name; }
+  const ms = performance.now() - t0;
+  say(name + ' ' + result + (ms > 1500 ? ' late' : ''));
+}
+const live = name => say(name + ' live ' +
+    tracks.filter(t => t.readyState === 'live' && !t.muted).map(t => t.kind).sort());
+const both = {audio: true, video: true};
+if (!main) {
+  onmessage = async e => {
+    if (e.data === 'ask') await ask('frame', both); else live('frame');
+    say('.');
+  };
+  say('.');
+} else (async () => {
+  let next;
+  const frame = async what => {
+    const answered = new Promise(r => next = r);
+    if (what) frames[0].postMessage(what, '*');
+    await answered;
+  };
+  onmessage = e => { if (e.data === '.') next(); else say(e.data); };
+  const f = document.createElement('iframe');
+  f.allow = 'camera; microphone';
+  f.src = 'https://frame.invalid/';
+  const loaded = frame();
+  document.body.append(f);
+  await loaded;
+  await uses('all');
+  await ask('picture', {video: true});
+  await ask('sound', {audio: true});
+  await frame('ask');
+  await sleep(500);
+  say('STEP in use'); live('page'); await frame('live');
+  await uses('microphone');
+  say('STEP microphone'); live('page'); await frame('live');
+  await uses('none');
+  say('STEP left'); live('page'); await frame('live');
+  await ask('away', {video: true});
+  await ask('silent', {audio: true});
+  say('STEP back');
+  tracks = [];
+  console.log('USES_SOON all');
+  await ask('again', both);
+  // Longer than the host's second look at what it ended.
+  await sleep(4000);
+  live('again');
+  await frame('ask');
+  say('done');
+})();
+</script>"#;
+
+/// ADR 0248 for a page: what it captures with ends when sysd says that the
+/// app may not use it any more, also in a frame of another origin, and with
+/// nothing else; a request is refused then, and one made just before the
+/// app is in use again is granted. Fake devices, as above.
+#[test]
+fn a_contained_pages_captures_end_when_its_app_is_left() {
+    let pkg = Pkg::install("left");
+    let (p, rx) = start_with(
+        &pkg,
+        &[Capability::Runtime],
+        "top",
+        LEFT_PAGE,
+        60_000,
+        &[(
+            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+            "--use-fake-device-for-media-stream",
+        )],
+    );
+    let mut steps: Vec<Vec<String>> = vec![Vec::new()];
+    let done = pump_until(|| {
+        let l = rx.try_recv().ok()?;
+        fail_on_process_failure(&l);
+        let e: serde_json::Value = serde_json::from_str(&l).ok()?;
+        let said = e["message"].as_str()?.strip_prefix("CAPTURE ")?;
+        if said == "done" {
+            return Some(());
+        }
+        match said.strip_prefix("STEP ") {
+            Some(s) => steps.push(vec![s.to_string()]),
+            None => steps.last_mut()?.push(said.to_string()),
+        }
+        None
+    });
+    p.kill();
+    assert!(done.is_some(), "{steps:?}");
+    // Tracks end in any order.
+    for s in &mut steps {
+        s.sort();
+    }
+    assert_eq!(
+        steps,
+        [
+            vec!["frame audio,video", "picture video", "sound audio"],
+            vec![
+                // The sound of the same call ends with its picture,
+                "frame ended audio",
+                "frame ended video",
+                "frame live audio,video",
+                "in use",
+                "page live audio,video",
+                "picture ended video",
+            ],
+            vec![
+                // and that of another goes on.
+                "frame live ",
+                "microphone",
+                "page live audio",
+                "sound ended audio",
+            ],
+            vec![
+                "away NotAllowedError late",
+                "frame live ",
+                "left",
+                "page live ",
+                "silent NotAllowedError late",
+            ],
+            vec![
+                "again audio,video",
+                "again live audio,video",
+                "back",
+                "frame audio,video"
+            ],
+        ]
+    );
 }
 
 #[test]

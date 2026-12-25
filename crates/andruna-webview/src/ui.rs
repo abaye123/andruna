@@ -155,6 +155,8 @@ enum EnvState {
 
 struct View {
     hwnd: HWND,
+    /// The environment its controller is of ([`Ui::env_generation`]).
+    generation: u64,
     controller: Option<ICoreWebView2Controller>,
     webview: Option<ICoreWebView2>,
     bounds: Bounds,
@@ -240,6 +242,7 @@ struct Ui {
     pending: HashMap<u64, auth::Pending>,
     /// Camera and microphone requests of pages, by token.
     asked: HashMap<u64, permission::Asked>,
+    captures: permission::Captures,
     /// The message ports pages hold.
     messages: messages::State,
     next_token: u64,
@@ -360,6 +363,8 @@ fn browser_exited(generation: u64) {
     with_ui(|ui| {
         if ui.env_generation == generation && ui.env_state == EnvState::Ready {
             ui.env = None;
+            // Its captures ended with it.
+            ui.captures = permission::Captures::default();
             ui.env_state = EnvState::None;
         }
     });
@@ -435,6 +440,16 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 with_ui(|ui| ui.views.iter().find(|(_, v)| v.hwnd == h).map(|(i, _)| *i)).flatten();
             if let Some(id) = id {
                 permission::ask(id);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == permission::SETTLE_TIMER || wp.0 == permission::AGAIN_TIMER => {
+            // SAFETY: stops this window's own timer.
+            let _ = unsafe { KillTimer(Some(h), wp.0) };
+            if wp.0 == permission::SETTLE_TIMER {
+                permission::settle();
+            } else {
+                permission::end_again();
             }
             LRESULT(0)
         }
@@ -535,6 +550,7 @@ pub(crate) fn run(shared: Arc<Shared>, started: Arc<(Mutex<bool>, Condvar)>) {
             attach_waiting: HashMap::new(),
             pending: HashMap::new(),
             asked: HashMap::new(),
+            captures: permission::Captures::default(),
             messages: messages::State::default(),
             next_token: 1,
         })
@@ -577,6 +593,7 @@ fn command(c: Command, data: Vec<u8>) {
             }
         }
         Command::Rehome => rehome(),
+        Command::InUse => permission::in_use_changed(),
         Command::Create {
             id,
             bounds,
@@ -829,6 +846,7 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
             id,
             View {
                 hwnd,
+                generation: 0,
                 controller: None,
                 webview: None,
                 bounds,
@@ -1047,7 +1065,13 @@ fn placed(id: u32) {
         return;
     };
     place(hwnd, None, &bounds);
-    let env = with_ui(|ui| ui.env.clone()).flatten();
+    let env = with_ui(|ui| {
+        if let Some(v) = ui.views.get_mut(&id) {
+            v.generation = ui.env_generation;
+        }
+        ui.env.clone()
+    })
+    .flatten();
     let Some(env) = env else {
         not_created(id, "no environment".into());
         return;
@@ -1773,7 +1797,9 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
             })),
             &mut token,
         )?;
-        let generation = with_ui(|ui| ui.env_generation).unwrap_or(0);
+        let generation = with_ui(|ui| ui.views.get(&id).map(|v| v.generation))
+            .flatten()
+            .unwrap_or(0);
         wv.add_ProcessFailed(
             &ProcessFailedEventHandler::create(Box::new(move |_, a| {
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();

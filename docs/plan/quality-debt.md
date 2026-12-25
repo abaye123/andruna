@@ -2318,9 +2318,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   when the synthesis is complete, so a long text starts later (about 0.7 s
   for 4000 characters). Proper: synthesize sentence by sentence.
   (crates/andruna-sysd/src/speech.rs)
-- **Windows' voices run in sysd** - a voice that crashes ends sysd, and with
-  it every app. Proper: a helper process for the synthesis.
-  (crates/andruna-sysd/src/speech.rs)
+- **A voice's process has the user's rights** (ADR 0287) - it is apart from
+  sysd, but not in a container: a voice of another maker can do what a
+  program of the user's can, as in any Windows program that speaks. Proper:
+  an AppContainer, once every kind of voice is known to load in one.
+  (crates/andruna-sysd/src/speech/helper.rs)
 - **Rates below 0.5 and above 6, pitches above 2** - they are held to Windows'
   limits instead of refused. Proper: stretch the sound beyond them.
   (crates/andruna-sysd/src/speech.rs `RATE`, `PITCH`)
@@ -2436,11 +2438,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   incoming connections on a Private network work only after the app's next
   start, and so does its WebView. Proper: datagram sockets made by sysd too,
   or an offer to start the app again. (crates/andruna-lx/src/inet)
-- **A page that records while its app is left** (ADR 0248) - WebView2 opens
-  the camera and the microphone of `getUserMedia` itself, so a page that
-  records goes on when the app is no longer in use. Proper: the WebView
-  host ends the page's capture when sysd says that the app is not in use.
-  (crates/andruna-webview/src/ui.rs)
+- **A page's capture ends where Android gives silence** (ADR 0248) - when
+  the app is left, the microphone of a page ends (`ended`) and a request is
+  refused; on Android it hears silence and goes on by itself when the app is
+  back, here the page must ask again. When only the camera goes (a foreground
+  service keeps the microphone), the sound of the same `getUserMedia` call
+  ends with the picture. The app's process does this at sysd's word, so
+  native code of the app could prevent it. Proper: the frames of a page's
+  capture from sysd's broker, as an app's own.
+  (crates/andruna-webview/src/ui/permission.rs)
 - **An app is not told that it hears silence** (ADR 0248) -
   `AudioRecordingConfiguration.isClientSilenced` stays false. Proper: the
   recording configurations carry the state of

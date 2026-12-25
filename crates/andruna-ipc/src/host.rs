@@ -35,7 +35,9 @@
 //! same id. A process that runs without a task window gets one with
 //! [`ToHost::Window`] (ADR 0187, stage 6). A path in other apps' shared
 //! storage is asked with [`FromHost::Storage`] and answered with
-//! [`ToHost::Stored`] (ADR 0255). A host that ends without
+//! [`ToHost::Stored`] (ADR 0255). What the process's pages may capture with
+//! ([`ToHost::InUse`], ADR 0248) is sent after [`Attach`] and at each
+//! change; until then it is nothing. A host that ends without
 //! [`FromHost::Exit`]
 //! (killed, or a fault in the host itself) is reported by sysd from its
 //! exit code.
@@ -46,7 +48,7 @@ use crate::media::{FileReply, FileRequest};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 10;
+pub const HOST_PROTOCOL_VERSION: u16 = 11;
 
 /// The folder in a package's data directory with its WebViews' profile
 /// (WebView2's user data folder).
@@ -68,6 +70,7 @@ mod kind {
     pub const STORED: u16 = 0x0108;
     pub const LOCAL_ACCESS: u16 = 0x0106;
     pub const ROUTE: u16 = 0x0107;
+    pub const IN_USE: u16 = 0x0109;
 
     pub const HELLO: u16 = 0x0181;
     pub const RUNNING: u16 = 0x0182;
@@ -280,6 +283,12 @@ pub enum ToHost {
     /// Whether the process may use the local network from now on: the
     /// answer to [`FromHost::LocalNetwork`], or the user changed it.
     LocalNetwork(LocalAccess),
+    /// Whether the app is in use, for the devices the process captures with
+    /// by itself: the camera and the microphone of its web pages.
+    InUse {
+        camera: bool,
+        microphone: bool,
+    },
 }
 
 /// What kind of crash ended the app.
@@ -605,6 +614,11 @@ impl ToHost {
                 });
                 w.0
             }
+            Self::InUse { camera, microphone } => {
+                let mut w = W::new(kind::IN_USE);
+                w.u8(u8::from(*camera) | u8::from(*microphone) << 1);
+                w.0
+            }
             Self::Attach(a) => {
                 let mut w = W::new(kind::ATTACH);
                 w.str(&a.package);
@@ -715,6 +729,13 @@ impl ToHost {
                 2 => LocalAccess::ThroughSysd,
                 v => return Err(DecodeError::UnknownKind(u16::from(v))),
             }),
+            kind::IN_USE => match r.u8()? {
+                v @ 0..=3 => Self::InUse {
+                    camera: v & 1 != 0,
+                    microphone: v & 2 != 0,
+                },
+                v => return Err(DecodeError::UnknownKind(u16::from(v))),
+            },
             kind::ATTACH => {
                 let package = r.str()?;
                 let data_dir = r.str()?;
@@ -1036,6 +1057,14 @@ mod tests {
             ToHost::LocalNetwork(LocalAccess::Refused),
             ToHost::LocalNetwork(LocalAccess::Allowed),
             ToHost::LocalNetwork(LocalAccess::ThroughSysd),
+            ToHost::InUse {
+                camera: true,
+                microphone: false,
+            },
+            ToHost::InUse {
+                camera: false,
+                microphone: true,
+            },
             ToHost::Route(Route::Auto),
             ToHost::Route(Route::Adapter(5)),
             ToHost::Route(Route::Gone),
