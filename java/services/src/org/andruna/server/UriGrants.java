@@ -250,7 +250,7 @@ public final class UriGrants {
         Uri uri = ContentProvider.getUriWithoutUserId(asked);
         ProviderInfo pi = provider(uri.getAuthority());
         if (pi == null) {
-            Slog.w(TAG, "no provider for " + uri.toSafeString() + ": not granted");
+            Slog.w(TAG, "no provider for " + uri.getAuthority() + ": not granted");
             return;
         }
         int flags = n.mFlags;
@@ -409,7 +409,7 @@ public final class UriGrants {
         }
         ProviderInfo pi = provider(uri.getAuthority());
         if (pi == null) {
-            Slog.w(TAG, "no provider for " + uri.toSafeString() + ": nothing revoked");
+            Slog.w(TAG, "no provider for " + uri.getAuthority() + ": nothing revoked");
             return;
         }
         boolean holds = holds(pi, uri, callerUid, flags);

@@ -614,7 +614,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
                 break;
             case MediaRequests.DELETE:
                 List<Row> done = MediaChanges.each(rows.keySet(), r -> remove(v, r), (r, e) ->
-                        android.util.Log.w(TAG, "cannot delete " + v.path(r) + ": " + e));
+                        android.util.Log.w(TAG, "cannot delete a file: " + e.getClass().getSimpleName()));
                 if (!done.isEmpty()) {
                     List<Uri> gone = new ArrayList<>();
                     done.forEach(r -> gone.add(rows.get(r)));
@@ -1412,7 +1412,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
                 // The user's answer was for another file, or is over.
                 throw ask(v, uri);
             }
-            android.util.Log.w(TAG, "cannot delete " + v.path(r) + ": " + e);
+            android.util.Log.w(TAG, "cannot delete a file: " + e.getClass().getSimpleName());
         }).size();
         if (n > 0) {
             notify(uri);

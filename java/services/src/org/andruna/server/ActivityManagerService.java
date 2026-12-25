@@ -2159,8 +2159,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         // returns, and sysd reports the exit.
         int pid = Binder.getCallingPid();
         Slog.e(TAG, "crash of pid " + pid + ": "
-                + (crashInfo != null ? crashInfo.exceptionClassName + ": "
-                        + crashInfo.exceptionMessage : ""));
+                // The message can hold what the user wrote.
+                + (crashInfo != null ? crashInfo.exceptionClassName : ""));
         // Its exit record says crash (the process ends after this call);
         // its importance is the one it had while running.
         mExits.crashed(pid);
@@ -2170,7 +2170,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     public boolean handleApplicationWtf(IBinder app, String tag, boolean system,
             ApplicationErrorReport.ParcelableCrashInfo crashInfo, int immediateCallerPid) {
         Slog.w(TAG, "wtf from pid " + Binder.getCallingPid() + " (" + tag + "): "
-                + (crashInfo != null ? crashInfo.exceptionMessage : ""));
+                + (crashInfo != null ? crashInfo.exceptionClassName : ""));
         // Not fatal (Android's default unless the debug setting says so).
         return false;
     }

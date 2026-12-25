@@ -264,6 +264,19 @@ fn run_app(with_inputd: bool) -> Option<Vec<String>> {
         ]
     );
     uri_handoff(&r, &opened);
+    // Which sites and addresses an app opens is not in the log.
+    let text = std::fs::read_to_string(&log).unwrap();
+    let handed: Vec<&str> = text[from..]
+        .lines()
+        .filter(|l| l.contains("event=uri_handoff "))
+        .collect();
+    assert_eq!(handed.is_empty(), opened.lock().unwrap().is_empty());
+    for l in handed {
+        assert!(
+            !l.contains("example.org") && !l.contains("google.com"),
+            "{l}"
+        );
+    }
     assert_eq!(
         *told.lock().unwrap(),
         ["settings_usage_access", "settings_battery", "signed in"]

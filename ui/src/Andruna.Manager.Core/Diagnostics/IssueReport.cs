@@ -35,7 +35,8 @@ public sealed record RedactionContext(string UserName, string MachineName, IRead
 /// SIDs, IPv4 and IPv6 addresses (not loopback or unspecified ones), MAC
 /// addresses, Wi-Fi network names written as <c>ssid=</c>, positions on the
 /// map, the user name and the machine name (as whole words), and what signs in: passwords,
-/// tokens, cookies and keys an app or microG wrote to its log.
+/// tokens, cookies and keys an app or microG wrote to its log. Also what
+/// Andruna itself wrote to its log of the content of apps in the past.
 /// </summary>
 public static partial class Redactor
 {
@@ -49,6 +50,21 @@ public static partial class Redactor
     public const string SsidToken = "<wifi>";
     public const string PositionToken = "<position>";
     public const string SecretToken = "<secret>";
+    public const string ContentToken = "<private>";
+
+    // What Andruna up to 0.1.0-alpha.5 wrote to its log of the content of
+    // apps: such logs are still there after an update. What an app plays, its
+    // shortcuts and the titles of its windows, in base64 or hex. The lines
+    // of today end with "(sizes)" and hold none.
+    [GeneratedRegex(@"(@\W?andruna (?:media-session|media-art|shortcuts|task-title) [^\s""]+)(?![^""\r\n]* \((?:sizes?|count)\)) [^""\r\n]+")]
+    private static partial Regex OldReply();
+
+    // The title of what plays, the site of a link, the file of a download.
+    [GeneratedRegex(@"(event=(?:media_controls_shown|uri_handoff|download_\w+_failed|user_folder_move_failed)\b[^\r\n]*?\s(?:title|host|path)=)(?:""(?:[^""\\\r\n]|\\.)*""|[^\s""]+)")]
+    private static partial Regex OldEvent();
+
+    [GeneratedRegex(@"( task description: label=).*?(?= primary color #)")]
+    private static partial Regex OldTaskLabel();
 
     // Tokens known by their own form: JWTs, Google's access, refresh,
     // account, API and FCM registration tokens.
@@ -145,6 +161,9 @@ public static partial class Redactor
             }
         }
 
+        text = OldReply().Replace(text, m => m.Groups[1].Value + " " + ContentToken);
+        text = OldEvent().Replace(text, m => m.Groups[1].Value + ContentToken);
+        text = OldTaskLabel().Replace(text, m => m.Groups[1].Value + ContentToken);
         text = KnownToken().Replace(text, SecretToken);
         text = Authorization().Replace(text, m => m.Groups[1].Value + SecretToken);
         text = AuthorizationHeader().Replace(text, m => m.Groups[1].Value + SecretToken);
