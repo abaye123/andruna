@@ -303,6 +303,11 @@ public sealed class UpdateTests(StandInInstallers installers) : IClassFixture<St
         Assert.DoesNotContain("ANDRUNA_UPDATE_", overrides.Replace(debugOnly.Groups["debug"].Value, string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
         Assert.Contains("UpdateSource => Core.Updates.UpdateSource.Product;", debugOnly.Groups["shipped"].Value, StringComparison.Ordinal);
 
+        // The same for the list of extra components (ADR 0286).
+        Assert.Equal(["ComponentSource.cs", "DebugOverrides.cs"], files.Where(f => Regex.IsMatch(f.Value, @"new (Core\.Components\.)?ComponentSource\(|ComponentSource \w+ \{ get; \} = new\(")).Select(f => Path.GetFileName(f.Key)).Order());
+        Assert.DoesNotContain("ANDRUNA_COMPONENTS_", overrides.Replace(debugOnly.Groups["debug"].Value, string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.Contains("ComponentSource => Core.Components.ComponentSource.Product;", debugOnly.Groups["shipped"].Value, StringComparison.Ordinal);
+
         var product = UpdateSource.Product;
         Assert.Equal("https://api.github.com/repos/abaye123/andruna/releases", product.Releases.GetLeftPart(UriPartial.Path));
         Assert.Equal("EBAE118B2C6434273890DE749EC457C34FE1A882", Assert.Single(product.Signers).Thumbprint);

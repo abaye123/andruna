@@ -86,6 +86,15 @@ internal sealed class UpdateServer : IDisposable
         return new UpdateAsset(id, name, url, size ?? installer.LongLength, sha);
     }
 
+    /// <summary>Serves a file at any other path.</summary>
+    public void Put(string path, byte[] bytes)
+    {
+        lock (_files)
+        {
+            _files[path] = (bytes, $"\"{Convert.ToHexString(MD5.HashData(bytes))}\"");
+        }
+    }
+
     public void Withdraw(string version)
     {
         lock (_files)
@@ -272,8 +281,8 @@ public sealed class StandInInstallers : IDisposable
 
     public StandInInstallers()
     {
-        (Signer, var ours) = NewCertificate("ours");
-        (_, var other) = NewCertificate("other");
+        (Signer, var ours) = NewCertificate(_work, "ours");
+        (_, var other) = NewCertificate(_work, "other");
         Next = Sign(Build("0.1.0-alpha.4"), ours);
         Newer = Sign(Build("0.1.0-alpha.5"), ours);
         Rebuilt = Sign(Build("0.1.0-alpha.4"), ours);
@@ -327,13 +336,14 @@ public sealed class StandInInstallers : IDisposable
         return File.ReadAllBytes(exe);
     }
 
-    private (PinnedSigner Signer, string Pfx) NewCertificate(string name)
+    /// <summary>A code signing certificate for this run, as a file with the password "test".</summary>
+    internal static (PinnedSigner Signer, string Pfx) NewCertificate(string folder, string name)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest($"CN=Andruna test {name}", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
         request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.3")], false));
         using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(2));
-        var pfx = Path.Combine(_work, name + ".pfx");
+        var pfx = Path.Combine(folder, name + ".pfx");
         File.WriteAllBytes(pfx, certificate.Export(X509ContentType.Pfx, "test"));
         return (new PinnedSigner(certificate.Thumbprint, Convert.ToHexString(SHA256.HashData(certificate.RawData))), pfx);
     }
@@ -347,7 +357,7 @@ public sealed class StandInInstallers : IDisposable
     }
 
     /// <summary>signtool from the package the manager builds with, else from the Windows SDK.</summary>
-    private static string SignTool()
+    internal static string SignTool()
     {
         var packages = Environment.GetEnvironmentVariable("NUGET_PACKAGES")
             ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".nuget", "packages");
@@ -360,7 +370,7 @@ public sealed class StandInInstallers : IDisposable
             .FirstOrDefault() ?? throw new FileNotFoundException("no signtool.exe: restore ui/src/Andruna.Manager or install the Windows SDK");
     }
 
-    private static void Run(string program, params string[] arguments)
+    internal static void Run(string program, params string[] arguments)
     {
         using var p = Process.Start(new ProcessStartInfo(program, arguments) { CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })!;
         var output = p.StandardOutput.ReadToEndAsync();

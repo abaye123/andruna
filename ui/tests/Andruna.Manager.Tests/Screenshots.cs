@@ -201,6 +201,7 @@ public class Screenshots
                              ("special-access", ["--page", "special-access"]),
                              ("accounts-page", ["--page", "accounts"]),
                              ("get-apps", ["--page", "get-apps"]),
+                             ("components", ["--page", "components"]),
                              ("notices", ["--page", "notices"]),
                          })
                 {
