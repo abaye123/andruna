@@ -272,22 +272,44 @@ public sealed class ReportCenterViewModel(ReportService? service, FollowStore st
     }
 }
 
-/// <summary>The issue's own text or one comment.</summary>
+/// <summary>
+/// The issue's own text or one comment. What strangers wrote on GitHub is
+/// never shown (ADR 0266), whatever the service gives: only that they wrote.
+/// Links work only in a developer's text.
+/// </summary>
 public sealed class IssuePostViewModel
 {
+    /// <summary>Stands for <paramref name="count"/> comments in a row that strangers wrote on GitHub; 0: for the issue's own text.</summary>
+    public IssuePostViewModel(int count, bool isNew, IStrings strings)
+    {
+        HiddenComments = count;
+        HeaderText = count switch
+        {
+            0 => strings.Get("ReportCenterHiddenIssue"),
+            1 => strings.Get("ReportCenterHiddenComment"),
+            _ => strings.Format("ReportCenterHiddenComments", count),
+        };
+        IsNew = isNew;
+        Blocks = [];
+    }
+
     public IssuePostViewModel(IssueAuthor author, string? name, bool reporter, DateTimeOffset? created, string body, bool isNew, IStrings strings)
     {
         var who = author switch
         {
             IssueAuthor.User => strings.Get(reporter ? "ReportCenterAuthorReporter" : "ReportCenterAuthorUser"),
             IssueAuthor.Developer => strings.Format("ReportCenterAuthorDeveloper", SafeMarkdown.Line(name, 60)),
-            _ => strings.Format("ReportCenterAuthorOther", SafeMarkdown.Line(name, 60)),
+            _ => throw new ArgumentOutOfRangeException(nameof(author), author, "A stranger's text is not shown."),
         };
         HeaderText = created is { } at ? strings.Format("ReportCenterPostHeader", who, ReportTexts.Date(at)) : who;
         IsDeveloper = author == IssueAuthor.Developer;
         IsNew = isNew;
-        Blocks = SafeMarkdown.Parse(body);
+        var blocks = SafeMarkdown.Parse(body);
+        Blocks = IsDeveloper ? blocks : SafeMarkdown.WithoutLinks(blocks);
     }
+
+    /// <summary>How many comments this stands for, when their text is not shown.</summary>
+    public int HiddenComments { get; }
 
     public string HeaderText { get; }
 
@@ -346,6 +368,9 @@ public sealed class IssueViewModel(int number, ReportService? service, FollowSto
     private string _replyProblem = string.Empty;
     private bool _replied;
     private int _page;
+
+    /// <summary>Comments read so far, also those not shown.</summary>
+    private int _comments;
     private int _seenBefore = int.MaxValue;
     private (string Id, string Text)? _request;
 
@@ -476,8 +501,10 @@ public sealed class IssueViewModel(int number, ReportService? service, FollowSto
             _seenBefore = Math.Min(_seenBefore, kept is { HasNewComments: true, SeenComments: { } seen } ? seen : int.MaxValue);
             Posts.Clear();
             _shown.Clear();
-            Posts.Add(new IssuePostViewModel(issue.Author, issue.Name, issue.Row.FromApp, issue.Row.Created, issue.Body, false, strings));
-            _page = 0;
+            Posts.Add(issue.Author == IssueAuthor.Other
+                ? new IssuePostViewModel(0, false, strings)
+                : new IssuePostViewModel(issue.Author, issue.Name, issue.Row.FromApp, issue.Row.Created, issue.Body, false, strings));
+            (_page, _comments) = (0, 0);
             _more = false;
             OnPropertyChanged(string.Empty);
             var all = await LoadCommentsAsync();
@@ -530,14 +557,29 @@ public sealed class IssueViewModel(int number, ReportService? service, FollowSto
         {
             if (_shown.Add(c.Id))
             {
-                Posts.Add(Post(c, Posts.Count > _seenBefore));
+                AddPost(c, ++_comments > _seenBefore);
             }
         }
 
         return true;
     }
 
-    private IssuePostViewModel Post(IssueComment c, bool isNew) => new(c.Author, c.Name, c.Reporter, c.Created, c.Body, isNew, strings);
+    /// <summary>Adds a comment; strangers' comments in a row are one line.</summary>
+    private void AddPost(IssueComment c, bool isNew)
+    {
+        if (c.Author != IssueAuthor.Other)
+        {
+            Posts.Add(new IssuePostViewModel(c.Author, c.Name, c.Reporter, c.Created, c.Body, isNew, strings));
+        }
+        else if (Posts[^1] is { HiddenComments: > 0 } before)
+        {
+            Posts[^1] = new IssuePostViewModel(before.HiddenComments + 1, before.IsNew || isNew, strings);
+        }
+        else
+        {
+            Posts.Add(new IssuePostViewModel(1, isNew, strings));
+        }
+    }
 
     public void SetFollowed(bool followed)
     {
@@ -599,7 +641,8 @@ public sealed class IssueViewModel(int number, ReportService? service, FollowSto
             issue = _issue;
             if (_shown.Add(comment.Id))
             {
-                Posts.Add(Post(comment, false));
+                _comments++;
+                AddPost(comment, false);
                 _issue = issue with { Row = issue.Row with { Comments = issue.Row.Comments + 1, Updated = comment.Created ?? issue.Row.Updated } };
             }
 

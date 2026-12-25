@@ -2922,8 +2922,20 @@
   <data name="ReportCenterAuthorDeveloper" xml:space="preserve">
     <value>&#x200F;&#x2068;{0}&#x2069;, המפתח של &#x2066;Andruna&#x2069;</value>
   </data>
-  <data name="ReportCenterAuthorOther" xml:space="preserve">
-    <value>&#x200F;&#x2068;{0}&#x2069;, ב-&#x2066;GitHub&#x2069;</value>
+  <data name="ReportCenterHiddenIssue" xml:space="preserve">
+    <value>הדיווח הזה נכתב ב-&#x2066;GitHub&#x2069;. &#x2066;Andruna&#x2069; לא מציגה את הטקסט שלו.</value>
+  </data>
+  <data name="ReportCenterHiddenComment" xml:space="preserve">
+    <value>מישהו הגיב ב-&#x2066;GitHub&#x2069;. &#x2066;Andruna&#x2069; לא מציגה את התגובה.</value>
+  </data>
+  <data name="ReportCenterHiddenComments" xml:space="preserve">
+    <value>&#x200F;&#x2068;{0}&#x2069; תגובות נכתבו ב-&#x2066;GitHub&#x2069;. &#x2066;Andruna&#x2069; לא מציגה אותן.</value>
+  </data>
+  <data name="ReportCenterWarningTitle" xml:space="preserve">
+    <value>אל תריצו פקודה שקראתם כאן</value>
+  </data>
+  <data name="ReportCenterWarning" xml:space="preserve">
+    <value>את הדיווחים והתגובות כותבים משתמשים, וכל אחד יכול לכתוב. המפתחים של &#x2066;Andruna&#x2069; אף פעם לא מבקשים להדביק או להריץ פקודה. אם טקסט כאן מבקש זאת, אל תעשו את זה.</value>
   </data>
   <data name="ReportCenterPostHeader" xml:space="preserve">
     <value>&#x200F;&#x2068;{0}&#x2069;&#x200F;, &#x2068;{1}&#x2069;</value>

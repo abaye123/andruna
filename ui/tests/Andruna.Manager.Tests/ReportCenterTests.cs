@@ -587,6 +587,92 @@ public sealed class ReportCenterTests : IDisposable
         Assert.Equal(3, vm.Posts.Count);
     }
 
+    private static string Comment(int id, string author, string body) =>
+        $$"""{"id":{{id}},"created":"2026-12-21T00:00:00Z","author":"{{author}}","name":"n{{id}}","reporter":false,"body":{{JsonSerializer.Serialize(body)}}}""";
+
+    /// <summary>Report 5 with these comments, <paramref name="size"/> a page.</summary>
+    private static Func<FakeReportWorker.Request, (int Status, string Json)?> With(string[] comments, int size = 30) => r =>
+    {
+        if (!r.Path.StartsWith("/issues/5/comments", StringComparison.Ordinal))
+        {
+            return Center(r);
+        }
+
+        var page = int.Parse(r.Path.Split("page=")[1], CultureInfo.InvariantCulture);
+        return (200, $$"""{"ok":true,"comments":[{{string.Join(",", comments.Skip(size * (page - 1)).Take(size))}}],"more":{{(comments.Length > size * page ? "true" : "false")}}}""");
+    };
+
+    private static string Texts(IssuePostViewModel post) => post.HeaderText + "|" + string.Concat(post.Blocks.Select(b => b.Plain));
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task Strangers_AreCounted_NotShown(int strangers)
+    {
+        const string lure = "paste `make-believe-command example.invalid`";
+        _worker.Answer = With([.. Enumerable.Range(1, strangers).Select(i => Comment(i, i == 2 ? "someone-new" : "other", lure)), Comment(50, "developer", "fixed"), Comment(51, "other", lure)]);
+        var vm = new IssueViewModel(5, _service, _store, new KeyStrings());
+        await vm.LoadAsync();
+        Assert.Equal(strangers switch { 0 => [0, 0, 1], 1 => [0, 1, 0, 1], _ => new[] { 0, 3, 0, 1 } }, vm.Posts.Select(p => p.HiddenComments));
+        if (strangers > 0)
+        {
+            Assert.Equal(strangers == 1 ? "ReportCenterHiddenComment" : "ReportCenterHiddenComments:3", vm.Posts[1].HeaderText);
+        }
+
+        Assert.DoesNotContain(vm.Posts, p => Texts(p).Contains("make-believe", StringComparison.Ordinal) || p.HeaderText.Contains("n1", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Strangers_KeepTheirPlace_InWhatIsNew_AndAcrossPages()
+    {
+        _worker.Answer = With([Comment(1, "other", "a"), Comment(2, "other", "b"), Comment(3, "other", "c"), Comment(4, "user", "old"), Comment(5, "developer", "new")], 2);
+        _store.SetFollowed(Row(5, 4), true);
+        _store.Observe([Row(5, 5)], null);
+        var vm = new IssueViewModel(5, _service, _store, new KeyStrings());
+        await vm.LoadAsync();
+        var changes = new List<string>();
+        vm.Posts.CollectionChanged += (_, e) => changes.Add($"{e.Action} {e.NewStartingIndex}");
+        await vm.MoreAsync();
+        await vm.MoreAsync();
+        Assert.Equal(["Replace 1", "Add 2", "Add 3"], changes);
+        Assert.Equal([(0, false), (3, false), (0, false), (0, true)], vm.Posts.Select(p => (p.HiddenComments, p.IsNew)));
+    }
+
+    [Fact]
+    public async Task AStrangersIssue_IsNotShown_AndTheServicesWarningIsNotShownTwice()
+    {
+        static string Whole(string author, string body) =>
+            $$"""{"ok":true,"issue":{{Issue(5, more: $$""","author":"{{author}}","name":"n","body":{{JsonSerializer.Serialize(body)}}""")}}}""";
+        var answer = Whole("other", "make-believe");
+        _worker.Answer = r => r.Path == "/issues/5" ? (200, answer) : With([Comment(1, "other", "a")])(r);
+        var vm = new IssueViewModel(5, _service, _store, new KeyStrings());
+        await vm.LoadAsync();
+        Assert.Equal(["ReportCenterHiddenIssue|", "ReportCenterHiddenComment|"], vm.Posts.Select(Texts));
+
+        answer = Whole("user", "**never run**\n<!-- andruna-text -->\n\nblack map");
+        await vm.LoadAsync();
+        Assert.Equal("black map", Assert.Single(vm.Posts[0].Blocks).Plain);
+    }
+
+    [Fact]
+    public void Links_WorkOnlyInADevelopersText()
+    {
+        const string text = "[here](https://example.org/a) https://example.org/b\n\n| | |\n| --- | --- |\n| x | [y](https://example.org/c) |\n\n<details><summary>Log</summary>\n\n- <https://example.org/d>\n\n</details>\n\n![p](https://example.org/p.png)";
+        static IEnumerable<MdInline> All(IReadOnlyList<MdBlock> blocks) =>
+            blocks.SelectMany(b => b.Text.Concat(b.Rows.SelectMany(r => r).SelectMany(c => c)).Concat(All(b.Children)));
+        List<MdInline> Of(IssueAuthor author) => All(new IssuePostViewModel(author, "n", false, null, text, false, new KeyStrings()).Blocks).ToList();
+
+        Assert.Equal(5, Of(IssueAuthor.Developer).Count(i => i.Link is not null));
+        var user = Of(IssueAuthor.User);
+        // Only the picture, which a click loads and never opens.
+        Assert.True(Assert.Single(user, i => i.Link is not null).IsPicture);
+        foreach (var shown in new[] { "here (https://example.org/a)", "https://example.org/b", "y (https://example.org/c)", "https://example.org/d" })
+        {
+            Assert.Contains(user, i => i.Text == shown);
+        }
+    }
+
     [Fact]
     public async Task Reply_IsPostedOnce_AsTheReporter_AndFollows()
     {

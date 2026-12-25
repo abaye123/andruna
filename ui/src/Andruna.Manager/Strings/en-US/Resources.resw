@@ -2936,8 +2936,20 @@
   <data name="ReportCenterAuthorDeveloper" xml:space="preserve">
     <value>&#x2068;{0}&#x2069;, Andruna's developer</value>
   </data>
-  <data name="ReportCenterAuthorOther" xml:space="preserve">
-    <value>&#x2068;{0}&#x2069;, on GitHub</value>
+  <data name="ReportCenterHiddenIssue" xml:space="preserve">
+    <value>This report was written on GitHub. Andruna does not show its text.</value>
+  </data>
+  <data name="ReportCenterHiddenComment" xml:space="preserve">
+    <value>Someone commented on GitHub. Andruna does not show the comment.</value>
+  </data>
+  <data name="ReportCenterHiddenComments" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; comments were written on GitHub. Andruna does not show them.</value>
+  </data>
+  <data name="ReportCenterWarningTitle" xml:space="preserve">
+    <value>Never run a command you read here</value>
+  </data>
+  <data name="ReportCenterWarning" xml:space="preserve">
+    <value>Reports and replies are written by users, and anyone can write one. Andruna's developers never ask you to paste or run a command. If a text here asks for it, do not do it.</value>
   </data>
   <data name="ReportCenterPostHeader" xml:space="preserve">
     <value>&#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;</value>
