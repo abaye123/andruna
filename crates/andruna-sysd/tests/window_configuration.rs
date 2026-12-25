@@ -635,6 +635,30 @@ fn resizes(owner: &str) {
     t.process_is(&of_window(&l), "resized quickly");
 }
 
+/// The app asks for its window's place all the time while the user drags
+/// its edge, so that answers of the window manager come between the resize
+/// and what the process and the activity are sent of it. None gives the
+/// activity a size that its process does not have.
+#[test]
+fn an_answer_during_a_resize_has_the_process_first() {
+    let Some(t) = T::new("answers", "sysd") else {
+        return;
+    };
+    let from = t.now();
+    t.env.key(t.main, keycode::W);
+    t.after(from, "main lays out always");
+    let from = t.now();
+    for i in 0..300 {
+        let d = if i / 20 % 2 == 0 { 9 } else { -9 };
+        t.resize(t.main, d, d / 3);
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    // The last one is another size than those before.
+    let l = t.resize(t.main, 31, 17);
+    t.told(from, "main", &l);
+    t.process_is(&of_window(&l), "resized");
+}
+
 #[test]
 fn resizes_of_a_window_of_sysd() {
     resizes("sysd");

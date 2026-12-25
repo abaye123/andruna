@@ -345,12 +345,31 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** The task windows' title bar colors, to sysd (ADR 0166). */
     private final CaptionColors mCaptions = new CaptionColors(Control::reply);
     /**
-     * The configuration each app process was given last, by its id. Only
-     * {@link #follow} and {@link #bindConfiguration} make one, with the lock
-     * held, so that a newer number is never on older sizes; the window
-     * service passes it on.
+     * The configuration of a process, and the window it follows with the
+     * override configuration of that window which it is made from. The two
+     * go to the app together, as Android's WindowState reads them with the
+     * window manager's lock held: the size of one resize with the process
+     * of the one before would reach an activity ahead of its process.
      */
-    private static final Map<Integer, Configuration> PROCESS_CONFIG = new ConcurrentHashMap<>();
+    static final class Given {
+        final Configuration process;
+        /** Null when the process follows no window; {@link #override} is too. */
+        final ProcessRun window;
+        final Configuration override;
+
+        Given(Configuration process, ProcessRun window, Configuration override) {
+            this.process = process;
+            this.window = window;
+            this.override = override;
+        }
+    }
+
+    /**
+     * What each app process was given last, by its id. Only {@link #follow}
+     * and {@link #bindConfiguration} make one, with the lock held, so that a
+     * newer number is never on older sizes; the window service passes it on.
+     */
+    private static final Map<Integer, Given> PROCESS_CONFIG = new ConcurrentHashMap<>();
     /** {@link ActivityRecord#launch} of the last launch. */
     private long mLaunches;
     private final ActivityClientController mClient;
@@ -2285,12 +2304,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             r.configuration = mConfigurations.getOrDefault(packageName, 0);
             r.launch = ++mLaunches;
             TaskConfig task = mControl.taskConfig(r.run());
-            Configuration global = processConfiguration(r.process, r.pid, r, task);
+            Given given = processConfiguration(r.process, r.pid, r, task);
+            Configuration global = given.process;
             Configuration override = LocaleManagerService.overrideConfiguration(task,
                     packageName);
             r.global = global;
             r.override = override;
-            PROCESS_CONFIG.put(r.pid, global);
+            PROCESS_CONFIG.put(r.pid, given);
             r.launching();
             giveGrants(r);
             LaunchActivityItem launch = new LaunchActivityItem(r.token, r.intent,
@@ -2373,11 +2393,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             // The process first, as WindowProcessController does, and from
             // the same report of the window.
             follow(r.process, r.pid, r.app, r, task);
-            Configuration global = PROCESS_CONFIG.get(r.pid);
-            if (global == null) {
+            Given given = PROCESS_CONFIG.get(r.pid);
+            if (given == null) {
                 // The process ended.
                 return false;
             }
+            Configuration global = given.process;
             Configuration override = LocaleManagerService.overrideConfiguration(task,
                     packageName);
             Configuration last = r.merged();
@@ -3688,19 +3709,23 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * whichever window changes; without one, the primary monitor's. With the
      * lock held.
      */
-    private Configuration processConfiguration(ProcessKey key, int pid) {
+    private Given processConfiguration(ProcessKey key, int pid) {
         return processConfiguration(key, pid, null, null);
     }
 
     /** The same, with {@code task} as what the window of {@code r} reported last. */
-    private Configuration processConfiguration(ProcessKey key, int pid, ActivityRecord r,
+    private Given processConfiguration(ProcessKey key, int pid, ActivityRecord r,
             TaskConfig task) {
         ActivityRecord last = lastLaunched(pid);
-        return last != null
-                ? LocaleManagerService.processConfiguration(mControl.displayFor(last.run()),
-                        last == r ? task : mControl.taskConfig(last.run()), key.packageName)
-                : LocaleManagerService.processConfiguration(
-                        mControl.displayFor((ProcessKey) null), null, key.packageName);
+        if (last == null) {
+            return new Given(LocaleManagerService.processConfiguration(
+                    mControl.displayFor((ProcessKey) null), null, key.packageName), null, null);
+        }
+        ProcessRun window = last.run();
+        TaskConfig of = last == r ? task : mControl.taskConfig(window);
+        return new Given(LocaleManagerService.processConfiguration(mControl.displayFor(window),
+                of, key.packageName), window,
+                LocaleManagerService.overrideConfiguration(of, key.packageName));
     }
 
     /** The activity whose window the process {@code pid} follows, or null. */
@@ -3736,18 +3761,21 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** The same, with {@code task} as what the window of {@code r} reported last. */
     private void follow(ProcessKey key, int pid, IApplicationThread app, ActivityRecord r,
             TaskConfig task) {
-        Configuration last = PROCESS_CONFIG.get(pid);
+        Given last = PROCESS_CONFIG.get(pid);
         if (last == null) {
             // The process ended.
             return;
         }
-        Configuration now = processConfiguration(key, pid, r, task);
-        if (last.diff(now) == 0) {
+        Given now = processConfiguration(key, pid, r, task);
+        if (last.process.diff(now.process) == 0) {
+            // The same sizes, maybe of a later report or of another window.
+            PROCESS_CONFIG.put(pid, new Given(last.process, now.window, now.override));
             return;
         }
         PROCESS_CONFIG.put(pid, now);
         ClientTransaction t = new ClientTransaction(app);
-        t.addTransactionItem(new ConfigurationChangeItem(now, Context.DEVICE_ID_DEFAULT));
+        t.addTransactionItem(new ConfigurationChangeItem(now.process,
+                Context.DEVICE_ID_DEFAULT));
         try {
             app.scheduleTransaction(t);
         } catch (RemoteException e) {
@@ -3760,12 +3788,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * primary monitor's when it starts without one.
      */
     synchronized Configuration bindConfiguration(ProcessKey key, int pid, boolean window) {
-        Configuration c = window
-                ? LocaleManagerService.processConfiguration(mControl.displayFor(key),
-                        mControl.taskConfig(key), key.packageName)
+        Given given = window
+                ? new Given(LocaleManagerService.processConfiguration(mControl.displayFor(key),
+                        mControl.taskConfig(key), key.packageName), null, null)
                 : processConfiguration(key, pid);
-        PROCESS_CONFIG.put(pid, c);
-        return c;
+        PROCESS_CONFIG.put(pid, given);
+        return given.process;
     }
 
     /** Brings a process, with or without activities, to its configuration. */
@@ -3774,8 +3802,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         follow(key, pid, app);
     }
 
-    /** The configuration the process {@code pid} was given last; null when it has none. */
-    static Configuration givenConfiguration(int pid) {
+    /** What the process {@code pid} was given last; null when it has none. */
+    static Given givenConfiguration(int pid) {
         return PROCESS_CONFIG.get(pid);
     }
 }
