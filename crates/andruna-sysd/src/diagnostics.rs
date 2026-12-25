@@ -120,6 +120,10 @@ fn load(path: &Path) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     with(path, |c| {
+        if c.loaded {
+            // Forgotten while the file was read.
+            return;
+        }
         for (name, calls) in parse(&text) {
             c.count(name, calls);
         }
@@ -164,6 +168,24 @@ pub fn add(dir: &Path, package: &str, report: &[MissingFunction]) -> io::Result<
             .map(|e| format!("{}\t{}\n", e.calls, e.name))
             .collect();
         Ok(text.into_bytes())
+    });
+    Ok(())
+}
+
+/// Deletes the counters of `package`, those that are not written yet as well:
+/// its data goes. Does not wait for the disk; a report after this counts from
+/// zero.
+pub fn forget(dir: &Path, package: &str) -> io::Result<()> {
+    let path = file(dir, package)?;
+    with(&path, |c| {
+        *c = Counters {
+            // The file is not read again, whether it is deleted by then or not.
+            loaded: true,
+            ..Counters::default()
+        };
+        // With the counters locked: a report after this one gives its state
+        // to the writer after the removal, and takes its place.
+        writer().remove(&path);
     });
     Ok(())
 }
@@ -233,6 +255,90 @@ mod tests {
         ];
         assert_eq!(read(&dir, "a.b").unwrap().1, all);
         assert_eq!(next_run(&dir, "a.b"), all);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        assert!(writer().flush_files(LONG).is_empty());
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .map(|d| {
+                d.map(|e| e.unwrap().file_name().into_string().unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+
+    /// The counters go with the package's data: written ones, those only in
+    /// memory and those of a run before; other packages keep theirs.
+    #[test]
+    fn forgotten_counters_are_gone_and_others_stay() {
+        let dir = dir("forget");
+        // None counted, not even a folder.
+        forget(&dir, "no.one").unwrap();
+        assert_eq!(read(&dir, "no.one").unwrap(), (0, vec![]));
+        assert!(forget(&dir, "..").is_err());
+        assert!(files(&dir).is_empty());
+
+        // One package: written, and then some that are not.
+        add(&dir, "a.b", &[mf("lx:x", 2)]).unwrap();
+        assert_eq!(files(&dir), ["a.b.missing"]);
+        add(&dir, "a.b", &[mf("lx:y", 1)]).unwrap();
+        forget(&dir, "a.b").unwrap();
+        assert_eq!(read(&dir, "a.b").unwrap(), (0, vec![]));
+        assert!(files(&dir).is_empty());
+        assert_eq!(next_run(&dir, "a.b"), vec![]);
+
+        // Several, of a run before that this one did not read.
+        for (p, calls) in [("a.b", 5), ("a.b.c", 6), ("c.d", 7)] {
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(format!("{p}.missing")), format!("{calls}\tlx:x\n")).unwrap();
+            next_run(&dir, p);
+        }
+        fs::write(dir.join("a.b.missing.next.3"), "9\tlx:x\n").unwrap();
+        forget(&dir, "a.b").unwrap();
+        add(&dir, "c.d", &[mf("lx:x", 1)]).unwrap();
+        assert_eq!(files(&dir), ["a.b.c.missing", "c.d.missing"]);
+        assert_eq!(next_run(&dir, "a.b"), vec![]);
+        assert_eq!(next_run(&dir, "a.b.c"), vec![mf("lx:x", 6)]);
+        assert_eq!(next_run(&dir, "c.d"), vec![mf("lx:x", 8)]);
+
+        // A report after it counts from zero.
+        forget(&dir, "c.d").unwrap();
+        add(&dir, "c.d", &[mf("lx:z", 1)]).unwrap();
+        assert_eq!(next_run(&dir, "c.d"), vec![mf("lx:z", 1)]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The disk holds the file while it is read for a write, and while a
+    /// state is put in its place: nothing of before comes back.
+    #[test]
+    fn a_write_in_flight_brings_no_counter_back() {
+        let dir = dir("in-flight");
+        fs::create_dir_all(&dir).unwrap();
+        let (a, c) = (dir.join("a.b.missing"), dir.join("c.d.missing"));
+        fs::write(&a, "5\tlx:x\n").unwrap();
+        let held = HeldFile::hold(&a).unwrap();
+        add(&dir, "a.b", &[mf("lx:x", 1)]).unwrap();
+        // The writer reads the file.
+        assert!(held.wait_asked(LONG));
+        forget(&dir, "a.b").unwrap();
+        drop(held);
+        assert_eq!(read(&dir, "a.b").unwrap(), (0, vec![]));
+        assert_eq!(next_run(&dir, "a.b"), vec![]);
+        assert!(files(&dir).is_empty());
+
+        fs::write(&c, "5\tlx:x\n").unwrap();
+        assert_eq!(read(&dir, "c.d").unwrap().1, vec![mf("lx:x", 5)]);
+        let held = HeldFile::hold(&c).unwrap();
+        add(&dir, "c.d", &[mf("lx:x", 1)]).unwrap();
+        // The replacer renames over the file.
+        assert!(held.wait_asked(LONG));
+        forget(&dir, "c.d").unwrap();
+        drop(held);
+        assert!(files(&dir).is_empty());
+        assert_eq!(next_run(&dir, "c.d"), vec![]);
         fs::remove_dir_all(&dir).unwrap();
     }
 

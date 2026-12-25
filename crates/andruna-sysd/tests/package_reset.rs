@@ -256,6 +256,35 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
     let pending = root.join("system").join("pending-resets.txt");
     assert!(!pending.exists(), "a reset is pending before any");
 
+    // The missing-function counters of the app and of another one.
+    let diagnostics = layout.diagnostics_dir();
+    let count = || {
+        for package in [PACKAGE, "org.example.other"] {
+            let call = andruna_ipc::MissingFunction {
+                name: "lx:x".into(),
+                calls: 1,
+            };
+            andruna_sysd::diagnostics::add(&diagnostics, package, &[call]).unwrap();
+        }
+    };
+    let counted = |package: &str| {
+        let writer = andruna_sysd::file_writer::writer();
+        assert!(writer.flush_files(Duration::from_secs(60)).is_empty());
+        let (_, entries) = andruna_sysd::diagnostics::read(&diagnostics, package).unwrap();
+        let file = diagnostics.join(format!("{package}.missing"));
+        assert_eq!(file.exists(), !entries.is_empty(), "{}", file.display());
+        !entries.is_empty()
+    };
+    count();
+    assert!(counted(PACKAGE));
+
+    // Clearing the cache keeps them.
+    assert!(matches!(
+        andruna_sysd::pkg::clear_data(&ctx, PACKAGE, true),
+        Response::DataCleared { .. }
+    ));
+    assert!(counted(PACKAGE));
+
     // Clear data: the system server drops all of it.
     let t = Instant::now();
     assert!(matches!(
@@ -288,6 +317,8 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
     // Runtime receivers go with the stopped process or here.
     assert!(c.contains_key("receivers"), "{dropped}");
     assert!(wait_removed(&events, &mut after), "no NotificationRemoved");
+    assert!(!counted(PACKAGE), "its counters stay after clear data");
+    assert!(counted("org.example.other"));
     // Once sysd takes the reset off its list, no file has the state.
     wait_for("the reset on disk", || !pending.exists());
     assert!(
@@ -331,6 +362,7 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
     }
     wait_for("the remembered reset on disk", || !pending.exists());
     assert!(r.iter().any(|l| l == "job scheduled, pending 1"), "{r:?}");
+    count();
     assert_eq!(
         andruna_sysd::pkg::uninstall(&ctx, PACKAGE, false),
         Response::Uninstalled
@@ -344,6 +376,8 @@ fn clear_data_and_uninstall_drop_the_apps_state_in_the_system_server() {
         assert_eq!(c.get(kind), Some(&1), "{kind} in {dropped}");
     }
     assert!(wait_removed(&events, &mut after), "no NotificationRemoved");
+    assert!(!counted(PACKAGE), "its counters stay after the uninstall");
+    assert!(counted("org.example.other"));
     // Nothing of it fired.
     assert!(
         !reports(&log)

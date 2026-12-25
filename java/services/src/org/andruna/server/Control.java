@@ -515,6 +515,8 @@ public final class Control {
     private static final long PACKAGES_MS = 60_000;
 
     private static void replyReset(String packageName, Map<String, Integer> dropped) {
+        // sysd counts for the package again once it has the answer.
+        Missing.forget(packageName);
         StringBuilder line = new StringBuilder("package-reset ").append(packageName);
         dropped.forEach((k, v) -> line.append(' ').append(k).append('=').append(v));
         reply(line.toString());

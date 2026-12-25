@@ -1809,6 +1809,9 @@ struct State {
     views: HashMap<u64, Vec<Option<Vec<u8>>>>,
     /// The last `package-reset` answer per package.
     reset: HashMap<String, String>,
+    /// The packages whose answer to `package-reset` is still to come: calls
+    /// counted for them until then are of before it.
+    resetting: std::collections::HashSet<String>,
     /// The granted permissions last sent per package.
     granted: HashMap<String, Vec<String>>,
     /// The links asked for: the answer, once it came.
@@ -2479,6 +2482,7 @@ impl SystemServer {
             }
             Reply::PackageReset { package, dropped } => {
                 crate::info!("package_reset", package = package, dropped = dropped);
+                s.resetting.remove(&package);
                 s.reset.insert(package, dropped);
             }
             Reply::Broker(Ok(())) => crate::info!("broker_connected"),
@@ -2488,8 +2492,11 @@ impl SystemServer {
                 name,
                 calls,
             } => {
-                drop(s);
-                (self.on_missing)(&package, &[(name, calls)]);
+                // With the lock held: what is taken here is counted before
+                // `reset_package` returns, and is deleted with the rest.
+                if !s.resetting.contains(&package) {
+                    (self.on_missing)(&package, &[(name, calls)]);
+                }
                 return;
             }
             Reply::Configured {
@@ -2846,18 +2853,13 @@ impl SystemServer {
     /// Tells the services to forget `package`: its data was cleared, or it
     /// was removed (`removed`).
     pub fn reset_package(&self, package: &str, removed: bool) -> io::Result<()> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .reset
-            .remove(package);
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        s.reset.remove(package);
+        s.resetting.insert(package.to_string());
         if removed {
-            self.state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .granted
-                .remove(package);
+            s.granted.remove(package);
         }
+        drop(s);
         self.send(&package_reset_line(package, removed))
     }
 
@@ -4220,6 +4222,34 @@ mod tests {
         // title bar, at 0, 0 (ADR 0279).
         assert_eq!(w[17..20], ["0,0,1200,852"; 3]);
         assert_eq!(w[20], "5");
+    }
+
+    /// What the services counted for a package before they forgot it does
+    /// not come after its data was cleared; others' counts are taken.
+    #[test]
+    fn counts_of_before_a_reset_are_not_taken() {
+        let (_r, w) = io::pipe().unwrap();
+        let taken: Arc<Mutex<Vec<String>>> = Arc::default();
+        let v = taken.clone();
+        let s = SystemServer::new(
+            File::from(std::os::windows::io::OwnedHandle::from(w)),
+            Arc::new(move |p: &str, e: &[(String, u64)]| {
+                v.lock().unwrap().push(format!("{p} {}", e[0].0));
+            }),
+        )
+        .unwrap();
+        s.on_line("@andruna missing a.b before 1");
+        s.reset_package("a.b", false).unwrap();
+        s.reset_package("e.f", true).unwrap();
+        s.on_line("@andruna missing a.b late 1");
+        s.on_line("@andruna missing c.d other 1");
+        s.on_line("@andruna package-reset a.b alarms=1");
+        s.on_line("@andruna missing a.b after 1");
+        s.on_line("@andruna missing e.f late 1");
+        assert_eq!(
+            *taken.lock().unwrap(),
+            ["a.b before", "c.d other", "a.b after"]
+        );
     }
 
     #[test]

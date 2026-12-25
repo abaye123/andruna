@@ -61,8 +61,29 @@ public final class Missing {
         return "android";
     }
 
+    /** Held from taking the pending counts until they are sent. */
+    private static final Object FLUSH = new Object();
+
+    /**
+     * Drops the pending counts of {@code packageName}, whose data was
+     * cleared; none of before is sent after this returns.
+     */
+    static void forget(String packageName) {
+        synchronized (FLUSH) {
+            synchronized (Missing.class) {
+                sPending.keySet().removeIf(k -> k.startsWith(packageName + " "));
+            }
+        }
+    }
+
     /** Sends the pending counts. */
     public static void flush() {
+        synchronized (FLUSH) {
+            send();
+        }
+    }
+
+    private static void send() {
         Map<String, Long> out;
         synchronized (Missing.class) {
             if (sPending.isEmpty()) {

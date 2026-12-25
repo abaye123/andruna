@@ -241,6 +241,15 @@ impl FileWriter {
         self.keeper.add("file-writer", path, Box::new(job));
     }
 
+    /// Deletes `path` and its states later, in place of a state that waits
+    /// and after one that is being written. A state given after this one is
+    /// written as usual.
+    pub fn remove(&self, path: &Path) {
+        let file = path.to_path_buf();
+        let job = move || state_file::remove(&file);
+        self.keeper.add("file-writer", path, Box::new(job));
+    }
+
     /// The newest state of `path`. One that a run before did not put in the
     /// file's place goes there now, in the background.
     pub fn load(&self, path: &Path) -> io::Result<String> {
