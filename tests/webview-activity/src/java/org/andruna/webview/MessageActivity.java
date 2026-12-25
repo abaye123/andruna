@@ -29,6 +29,9 @@ import java.util.Arrays;
  * (ADR 0117), against the app's own server on the loopback (a secure
  * context). Every step is reported as MainActivity reports ("webview:
  * msg-...").
+ *
+ * Last, a capture goes on while the task moves to the back (ADR 0248: it
+ * ends), and once the test brought the activity back the page captures again.
  */
 public class MessageActivity extends Activity {
     /** Echoes on the port it gets; "channel" sends the app a new port. */
@@ -51,7 +54,10 @@ public class MessageActivity extends Activity {
             + "    function (s) {"
             + "      console.log('capture ' + what + ' '"
             + "          + s.getTracks().map(function (t) { return t.kind; }).sort());"
-            + "      s.getTracks().forEach(function (t) { t.stop(); });"
+            + "      s.getTracks().forEach(function (t) {"
+            + "        if (what !== 'kept') { t.stop(); return; }"
+            + "        t.onended = function () { console.log('ended ' + t.kind); };"
+            + "      });"
             + "    }, function (e) { console.log('capture ' + what + ' ' + e.name); });"
             + "}</script>";
 
@@ -59,6 +65,7 @@ public class MessageActivity extends Activity {
     private String mOrigin;
     private boolean mPosted;
     private boolean mLoaded;
+    private boolean mLeft;
 
     private static void report(String s) {
         MainActivity.report(s);
@@ -256,6 +263,7 @@ public class MessageActivity extends Activity {
     }
 
     private void console(String m) {
+        if (m.startsWith("ended ")) report("msg-" + m + " left=" + mLeft);
         if (!m.startsWith("capture ")) return;
         report("msg-" + m);
         switch (m.split(" ")[1]) {
@@ -272,9 +280,25 @@ public class MessageActivity extends Activity {
             case "denied":
                 capture("default");
                 break;
+            case "default":
+                capture("kept");
+                break;
+            case "kept":
+                // Long enough that an end without a reason would be seen.
+                mWeb.postDelayed(() -> {
+                    mLeft = true;
+                    report("msg-leaves " + moveTaskToBack(true));
+                }, 3000);
+                break;
             default:
                 report("msg-done");
         }
+    }
+
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        if (mLeft) capture("back");
     }
 
     private void whenHeld() {

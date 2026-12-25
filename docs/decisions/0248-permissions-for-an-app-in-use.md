@@ -69,10 +69,13 @@ permissions hold only while the app is in use. AOSP's rules at the pinned tag
   found it, which can take a minute.
 - "Only this time" ends with the app's process, not a minute after it was
   left as on Android.
-- Not covered: a WebView page that records keeps the microphone or the camera
-  when its app leaves the screen, because WebView2 captures by itself.
-  `AudioRecordingConfiguration.isClientSilenced` does not report the silence.
-  Both are in the quality debt.
+- A page in a WebView: WebView2 captures by itself, so sysd tells the app's
+  process and its WebView host has the browser end the captures (the tracks
+  get `ended`). A request is refused while the app is not in use, after the 2
+  seconds a camera waits too. That a page hears no silence but has to ask
+  again is in the quality debt.
+- `AudioRecordingConfiguration.isClientSilenced` does not report the silence
+  (quality debt).
 - Verified on the production path by
   `crates/andruna-sysd/tests/while_in_use.rs`. The microphone's silence is
   tested on the frames sysd sends, not with a recording.

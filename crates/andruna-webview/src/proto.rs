@@ -468,6 +468,9 @@ pub enum Command {
     /// Moves every view to where views go now (the process's window opened
     /// or closes); sent by the host itself.
     Rehome,
+    /// What pages may capture with changed ([`crate::host::set_in_use`]);
+    /// sent by the host itself.
+    InUse,
 }
 
 /// Parses a command.

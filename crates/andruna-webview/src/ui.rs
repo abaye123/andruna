@@ -240,6 +240,7 @@ struct Ui {
     pending: HashMap<u64, auth::Pending>,
     /// Camera and microphone requests of pages, by token.
     asked: HashMap<u64, permission::Asked>,
+    captures: permission::Captures,
     /// The message ports pages hold.
     messages: messages::State,
     next_token: u64,
@@ -438,6 +439,16 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == permission::SETTLE_TIMER || wp.0 == permission::AGAIN_TIMER => {
+            // SAFETY: stops this window's own timer.
+            let _ = unsafe { KillTimer(Some(h), wp.0) };
+            if wp.0 == permission::SETTLE_TIMER {
+                permission::settle();
+            } else {
+                permission::end_again();
+            }
+            LRESULT(0)
+        }
         // A host window gets focus from a click: give it to the WebView.
         WM_SETFOCUS => {
             let c = with_ui(|ui| {
@@ -535,6 +546,7 @@ pub(crate) fn run(shared: Arc<Shared>, started: Arc<(Mutex<bool>, Condvar)>) {
             attach_waiting: HashMap::new(),
             pending: HashMap::new(),
             asked: HashMap::new(),
+            captures: permission::Captures::default(),
             messages: messages::State::default(),
             next_token: 1,
         })
@@ -577,6 +589,7 @@ fn command(c: Command, data: Vec<u8>) {
             }
         }
         Command::Rehome => rehome(),
+        Command::InUse => permission::in_use_changed(),
         Command::Create {
             id,
             bounds,
