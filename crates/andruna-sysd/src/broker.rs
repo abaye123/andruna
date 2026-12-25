@@ -630,15 +630,18 @@ impl Broker {
                 Err(e) => doc_error(e),
             },
             // Another app's file, which the shared storage decides about.
-            Call::MediaOpen { caller, path, mode } if crate::shared_media::in_tree(&path) => {
-                match &self.shared_media {
-                    Some(m) => handle(
-                        m.open_mode(&caller.package, &path, &mode)
-                            .map_err(doc_error),
-                    ),
-                    None => doc_error(DocError::NotFound),
-                }
-            }
+            Call::MediaOpen {
+                caller,
+                path,
+                mode,
+                reader,
+            } if crate::shared_media::in_tree(&path) => match &self.shared_media {
+                Some(m) => handle(
+                    m.open_mode(&caller.package, &reader, &path, &mode)
+                        .map_err(doc_error),
+                ),
+                None => doc_error(DocError::NotFound),
+            },
             Call::MediaDelete { caller, path } if crate::shared_media::in_tree(&path) => {
                 match &self.shared_media {
                     Some(m) => match m.delete(&caller.package, &path) {
@@ -648,13 +651,26 @@ impl Broker {
                     None => doc_error(DocError::NotFound),
                 }
             }
-            Call::MediaOpen { caller, path, mode } => match &self.shared_storage {
-                Some(place) => handle(
+            Call::MediaOpen {
+                caller,
+                path,
+                mode,
+                reader,
+            } => match (&self.shared_storage, &self.shared_media) {
+                // Its own file, for an app it granted it to.
+                (Some(_), None) if reader != caller.package => {
+                    Reply::error(ErrorCode::Unsupported, "no shared media")
+                }
+                (Some(place), media) => handle(
                     place(&caller.package, &path)
                         .and_then(|p| p.open(&mode))
+                        .and_then(|f| match media {
+                            Some(m) if reader != caller.package => m.for_reader(&reader, &mode, f),
+                            _ => Ok(f),
+                        })
                         .map_err(doc_error),
                 ),
-                None => Reply::error(ErrorCode::Unsupported, "no shared storage"),
+                (None, _) => Reply::error(ErrorCode::Unsupported, "no shared storage"),
             },
             Call::MediaDelete { caller, path } => match &self.shared_storage {
                 Some(place) => match place(&caller.package, &path).and_then(|p| p.delete()) {

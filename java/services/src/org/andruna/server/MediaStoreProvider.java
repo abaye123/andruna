@@ -306,12 +306,17 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         return b.call(call, Broker.CALL_TIMEOUT_MS);
     }
 
-    /** Opens the item's file in the caller's shared storage. */
-    private static ParcelFileDescriptor open(BrokerCodec.Caller c, String path, String mode)
-            throws FileNotFoundException {
+    /**
+     * Opens the item's file in the shared storage of {@code c} for {@code
+     * reader}, which is another app when {@code c} granted it the item: sysd
+     * leaves out where it was taken when the reader may not know it.
+     */
+    private static ParcelFileDescriptor open(BrokerCodec.Caller c, String path, String mode,
+            BrokerCodec.Caller reader) throws FileNotFoundException {
         BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.MEDIA_OPEN, c);
         call.uri = path;
         call.mode = mode;
+        call.name = reader.packageName;
         try {
             BrokerCodec.Message r = ask(call);
             if (r.kind != BrokerCodec.HANDLE) {
@@ -691,6 +696,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         BrokerCodec.Message call = BrokerCodec.call(BrokerCodec.MEDIA_OPEN, c);
         call.uri = path;
         call.mode = "r";
+        call.name = c.packageName;
         BrokerCodec.Message r = ask(call);
         if (r.kind != BrokerCodec.HANDLE) {
             throw new IOException("sysd gave no file for " + path);
@@ -1305,7 +1311,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         // The file exists from the insert, as on Android.
         long size = legacy != null ? sizeOf(c, row.path()) : -1;
         if (size < 0) {
-            try (ParcelFileDescriptor pfd = open(c, row.path(), legacy != null ? "rw" : "w")) {
+            try (ParcelFileDescriptor pfd = open(c, row.path(), legacy != null ? "rw" : "w", c)) {
                 size = 0;
             } catch (IOException | RuntimeException e) {
                 mRows.remove(row.id);
@@ -1646,6 +1652,16 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         return mGrants.via(own, uri, modeFlags);
     }
 
+    /**
+     * Whether the app may know where other apps' pictures were taken, by
+     * sysd's rule for what it gives ({@code permissions::sees_locations}).
+     */
+    private boolean seesLocations(BrokerCodec.Caller c) {
+        return Permissions.check(android.Manifest.permission.ACCESS_MEDIA_LOCATION, c.uid)
+                == PackageManager.PERMISSION_GRANTED
+                || (viewer(c).access & MediaWire.OTHER) != 0;
+    }
+
     private static FileNotFoundException none(Uri uri) {
         return new FileNotFoundException("no media item " + uri);
     }
@@ -1730,17 +1746,25 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
     }
 
     @Override
-    public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri uri, String mode)
+    public ParcelFileDescriptor openFor(BrokerCodec.Caller caller, Uri asked, String mode)
             throws FileNotFoundException {
+        boolean original = MediaStore.getRequireOriginal(asked);
+        // The item's own address, which grants are for.
+        Uri uri = asked.buildUpon().clearQuery().build();
         Viewer v = reader(caller, uri, UriGrants.modeFlags(mode));
         Row r = row(uri, v);
+        if (original && r.uid != caller.uid && !seesLocations(caller)) {
+            // As Android's MediaProvider: never a redacted file in its place.
+            throw new UnsupportedOperationException("Caller must hold ACCESS_MEDIA_LOCATION"
+                    + " permission to access original");
+        }
         boolean write = !mode.equals("r");
         if (write && !writes(v, r)) {
             throw ask(v, uri);
         }
         ParcelFileDescriptor pfd;
         try {
-            pfd = open(v.app, v.path(r), mode);
+            pfd = open(v.app, v.path(r), mode, caller);
         } catch (SecurityException e) {
             // The user's answer was for another file, or is over.
             throw ask(v, uri);

@@ -574,6 +574,16 @@ pub fn shared_access(info: &RuntimeInfo) -> u32 {
     }
 }
 
+/// Whether the package may read where other apps' pictures and videos were
+/// taken: with `ACCESS_MEDIA_LOCATION`, with all files access, and an app for
+/// Android 9 or earlier with the storage permission, which Android gives the
+/// other one with it (`split-permission`).
+pub fn sees_locations(info: &RuntimeInfo) -> bool {
+    const NAME: &str = "android.permission.ACCESS_MEDIA_LOCATION";
+    (info.requested.iter().any(|p| p == NAME) && info.state.is_granted(NAME))
+        || shared_access(info) & andruna_ipc::media::access::OTHER != 0
+}
+
 /// Whether an app that targets an API level below 23, which holds the
 /// storage permission from install, was not asked yet whether it may have
 /// other apps' files.
@@ -952,6 +962,22 @@ mod tests {
         ] {
             assert_eq!(access(sdk, granted), want, "{sdk} {granted:?}");
         }
+        // Where the pictures were taken.
+        const PLACE: &str = "android.permission.ACCESS_MEDIA_LOCATION";
+        for (sdk, requested, granted, want) in [
+            (34, &[PICS, PLACE][..], &[PICS][..], false),
+            (34, &[PICS, PLACE], &[PICS, PLACE], true),
+            (34, &[PICS], &[PICS, PLACE], false),
+            (29, &[r], &[r], false),
+            (28, &[r], &[r], true),
+            (28, &[r], &[], false),
+        ] {
+            let s = Fake::new(true, requested);
+            let mut i = s.info.lock().unwrap().clone();
+            i.target_sdk = sdk;
+            granted.iter().for_each(|g| i.state.grant(g, false));
+            assert_eq!(sees_locations(&i), want, "{sdk} {requested:?} {granted:?}");
+        }
         // Only what the manifest requests, whatever is kept.
         let s = Fake::new(true, &[NET]);
         s.info.lock().unwrap().state.grant(PICS, false);
@@ -968,6 +994,7 @@ mod tests {
             shared_access(&s.runtime("a").unwrap()),
             media | OTHER | WRITE
         );
+        assert!(sees_locations(&s.runtime("a").unwrap()));
         assert!(
             set(&s, "a", rt::MANAGE_EXTERNAL_STORAGE, false)
                 .unwrap()

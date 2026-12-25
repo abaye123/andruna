@@ -15,6 +15,8 @@
 //!   never an app's data, never the user's other files;
 //! - a file of another app is changed only with write access, or by the
 //!   user's answer for this very file ([`SharedMedia::ask`]);
+//! - where another app's picture or video was taken is only for who may
+//!   know it: the others read a copy without it ([`redacted`]);
 //! - what an app may do ends with the permission or with its process.
 
 use std::collections::{HashMap, HashSet};
@@ -34,6 +36,7 @@ use crate::info;
 use crate::user_folders::{Listing, SharedFolder};
 
 pub mod index;
+mod redacted;
 mod win;
 
 pub use index::Index;
@@ -61,6 +64,8 @@ pub trait Host: Send + Sync {
     fn owner(&self, folder: &SharedFolder) -> Option<(String, u32)>;
     /// Bits of [`access`], from the user's answers.
     fn access(&self, package: &str) -> u32;
+    /// Whether the app may know where other apps' pictures were taken.
+    fn sees_locations(&self, package: &str) -> bool;
     /// The app looks for media: one below API 23, which cannot ask itself,
     /// has the user asked now, without waiting for the answer.
     fn first_use(&self, package: &str);
@@ -96,6 +101,19 @@ fn same(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
+/// A `ParcelFileDescriptor` mode.
+fn how_of(mode: &str) -> Result<How, DocError> {
+    let m = Mode::parse(mode).ok_or_else(|| DocError::Invalid(format!("bad mode `{mode}`")))?;
+    Ok(How {
+        read: m.read,
+        write: m.write,
+        append: m.append,
+        truncate: m.truncate,
+        create: m.write,
+        ..How::default()
+    })
+}
+
 /// What a file is, by the name it has on the disk.
 fn kind_of(p: &Path) -> MediaKind {
     let name = p.file_name().map(|n| n.to_string_lossy());
@@ -107,11 +125,13 @@ pub struct SharedMedia {
     index: Arc<Index>,
     /// The files of other apps the user let an app change.
     allowed: Mutex<HashMap<String, HashSet<FileId>>>,
+    copies: redacted::Copies,
 }
 
 impl SharedMedia {
     pub fn new(host: Arc<dyn Host>, system: &Path) -> Self {
         Self {
+            copies: redacted::Copies::new(system.join("media-copies")),
             index: Index::new(host.clone(), system),
             host,
             allowed: Mutex::default(),
@@ -205,8 +225,15 @@ impl SharedMedia {
         self.host.access(package) & access::WRITE != 0 || self.owns(package, folder)
     }
 
-    /// Opens a file of the tree for `package`; its size.
-    pub fn open(&self, package: &str, path: &str, how: How) -> Result<(File, u64), DocError> {
+    /// Opens a file of the tree as `package` may, for `reader`: itself, or
+    /// the app it granted the file to. Its size.
+    pub fn open(
+        &self,
+        package: &str,
+        reader: &str,
+        path: &str,
+        how: How,
+    ) -> Result<(File, u64), DocError> {
         if self.host.access(package) == 0 {
             return Err(DocError::NotFound);
         }
@@ -228,29 +255,65 @@ impl SharedMedia {
             // Only one that is there.
             how.create = false;
         }
-        shared::open_checked(&folder.path, &rest, how, &|f, at| {
+        let f = shared::open_checked(&folder.path, &rest, how, &|f, at| {
             self.check(package, &folder, write, f, at)
         })
-        .map_err(|e| self.hide(package, &folder, &rest, e))
+        .map_err(|e| self.hide(package, &folder, &rest, e))?;
+        if self.owns(reader, &folder) {
+            return Ok(f);
+        }
+        self.without_location(reader, how, f)
+    }
+
+    /// The file `f` of another app, opened as `how`, as `reader` may read it.
+    fn without_location(
+        &self,
+        reader: &str,
+        how: How,
+        (mut f, size): (File, u64),
+    ) -> Result<(File, u64), DocError> {
+        // Without reading, or of a file emptied just now, there is none.
+        if !how.read || size == 0 || self.host.sees_locations(reader) {
+            return Ok((f, size));
+        }
+        let kind = kind_of(&files::final_path(&f)?);
+        if !matches!(kind, MediaKind::Image | MediaKind::Video) {
+            return Ok((f, size));
+        }
+        let cuts = redacted::find(&mut f).map_err(DocError::Io)?;
+        if cuts.is_empty() {
+            return Ok((f, size));
+        }
+        if how.write {
+            // What it writes must reach the file, which it may not read.
+            return Err(DocError::Io(io::Error::other(
+                "the file says where it was taken, which the app may not read: \
+                 it can be opened to read or to write, not for both",
+            )));
+        }
+        self.copies.make(f).map_err(DocError::Io)
+    }
+
+    /// A file of an app's own storage, opened in `mode`, for the app
+    /// `reader` that it granted it to.
+    pub fn for_reader(
+        &self,
+        reader: &str,
+        mode: &str,
+        f: (File, u64),
+    ) -> Result<(File, u64), DocError> {
+        self.without_location(reader, how_of(mode)?, f)
     }
 
     /// [`SharedMedia::open`] in a `ParcelFileDescriptor` mode.
     pub fn open_mode(
         &self,
         package: &str,
+        reader: &str,
         path: &str,
         mode: &str,
     ) -> Result<(File, u64), DocError> {
-        let m = Mode::parse(mode).ok_or_else(|| DocError::Invalid(format!("bad mode `{mode}`")))?;
-        let how = How {
-            read: m.read,
-            write: m.write,
-            append: m.append,
-            truncate: m.truncate,
-            create: m.write,
-            ..How::default()
-        };
-        self.open(package, path, how)
+        self.open(package, reader, path, how_of(mode)?)
     }
 
     /// Deletes a file of the tree for `package`.
@@ -398,7 +461,7 @@ impl SharedMedia {
                     truncate: truncate && write,
                     folders: false,
                 };
-                FileReply::Handle(give(self.open(package, &path, how)?.0)?)
+                FileReply::Handle(give(self.open(package, package, &path, how)?.0)?)
             }
             FileRequest::Stat { path } => self.stat(package, &path, give)?,
             FileRequest::List { path, from } => {

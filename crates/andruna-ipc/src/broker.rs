@@ -658,11 +658,15 @@ pub enum Call {
     /// A media store item's file (ADR 0128): `path` relative to the
     /// caller's own shared storage (`DCIM/Camera/a.jpg`), `mode` as
     /// `ParcelFileDescriptor.parseMode` takes it; a write creates the file
-    /// and its folders. [`Reply::Handle`].
+    /// and its folders. `reader` is the package the file is for: the
+    /// caller's, or the app the caller granted the item to, which reads it
+    /// without the place it was taken unless it may know it (ADR 0255).
+    /// [`Reply::Handle`].
     MediaOpen {
         caller: Caller,
         path: String,
         mode: String,
+        reader: String,
     },
     /// Deletes a media store item's file in the caller's shared storage:
     /// [`Reply::Done`] (also when there was no file).
@@ -1689,10 +1693,16 @@ impl Message {
                     w.str(uri);
                     kind::DOC_DELETE
                 }
-                Call::MediaOpen { caller, path, mode } => {
+                Call::MediaOpen {
+                    caller,
+                    path,
+                    mode,
+                    reader,
+                } => {
                     w.caller(caller);
                     w.str(path);
                     w.str(mode);
+                    w.str(reader);
                     kind::MEDIA_OPEN
                 }
                 Call::MediaDelete { caller, path } => {
@@ -2451,6 +2461,7 @@ impl Message {
                 caller: r.caller()?,
                 path: r.str()?,
                 mode: r.str()?,
+                reader: r.str()?,
             }),
             kind::MEDIA_DELETE => Message::Call(Call::MediaDelete {
                 caller: r.caller()?,
@@ -3042,6 +3053,7 @@ mod tests {
                 caller: c.clone(),
                 path: "DCIM/Camera/IMG_1.jpg".into(),
                 mode: "rw".into(),
+                reader: "com.example.gallery".into(),
             }),
             Message::Call(Call::MediaDelete {
                 caller: c.clone(),

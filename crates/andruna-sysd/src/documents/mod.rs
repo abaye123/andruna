@@ -68,7 +68,7 @@ pub const MAX_PERSISTED: usize = 512;
 
 /// Windows share flags of opened documents: other programs may keep
 /// using the file, as on Android.
-const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+pub(crate) const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
 /// `FILE_FLAG_BACKUP_SEMANTICS`: needed to open a folder.
 pub(crate) const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 /// `FILE_READ_ATTRIBUTES`.

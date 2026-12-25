@@ -57,6 +57,14 @@ store and through their paths.
   Downloads stay closed, and the file picker is the way to give one of them.
   Whether that should change is a question for the maintainer.
 
+- **Where a picture was taken** (2026-12-25) is, as on Android, only for its
+  owner, for `ACCESS_MEDIA_LOCATION` and for all files access. Every other
+  app, also one the owner granted the item to, reads a picture or video
+  without the GPS fields of its EXIF, XMP and MP4 metadata, by address and by
+  path: a copy that sysd makes for that open and that is gone with its last
+  handle. `MediaStore.setRequireOriginal` throws
+  `UnsupportedOperationException` for it.
+
 ## Alternatives
 - One `/sdcard/DCIM` with everybody's files merged, as Android has it: two
   apps' files of one name collide, and each access of an app to its own files

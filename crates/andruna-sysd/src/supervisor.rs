@@ -5681,6 +5681,13 @@ impl crate::shared_media::Host for MediaHost {
             .map_or(0, |i| crate::permissions::shared_access(&i))
     }
 
+    fn sees_locations(&self, package: &str) -> bool {
+        self.0
+            .upgrade()
+            .and_then(|s| s.store.runtime(package))
+            .is_some_and(|i| crate::permissions::sees_locations(&i))
+    }
+
     fn first_use(&self, package: &str) {
         let Some(s) = self.0.upgrade() else { return };
         let ask = s

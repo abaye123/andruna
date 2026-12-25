@@ -226,7 +226,16 @@ fn apps_reach_each_others_files_as_the_user_allows() {
     run(&supervisor, &log, OWNER, &[], nothing);
     let pictures = root.join(r"user-folders\Pictures\Andruna");
     let trip = pictures.join(r"Media owner\Trip");
-    assert!(trip.join("pic.jpg").is_file());
+    // It says where it was taken, as a camera's picture does.
+    let pic = trip.join("pic.jpg");
+    let jpeg = std::fs::read(&pic).expect("the owner's picture");
+    let xmp = b"http://ns.adobe.com/xap/1.0/\0<x exif:GPSLatitude='31.7767N'/>";
+    let length = (xmp.len() as u16 + 2).to_be_bytes();
+    std::fs::write(
+        &pic,
+        [&jpeg[..2], &[0xFF, 0xE1], &length, xmp, &jpeg[2..]].concat(),
+    )
+    .unwrap();
 
     // Without a permission: its own.
     let without = [
@@ -289,6 +298,10 @@ fn apps_reach_each_others_files_as_the_user_allows() {
             "pic columns: 40x30 Pictures/Trip/ Trip image/jpeg",
             "pic by address: jpeg",
             "pic by path: jpeg",
+            // It does not ask for ACCESS_MEDIA_LOCATION.
+            "place by address: false",
+            "place by path: false",
+            "the original: UnsupportedOperationException",
             "thumbnail: true",
             "write by address: ask, true",
             "write by path: FileNotFoundException EACCES",

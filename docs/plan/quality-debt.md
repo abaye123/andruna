@@ -1455,8 +1455,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `.pending-` or `.trashed-`, and empties the trash after 30 days); videos
   have no thumbnail and music no album art; the details of Matroska and WebM
   files are not read; `album_id`, `artist_id` and the collections of albums,
-  artists, genres and playlists are missing; a picture's location is given to
-  apps without `ACCESS_MEDIA_LOCATION`; an app can learn that an item id is
+  artists, genres and playlists are missing; an app can learn that an item id is
   in use, and by which app, from `checkUriPermission` for another uid and
   from the addresses in change notices; `MediaStore.setIncludePending` is not
   followed (`QUERY_ARG_MATCH_PENDING` is); each change of a folder has all
@@ -1464,6 +1463,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the user's folders are items only after `scan_file`. Proper: each of these,
   and an incremental watch. (MediaStoreProvider, andruna-sysd
   `shared_media`)
+- **A picture without its location is a copy** (ADR 0255) - an app that may
+  not know where another app's picture or video was taken reads a copy of the
+  whole file, made at each open, so a long video with a location opens
+  slowly; and it cannot open such a file to read and write at once (Android
+  leaves the bytes out as it reads). Proper: a file system of sysd's that
+  leaves them out, or reads through sysd. (andruna-sysd
+  `shared_media::redacted`)
 - **Values of system settings are checked for a few names** - Android
   validates every public `Settings.System` value; its validators are not
   in framework.jar, so `SystemSettings.valid` checks the switches, the

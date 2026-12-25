@@ -126,6 +126,13 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Whether the picture says where it was taken (the test put it there). */
+    private static boolean place(InputStream in) throws Exception {
+        try (InputStream i = in) {
+            return new String(i.readAllBytes(), "ISO-8859-1").contains("31.7767N");
+        }
+    }
+
     private Object writeTo(Uri uri) throws Exception {
         try (OutputStream o = mResolver.openOutputStream(uri, "wa")) {
             o.write(0);
@@ -290,6 +297,10 @@ public class MainActivity extends Activity {
         });
         say("pic by address", () -> head(mResolver.openInputStream(uri)));
         say("pic by path", () -> head(new FileInputStream(pic[1])));
+        say("place by address", () -> place(mResolver.openInputStream(uri)));
+        say("place by path", () -> place(new FileInputStream(pic[1])));
+        say("the original", () -> place(mResolver.openInputStream(
+                MediaStore.setRequireOriginal(uri))));
         say("thumbnail", () -> mResolver.loadThumbnail(uri, new Size(20, 20), null)
                 .getWidth() > 0);
         say("write by address", () -> writeTo(uri));
