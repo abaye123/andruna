@@ -9,14 +9,21 @@
 //! without a location; one that makes no sense where its location would be
 //! has none that a reader finds.
 
+use std::collections::HashSet;
 use std::io::{self, Read, Seek, SeekFrom};
 
-/// The most bytes and reads one file may cost.
+/// The most bytes that one file may have looked at.
 const MAX_BYTES: usize = 32 << 20;
-const MAX_READS: usize = 65_536;
-/// The most entries of one EXIF directory, and directories of one block.
-const MAX_ENTRIES: usize = 1024;
-const MAX_DIRECTORIES: usize = 16;
+/// The most reads of the drive for it: this many, and one for each so many
+/// bytes of the file, as a long video in fragments has a box or more every
+/// second.
+const MAX_READS: u64 = 65_536;
+const READ_PER: u64 = 64 << 10;
+/// How much one read gets at least: boxes that follow each other cost one.
+const WINDOW: usize = 4096;
+/// The most directories of one EXIF block, and parts of a HEIF's items.
+const MAX_DIRECTORIES: usize = 4096;
+const MAX_EXTENTS: usize = 65_536;
 /// How deep boxes are looked into.
 const MAX_DEPTH: usize = 12;
 
@@ -63,7 +70,8 @@ pub fn find(f: &mut (impl Read + Seek)) -> io::Result<Vec<Cut>> {
         f,
         len,
         bytes: MAX_BYTES,
-        reads: MAX_READS,
+        reads: MAX_READS + len / READ_PER,
+        window: (0, Vec::new()),
         cuts: Vec::new(),
     };
     let mut head = s.some(0, 16).or_else(sense)?;
@@ -131,7 +139,9 @@ struct Finder<'a, T> {
     f: &'a mut T,
     len: u64,
     bytes: usize,
-    reads: usize,
+    reads: u64,
+    /// What was read last, and where it is.
+    window: (u64, Vec<u8>),
     cuts: Vec<Cut>,
 }
 
@@ -140,17 +150,26 @@ impl<T: Read + Seek> Finder<'_, T> {
         if at.checked_add(n as u64).is_none_or(|end| end > self.len) {
             return Err(Stop::Sense);
         }
-        if n > self.bytes || self.reads == 0 {
-            return Err(too_much());
+        self.bytes = self.bytes.checked_sub(n).ok_or_else(too_much)?;
+        if let Some(b) = self.seen(at, n) {
+            return Ok(b);
         }
-        self.bytes -= n;
-        self.reads -= 1;
-        let mut b = vec![0; n];
+        self.reads = self.reads.checked_sub(1).ok_or_else(too_much)?;
+        let left = usize::try_from(self.len - at).unwrap_or(usize::MAX);
+        let mut b = vec![0; n.max(WINDOW.min(left))];
         self.f
             .seek(SeekFrom::Start(at))
             .and_then(|_| self.f.read_exact(&mut b))
             .map_err(Stop::Failed)?;
-        Ok(b)
+        self.window = (at, b);
+        self.seen(at, n).ok_or(Stop::Sense)
+    }
+
+    /// `n` bytes at `at`, when the last read had them.
+    fn seen(&self, at: u64, n: usize) -> Option<Vec<u8>> {
+        let from = usize::try_from(at.checked_sub(self.window.0)?).ok()?;
+        let b = self.window.1.get(from..from.checked_add(n)?)?;
+        Some(b.to_vec())
     }
 
     fn some(&mut self, at: u64, n: usize) -> Look<Vec<u8>> {
@@ -265,11 +284,13 @@ impl<T: Read + Seek> Finder<'_, T> {
         };
         // Those left to look at, and whether one has the GPS tags.
         let mut left = vec![(num(&h[4..]), false)];
-        let mut seen = 0;
+        let mut seen = HashSet::new();
         while let Some((offset, gps)) = left.pop() {
-            seen += 1;
-            if offset == 0 || seen > MAX_DIRECTORIES {
+            if offset == 0 || !seen.insert((offset, gps)) {
                 continue;
+            }
+            if seen.len() > MAX_DIRECTORIES {
+                return Err(too_much());
             }
             let at = base + offset;
             let n = match self.get(at, 2) {
@@ -278,7 +299,7 @@ impl<T: Read + Seek> Finder<'_, T> {
                 Err(e) => return Err(e),
             };
             // A directory that is cut off has the entries that are there.
-            let bytes = self.some(at + 2, n.min(MAX_ENTRIES) * 12 + 4)?;
+            let bytes = self.some(at + 2, n * 12 + 4)?;
             for (i, e) in bytes.chunks_exact(12).take(n).enumerate() {
                 let value = at + 2 + i as u64 * 12 + 8;
                 let size = match num(&e[2..4]) {
@@ -373,20 +394,26 @@ impl<T: Read + Seek> Finder<'_, T> {
             }
             let from = at + from;
             match &h[4..] {
+                // What is deeper is not known to say nothing.
+                b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"udta" | b"moof" | b"traf"
+                | b"meta"
+                    if depth >= MAX_DEPTH =>
+                {
+                    return Err(too_much());
+                }
                 b"loci" | b"\xA9xyz" | b"gps " | b"gps0" => {
                     self.cut(at + 4, 4, Fill::Free);
                     self.cut(from, to - from, Fill::Zero);
                 }
-                b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"udta" | b"moof" | b"traf"
-                    if depth < MAX_DEPTH =>
-                {
+                b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"udta" | b"moof" | b"traf" => {
                     Self::part(self.boxes(from, to, depth + 1))?;
                 }
-                b"meta" if depth < MAX_DEPTH => {
+                b"meta" => {
                     // A version first, but not in all files.
                     let plain = to - from >= 8 && self.get(from, 8)?[4..] == *b"hdlr";
                     let from = if plain { from } else { from + 4 };
                     Self::part(self.items(from, to))?;
+                    Self::part(self.keys(from, to))?;
                     Self::part(self.boxes(from, to, depth + 1))?;
                 }
                 b"uuid" if to - from > 16 && self.get(from, 16)? == XMP_UUID => {
@@ -412,6 +439,43 @@ impl<T: Read + Seek> Finder<'_, T> {
             at = to;
         }
         Ok(out)
+    }
+
+    /// The location keys of a QuickTime `meta`, such as
+    /// `com.apple.quicktime.location.ISO6709`: `keys` has the names, and
+    /// `ilst` a box for each value, whose type is the number of its name.
+    /// The boxes stay, as players take them all for known.
+    fn keys(&mut self, at: u64, end: u64) -> Look<()> {
+        let all = self.list(at, end)?;
+        let one = |kind: &[u8; 4]| all.iter().find(|(k, ..)| k == kind).copied();
+        let (Some((_, names, names_end)), Some((_, values, values_end))) =
+            (one(b"keys"), one(b"ilst"))
+        else {
+            return Ok(());
+        };
+        // After the version and the number of names.
+        let mut places = HashSet::new();
+        for (i, (_, from, to)) in self.list(names + 8, names_end)?.into_iter().enumerate() {
+            let name = self.all(from, to)?.to_ascii_lowercase();
+            if name.windows(8).any(|w| w == b"location") {
+                places.insert(i as u64 + 1);
+            }
+        }
+        for (number, from, to) in self.list(values, values_end)? {
+            if !places.contains(&be(&number)) {
+                continue;
+            }
+            let parts = self.list(from, to)?;
+            if parts.is_empty() {
+                self.cut(from, to - from, Fill::Zero);
+            }
+            for (kind, from, to) in parts {
+                // Its type and language first.
+                let from = if &kind == b"data" { from + 8 } else { from };
+                self.cut(from, to.saturating_sub(from), Fill::Zero);
+            }
+        }
+        Ok(())
     }
 
     /// The EXIF and XMP items of a HEIF file's `meta`.
@@ -470,7 +534,7 @@ impl<T: Read + Seek> Finder<'_, T> {
             let start = take(base)?;
             for _ in 0..take(2)? {
                 extents += 1;
-                if extents > MAX_READS {
+                if extents > MAX_EXTENTS {
                     return Err(too_much());
                 }
                 if version > 0 {

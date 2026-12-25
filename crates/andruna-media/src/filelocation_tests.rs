@@ -262,7 +262,8 @@ fn what_cannot_be_looked_at_is_an_error() {
             if self.0.position() > 20 {
                 return Err(io::Error::other("the drive is gone"));
             }
-            self.0.read(b)
+            let n = b.len().min(21 - self.0.position() as usize);
+            self.0.read(&mut b[..n])
         }
     }
     impl Seek for Broken {
@@ -273,9 +274,185 @@ fn what_cannot_be_looked_at_is_an_error() {
     let exif = segment(0xE1, &[b"Exif\0\0", &tiff(true)[..]].concat());
     let b = jpeg(&[segment(0xE0, &[0; 30]), exif]);
     assert!(find(&mut Broken(Cursor::new(b))).is_err());
-    // More segments than are looked at.
-    let many = jpeg(&vec![segment(0xE0, b""); MAX_READS]);
-    assert!(find(&mut Cursor::new(many)).is_err());
+    // Nor is one that is not looked at to its end.
+    let mut endless = Fragments::new(1 << 30, 8192, mp4_box(b"free", b""));
+    assert!(find(&mut endless).is_err());
+}
+
+/// A file of `len` bytes that has `fragment` and then media, again and
+/// again.
+struct Fragments {
+    len: u64,
+    at: u64,
+    /// With the start of the media.
+    fragment: Vec<u8>,
+    every: u64,
+}
+
+impl Fragments {
+    fn new(len: u64, every: u64, mut fragment: Vec<u8>) -> Self {
+        fragment.extend(((every - fragment.len() as u64) as u32).to_be_bytes());
+        fragment.extend(b"mdat");
+        Self {
+            len,
+            at: 0,
+            fragment,
+            every,
+        }
+    }
+}
+
+impl Read for Fragments {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let n = (b.len() as u64).min(self.len - self.at) as usize;
+        let head = self.fragment.len() as u64;
+        b[..n].fill(0xFF);
+        let mut i = 0;
+        while i < n {
+            let at = (self.at + i as u64) % self.every;
+            if at >= head {
+                i += (self.every - at) as usize;
+                continue;
+            }
+            b[i] = self.fragment[at as usize];
+            i += 1;
+        }
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Fragments {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.at = match to {
+            SeekFrom::Start(at) => at,
+            SeekFrom::End(n) => self.len.strict_add_signed(n),
+            SeekFrom::Current(n) => self.at.strict_add_signed(n),
+        };
+        Ok(self.at)
+    }
+}
+
+/// Ten hours in fragments of a second, with a track of pictures and one of
+/// sound.
+#[test]
+fn a_long_video_in_fragments() {
+    let traf = [
+        mp4_box(b"tfhd", &[0; 20]),
+        mp4_box(b"tfdt", &[0; 12]),
+        mp4_box(b"trun", &[0; 400]),
+    ]
+    .concat();
+    let moof = [
+        mp4_box(b"mfhd", &[0; 8]),
+        mp4_box(b"traf", &traf),
+        mp4_box(b"traf", &traf),
+    ]
+    .concat();
+    let every = 100_000;
+    let mut f = Fragments::new(36_000 * every, every, mp4_box(b"moof", &moof));
+    assert_eq!(find(&mut f).unwrap(), []);
+}
+
+/// The GPS tags of a block behind `n` other directories.
+fn pages(n: u32) -> Vec<u8> {
+    let mut t = [&b"MM"[..], &42u16.to_be_bytes(), &8u32.to_be_bytes()].concat();
+    for i in 0..n {
+        t.extend(0u16.to_be_bytes());
+        t.extend((8 + 6 * (i + 1)).to_be_bytes());
+    }
+    // One with the pointer to the GPS directory, right after it.
+    let gps = 8 + 6 * n + 18;
+    t.extend([&[0, 1][..], &[0x88, 0x25], &[0, 4], &[0, 0, 0, 1]].concat());
+    t.extend([gps.to_be_bytes(), [0; 4]].concat());
+    t.extend([&[0, 1][..], &[0, 2], &[0, 2], &[0, 0, 0, 8]].concat());
+    t.extend([(gps + 18).to_be_bytes(), [0; 4]].concat());
+    t.extend(PLACE);
+    t
+}
+
+/// The place is found behind many pages; past the most that are looked at
+/// the file is an error, and never one without a location.
+#[test]
+fn a_block_of_many_directories() {
+    for n in [0, 1, 15, 16, 200] {
+        gone(&pages(n), &[]);
+    }
+    assert!(find(&mut Cursor::new(pages(MAX_DIRECTORIES as u32))).is_err());
+    // One that leads back to itself has no more.
+    let mut t = pages(0);
+    t[22..26].copy_from_slice(&8u32.to_be_bytes());
+    gone(&t, &[]);
+}
+
+/// Every entry of a directory counts.
+#[test]
+fn a_directory_of_many_entries() {
+    let n = 2000u16;
+    let mut t = [&b"MM"[..], &42u16.to_be_bytes(), &8u32.to_be_bytes()].concat();
+    t.extend(n.to_be_bytes());
+    for _ in 1..n {
+        t.extend([0, 1, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0]);
+    }
+    let gps = 10 + u32::from(n) * 12 + 4;
+    t.extend([&[0x88, 0x25, 0, 4, 0, 0, 0, 1][..], &gps.to_be_bytes()].concat());
+    t.extend([0; 4]);
+    t.extend(
+        [
+            &[0, 1, 0, 2, 0, 2, 0, 0, 0, 8][..],
+            &(gps + 18).to_be_bytes(),
+        ]
+        .concat(),
+    );
+    t.extend([0; 4]);
+    t.extend(PLACE);
+    gone(&t, &[]);
+}
+
+/// Boxes deeper than are looked into are not without a location.
+#[test]
+fn boxes_that_are_too_deep() {
+    let nested = |n: usize| (0..n).fold(mp4_box(b"loci", PLACE), |b, _| mp4_box(b"udta", &b));
+    gone(&nested(MAX_DEPTH), &[]);
+    assert!(find(&mut Cursor::new(nested(MAX_DEPTH + 1))).is_err());
+}
+
+/// The metadata of an iPhone's videos: names in `keys`, values in `ilst`.
+#[test]
+fn a_quicktime_video_loses_its_location_keys() {
+    let names = [
+        &b"com.apple.quicktime.make"[..],
+        b"com.apple.quicktime.location.ISO6709",
+        b"com.apple.quicktime.location.accuracy.horizontal",
+    ];
+    let mut keys = [[0; 4], (names.len() as u32).to_be_bytes()].concat();
+    for n in names {
+        keys.extend(mp4_box(b"mdta", n));
+    }
+    let value = |i: u32, v: &[u8]| {
+        let data = [&[0, 0, 0, 1, 0, 0, 0, 0][..], v].concat();
+        mp4_box(&i.to_be_bytes(), &mp4_box(b"data", &data))
+    };
+    let ilst = [value(1, b"Apple"), value(2, PLACE), value(3, PLACE)].concat();
+    for version in [&b""[..], &[0; 4]] {
+        let meta = [
+            version,
+            &mp4_box(b"hdlr", &[0; 24]),
+            &mp4_box(b"keys", &keys),
+            &mp4_box(b"ilst", &ilst),
+        ]
+        .concat();
+        for moov in [
+            mp4_box(b"meta", &meta),
+            mp4_box(b"trak", &mp4_box(b"meta", &meta)),
+        ] {
+            let b = [mp4_box(b"ftyp", b"qt  \0\0\0\0"), mp4_box(b"moov", &moov)].concat();
+            // The values alone: every box stays as it was.
+            let r = gone(&b, &[b"Apple", b"location.ISO6709"]);
+            let changed = b.iter().zip(&r).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, 2 * PLACE.len());
+        }
+    }
 }
 
 /// No damage has it read outside the file, or go on for ever.
