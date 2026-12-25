@@ -765,8 +765,18 @@ fn a_released_activity_is_not_followed() {
     t.show(other, SW_SHOWMINNOACTIVE);
     t.after(from, "other stopped");
     t.env.focus(t.main);
-    t.env.key(t.main, keycode::L);
-    t.after(from, "main released true");
+    // An activity says that it stopped before the system server hears of it;
+    // until then it is not released, as on Android.
+    let end = Instant::now() + STEP;
+    loop {
+        let asked = t.now();
+        t.env.key(t.main, keycode::L);
+        if t.after(asked, "main released ") == "main released true" {
+            break;
+        }
+        assert!(Instant::now() < end, "it is never released");
+        std::thread::sleep(Duration::from_millis(100));
+    }
     t.after(from, "other destroyed");
     t.process_is(&of_window(&t.layout(t.main)), "the other one is released");
 
@@ -873,6 +883,8 @@ fn open_windows_follow_the_touch_mode() {
     let from = t.now();
     t.env.key(t.main, keycode::TAB);
     t.after(from, "main root now in touch mode false");
+    // The other window hears of it a moment later; no user is faster.
+    t.after(from, "other root now in touch mode false");
     let b = t.bounds(other);
     t.tap(other, (b.width() - 6, b.height() - 6));
     t.after(from, "other dialog at ");
