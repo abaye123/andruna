@@ -21,8 +21,9 @@
 //! it starts only with enough free disk space and commit, runs in a job
 //! that limits the memory it may commit, keeps a capped part of its output,
 //! and is stopped when it runs too long, writes too much or the disk runs
-//! low. The background retries a failed preparation of one runtime build
-//! at most [`MAX_BACKGROUND_ATTEMPTS`] times. Each step is logged to
+//! low. A compilation that crashed runs once more at once. The background
+//! retries a failed preparation of one runtime build at most
+//! [`MAX_BACKGROUND_ATTEMPTS`] times. Each step is logged to
 //! `sysd.log` with its timing and sizes.
 
 use std::collections::VecDeque;
@@ -112,6 +113,9 @@ pub enum PrepareError {
     Busy,
     /// The background tried [`MAX_BACKGROUND_ATTEMPTS`] times already.
     GaveUp(u32),
+    /// The compiler ended with a crash (a signal or a Windows exception),
+    /// not for lack of space or memory.
+    Crashed(String),
     /// Anything else.
     Failed(String),
 }
@@ -126,7 +130,7 @@ impl fmt::Display for PrepareError {
                 f,
                 "not tried again in the background after {n} failures; reinstall to try again"
             ),
-            Self::Failed(m) => f.write_str(m),
+            Self::Crashed(m) | Self::Failed(m) => f.write_str(m),
         }
     }
 }
@@ -412,7 +416,8 @@ impl Runtime {
             "andruna-app {what} exited with {status}: {}",
             failure_lines(&log).join(" | ")
         );
-        if peak_memory.is_some_and(|p| p + 64 * MIB >= limits.memory) {
+        let at_memory_limit = peak_memory.is_some_and(|p| p + 64 * MIB >= limits.memory);
+        if at_memory_limit {
             text.push_str(&format!(
                 " (it reached the memory limit of {} MiB)",
                 limits.memory / MIB
@@ -429,7 +434,23 @@ impl Runtime {
         {
             return Err(PrepareError::NoSpace(text));
         }
+        if !at_memory_limit && status.code().is_some_and(is_crash) {
+            return Err(PrepareError::Crashed(text));
+        }
         Err(PrepareError::Failed(text))
+    }
+}
+
+/// Whether andruna-app's exit code says that it crashed: a signal the
+/// process raises itself, or an exception in host code. An ordinary exit
+/// (the compiler refused its input) and a termination from outside are not
+/// crashes.
+fn is_crash(code: i32) -> bool {
+    use andruna_lx::signal::{ExitStatus, decode_exit_code};
+    match decode_exit_code(code as u32) {
+        ExitStatus::Signaled { core, .. } => core,
+        ExitStatus::Other(c) => (0xC000_0000..0xFFFF_FFFF).contains(&c),
+        ExitStatus::Exited(_) => false,
     }
 }
 
@@ -871,15 +892,12 @@ fn prepare_with(
 fn compile_missing(rt: &Runtime, dir: &Path, limits: &Limits) -> Result<(), PrepareError> {
     if !rt.has_boot_image() {
         info!("boot_image_started", art_root = rt.art_root.display());
-        let r = rt.compile_boot_image(dir, limits);
-        remove_dir(dir);
-        match r {
-            Ok(c) => log_written("boot_image_written", &c),
-            Err(e) => {
-                warn!("boot_image_failed", error = e);
-                return Err(e);
-            }
-        }
+        let c = compile_again_after_a_crash("boot_image_failed", || {
+            let r = rt.compile_boot_image(dir, limits);
+            remove_dir(dir);
+            r
+        })?;
+        log_written("boot_image_written", &c);
     }
     // The framework's extension, on top of the boot image (ADR 0043):
     // without it a framework process opens the framework's jars without an
@@ -889,17 +907,35 @@ fn compile_missing(rt: &Runtime, dir: &Path, limits: &Limits) -> Result<(), Prep
             "framework_boot_image_started",
             art_root = rt.art_root.display()
         );
-        let r = rt.compile_framework_boot_image(dir, limits);
-        remove_dir(dir);
-        match r {
-            Ok(c) => log_written("framework_boot_image_written", &c),
-            Err(e) => {
-                warn!("framework_boot_image_failed", error = e);
-                return Err(e);
-            }
-        }
+        let c = compile_again_after_a_crash("framework_boot_image_failed", || {
+            let r = rt.compile_framework_boot_image(dir, limits);
+            remove_dir(dir);
+            r
+        })?;
+        log_written("framework_boot_image_written", &c);
     }
     Ok(())
+}
+
+/// Runs `compile`, and once more at once when the compiler crashed: the
+/// same files can compile on the next run, and without the images an app is
+/// not compiled when it is installed. Any other failure (too little space
+/// or memory, a stopped run, a refused input) would only repeat. Every
+/// failure is logged as `failed`, so that a retry that works hides nothing.
+fn compile_again_after_a_crash(
+    failed: &str,
+    mut compile: impl FnMut() -> Result<Compiled, PrepareError>,
+) -> Result<Compiled, PrepareError> {
+    let first = match compile() {
+        Ok(c) => return Ok(c),
+        Err(e) => e,
+    };
+    let again = matches!(first, PrepareError::Crashed(_));
+    warn!(failed, run = 1, again = again, error = first);
+    if !again {
+        return Err(first);
+    }
+    compile().inspect_err(|e| warn!(failed, run = 2, again = false, error = e))
 }
 
 fn log_written(event: &str, c: &Compiled) {
@@ -1064,6 +1100,56 @@ mod tests {
             std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
         std::fs::copy(cmd, d.join("andruna-app.exe")).unwrap();
         Runtime::in_dir(d).unwrap()
+    }
+
+    #[test]
+    fn only_a_crash_is_a_crash() {
+        // SIGSEGV, SIGABRT, an access violation and a fail-fast in host code.
+        for code in [0xE0A0_008B_u32, 0xE0A0_0086, 0xC000_0005, 0xC000_0409] {
+            assert!(is_crash(code as i32), "{code:#x}");
+        }
+        // Exits, SIGKILL, SIGTERM, a terminated job.
+        for code in [0_u32, 1, 2, 255, 0xE0A0_0009, 0xE0A0_000F, u32::MAX] {
+            assert!(!is_crash(code as i32), "{code:#x}");
+        }
+    }
+
+    #[test]
+    fn a_crashed_compile_runs_once_more_and_no_other_does() {
+        let image = Compiled {
+            took: Duration::ZERO,
+            bytes: 1,
+            files: 1,
+            peak_memory: None,
+            log_dropped: 0,
+        };
+        let crash = |n: u32| PrepareError::Crashed(format!("crash {n}"));
+        // The results of the runs in order; returns the last error, if any,
+        // and how many ran.
+        let run = |results: Vec<Result<Compiled, PrepareError>>| {
+            let mut left = results.into_iter();
+            let mut runs = 0;
+            let r = compile_again_after_a_crash("boot_image_failed", || {
+                runs += 1;
+                left.next().expect("no further run")
+            });
+            (r.err(), runs)
+        };
+        assert_eq!(run(vec![Ok(image)]), (None, 1));
+        assert_eq!(run(vec![Err(crash(1)), Ok(image)]), (None, 2));
+        assert_eq!(run(vec![Err(crash(1)), Err(crash(2))]), (Some(crash(2)), 2));
+        let space = PrepareError::NoSpace("full".into());
+        assert_eq!(
+            run(vec![Err(crash(1)), Err(space.clone())]),
+            (Some(space.clone()), 2)
+        );
+        for e in [
+            space,
+            PrepareError::NoMemory("full".into()),
+            PrepareError::Failed("refused".into()),
+        ] {
+            assert_eq!(run(vec![Err(e.clone())]), (Some(e), 1));
+        }
     }
 
     #[test]

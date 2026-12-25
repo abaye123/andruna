@@ -51,6 +51,10 @@ Every boot image compilation is bounded, in sysd's runtime step
   mutex). The background step at sysd start gives up on a runtime build
   after 3 failures (counted in `%LOCALAPPDATA%\Andruna\boot-image-attempts`);
   the installer always tries and starts the count again.
+  A compilation that ended with a crash (a signal or a Windows exception,
+  not a refused input, a stopped run or the memory limit) runs once more at
+  once, in both; each failed run is in `sysd.log`, so the retry hides no
+  bug (added 2026-12-25).
 - **Log:** each step writes to `sysd.log` what it checked (free space per
   drive, available and committable memory), how long it took, what it
   wrote (files, KiB), the peak committed memory and how much output was
