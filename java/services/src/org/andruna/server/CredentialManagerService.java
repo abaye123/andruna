@@ -166,7 +166,13 @@ public final class CredentialManagerService extends UnsupportedICredentialManage
             }
             Slog.i(TAG, caller.packageName + ": passkey " + (create ? "create" : "get")
                     + (error.isEmpty() ? " succeeded" : " -> " + error));
-            answer.deliver(error, body);
+            try {
+                answer.deliver(error, body);
+            } catch (RuntimeException e) {
+                // The app's callback may be any binder, also one of this
+                // process, which throws.
+                Slog.w(TAG, "passkey answer: " + e.getClass().getSimpleName());
+            }
         }, "passkey-" + request);
         t.setDaemon(true);
         t.start();
