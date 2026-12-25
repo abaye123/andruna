@@ -290,6 +290,10 @@ not done by AOSP code), the adbd protocol, IPC messages to the manager.
   in the manager, and the offered version in its version resource; it is
   held open from that check until it runs, in a folder no AppContainer can
   reach. ADR 0193 says how the certificate can be changed.
+- Extra components (ADR 0286) come from a list signed with the same
+  certificate, which names every file by size and SHA-256. The manager
+  unpacks a zip only after its hash matched, and sysd checks and installs
+  the APKs as any other.
 - Dependencies pinned by version and checksum; `cargo deny` for licenses and
   advisories in CI.
 

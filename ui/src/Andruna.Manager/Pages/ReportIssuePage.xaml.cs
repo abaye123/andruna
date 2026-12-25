@@ -69,6 +69,11 @@ public sealed partial class ReportIssuePage : Page
         {
             Posts.Children.Clear();
         }
+        else if (e is { Action: NotifyCollectionChangedAction.Replace, NewItems: [IssuePostViewModel post] })
+        {
+            Posts.Children[e.NewStartingIndex] = MarkdownView.Card(post, OpenLinkAsync);
+            return;
+        }
 
         AddPosts(e.NewItems?.OfType<IssuePostViewModel>() ?? Enumerable.Empty<IssuePostViewModel>());
     }
@@ -81,7 +86,7 @@ public sealed partial class ReportIssuePage : Page
         }
     }
 
-    /// <summary>A link in a stranger's text: the whole address first, then the browser.</summary>
+    /// <summary>A link in a developer's text: the whole address first, then the browser.</summary>
     private async Task OpenLinkAsync(Uri link)
     {
         var address = Ui.Paragraph(Core.Reports.SafeMarkdown.Shown(link));

@@ -1762,17 +1762,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   animated vector; `windowSplashScreenBrandingImage` and the icon's
   adaptive mask are not drawn. Proper: render them at install with the
   icon renderer (`crates/andruna-pkg/src/theme.rs`).
-- **WebView2 crash reporter off** - the host starts WebView2 with
-  `--disable-breakpad`. In a package's AppContainer on a PC whose
-  antivirus holds file opens and process starts for a scan, the crash
-  handler's start stalled now and then; the browser and every renderer
-  wait for it, so the first page never committed and the view was
-  reported unresponsive (`processFailed`, kind 2, exit code 0x103). With
-  the reporter off, WebView2 writes no minidumps of its own processes.
-  Proper: when problem reports need WebView2 dumps, collect them from
-  sysd (a dump of the failed process when `processFailed` arrives) rather
-  than through WebView2's in-container handler.
+- **WebView2 processes that hang as they start** (ADR 0288) - in an
+  AppContainer a WebView2 process can wait without end for the crash
+  handler's pipe, and the page stays empty. The host ends that wait from
+  outside, which it recognises by the system call only. Proper: a limit on
+  the wait in WebView2; then remove the workaround.
+  (`crates/andruna-webview/src/start_wait.rs`)
+- **WebView2's crash handler runs** - the host passes `--disable-breakpad`,
+  but WebView2 starts its crash handler all the same, and it may keep
+  minidumps in the app's `app_webview` folder. Proper: a way to turn it off,
+  which WebView2 does not have; until then, find out what it keeps and
+  delete it with the app's logs.
   (`crates/andruna-webview/src/ui.rs`, `BROWSER_ARGUMENTS`)
+- **An app cannot end a page's process** (ADR 0117) -
+  `getWebViewRenderProcess()` returns null, `onRenderProcessUnresponsive`
+  gets null in its place, and `onRenderProcessResponsive` is never sent, so
+  an app can neither end a page that hangs nor learn that it goes on.
+  Proper: a `WebViewRenderProcess` whose `terminate()` ends the view's
+  renderer, and the second callback.
+  (`java/webkit/src/org/andruna/webkit/WebViewImpl.java`)
 - **Bundle targeting** (ADR 0149) - an app's countries and device groups
   are not known, so conditional modules and asset slices for them are left
   out (`crates/andruna-pkg/src/bundle.rs`).
@@ -2722,6 +2730,27 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **`setLaunchBounds` is ignored** - a new window opens at the app's size, not
   at the bounds the app asked for. (java/services
   ActivityTaskManagerService.java)
+
+## Extra components (ADR 0286)
+
+- **A download stops when the page is left** - it is kept and goes on when the
+  user chooses Continue. Proper: it runs for the life of the manager, as an
+  update does, and the page shows it. (ui/src/Andruna.Manager/Pages/ComponentsPage.xaml.cs)
+- **The manager knows one of Google's certificates** - it refuses Google's
+  package names and that certificate; the check for any certificate that
+  names Google is only in the packaging tool, since sysd reports a signer's
+  hash and not its name. Proper: InspectPackage gives the certificate's
+  subject. (ui/src/Andruna.Manager.Core/Components/ComponentCatalogue.cs)
+- **An update is not undone** - when a later app of the package is refused, an
+  app that was already updated keeps the new version. Proper: one install
+  session over several apps in sysd, committed together.
+  (ui/src/Andruna.Manager.Core/Components/ComponentService.cs)
+- **No step for the default recogniser** - there is no setting to choose one
+  (ADR 0285); with two installed, the first stays. Proper: the setting, then a
+  step for it.
+- **Updates of components are seen only on the page** - nothing asks for the
+  list by itself. Proper, if wanted: a check with the updater's, which the
+  user can turn off.
 
 ## Google services
 

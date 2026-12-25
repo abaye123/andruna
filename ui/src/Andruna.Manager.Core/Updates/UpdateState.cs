@@ -132,7 +132,8 @@ public sealed class UpdateFolder(string path)
         }
     }
 
-    private static DirectorySecurity Access()
+    /// <summary>Only the user, SYSTEM and administrators, inherited by what is inside.</summary>
+    internal static DirectorySecurity Access()
     {
         using var identity = WindowsIdentity.GetCurrent();
         var security = new DirectorySecurity();

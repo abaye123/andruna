@@ -46,6 +46,9 @@
             <ProgressBar IsIndeterminate="True" Visibility="{x:Bind local:Ui.Visible(Vm.IsLoading), Mode=OneWay}"
                          AutomationProperties.Name="{l:Str Key=ReportCenterLoading}" />
 
+            <InfoBar IsOpen="True" IsClosable="False" Severity="Warning" Title="{l:Str Key=ReportCenterWarningTitle}" Message="{l:Str Key=ReportCenterWarning}"
+                     AutomationProperties.AutomationId="IssueWarning" />
+
             <!-- The posts, built in code from the parsed text (MarkdownView). -->
             <StackPanel x:Name="Posts" Spacing="8" AutomationProperties.AutomationId="IssuePosts" />
             <Button HorizontalAlignment="Center" Content="{l:Str Key=ReportCenterMore}" Click="OnMoreClick"
