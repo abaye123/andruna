@@ -31,6 +31,7 @@ FORMAT_VERSION = 1
 MAX_PACKAGE = 4 * 1024**3
 MAX_UNPACKED = 8 * 1024**3
 MAX_FILES = 64
+MAX_PACKAGES = 200
 
 # Licences that let anybody give the work on. A new one is added here after
 # reading it. Non-commercial, research-only and "ask us" licences are not.
@@ -46,6 +47,7 @@ GOOGLE_SIGNERS = {"f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60d
 FILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 DEVICE = re.compile(r"(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?", re.IGNORECASE)
 IDENTIFIER = re.compile(r"[a-z0-9][a-z0-9-]{0,59}")
+PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+")
 VERSION = re.compile(r"(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?")
 
 
@@ -241,6 +243,8 @@ def build_package(folder, output):
         found = {read_apk(folder / name) for name in app}
         need(len(found) == 1, f"{', '.join(app)} are not one app of one signer")
         package, signer = found.pop()
+        need(PACKAGE.fullmatch(package), f"{package} is no package name")
+        need(all(s["package"] != package for s in steps), f"{package} is in two apps of install")
         steps.append({"step": "install", "package": package, "signer": signer, "files": app})
     name = f"{entry['id']}-{entry['version']}.zip"
     with zipfile.ZipFile(output / name, "x", zipfile.ZIP_DEFLATED) as package:
@@ -286,6 +290,7 @@ def check(output):
     need(isinstance(catalogue["serial"], int) and catalogue["serial"] > 0, "serial")
     ids = [p["id"] for p in catalogue["packages"]]
     need(len(ids) == len(set(ids)), "an id is there twice")
+    need(len(ids) <= MAX_PACKAGES, f"more than {MAX_PACKAGES} packages")
     for p in catalogue["packages"]:
         check_facts(p)
         path = output / p["file"]

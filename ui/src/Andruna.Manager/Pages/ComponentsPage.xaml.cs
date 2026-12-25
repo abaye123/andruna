@@ -1,6 +1,5 @@
 using Andruna.Manager.Core.Components;
 using Andruna.Manager.Core.Platform;
-using Andruna.Manager.Core.Sysd;
 using Andruna.Manager.Core.Updates;
 using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
@@ -29,16 +28,17 @@ public sealed partial class ComponentsPage : Page
         var options = new ComponentOptions(source, new ComponentFolder(Path.Combine(App.Paths.Root, "components")), App.Identity.Version)
         {
             InstalledApks = App.Paths.InstalledApks,
+            HasKeptData = package => Directory.Exists(App.Paths.DataDir(package)),
         };
         var service = new ComponentService(options, new UpdateHttp(UpdateHttp.NewHttpClient()), App.Service.Client, InstallAppAsync);
         return new ComponentsViewModel(service, App.Service, Loc.Strings, App.Language, source.Catalogue is not null);
     }
 
     /// <summary>The usual install dialog, over the window; without a window nothing is installed.</summary>
-    private static async Task<InstallOutcome?> InstallAppAsync(IReadOnlyList<string> files, ExpectedApp app) =>
+    private static async Task<InstallEnd> InstallAppAsync(IReadOnlyList<string> files, ExpectedApp app) =>
         App.MainWindow?.Content is FrameworkElement { XamlRoot: { } root } content
             ? await InstallDialog.ShowAsync(root, files, content.ActualTheme, app)
-            : null;
+            : new InstallEnd(null);
 
     protected override async void OnNavigatedTo(NavigationEventArgs e)
     {
@@ -65,21 +65,17 @@ public sealed partial class ComponentsPage : Page
     private async void OnRemoveClick(object sender, RoutedEventArgs e)
     {
         var item = Item(sender);
-        var dialog = new ContentDialog
+        await Vm.RemoveAsync(item, async text => await new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = Loc.Format("ComponentsRemoveTitle", item.Name),
-            Content = Ui.Paragraph(Vm.RemovalText(item)),
+            Content = Ui.Paragraph(text),
             PrimaryButtonText = Loc.Get("ComponentsRemove"),
             CloseButtonText = Loc.Get("DialogCancel"),
             DefaultButton = ContentDialogButton.Close,
             FlowDirection = App.FlowDirection,
             RequestedTheme = ActualTheme,
-        };
-        if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-        {
-            await Vm.RemoveAsync(item);
-        }
+        }.ShowAsync() == ContentDialogResult.Primary);
     }
 
     private void OnGetAppsClick(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(GetAppsPage));

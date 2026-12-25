@@ -86,6 +86,11 @@ class BuildTest(unittest.TestCase):
         shutil.copy(APK, self.add() / "other.apk")
         self.refused("every APK")
 
+    def test_one_app_twice_is_refused(self):
+        folder = self.add(install=[["app.apk"], ["again.apk"]])
+        shutil.copy(APK, folder / "again.apk")
+        self.refused("two apps")
+
     def test_a_folder_is_refused(self):
         (self.add() / "more").mkdir()
         self.refused("no folders")

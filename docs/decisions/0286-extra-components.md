@@ -57,9 +57,11 @@ uploads to a public server. The address is not known yet.
   files must be exactly the listed ones, and unpacking stops at the stated
   size. sysd reads every app of the package before the first dialog.
 - **Undo.** When an app is not installed, those this install added are
-  uninstalled again; an app that was updated stays updated. The state is
-  written before the first app, so an install cut off by a crash is shown
-  and can be finished or removed.
+  uninstalled again (data the user had kept from before stays); an app that
+  was updated stays updated. The state is written before each app's dialog,
+  so an install cut off by a crash is shown and can be finished or removed.
+  What an earlier run left is never undone silently, since the user may have
+  installed it since; nor is anything while sysd's answer is missing.
 - **Removal** uninstalls the apps the component brought, with their data,
   after a question that names them. Apps the user had before, and apps
   another component has too, stay.

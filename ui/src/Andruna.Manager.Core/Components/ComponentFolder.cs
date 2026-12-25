@@ -23,9 +23,10 @@ public sealed record ComponentState
     public IReadOnlyList<InstalledComponent> Installed { get; init; } = [];
 
     /// <summary>
-    /// An install that began and has not ended, written before the first app:
-    /// <c>Added</c> marks the apps that were not there before. It stays when
-    /// Andruna is stopped in the middle, or when undoing did not work.
+    /// An install that began and has not ended, written before each app's
+    /// dialog; <c>Added</c> marks the apps that were not there before and were
+    /// asked about. It stays when Andruna is stopped in the middle, or when
+    /// undoing did not work.
     /// </summary>
     public InstalledComponent? Unfinished { get; init; }
 

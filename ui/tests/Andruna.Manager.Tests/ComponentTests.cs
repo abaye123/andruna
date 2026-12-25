@@ -59,6 +59,9 @@ public sealed class ComponentTests : IClassFixture<CatalogueSigner>, IAsyncDispo
     private readonly List<string> _dialogs = [];
     private readonly List<string> _uninstalled = [];
     private readonly HashSet<string> _keeps = [];
+    private readonly List<string> _dataKept = [];
+    private readonly HashSet<string> _keptData = [];
+    private bool _breaksWait;
     private Func<string, bool> _userSays = _ => true;
     private string _installing = string.Empty;
     private ComponentFolder? _folder;
@@ -81,7 +84,7 @@ public sealed class ComponentTests : IClassFixture<CatalogueSigner>, IAsyncDispo
 
     // --- the stand-in sysd ---
 
-    private byte[] Answer(uint id, SysdRequest req)
+    private byte[]? Answer(uint id, SysdRequest req)
     {
         lock (_apps)
         {
@@ -91,8 +94,8 @@ public sealed class ComponentTests : IClassFixture<CatalogueSigner>, IAsyncDispo
                     [.. _apps.Select(a => new PackageInfo(a.Key, a.Key, a.Value.Version, "1", string.Empty, string.Empty, [], 0, 0, string.Empty))]), id),
                 SysdWire.Kind.InspectPackage => TestWire.Encode(new SysdResponse.Details(Read(req.Paths![0])), id),
                 SysdWire.Kind.BeginInstall => Begin(req.Paths![0], id),
-                SysdWire.Kind.WaitInstall => Install(id),
-                SysdWire.Kind.UninstallPackage => Uninstall(req.Package!, id),
+                SysdWire.Kind.WaitInstall => _breaksWait ? null : Install(id),
+                SysdWire.Kind.UninstallPackage => Uninstall(req.Package!, req.KeepData, id),
                 _ => FakeSysd.Answer(id, req, []),
             };
         }
@@ -118,7 +121,7 @@ public sealed class ComponentTests : IClassFixture<CatalogueSigner>, IAsyncDispo
         return TestWire.Encode(new SysdResponse.Installed(new InstallOutcome(d.Package, d.VersionCode, "1", d.InstalledVersionCode > 0, CompileStatus.Compiled, string.Empty, 1)), id);
     }
 
-    private byte[] Uninstall(string package, uint id)
+    private byte[] Uninstall(string package, bool keepData, uint id)
     {
         if (_keeps.Contains(package))
         {
@@ -126,12 +129,17 @@ public sealed class ComponentTests : IClassFixture<CatalogueSigner>, IAsyncDispo
         }
 
         _uninstalled.Add(package);
+        if (keepData)
+        {
+            _dataKept.Add(package);
+        }
+
         _apps.Remove(package);
         return TestWire.Encode(new SysdResponse.Uninstalled(), id);
     }
 
     /// <summary>The install dialog without its window: the real view model, and a user who answers.</summary>
-    private async Task<InstallOutcome?> Dialog(IReadOnlyList<string> files, Core.Platform.ExpectedApp app)
+    private async Task<InstallEnd> Dialog(IReadOnlyList<string> files, Core.Platform.ExpectedApp app)
     {
         lock (_dialogs)
         {
@@ -145,7 +153,7 @@ public sealed class ComponentTests : IClassFixture<CatalogueSigner>, IAsyncDispo
             await vm.InstallAsync();
         }
 
-        return vm.Outcome;
+        return new InstallEnd(vm.Outcome, vm.IsOutcomeUnknown);
     }
 
     // --- packages ---
@@ -217,6 +225,7 @@ public sealed class ComponentTests : IClassFixture<CatalogueSigner>, IAsyncDispo
         {
             FreeSpace = _ => _free,
             InstalledApks = InstalledApks,
+            HasKeptData = _keptData.Contains,
         };
         var service = new ComponentService(options, new UpdateHttp(_http, TimeSpan.FromSeconds(20)), _sysd.Client(), Dialog);
         Assert.Equal(ComponentFailure.None, service.Open());
@@ -672,11 +681,11 @@ public sealed class ComponentTests : IClassFixture<CatalogueSigner>, IAsyncDispo
         Assert.Equal("ComponentsFailOtherUnfinished", page.Notice!.Message);
         Assert.DoesNotContain("org.example.c", _apps.Keys);
 
-        await page.RemoveAsync(page.Items[0]);
+        await page.RemoveAsync(page.Items[0], _ => Task.FromResult(true));
         Assert.Contains("org.example.a", page.Notice!.Message, StringComparison.Ordinal);
         Assert.NotNull(s.State.Unfinished);
         _keeps.Clear();
-        await page.RemoveAsync(page.Items[0]);
+        await page.RemoveAsync(page.Items[0], _ => Task.FromResult(true));
         Assert.False(page.HasNotice);
         Assert.Empty(_apps);
         Assert.Null(s.State.Unfinished);
@@ -700,6 +709,117 @@ public sealed class ComponentTests : IClassFixture<CatalogueSigner>, IAsyncDispo
         // The first app is there already; it still counts as the component's own.
         Assert.Equal(["org.example.b"], _dialogs);
         Assert.Equal(["org.example.a", "org.example.b"], s.AppsToRemove("p")!.Select(a => a.Package));
+    }
+
+    [Fact]
+    public async Task AnAppTheUserInstalledAfterACrash_IsNotUndone()
+    {
+        Publish(1, Package("p", ["org.example.a", "org.example.b"]));
+        var (s, packages) = await LoadedAsync();
+        _userSays = _ => throw new InvalidOperationException("the manager ends here");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Install(s, packages[0]));
+        Assert.Empty(_apps);
+
+        // Neither the app that was asked about nor the other one, both installed by the user since.
+        _apps["org.example.a"] = (1, Signer);
+        (s, packages) = await LoadedAsync();
+        _userSays = _ => false;
+        var r = await Install(s, packages[0]);
+        Assert.Equal(ComponentFailure.HalfInstalled, r.Failure);
+        Assert.Equal(["org.example.a"], r.Left);
+        Assert.Empty(_uninstalled);
+
+        _apps["org.example.b"] = (1, Signer);
+        await Install(s, packages[0]);
+        Assert.Equal(["org.example.a"], s.AppsToRemove("p")!.Select(a => a.Package));
+    }
+
+    [Fact]
+    public async Task AnInstallCutOff_ThenEndedWithANewerPackage_ForgetsNoApp()
+    {
+        Publish(1, Package("p", ["org.example.a", "org.example.b"]));
+        var (s, packages) = await LoadedAsync();
+        _userSays = app => app == "org.example.a" ? true : throw new InvalidOperationException("the manager ends here");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Install(s, packages[0]));
+        Publish(2, Package("p", ["org.example.c", "org.example.b"], "1.1.0"));
+        (s, packages) = await LoadedAsync();
+        _userSays = _ => true;
+        Assert.Equal(ComponentFailure.None, (await Install(s, packages[0])).Failure);
+        await s.RemoveAsync("p");
+        Assert.Empty(_apps);
+    }
+
+    [Fact]
+    public async Task Undo_KeepsDataTheUserHadKept()
+    {
+        _keptData.Add("org.example.a");
+        Publish(1, Package("p", ["org.example.a", "org.example.b", "org.example.c"]));
+        var (s, packages) = await LoadedAsync();
+        _userSays = app => app != "org.example.c";
+        Assert.Equal(ComponentFailure.NotInstalled, (await Install(s, packages[0])).Failure);
+        Assert.Equal(["org.example.b", "org.example.a"], _uninstalled);
+        Assert.Equal(["org.example.a"], _dataKept);
+    }
+
+    [Fact]
+    public async Task AnAppWithVersionCodeZero_IsStillTheUsers()
+    {
+        _apps["org.example.a"] = (0, Signer);
+        Publish(1, Package("p", ["org.example.a", "org.example.b"]));
+        var (s, packages) = await LoadedAsync();
+        _userSays = app => app != "org.example.b";
+        Assert.Equal(ComponentFailure.NotInstalled, (await Install(s, packages[0])).Failure);
+        Assert.Empty(_uninstalled);
+        Assert.Single(_apps);
+    }
+
+    [Fact]
+    public async Task WhenSysdsAnswerIsLost_TheAppStaysRecorded()
+    {
+        Publish(1, Package("p", ["org.example.a"]));
+        var (s, packages) = await LoadedAsync();
+        _breaksWait = true;
+        Assert.Equal(ComponentFailure.HalfInstalled, (await Install(s, packages[0])).Failure);
+
+        // sysd ends it on its own, later.
+        _apps["org.example.a"] = (1, Signer);
+        Assert.Equal(["org.example.a"], Start().AppsToRemove("p")!.Select(a => a.Package));
+    }
+
+    [Fact]
+    public async Task WhileThePageAsksOrLoads_NothingElseStarts()
+    {
+        Publish(1, Package("p", ["org.example.a"]), Package("q", ["org.example.b"]));
+        var page = Page(Start());
+        await page.LoadAsync();
+        await page.InstallAsync(page.Items[0]);
+        var answer = new TaskCompletionSource<bool>();
+        var remove = page.RemoveAsync(page.Items[0], text => answer.Task);
+        Assert.All(page.Items, i => Assert.False(i.IsEnabled));
+        await page.InstallAsync(page.Items[1]);
+        answer.SetResult(false);
+        await remove;
+        Assert.Equal(["org.example.a"], _apps.Keys);
+        Assert.All(page.Items, i => Assert.True(i.IsEnabled));
+
+        var load = page.LoadAsync();
+        await page.InstallAsync(page.Items[1]);
+        await load;
+        Assert.Single(_apps);
+    }
+
+    [Fact]
+    public async Task ADialogThatFails_DoesNotLockThePage()
+    {
+        Publish(1, Package("p", ["org.example.a"]));
+        var page = Page(Start());
+        await page.LoadAsync();
+        _userSays = _ => throw new InvalidOperationException("no dialog");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => page.InstallAsync(page.Items[0]));
+        _userSays = _ => true;
+        await page.LoadAsync();
+        await page.InstallAsync(page.Items[0]);
+        Assert.Equal(ComponentStatus.Installed, page.Items[0].Status);
     }
 
     // --- updates and removal ---
@@ -726,7 +846,7 @@ public sealed class ComponentTests : IClassFixture<CatalogueSigner>, IAsyncDispo
         await page.InstallAsync(page.Items[0]);
         Assert.Equal(ComponentStatus.Installed, page.Items[0].Status);
         Assert.Equal(["org.example.a", "org.example.b", "org.example.old"], s.AppsToRemove("p")!.Select(a => a.Package).Order());
-        await page.RemoveAsync(page.Items[0]);
+        await page.RemoveAsync(page.Items[0], _ => Task.FromResult(true));
         Assert.Empty(_apps);
     }
 
@@ -768,6 +888,8 @@ public sealed class ComponentTests : IClassFixture<CatalogueSigner>, IAsyncDispo
         Assert.Equal(["org.example.a"], s.AppsToRemove("p")!.Select(a => a.Package));
         await s.RemoveAsync("p");
         Assert.Equal(["org.example.shared"], _apps.Keys);
+        await s.RemoveAsync("q");
+        Assert.Empty(_apps);
     }
 
     [Fact]

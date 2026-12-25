@@ -79,12 +79,20 @@ public sealed record ComponentOptions(ComponentSource Source, ComponentFolder Fo
     /// <summary>The APK files of an installed app.</summary>
     public Func<string, IReadOnlyList<string>> InstalledApks { get; init; } = _ => [];
 
+    /// <summary>Whether data of an app that is not installed was kept (uninstalled with "keep the app's data").</summary>
+    public Func<string, bool> HasKeptData { get; init; } = _ => false;
+
     /// <summary>The free space of the drive a path is on.</summary>
     public Func<string, long> FreeSpace { get; init; } = path => new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path))!).AvailableFreeSpace;
 }
 
-/// <summary>Shows the install dialog for the files of one app, which must be the given one; what sysd installed, or null.</summary>
-public delegate Task<InstallOutcome?> InstallApp(IReadOnlyList<string> files, ExpectedApp app);
+/// <summary>How an install dialog ended.</summary>
+/// <param name="Outcome">What sysd installed, or null.</param>
+/// <param name="IsUnknown">sysd was told to install and its answer did not come: it may still be at it.</param>
+public sealed record InstallEnd(InstallOutcome? Outcome, bool IsUnknown = false);
+
+/// <summary>Shows the install dialog for the files of one app, which must be the given one.</summary>
+public delegate Task<InstallEnd> InstallApp(IReadOnlyList<string> files, ExpectedApp app);
 
 /// <summary>
 /// Extra components (ADR 0286): reads the signed list, downloads and checks a
@@ -282,9 +290,18 @@ public sealed class ComponentService(ComponentOptions options, UpdateHttp http, 
 
     private async Task<ComponentResult> InstallAppsAsync(ComponentPackage p, InstalledComponent? record, string files, CancellationToken cancel)
     {
+        // Asked now, after the download. An app's version code can be 0, so only this list says what is there.
+        var list = await InstalledAsync(cancel);
+        if (!list.IsOk)
+        {
+            return Service(list);
+        }
+
+        var there = list.Value!;
+        var earlier = (State.Unfinished?.Apps ?? []).Concat(record?.Apps ?? []).ToList();
+        bool IsOwn(string package) => there.Contains(package) && earlier.Any(a => a.Added && a.Package == package);
+
         // What each app is, before any of them is installed.
-        var earlier = (State.Unfinished?.Apps ?? []).Concat(record?.Apps ?? []).Where(a => a.Added).Select(a => a.Package).ToHashSet();
-        var apps = new List<ComponentApp>();
         var steps = new List<ComponentStep>();
         foreach (var s in p.Steps)
         {
@@ -301,33 +318,51 @@ public sealed class ComponentService(ComponentOptions options, UpdateHttp http, 
                 return new ComponentResult(ComponentFailure.BadPackage, Detail: $"{d.Package} signed by {d.SignerSha256}");
             }
 
-            apps.Add(new ComponentApp(s.Package, d.InstalledVersionCode == 0 || earlier.Contains(s.Package)));
-
             // This version or a newer one of the same maker is there: nothing to ask.
-            if (d.InstalledVersionCode < d.VersionCode || !await IsInstalledFromAsync(s, cancel))
+            if (!there.Contains(s.Package) || d.InstalledVersionCode < d.VersionCode || !await IsInstalledFromAsync(s, cancel))
             {
                 steps.Add(s);
             }
         }
 
-        // Apps an earlier version of the component brought stay its own.
-        apps.AddRange((record?.Apps ?? []).Where(a => apps.All(n => n.Package != a.Package)));
-        var target = new InstalledComponent(p.Id, p.Version, p.Name, apps);
-        if (!TrySave(State with { Unfinished = target }))
-        {
-            return new ComponentResult(ComponentFailure.Disk);
-        }
-
+        // The package's apps, then those an earlier version or an install that did not end brought.
+        List<ComponentApp> apps =
+        [
+            .. p.Steps.Select(s => s.Package).Concat(earlier.Select(a => a.Package)).Distinct()
+                .Select(a => new ComponentApp(a, IsOwn(a))),
+        ];
+        InstalledComponent Target() => new(p.Id, p.Version, p.Name, [.. apps]);
+        var added = new List<(string Package, bool KeepData)>();
         foreach (var s in steps)
         {
-            var outcome = await install([.. s.Files.Select(f => Path.Combine(files, f))], new ExpectedApp(s.Package, s.Signer));
-            if (outcome?.Package != s.Package)
+            if (!there.Contains(s.Package))
             {
-                return await UndoAsync(target, record);
+                // Written before its dialog, and for this app alone: one that
+                // was never asked about must not count as the component's.
+                added.Add((s.Package, options.HasKeptData(s.Package)));
+                apps[apps.FindIndex(a => a.Package == s.Package)] = new ComponentApp(s.Package, Added: true);
+            }
+
+            if (!TrySave(State with { Unfinished = Target() }))
+            {
+                var undone = await UninstallAsync(added.SkipLast(there.Contains(s.Package) ? 0 : 1));
+                return undone is { Count: 0 } ? new ComponentResult(ComponentFailure.Disk) : new ComponentResult(ComponentFailure.HalfInstalled, undone ?? [.. added.Select(a => a.Package)]);
+            }
+
+            var end = await install([.. s.Files.Select(f => Path.Combine(files, f))], new ExpectedApp(s.Package, s.Signer));
+            if (end.IsUnknown)
+            {
+                // sysd may still register it: undoing now could miss it, so the record stays.
+                return new ComponentResult(ComponentFailure.HalfInstalled, [.. added.Select(a => a.Package).Append(s.Package).Distinct()]);
+            }
+
+            if (end.Outcome?.Package != s.Package)
+            {
+                return await UndoAsync(added, record);
             }
         }
 
-        var done = State with { Installed = [.. State.Installed.Where(c => c.Id != p.Id), target], Unfinished = null, Download = null };
+        var done = State with { Installed = [.. State.Installed.Where(c => c.Id != p.Id), Target()], Unfinished = null, Download = null };
         if (!TrySave(done))
         {
             return new ComponentResult(ComponentFailure.HalfInstalled, [.. apps.Select(a => a.Package)]);
@@ -338,21 +373,29 @@ public sealed class ComponentService(ComponentOptions options, UpdateHttp http, 
     }
 
     /// <summary>
-    /// Removes what the failed install added. Apps the component had before
-    /// (an update) and apps the user had stay, in the version they have now.
+    /// Removes what this run added, and nothing else: an app an earlier run
+    /// left may be the user's own by now, so it stays recorded and is only
+    /// removed after the page asked. Data the user had kept is kept again.
     /// </summary>
-    private async Task<ComponentResult> UndoAsync(InstalledComponent target, InstalledComponent? record)
+    private async Task<ComponentResult> UndoAsync(IReadOnlyList<(string Package, bool KeepData)> added, InstalledComponent? record)
     {
-        var had = (record?.Apps ?? []).Select(a => a.Package).ToHashSet();
-        var left = await UninstallAsync(target.Apps.Where(a => a.Added && !had.Contains(a.Package)));
-        if (left is null || left.Count > 0)
+        var left = await UninstallAsync(added);
+        if (left is null)
         {
-            return new ComponentResult(ComponentFailure.HalfInstalled, left ?? [.. target.Apps.Where(a => a.Added).Select(a => a.Package)]);
+            return new ComponentResult(ComponentFailure.HalfInstalled, [.. added.Select(a => a.Package)]);
         }
 
-        return TrySave(State with { Unfinished = null })
-            ? new ComponentResult(ComponentFailure.NotInstalled)
-            : new ComponentResult(ComponentFailure.Disk);
+        var before = (record?.Apps ?? []).Select(a => a.Package).ToHashSet();
+        var gone = added.Select(a => a.Package).Except(left).ToHashSet();
+        var open = State.Unfinished!;
+        var stay = open.Apps.Where(a => !gone.Contains(a.Package)).ToList();
+        var orphans = stay.Where(a => a.Added && !before.Contains(a.Package)).Select(a => a.Package).ToList();
+        if (!TrySave(State with { Unfinished = orphans.Count == 0 ? null : open with { Apps = stay } }))
+        {
+            return new ComponentResult(ComponentFailure.Disk);
+        }
+
+        return orphans.Count == 0 ? new ComponentResult(ComponentFailure.NotInstalled) : new ComponentResult(ComponentFailure.HalfInstalled, orphans);
     }
 
     /// <summary>
@@ -374,16 +417,20 @@ public sealed class ComponentService(ComponentOptions options, UpdateHttp http, 
             return new ComponentResult(ComponentFailure.None);
         }
 
-        var left = await UninstallAsync(apps);
+        var left = await UninstallAsync([.. apps.Select(a => (a.Package, KeepData: false))]);
         if (left is null || left.Count > 0)
         {
             return new ComponentResult(ComponentFailure.HalfRemoved, left ?? [.. apps.Select(a => a.Package)]);
         }
 
+        // An app that stays for another component is that one's to remove from now on.
+        var brought = State.Installed.Append(State.Unfinished).OfType<InstalledComponent>().Where(c => c.Id == id)
+            .SelectMany(c => c.Apps).Where(a => a.Added).Select(a => a.Package).ToHashSet();
+        InstalledComponent TakeOver(InstalledComponent c) => c with { Apps = [.. c.Apps.Select(a => brought.Contains(a.Package) ? a with { Added = true } : a)] };
         return TrySave(State with
         {
-            Installed = [.. State.Installed.Where(c => c.Id != id)],
-            Unfinished = State.Unfinished?.Id == id ? null : State.Unfinished,
+            Installed = [.. State.Installed.Where(c => c.Id != id).Select(TakeOver)],
+            Unfinished = State.Unfinished?.Id == id ? null : State.Unfinished is { } u ? TakeOver(u) : null,
         })
             ? new ComponentResult(ComponentFailure.None)
             : new ComponentResult(ComponentFailure.Disk);
@@ -410,7 +457,7 @@ public sealed class ComponentService(ComponentOptions options, UpdateHttp http, 
     }
 
     /// <summary>Uninstalls those that are there; the ones still there afterwards, or null when sysd does not say.</summary>
-    private async Task<IReadOnlyList<string>?> UninstallAsync(IEnumerable<ComponentApp> apps)
+    private async Task<IReadOnlyList<string>?> UninstallAsync(IEnumerable<(string Package, bool KeepData)> apps)
     {
         if (await InstalledAsync() is not { IsOk: true, Value: { } there })
         {
@@ -420,7 +467,7 @@ public sealed class ComponentService(ComponentOptions options, UpdateHttp http, 
         var left = new List<string>();
         foreach (var app in apps.Where(a => there.Contains(a.Package)).Reverse())
         {
-            var r = await sysd.UninstallPackageAsync(app.Package, keepData: false);
+            var r = await sysd.UninstallPackageAsync(app.Package, app.KeepData);
             if (!r.IsOk && r.ErrorCode != SysdErrorCode.NotInstalled)
             {
                 left.Add(app.Package);

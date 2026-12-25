@@ -28,6 +28,7 @@ public sealed record LicenceLink(string Name, Uri Address);
 public sealed class ComponentItem : ObservableObject
 {
     private bool _isWorking;
+    private bool _isEnabled = true;
     private bool _isDownloading;
     private double _progress;
     private string _progressText = string.Empty;
@@ -90,6 +91,13 @@ public sealed class ComponentItem : ObservableObject
                 OnPropertyChanged(nameof(ShowsDiscard));
             }
         }
+    }
+
+    /// <summary>Its buttons can be used: nothing runs, for this component or another.</summary>
+    public bool IsEnabled
+    {
+        get => _isEnabled;
+        internal set => SetProperty(ref _isEnabled, value);
     }
 
     /// <summary>The download runs and can be stopped.</summary>
@@ -184,17 +192,18 @@ public sealed class ComponentsViewModel(ComponentService components, ServiceConn
             return;
         }
 
-        await RefreshAsync();
-        if (!isOffered)
-        {
-            return;
-        }
-
+        // From here, so that nothing starts beside it: sysd may take seconds to answer.
         IsLoading = true;
         using var stop = new CancellationTokenSource();
         _stop = stop;
         try
         {
+            await RefreshAsync();
+            if (!isOffered)
+            {
+                return;
+            }
+
             var r = await components.LoadAsync(stop.Token);
             _catalogue = r.Catalogue;
             LeftOutText = r.Catalogue is { Refused.Count: > 0 and var n } ? strings.Format("ComponentsLeftOut", n) : string.Empty;
@@ -246,6 +255,7 @@ public sealed class ComponentsViewModel(ComponentService components, ServiceConn
         try
         {
             var r = await components.InstallAsync(package, Tell, stop.Token);
+            _stop = null;
             await EndAsync(item);
             if (r.Failure != ComponentFailure.None)
             {
@@ -255,33 +265,52 @@ public sealed class ComponentsViewModel(ComponentService components, ServiceConn
         catch (OperationCanceledException)
         {
             // The user stopped the download, or left the page; what arrived is kept.
+            _stop = null;
             await EndAsync(item);
         }
         finally
         {
+            // Also after an error nobody expected, the page must not stay locked.
             _stop = null;
+            Release(item);
         }
     }
 
-    /// <summary>What to ask before <see cref="RemoveAsync"/>: which apps go, with their data.</summary>
-    public string RemovalText(ComponentItem item) => components.AppsToRemove(item.Id) is { Count: > 0 } apps
-        ? strings.Format("ComponentsRemoveMessage", string.Join(", ", apps.Select(a => Ltr(a.Package))))
-        : strings.Get("ComponentsRemoveNoApps");
-
-    public async Task RemoveAsync(ComponentItem item)
+    /// <summary>
+    /// Removes a component after <paramref name="confirm"/> said yes to the
+    /// text that names the apps that go. Nothing else can start while it asks:
+    /// an install's dialog would open over the question.
+    /// </summary>
+    public async Task RemoveAsync(ComponentItem item, Func<string, Task<bool>> confirm)
     {
         if (!Begin(item))
         {
             return;
         }
 
-        var r = await components.RemoveAsync(item.Id);
-        await EndAsync(item);
-        if (r.Failure != ComponentFailure.None)
+        try
         {
-            Notice = Explain("ComponentsRemoveFailed", r, item.Name);
+            if (!await confirm(RemovalText(item)))
+            {
+                return;
+            }
+
+            var r = await components.RemoveAsync(item.Id);
+            await EndAsync(item);
+            if (r.Failure != ComponentFailure.None)
+            {
+                Notice = Explain("ComponentsRemoveFailed", r, item.Name);
+            }
+        }
+        finally
+        {
+            Release(item);
         }
     }
+
+    private string RemovalText(ComponentItem item) => components.AppsToRemove(item.Id) is { Count: > 0 } apps
+        ? strings.Format("ComponentsRemoveMessage", string.Join(", ", apps.Select(a => Ltr(a.Package))))
+        : strings.Get("ComponentsRemoveNoApps");
 
     /// <summary>Deletes the kept part of a download.</summary>
     public async Task DiscardAsync(ComponentItem item)
@@ -307,14 +336,29 @@ public sealed class ComponentsViewModel(ComponentService components, ServiceConn
         Notice = null;
         item.ProgressText = string.Empty;
         item.IsWorking = true;
+        foreach (var i in Items)
+        {
+            i.IsEnabled = false;
+        }
+
         return true;
     }
 
     private async Task EndAsync(ComponentItem item)
     {
+        await RefreshAsync();
+        Release(item);
+    }
+
+    private void Release(ComponentItem item)
+    {
         item.IsWorking = false;
         item.IsDownloading = false;
-        await RefreshAsync();
+        foreach (var i in Items)
+        {
+            i.IsEnabled = true;
+        }
+
         _isWorking = false;
     }
 

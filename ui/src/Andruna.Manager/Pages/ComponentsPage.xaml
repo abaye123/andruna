@@ -60,13 +60,13 @@
                                     <TextBlock Text="{x:Bind ProgressText, Mode=OneWay}" TextReadingOrder="UseFlowDirection" />
                                 </StackPanel>
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <Button Style="{StaticResource AccentButtonStyle}" Content="{x:Bind ActionText}" Tag="{x:Bind}" Click="OnInstallClick"
+                                    <Button Style="{StaticResource AccentButtonStyle}" Content="{x:Bind ActionText}" Tag="{x:Bind}" IsEnabled="{x:Bind IsEnabled, Mode=OneWay}" Click="OnInstallClick"
                                             Visibility="{x:Bind local:Ui.Visible(ShowsAction), Mode=OneWay}" />
                                     <Button Content="{l:Str Key=DialogCancel}" Click="OnCancelClick"
                                             Visibility="{x:Bind local:Ui.Visible(IsDownloading), Mode=OneWay}" />
-                                    <Button Content="{l:Str Key=ComponentsDiscard}" Tag="{x:Bind}" Click="OnDiscardClick"
+                                    <Button Content="{l:Str Key=ComponentsDiscard}" Tag="{x:Bind}" IsEnabled="{x:Bind IsEnabled, Mode=OneWay}" Click="OnDiscardClick"
                                             Visibility="{x:Bind local:Ui.Visible(ShowsDiscard), Mode=OneWay}" />
-                                    <Button Content="{l:Str Key=ComponentsRemove}" Tag="{x:Bind}" Click="OnRemoveClick"
+                                    <Button Content="{l:Str Key=ComponentsRemove}" Tag="{x:Bind}" IsEnabled="{x:Bind IsEnabled, Mode=OneWay}" Click="OnRemoveClick"
                                             Visibility="{x:Bind local:Ui.Visible(ShowsRemove), Mode=OneWay}" />
                                 </StackPanel>
                             </StackPanel>
