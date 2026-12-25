@@ -196,6 +196,7 @@ fn a_share_has_a_size_and_the_user_is_told_when_it_is_more() {
     assert!(send(&s, &c, 4, 10));
     s.abandon(&c, 4);
     assert_eq!(told.lock().unwrap().len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -222,6 +223,7 @@ fn shares_together_have_a_size_and_the_oldest_make_room() {
     );
     assert_eq!(most(&c), None);
     assert_eq!(*told.lock().unwrap(), [Refused::TooLarge]);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// Notes the bytes that count while the sheet is open.
@@ -250,6 +252,7 @@ fn files_in_an_open_sheet_count() {
     s.show(&c, 1, "", "");
     assert_eq!(*seen.lock().unwrap(), [90]);
     assert_eq!((s.state().showing, bytes(&dir)), (0, 0));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -276,6 +279,7 @@ fn a_share_leaves_room_on_the_drive() {
     // Not known is not enough.
     s.hooks.free = |_| Err(std::io::Error::other("the drive is gone"));
     assert!(s.write(&c, 5, "a.bin", "").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
