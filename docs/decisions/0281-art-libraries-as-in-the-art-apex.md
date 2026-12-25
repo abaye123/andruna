@@ -1,6 +1,6 @@
 # 0281 - ART's libraries are split as in Android's ART APEX
 
-**Status:** proposed, 2026-12-24.
+**Status:** accepted, 2026-12-25.
 
 ## Context
 On Android the ART APEX has `libartpalette.so`, `libartbase.so`,

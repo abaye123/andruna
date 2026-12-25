@@ -908,13 +908,15 @@ fn closed_compositors_leave_no_handles() {
     assert!(grown < 8, "handles per compositor: {seen:?}");
 }
 
-/// What an activity's end of its channel got, focus changes and keys;
+/// What an activity's end of its channel got: focus changes, keys and touches;
 /// [`got`] finishes them.
 #[derive(Debug, PartialEq)]
 enum Got {
     Focus(bool),
     /// The action, the code and whether it is canceled.
     Key(i32, i32, bool),
+    /// The action.
+    Motion(i32),
 }
 
 fn got(app: &andruna_seqpacket::SeqPacket) -> Vec<Got> {
@@ -932,6 +934,10 @@ fn got(app: &andruna_seqpacket::SeqPacket) -> Vec<Got> {
                     body.key_code,
                     body.flags & key::FLAG_CANCELED != 0,
                 ));
+                seq
+            }
+            Message::Motion { seq, head, .. } => {
+                all.push(Got::Motion(head.action));
                 seq
             }
             _ => continue,
@@ -1027,6 +1033,75 @@ fn keys_wait_for_the_window_that_gets_the_focus() {
     std::thread::sleep(Duration::from_millis(5500));
     c.focus_input_channel(w, Some(1)).unwrap();
     assert_eq!(got(&home), [Got::Focus(false), Got::Focus(true)]);
+    c.close(w).unwrap();
+}
+
+/// The pointer goes where the focus is: a press right after an activity was
+/// left is for the one below, though the window of the one that ends is still
+/// there. A gesture stays with the window it started in.
+#[test]
+fn a_press_is_for_the_window_that_has_the_focus() {
+    use andruna_compositor::android::motion::{ACTION_DOWN, ACTION_MOVE, ACTION_UP};
+    use andruna_compositor::drive::{Contact, Point, Step};
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna pointer focus test".into(),
+            client_size: Some(Size::new(400, 300)),
+            no_activate: true,
+            ..Default::default()
+        })
+        .expect("window");
+    config_of(&rx, w).expect("configuration");
+    let touch = |x: f32, down| {
+        let at = Point::app(x, 100.0);
+        let contacts = vec![Contact { id: 0, at, down }];
+        c.drive(w, Step::Touch(contacts)).unwrap();
+    };
+    let tap = || {
+        touch(100.0, true);
+        touch(100.0, false);
+    };
+    let motions = |app: &andruna_seqpacket::SeqPacket| -> Vec<i32> {
+        got(app)
+            .into_iter()
+            .filter_map(|g| match g {
+                Got::Motion(action) => Some(action),
+                _ => None,
+            })
+            .collect()
+    };
+    let whole = [ACTION_DOWN, ACTION_UP];
+
+    let home = c.create_input_channel(w, Some(1)).unwrap();
+    c.focus_input_channel(w, Some(1)).unwrap();
+    tap();
+    assert_eq!(motions(&home), whole);
+
+    // The finger is down while another activity opens.
+    touch(100.0, true);
+    c.focus_input_channel(w, None).unwrap();
+    let page = c.create_input_channel(w, Some(2)).unwrap();
+    c.focus_input_channel(w, Some(2)).unwrap();
+    touch(150.0, true);
+    touch(150.0, false);
+    assert_eq!(motions(&home), [ACTION_DOWN, ACTION_MOVE, ACTION_UP]);
+    assert_eq!(motions(&page), []);
+    tap();
+    assert_eq!(motions(&page), whole);
+    assert_eq!(motions(&home), []);
+
+    // It is left; its window has not gone yet.
+    c.focus_input_channel(w, None).unwrap();
+    c.focus_input_channel(w, Some(1)).unwrap();
+    tap();
+    assert_eq!(motions(&home), whole);
+    assert_eq!(motions(&page), []);
+    // Nor do the presses after it wait for that.
+    drop(page);
+    tap();
+    assert_eq!(motions(&home), whole);
     c.close(w).unwrap();
 }
 

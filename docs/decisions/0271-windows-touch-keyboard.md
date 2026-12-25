@@ -1,6 +1,6 @@
 # 0271 - Windows' touch keyboard for an app's text fields
 
-**Status:** proposed.
+**Status:** accepted, 2026-12-25.
 
 ## Context
 

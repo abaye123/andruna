@@ -1,6 +1,6 @@
 # 0285 - Speech recognition by installed apps
 
-**Status:** proposed, 2026-12-25.
+**Status:** accepted, 2026-12-25.
 
 ## Context
 Apps have speech recognised with `SpeechRecognizer`, which the system

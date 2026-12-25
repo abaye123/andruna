@@ -2723,6 +2723,27 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   at the bounds the app asked for. (java/services
   ActivityTaskManagerService.java)
 
+## Extra components (ADR 0286)
+
+- **A download stops when the page is left** - it is kept and goes on when the
+  user chooses Continue. Proper: it runs for the life of the manager, as an
+  update does, and the page shows it. (ui/src/Andruna.Manager/Pages/ComponentsPage.xaml.cs)
+- **The manager knows one of Google's certificates** - it refuses Google's
+  package names and that certificate; the check for any certificate that
+  names Google is only in the packaging tool, since sysd reports a signer's
+  hash and not its name. Proper: InspectPackage gives the certificate's
+  subject. (ui/src/Andruna.Manager.Core/Components/ComponentCatalogue.cs)
+- **An update is not undone** - when a later app of the package is refused, an
+  app that was already updated keeps the new version. Proper: one install
+  session over several apps in sysd, committed together.
+  (ui/src/Andruna.Manager.Core/Components/ComponentService.cs)
+- **No step for the default recogniser** - there is no setting to choose one
+  (ADR 0285); with two installed, the first stays. Proper: the setting, then a
+  step for it.
+- **Updates of components are seen only on the page** - nothing asks for the
+  list by itself. Proper, if wanted: a check with the updater's, which the
+  user can turn off.
+
 ## Google services
 
 - **Kept data of another build** - when the user uninstalls Google's own

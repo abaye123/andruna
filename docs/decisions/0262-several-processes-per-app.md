@@ -1,6 +1,6 @@
 # 0262 - Several processes per app
 
-**Status:** proposed, until the maintainer's review. Supporting
+**Status:** accepted, 2026-12-25. Supporting
 `android:process` is the maintainer's wish, and the points that were open are
 decided (2026-12-24, below). Built so far: the keys (stage 2) and the
 processes of services, receivers, providers and jobs (stage 3), of

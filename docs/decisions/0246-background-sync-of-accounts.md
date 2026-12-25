@@ -1,6 +1,6 @@
 # 0246 - Background sync of accounts
 
-**Status:** proposed, 2026-12-23 (the maintainer decided on 2026-12-22 that
+**Status:** accepted, 2026-12-25 (the maintainer decided on 2026-12-22 that
 a sync runs only while Andruna runs).
 
 ## Context

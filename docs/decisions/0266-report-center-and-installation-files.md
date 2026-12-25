@@ -1,6 +1,6 @@
 # 0266 - A report center, replies, and installation files with a report
 
-**Status:** proposed. The maintainer decided on 2026-12-24 what is listed
+**Status:** accepted, 2026-12-25. The maintainer decided on 2026-12-24 what is listed
 first; the design below is for his review. The bucket is not turned on
 before he has settled copyright and price ("Open").
 
@@ -85,6 +85,27 @@ that app. While pictures were sent the page only said "sending".
   attributes: no HTML, no direction-changing characters, a link shows its
   whole address (hosts in their ASCII form) before the browser opens it, and
   a picture is loaded only by a click.
+- **What strangers write on GitHub is not shown** (added 2026-12-25). After
+  the first release a stranger answered a report with a false "fix": a
+  command to paste, which would have run a harmful program. People trust what
+  they read inside the program. Only texts of developers (owner, member,
+  collaborator) and those sent through the program are passed on. Of all
+  others, contributors with merged pull requests too, the worker replaces
+  title, text and name with fixed ones, which also protects the released
+  version. The comment keeps its place, so counts, pages and "new" stay right.
+  The manager does not show such a text either if a service sends it, and
+  joins such comments into one line with their number.
+- **Texts sent through the program are anybody's too.** Their links are broken
+  when they are posted. Since the maintainer's account posts them, on GitHub
+  advice in them would look like his. The worker refuses a reply that asks to
+  run a command or to download a program. A report is not refused, since a
+  real reporter would lose it: its description is replaced by a note, or only
+  an address in it is left out. The rules are those of the check of comments
+  on GitHub, tested with the same examples. They can be evaded, and crash and
+  log text is not checked, so each issue also has a standing
+  warning that developers never ask for that: from the worker for the released
+  version, and from the manager in the user's language. Links work only in a
+  developer's text.
 - What the user sent and follows is in `diagnostics\my-reports.json` on the
   PC only. Reports sent before this were not remembered: the user finds one
   by its number and marks it.
@@ -104,6 +125,11 @@ that app. While pictures were sent the page only said "sending".
   and links no two reports.
 
 ## Rejected
+- Only filtering strangers' texts by commands or addresses: a list of bad words is
+  easily evaded, and what passes it looks approved.
+- Replies that wait for the maintainer's approval.
+- Leaving strangers' comments out of the answer: counts, pages and the marks
+  of what is new would no longer agree with GitHub.
 - GitHub sign-in in the manager: users have no account, and a token on the PC
   is one more secret.
 - Asking for the followed numbers: it tells the service what each user
@@ -118,6 +144,9 @@ that app. While pictures were sent the page only said "sending".
 - An issue and its replies reach users about 2 minutes late.
 - Anyone with the shipped key can fill the day's quota; then reports are
   filed without files.
+- A useful answer of a stranger is seen only on GitHub, until a developer
+  quotes it. It still counts as news of a followed report, since GitHub's list
+  gives only the number of comments.
 
 ## Open (the maintainer)
 - May he receive copies of commercial apps? A legal question that this

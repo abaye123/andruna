@@ -1,6 +1,6 @@
 # 0267 - Apps read, list and join Wi-Fi networks
 
-**Status:** proposed, 2026-12-24; amends ADR 0124 (redacted names, no scans,
+**Status:** accepted, 2026-12-25; amends ADR 0124 (redacted names, no scans,
 unknown state)
 
 ## Context

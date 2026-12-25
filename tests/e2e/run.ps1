@@ -813,7 +813,10 @@ try {
             # The uninstaller runs from a copy in %TEMP%; wait for it to finish.
             $deadline = (Get-Date).AddSeconds(120)
             while ((Test-Path $InstallDir) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
-            if (Test-Path $InstallDir) { throw "$InstallDir is still there" }
+            if (Test-Path $InstallDir) {
+                $left = @(Get-ChildItem $InstallDir -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 5 -ExpandProperty FullName)
+                throw "$InstallDir is still there, with: $($left -join ', ')"
+            }
             if ($BlockScriptsForUninstall) { 'install folder removed, with scripts blocked by policy' } else { 'install folder removed' }
         }
     }

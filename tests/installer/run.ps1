@@ -260,12 +260,23 @@ try {
         Copy-Item "$env:SystemRoot\System32\PING.EXE" (Join-Path $Install 'waiter.exe')
         $waiter = Start-Process (Join-Path $Install 'waiter.exe') -ArgumentList '-n 120 127.0.0.1' -WindowStyle Hidden -PassThru
 
-        $p = Start-Process (Join-Path $Install 'Uninstall Andruna.exe') -ArgumentList '/S' -PassThru
-        $null = $p.Handle
-        $p.WaitForExit(60000) | Out-Null
+        # A file that another program (a virus scanner) holds until the
+        # folder is being removed: the others are gone by then.
+        $lib = Join-Path $Install 'art\lib64\libart.so'
+        Assert (Test-Path $lib) 'has a file that nobody holds'
+        $held = [IO.File]::Open((Join-Path $Install 'version.txt'), 'Open', 'Read', 'Read')
+        try {
+            $p = Start-Process (Join-Path $Install 'Uninstall Andruna.exe') -ArgumentList '/S' -PassThru
+            $null = $p.Handle
+            $p.WaitForExit(60000) | Out-Null
+            for ($i = 0; $i -lt 600 -and (Test-Path $lib); $i++) { Start-Sleep -Milliseconds 100 }
+            Assert (-not (Test-Path $lib)) 'removes the file that nobody holds'
+            Start-Sleep -Seconds 1
+        }
+        finally { $held.Dispose() }
         # The uninstaller runs from a copy in %TEMP%; wait for it to finish.
         for ($i = 0; $i -lt 240 -and (Test-Path $Install); $i++) { Start-Sleep -Milliseconds 500 }
-        Assert (-not (Test-Path $Install)) 'removes the install folder'
+        Assert (-not (Test-Path $Install)) 'removes the install folder, with the file that was held for a moment'
         Assert ($waiter.HasExited) 'ends the program that ran from it'
         Assert (-not (Test-Path "$UninstallRoot\$AppEntry")) "removes the app's Installed apps entry"
         Assert (-not (Test-Path "HKCU:\Software\Classes\$Scheme")) "removes the app's link scheme"

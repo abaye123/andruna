@@ -1,6 +1,6 @@
 # 0263 - An encrypted backup of one app's data, and its restore
 
-**Status:** proposed. Decided by the maintainer: on the app's page the user
+**Status:** accepted, 2026-12-25. Decided by the maintainer: on the app's page the user
 saves one app's data to a file and restores it, also on another PC; the file
 is always encrypted with a typed password, and there is no recovery of it.
 

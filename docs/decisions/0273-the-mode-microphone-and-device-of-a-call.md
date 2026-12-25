@@ -1,6 +1,6 @@
 # 0273 - The mode, the microphone and the device of a call
 
-**Status:** proposed, 2026-12-23. Amends ADR 0115.
+**Status:** accepted, 2026-12-25. Amends ADR 0115.
 
 ## Context
 Calling apps set three things on `AudioManager`: the audio mode, the

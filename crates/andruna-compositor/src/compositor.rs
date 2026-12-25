@@ -1052,11 +1052,14 @@ struct Win {
     /// The window's `InputChannel` (ADR 0053); takes key, motion and focus
     /// events from the window channel when set.
     ///
-    /// One for each activity in the window, the newest last. That one gets
-    /// the pointer; [`KeysTo`] says which one has the focus and the keys.
+    /// One for each activity in the window, the newest last. [`KeysTo`] says
+    /// which one has the focus and the keys, and where a gesture starts.
     /// When an activity's end closes (its window is gone), its channel goes.
     main_channels: Vec<MainChannel>,
     keys_to: KeysTo,
+    /// The main channel the last gesture started in, where it stays
+    /// ([`pointer_channel`]).
+    pointer_to: Option<u64>,
     /// Where each key that is down went: its release goes there too.
     keys_down: Vec<KeyDown>,
     /// Wakes the compositor thread when the app sends on the channel.
@@ -2551,6 +2554,7 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 composition_over: false,
                 publisher: None,
                 main_channels: Vec::new(),
+                pointer_to: None,
                 keys_to: KeysTo::Newest,
                 keys_down: Vec::new(),
                 watch: None,
@@ -3331,6 +3335,27 @@ fn key_channel(w: &mut Win) -> Option<&mut crate::input_channel::InputChannelPub
         KeysTo::Newest => w.main_channels.last_mut(),
         KeysTo::Nobody => None,
         KeysTo::Channel(id) => w.main_channels.iter_mut().find(|c| c.id == Some(id)),
+    };
+    c.map(|c| &mut *c.publisher)
+}
+
+/// The main channel a pointer event is for: a gesture starts in the window
+/// that has the focus and stays there. One that was left can still have the
+/// newest channel, until the app removes its window, but takes no more
+/// presses. While nobody has the focus, the newest gets it.
+fn pointer_channel<'a>(
+    w: &'a mut Win,
+    m: &crate::input::MotionEvent,
+) -> Option<&'a mut crate::input_channel::InputChannelPublisher> {
+    if crate::child_input::starts_gesture(m) {
+        w.pointer_to = match w.keys_to {
+            KeysTo::Channel(id) if w.main_channels.iter().any(|c| c.id == Some(id)) => Some(id),
+            _ => w.main_channels.last().and_then(|c| c.id),
+        };
+    }
+    let c = match w.pointer_to {
+        Some(id) => w.main_channels.iter_mut().find(|c| c.id == Some(id)),
+        None => w.main_channels.last_mut(),
     };
     c.map(|c| &mut *c.publisher)
 }
@@ -4178,10 +4203,8 @@ fn deliver_main(s: &State, w: &mut Win, event: InputEvent) {
                 },
             );
         } else {
-            // The pointer is for the newest activity's window; the focus and
-            // the keys for the one that has them.
-            let c = match event {
-                InputEvent::Motion(_) => w.main_channels.last_mut().map(|c| &mut *c.publisher),
+            let c = match &event {
+                InputEvent::Motion(m) => pointer_channel(w, m),
                 _ => key_channel(w),
             };
             // A full or closed channel drops the event, as Android's

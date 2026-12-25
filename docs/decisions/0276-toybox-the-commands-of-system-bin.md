@@ -1,6 +1,6 @@
 # 0276 - toybox: Android's commands in /system/bin
 
-**Status:** proposed, 2026-12-24. Completes the `/system/bin` part of
+**Status:** accepted, 2026-12-25. Completes the `/system/bin` part of
 [ADR 0225](0225-child-processes.md) and
 [ADR 0226](0226-mksh-as-the-guest-shell.md).
 

@@ -1,6 +1,6 @@
 # 0278 - HardwareBuffer, ImageReader and ImageWriter on buffer queues
 
-**Status:** proposed, 2026-12-24
+**Status:** accepted, 2026-12-25
 
 ## Context
 Graphic buffers were Direct3D 11 textures only (ADR 0062, ADR 0072), so

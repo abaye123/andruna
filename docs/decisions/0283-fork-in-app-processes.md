@@ -1,6 +1,6 @@
 # 0283 - fork in app processes
 
-**Status:** proposed, 2026-12-24. Would confirm the part of
+**Status:** accepted, 2026-12-25. Confirms the part of
 [ADR 0225](0225-child-processes.md) that has `fork` fail with `ENOSYS`, and
 corrects its reason.
 

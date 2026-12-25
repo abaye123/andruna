@@ -1,6 +1,6 @@
 # 0268 - Apps find, pair and talk with classic Bluetooth devices
 
-**Status:** proposed, 2026-12-24; amends ADR 0135 (classic discovery,
+**Status:** accepted, 2026-12-25; amends ADR 0135 (classic discovery,
 sockets, pairing, services, the audio profiles' state)
 
 ## Context
