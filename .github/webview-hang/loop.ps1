@@ -42,9 +42,11 @@ function Invoke-Bin([string]$exe) {
     $log = Join-Path $Out 'last.txt'
     $sw = [Diagnostics.Stopwatch]::StartNew()
     Push-Location $dir
-    & $exe *> $log
+    if ($dir -like '*andruna-webview') { & $exe --show-output *> $log } else { & $exe *> $log }
     $code = $LASTEXITCODE
     Pop-Location
+    $freed = @(Select-String -Path $log -Pattern 'its wait was ended' -SimpleMatch)
+    if ($name -notlike 'start_wait-*') { $script:freed += $freed.Count; $freed | ForEach-Object { "FREED $name $($_.Line)" } }
     $script:times += "$name=$([math]::Round($sw.Elapsed.TotalSeconds,1)) "
     if ($code -ne 0) {
         "FAIL $name exit $code after $([int]$sw.Elapsed.TotalSeconds) s"
@@ -57,7 +59,7 @@ function Invoke-Bin([string]$exe) {
 }
 
 $end = (Get-Date).AddMinutes($Minutes)
-$bad = 0; $round = 0
+$bad = 0; $round = 0; $freed = 0
 while ((Get-Date) -lt $end) {
     $round++
     $times = ''
@@ -69,6 +71,6 @@ while ((Get-Date) -lt $end) {
 New-Item $stop | Out-Null
 $busy | ForEach-Object { Stop-Process -Id $_.Id }
 $watch.WaitForExit(120000) | Out-Null
-"TOTAL $Mode load $Load rounds $round bad $bad"
+"TOTAL $Mode load $Load rounds $round bad $bad freed $freed"
 if (Test-Path (Join-Path $Out 'hangs.txt')) { Get-Content (Join-Path $Out 'hangs.txt') }
 exit 0

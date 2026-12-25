@@ -14,6 +14,8 @@ permissions:
   actions: read
 env:
   CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
 jobs:
   analyze:
     if: inputs.analyze != '[]'
@@ -47,8 +49,8 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.matrix) }}
     name: ${{ matrix.name }}
-    runs-on: windows-11-arm
-    timeout-minutes: 50
+    runs-on: ${{ matrix.runner || 'windows-11-arm' }}
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
@@ -77,6 +79,14 @@ jobs:
           path: C:\tools\llvm-mingw
           key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
       - run: cargo xtask toolchain
+      - name: Without the workaround
+        if: matrix.nofix
+        run: |
+          $f = 'crates/andruna-webview/src/ui.rs'
+          $s = Get-Content $f -Raw
+          $n = $s.Replace('crate::start_wait::watch();', '')
+          if ($n -ceq $s) { throw 'nothing replaced' }
+          Set-Content $f $n -NoNewline
       # An environment variable or a browser argument to try.
       - name: Variant
         if: matrix.env || matrix.arg
@@ -94,9 +104,9 @@ jobs:
           Set-Content $f $n -NoNewline
           git diff
       - name: Build
-        run: cargo test --workspace --no-run --target aarch64-pc-windows-gnullvm
+        run: cargo test --workspace --no-run --target ${{ matrix.target || 'aarch64-pc-windows-gnullvm' }}
       - name: Repeat
-        run: ./.github/webview-hang/loop.ps1 -Mode ${{ matrix.mode }} -Load ${{ matrix.load }} -Minutes ${{ matrix.minutes }} -Out "$env:RUNNER_TEMP\hang" -Target aarch64-pc-windows-gnullvm -Rescue "${{ matrix.rescue }}"
+        run: ./.github/webview-hang/loop.ps1 -Mode ${{ matrix.mode }} -Load ${{ matrix.load }} -Minutes ${{ matrix.minutes }} -Out "$env:RUNNER_TEMP\hang" -Target ${{ matrix.target || 'aarch64-pc-windows-gnullvm' }} -Rescue "${{ matrix.rescue }}"
         env:
           ANDRUNA_REQUIRE_LLVM_MINGW: "1"
       - uses: actions/upload-artifact@v4
