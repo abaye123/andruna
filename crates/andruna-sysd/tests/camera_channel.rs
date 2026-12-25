@@ -322,7 +322,10 @@ fn cameras_go_through_the_check() {
     }
     let h = open(synthetic.id, 320, 240).unwrap();
     blocked.store(true, Ordering::SeqCst);
-    assert_eq!(start(h), -1);
+    // Refused (EPERM), or ended as if unplugged (ENODEV) when the camera's
+    // own thread sees first that the app is not in use.
+    let refused = start(h);
+    assert!([-1, -19].contains(&refused), "started: {refused}");
     // Nobody is asked for an app that is not in use.
     let before = asked.load(Ordering::SeqCst);
     assert_eq!(open(synthetic.id, 320, 240).err(), Some(-1));
