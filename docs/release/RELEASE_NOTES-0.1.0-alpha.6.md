@@ -1,5 +1,8 @@
 # Andruna 0.1.0-alpha.6: release notes
 
+Released on 2026-12-25. Contents are from main at `64484c97`; the installer was
+built and signed from the same sources.
+
 This is the last alpha before the beta.
 
 **Coming from 0.1.0-alpha.4 or alpha.5:** Andruna offers this version itself
