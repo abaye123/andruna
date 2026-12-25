@@ -13,6 +13,7 @@ Plain JavaScript (an ES module), no framework, no dependencies.
 | `src/pictures.js` | Pure functions of a report's pictures (ADR 0261): what a picture may be, its name, the issue text |
 | `src/files.js`, `src/upload.js` | The installation files of a report (ADR 0266): pure functions, and the upload with a ticket |
 | `src/reader.js`, `src/replies.js`, `src/shape.js`, `src/center.js` | The report center (ADR 0266): pure functions of reading issues and of replies, and their endpoints |
+| `src/advice.js` | Finds text that asks to run a command or to download a program; the rules of `.github/comment-guard/guard.py` |
 | `src/notes.js` | The texts of the worker's own that users read in the report center, in English and Hebrew |
 | `src/reads.js` | Reading GitHub for the report center, once for everybody, inside a Durable Object |
 | `src/ledger.js` | The Durable Object that counts, and remembers uploads and what was posted |
@@ -64,6 +65,16 @@ however often it is sent: the ledger keeps its answer for 7 days and gives it
 again (200). When GitHub's answer was lost, the next try first looks for the
 issue or comment, and answers 502 without filing while GitHub does not say.
 Without the two fields, or without the ledger, each request is a report.
+
+**Advice to run or download something is not posted** (`src/advice.js`). The
+worker writes as the maintainer's account, so on GitHub it would look like
+his. A report is never refused for it, because its crash and log would be lost
+too: an address of a program, a file host or a link shortener becomes
+`(address removed)`, and a description that asks to run a command is replaced
+by a fixed note, also in the title. The note tells the reporter to
+describe the problem in a reply. A reply is refused (below). Crash and log text is
+not checked, since logs contain commands; it stands in code blocks. The rules
+are tested with `.github/comment-guard/examples.json`, as the Python ones are.
 
 ## Pictures
 
@@ -245,7 +256,9 @@ made inert like a report's description.
   goes into `comment`. Without proof the reply is posted without the mark.
 - Refused: 403 `not_a_report` (not labeled `from-app`, a pull request, or an
   automatic list) and `locked`; 400 `invalid_<field>`, `text_empty`,
-  `text_too_long`, `request_id_used`; 404 `unknown_issue`; 413; 429
+  `text_too_long`, `text_not_allowed` (it asks to run a command or to
+  download a program; 0.1.0-alpha.6 says that the reply was not sent and keeps
+  the text), `request_id_used`; 404 `unknown_issue`; 413; 429
   `too_many`: 6 an hour per address and issue, 30 an hour and 60 a day per
   address, 60 a day per issue, 500 a day in all; 503 without the ledger.
   A refused reply is not counted there, but every try is: 60 an hour per

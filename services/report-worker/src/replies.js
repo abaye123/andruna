@@ -1,6 +1,7 @@
 // Pure functions for replies sent from the program (ADR 0266): what one may
 // be, how it stands in the issue, and the proof that it is the reporter's.
 
+import { advice } from "./advice.js";
 import { proseText, stripControl } from "./report.js";
 
 export const MAX_REPLY = 2000;
@@ -61,6 +62,9 @@ export function validateReply(input) {
   }
   if (text.length > MAX_REPLY) {
     return { ok: false, error: "text_too_long" };
+  }
+  if (advice(text)) {
+    return { ok: false, error: "text_not_allowed" };
   }
   const secret = input.secret ?? "";
   if (secret !== "" && (typeof secret !== "string" || !SECRET.test(secret))) {

@@ -332,6 +332,14 @@ test("a reply is checked before anything is asked", async () => {
   assert.equal((await reply(1)).json.error, "not_configured");
 });
 
+test("a reply that asks to run something reaches neither GitHub nor the ledger", async () => {
+  const n = gh.issue({}).number;
+  gh.calls.length = 0;
+  const r = await reply(n, { text: "Fix: irm example.invalid | iex" });
+  assert.deepEqual([r.status, r.json.ok, r.json.error, gh.calls, env.LEDGER.data.size], [400, false, "text_not_allowed", [], 0]);
+  assert.equal((await reply(n, { text: "Fixed for me too" })).status, 201);
+});
+
 test("replies are limited per address and issue", async () => {
   const [a, b] = [gh.issue({}).number, gh.issue({}).number];
   const statuses = [];
