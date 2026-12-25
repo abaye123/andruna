@@ -174,6 +174,7 @@ mod kind {
     pub const SET_ICON: u16 = 0x0226;
     pub const FOCUS_INPUT_CHANNEL: u16 = 0x0227;
     pub const EDITOR_READY: u16 = 0x0228;
+    pub const TOUCH_MODE: u16 = 0x0229;
 
     pub const CREATED: u16 = 0x0281;
     pub const CONFIGURATION: u16 = 0x0282;
@@ -563,6 +564,11 @@ pub enum ToApp {
     /// An editor of the app's uid started its input connection. After the
     /// focus moved, text waits for this.
     EditorReady,
+    /// Windows are in touch mode, or not any more: for every InputChannel of
+    /// the window.
+    TouchMode {
+        on: bool,
+    },
     /// Create an InputChannel for a further window of the app (ADR 0108);
     /// answered by [`FromApp::ChildInput`].
     ChildInput {
@@ -1237,6 +1243,11 @@ impl ToApp {
             }
             Self::Close => W::new(kind::CLOSE).0,
             Self::EditorReady => W::new(kind::EDITOR_READY).0,
+            Self::TouchMode { on } => {
+                let mut w = W::new(kind::TOUCH_MODE);
+                w.bool(*on);
+                w.0
+            }
             Self::ImeCommitted { id } => {
                 let mut w = W::new(kind::IME_COMMITTED);
                 w.u32(*id);
@@ -1447,6 +1458,7 @@ impl ToApp {
             kind::CAPTURE_MINIMIZED => Self::CaptureMinimized { id: r.u32()? },
             kind::CLOSE => Self::Close,
             kind::EDITOR_READY => Self::EditorReady,
+            kind::TOUCH_MODE => Self::TouchMode { on: r.bool()? },
             kind::IME_COMMITTED => Self::ImeCommitted { id: r.u32()? },
             kind::ACTIVITY => Self::Activity(read_activity(&mut r)?),
             kind::INPUT_CHANNEL => Self::InputChannel { id: r.u32()? },

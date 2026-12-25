@@ -63,6 +63,11 @@ work in parallel without breaking each other or the product.
   minutes; a farm run takes 45 minutes or more to report the same compile
   error. It also fails when the stage reads a repository file its farm key
   does not list (see [aosp/README.md](aosp/README.md#checking-a-change-before-the-farm)).
+- **A small fix takes the short way; a merge to main takes the full one.**
+  While writing, run the tests the change touches. Push a small fix to
+  `quick/<name>` for the critical tests. Collect the fixes of a round on one
+  branch and run `ci.yml` and `framework.yml` once for all of them, before
+  main (see [the build docs](docs/spec/08-build-test-ci.md#ci)).
 - **Iterate locally with `cargo xtask guest-dev`, merge through the farm.**
   For a change to a guest stage's natives (`guest-dev framework`,
   `guest-dev hwui`, also binder, input, art, tests), to framework.jar's

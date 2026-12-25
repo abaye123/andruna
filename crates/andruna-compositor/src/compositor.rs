@@ -381,6 +381,7 @@ enum Cmd {
     ),
     FocusInputChannel(WindowId, Option<u64>),
     EditorReady(WindowId),
+    TouchMode(WindowId, bool),
     InputMethod(WindowId, ImeEvent),
     CreateChildInput(
         WindowId,
@@ -856,6 +857,13 @@ impl Compositor {
     /// the window that lost the focus.
     pub fn editor_ready(&self, window: WindowId) -> io::Result<()> {
         self.send(Cmd::EditorReady(window))
+    }
+
+    /// Whether windows are in touch mode now, for each of the app's windows
+    /// in this one that has an `InputChannel`, as Android's dispatcher tells
+    /// every window of a change.
+    pub fn set_touch_mode(&self, window: WindowId, on: bool) -> io::Result<()> {
+        self.send(Cmd::TouchMode(window, on))
     }
 
     /// What an input method does to the window's text, as from Windows'
@@ -1688,6 +1696,17 @@ fn command(c: Cmd) {
                 if w.has_focus && !keys_wait(w) {
                     w.editor_late = None;
                     pump_typed(s, w);
+                }
+            });
+        }
+        Cmd::TouchMode(window, on) => {
+            with_window(window, |_, w| {
+                let now = clock::uptime_ns();
+                let main = w.main_channels.iter_mut().map(|c| &mut c.publisher);
+                let children = w.children.iter_mut().map(|c| &mut c.publisher);
+                for p in main.chain(children) {
+                    // A full or closed channel drops it, as other events.
+                    let _ = p.publish_touch_mode(on, now);
                 }
             });
         }

@@ -436,8 +436,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   fails to load): AInputTransferToken and AInputReceiver, ADisplayLuts,
   ANativeService, ANpuManager, and the system's own AActivityManager and
   ADynamicInstrumentationManager (the list that
-  crates/andruna-linker/tests/ndk_symbols.rs checks). The resolver of a
-  given network (`android_res_*`) and socket tags answer ENOSYS.
+  crates/andruna-linker/tests/ndk_symbols.rs checks). Socket tags answer
+  ENOSYS.
   AStorageManager needs a "mount" service with OBB support; without it
   `AStorageManager_new` gives null. AChoreographer and ASurfaceTexture are
   libnativedisplay's exports found through libandroid (p5-native-graphics,
@@ -579,6 +579,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   one more network of that package, suggestions in the system server's
   data; the feature needs a system server restart, as a reboot on Android.
   (WifiService, WifiNetworks, ConnectivityService)
+- **Raw DNS queries are answered from Windows' parsed records** (ADR 0065) -
+  a TXT string is cut at a NUL byte; RRSIG, DNSKEY, NSEC, NSEC3, NULL and a
+  few more types are answered "not implemented"; the thread of a canceled
+  query waits for Windows (at most 256 queries at a time); Windows answers
+  a cached "no such name" as a timeout, so such a query goes to the server
+  again. Proper: `DnsQueryRaw` with `DnsCancelQueryRaw` where Windows has
+  them, this way elsewhere. (crates/andruna-lx/src/sys/dns.rs)
 - **Network service discovery is limited by Windows' DNS-SD API**
   (ADR 0212) - advertising a subtype, a custom host name or addresses, a
   public key or a binary attribute value fails with
@@ -2700,13 +2707,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `DestroyWindow` on a task window takes its picture away, and the system
   server goes on counting the window. Proper: sysd treats it as the user's
   close. (crates/andruna-sysd/src/wm/mod.rs `Event::Destroyed`)
-- **Touch mode reaches the open windows late** - `setInTouchMode` is recorded
-  and new windows start in it, but the other open windows are not told: each
-  changes with its own next key or touch, so a focus highlight may stay in a
-  window below a dialog until then. Proper: a control line from the window
-  service to the compositors (sysd's, and over the window channel those of
-  apps), which publish it with `publish_touch_mode`. (java/services
-  WindowManagerService.java, crates/andruna-compositor/src/input_channel.rs)
 - **`setLaunchBounds` is ignored** - a new window opens at the app's size, not
   at the bounds the app asked for. (java/services
   ActivityTaskManagerService.java)
