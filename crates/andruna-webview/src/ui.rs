@@ -66,15 +66,10 @@ const WAKE_CLASS: PCWSTR = w!("Andruna.WebView.Wake");
 /// fails as it would on a device. The host's own origins ([`url::FILE_ORIGIN`],
 /// [`url::BRIDGE_ORIGIN`]) are never looked up either.
 ///
-/// `--disable-breakpad`: no crash reporter. Every browser process
-/// registers with the crash handler process over its pipe before it runs,
-/// and the browser waits for the handler to start; in a package's
-/// AppContainer, with a security product that holds file opens and process
-/// starts for a scan, the handler's start can stall, and every renderer
-/// then waits for it until the view is reported unresponsive. The handler
-/// only writes minidumps for Microsoft's reporting, which Andruna does not
-/// collect; a failed process is still reported (`processFailed`, with its
-/// exit code and module).
+/// `--disable-breakpad`: Chromium's switch for no crash reporter. WebView2
+/// starts its crash handler all the same, and every browser process
+/// registers with it as it starts; [`crate::start_wait`] is there for those
+/// that wait for it without end.
 pub(crate) const BROWSER_ARGUMENTS: &str = "--host-resolver-rules=\"MAP localhost:80 ~NOTFOUND, \
      MAP localhost:443 ~NOTFOUND, MAP appassets.androidplatform.net ~NOTFOUND, \
      MAP *.andruna.invalid ~NOTFOUND\" --disable-breakpad";
@@ -711,6 +706,7 @@ fn ensure_environment() {
         );
         return;
     };
+    crate::start_wait::watch();
     let options = CoreWebView2EnvironmentOptions::default();
     let language = with_ui(|ui| ui.language.clone()).flatten();
     if let Some(l) = language {
@@ -2852,7 +2848,7 @@ mod tests {
     }
 
     #[test]
-    fn the_crash_reporter_is_off() {
+    fn the_crash_reporter_is_asked_to_stay_off() {
         assert!(BROWSER_ARGUMENTS.ends_with(" --disable-breakpad"));
     }
 
