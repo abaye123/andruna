@@ -17,8 +17,9 @@ usage: python tests/guest_tests.py check
            also when one fails; the output of each goes to
            out/guest-tests/<test>.txt, the logs and pictures of a failed one
            to out/guest-tests/<test>/; exits 1 when one failed
-       python tests/guest_tests.py build [cargo options]
-           builds every test that framework.yml runs, for the next two
+       python tests/guest_tests.py build [--only <tests>] [cargo options]
+           builds every test that framework.yml runs, or the named ones, for
+           the next two
        python tests/guest_tests.py run <shard or tests> --built
            runs those instead of building
        python tests/guest_tests.py one --test <test> [arguments of the test]
@@ -166,6 +167,8 @@ def build(options):
     names = {n for shard in lists["shards"].values() for n in shard}
     for line in code_lines(read(os.path.join(WORKFLOWS, "framework.yml"))):
         names.update(steps(line))
+    if options[:1] == ["--only"]:
+        names, options = chosen(lists, options[1]), options[2:]
     names = sorted(names)
     p = subprocess.run(cargo(names, options, "--no-run", "--message-format=json-render-diagnostics"),
                        cwd=REPO, stdout=subprocess.PIPE, encoding="utf-8")
