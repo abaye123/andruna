@@ -12,6 +12,10 @@ Get-Process andruna-sysd -ErrorAction SilentlyContinue | Stop-Process -Force
 $lib = Join-Path $dir 'art\javalib\arm64'
 if (Test-Path $lib) { Remove-Item -Recurse -Force $lib }
 
+$fixed = (Get-ChildItem fixed -Recurse -Filter libc.so | Select-Object -First 1).FullName
+"fixed libc: $fixed $((Get-FileHash $fixed).Hash), installed $((Get-FileHash (Join-Path $dir 'art\lib64\libc.so')).Hash)"
+Copy-Item $fixed (Join-Path $dir 'art\lib64\libc.so') -Force
+
 if ($Variant -like 'low*') {
     # MemMap::Init: the random start of ART's scan of the low 4 GB, from
     # 1 GB down to 2 MB: and x8, x8, #0x3fffffff becomes #0x1fffff.
@@ -71,3 +75,19 @@ Get-ChildItem $out -Filter 'fail-*' | ForEach-Object {
     "== $($_.Name)"
     Select-String -Path $_.FullName -Pattern 'fault|read from|write to|#0|#1|memory|terminated|Check failed|F ' | Select-Object -First 30 | ForEach-Object { $_.Line }
 }
+
+# What an ordinary run (JIT) maps below 16 MB: the calls of Hello, 40 times.
+$dex = (Get-ChildItem java -Recurse -Filter hello.dex | Select-Object -First 1).FullName
+$env:ANDRUNA_STRACE = '1'
+$env:ANDRUNA_STRACE_ONLY = '215,222'
+$low = 0; $good = 0
+foreach ($n in 1..40) {
+    $log = Join-Path $out "hello-$n.log"
+    & (Join-Path $dir 'andruna-app.exe') --art-root (Join-Path $dir 'art') --data (Join-Path $env:RUNNER_TEMP 'bc\hello') --mode jit --no-boot-image --classpath $dex Hello *> $log
+    if ($LASTEXITCODE -eq 0) { $good++ }
+    $hit = Select-String -Path $log -Pattern 'syscall 222\(.*\) = (\d+)' | Where-Object { [int64]$_.Matches[0].Groups[1].Value -lt 16MB }
+    if ($hit) { $low++; $hit | Select-Object -First 3 | ForEach-Object { $_.Line } }
+    if ($n -gt 2) { Remove-Item $log }
+}
+"hello: 40 runs, $good exited 0, $low mapped memory below 16 MB"
+exit 0
