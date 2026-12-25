@@ -3033,4 +3033,148 @@
   <data name="SettingsFollowDescription" xml:space="preserve">
     <value>כל עוד &#x2066;Andruna&#x2069; פתוחה, היא בודקת בשירות הדיווחים אחת לכמה שעות אם משהו השתנה. השירות לא מקבל מידע על הדיווחים שבמעקב שלכם.</value>
   </data>
+  <data name="NavComponents" xml:space="preserve">
+    <value>רכיבים נוספים</value>
+  </data>
+  <data name="ComponentsTitle" xml:space="preserve">
+    <value>רכיבים נוספים</value>
+  </data>
+  <data name="ComponentsDescription" xml:space="preserve">
+    <value>חבילות של אפליקציות ש-&#x2066;Andruna&#x2069; מציעה כתוספת, למשל זיהוי דיבור. בחרו רק את מה שאתם רוצים. כל אפליקציה מותקנת כמו כל אפליקציה אחרת: רואים את ההרשאות שלה ומאשרים.</value>
+  </data>
+  <data name="ComponentsNone" xml:space="preserve">
+    <value>עדיין אין חבילות להצעה.</value>
+  </data>
+  <data name="ComponentsLoading" xml:space="preserve">
+    <value>מקבל את רשימת החבילות</value>
+  </data>
+  <data name="ComponentsLeftOut" xml:space="preserve">
+    <value>חבילות ברשימה שלא עומדות בכללים של &#x2066;Andruna&#x2069; ולכן אינן מוצגות: &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ComponentsRetry" xml:space="preserve">
+    <value>ניסיון נוסף</value>
+  </data>
+  <data name="ComponentsGoogleTitle" xml:space="preserve">
+    <value>אפליקציות של &#x2066;Google&#x2069;</value>
+  </data>
+  <data name="ComponentsGoogleDescription" xml:space="preserve">
+    <value>חברת &#x2066;Google&#x2069; לא מרשה לאחרים להפיץ את האפליקציות שלה (האפליקציה &#x2066;Google&#x2069;, &#x2066;Speech Services&#x2069;, &#x2066;Play Store&#x2069;), ולכן הן לא נמצאות כאן. העמוד "מאיפה משיגים אפליקציות" מציג דרכים אחרות.</value>
+  </data>
+  <data name="ComponentsDetails" xml:space="preserve">
+    <value>גרסה &#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;. תוכן: &#x2068;{2}&#x2069;</value>
+  </data>
+  <data name="ComponentsLicence" xml:space="preserve">
+    <value>רישיון:</value>
+  </data>
+  <data name="ComponentsSource" xml:space="preserve">
+    <value>קוד המקור</value>
+  </data>
+  <data name="ComponentsInstall" xml:space="preserve">
+    <value>הורדה והתקנה</value>
+  </data>
+  <data name="ComponentsContinue" xml:space="preserve">
+    <value>המשך</value>
+  </data>
+  <data name="ComponentsUpdate" xml:space="preserve">
+    <value>עדכון</value>
+  </data>
+  <data name="ComponentsRemove" xml:space="preserve">
+    <value>הסרה</value>
+  </data>
+  <data name="ComponentsDiscard" xml:space="preserve">
+    <value>מחיקת ההורדה</value>
+  </data>
+  <data name="ComponentsDownloading" xml:space="preserve">
+    <value>מוריד, &#x2068;{0}%&#x2069;</value>
+  </data>
+  <data name="ComponentsInstalling" xml:space="preserve">
+    <value>ההורדה הושלמה, &#x2068;{0}%&#x2069;. בודק ומתקין.</value>
+  </data>
+  <data name="ComponentsInstalled" xml:space="preserve">
+    <value>מותקן, גרסה &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ComponentsUpdateAvailable" xml:space="preserve">
+    <value>מותקנת גרסה &#x2068;{0}&#x2069;; גרסה &#x2068;{1}&#x2069; זמינה</value>
+  </data>
+  <data name="ComponentsAppsMissing" xml:space="preserve">
+    <value>מותקן, אבל חלק מהאפליקציות שלו הוסרו</value>
+  </data>
+  <data name="ComponentsUnfinished" xml:space="preserve">
+    <value>ההתקנה לא הסתיימה. התקינו שוב או הסירו.</value>
+  </data>
+  <data name="ComponentsNeedsNewer" xml:space="preserve">
+    <value>דורש &#x2066;Andruna&#x2069; בגרסה &#x2068;{0}&#x2069; ומעלה</value>
+  </data>
+  <data name="ComponentsRemoveTitle" xml:space="preserve">
+    <value>להסיר את &#x2068;{0}&#x2069;?</value>
+  </data>
+  <data name="ComponentsRemoveMessage" xml:space="preserve">
+    <value>האפליקציות האלה יוסרו והנתונים שלהן יימחקו: &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ComponentsRemoveNoApps" xml:space="preserve">
+    <value>שום אפליקציה לא תוסר: האפליקציות היו אצלכם קודם, או שרכיב אחר משתמש בהן. רק הרישום כאן יימחק.</value>
+  </data>
+  <data name="ComponentsListFailed" xml:space="preserve">
+    <value>רשימת החבילות לא זמינה</value>
+  </data>
+  <data name="ComponentsInstallFailed" xml:space="preserve">
+    <value>הרכיב &#x2068;{0}&#x2069; לא הותקן</value>
+  </data>
+  <data name="ComponentsRemoveFailed" xml:space="preserve">
+    <value>הרכיב &#x2068;{0}&#x2069; לא הוסר לגמרי</value>
+  </data>
+  <data name="ComponentsFailNetwork" xml:space="preserve">
+    <value>לא ניתן היה להתחבר לשרת, או שהחיבור נותק. בדקו את החיבור לאינטרנט. הורדה תמשיך מהמקום שבו נעצרה.</value>
+  </data>
+  <data name="ComponentsFailBlocked" xml:space="preserve">
+    <value>התשובה לא הגיעה מהשרת של החבילות. ייתכן שסינון האינטרנט או הרשת חוסמים אותו.</value>
+  </data>
+  <data name="ComponentsFailServer" xml:space="preserve">
+    <value>השרת החזיר שגיאה. נסו שוב מאוחר יותר.</value>
+  </data>
+  <data name="ComponentsFailUntrusted" xml:space="preserve">
+    <value>הרשימה לא חתומה בידי &#x2066;Andruna&#x2069;, ולכן לא נעשה בה שום שימוש.</value>
+  </data>
+  <data name="ComponentsFailOlderList" xml:space="preserve">
+    <value>השרת שלח רשימה ישנה מזו שכבר התקבלה, ולכן היא לא בשימוש. נסו שוב מאוחר יותר.</value>
+  </data>
+  <data name="ComponentsFailUnknownList" xml:space="preserve">
+    <value>הגרסה הזו של &#x2066;Andruna&#x2069; לא יכולה לקרוא את הרשימה. עדכנו את &#x2066;Andruna&#x2069;.</value>
+  </data>
+  <data name="ComponentsFailChanged" xml:space="preserve">
+    <value>הקובץ בשרת אינו הקובץ שברשימה. שום דבר לא הותקן. נסו שוב מאוחר יותר.</value>
+  </data>
+  <data name="ComponentsFailCorrupt" xml:space="preserve">
+    <value>הקובץ שירד אינו הקובץ שברשימה, ולכן הוא נמחק. שום דבר לא הותקן.</value>
+  </data>
+  <data name="ComponentsFailBadPackage" xml:space="preserve">
+    <value>התוכן של החבילה אינו מה שכתוב ברשימה, ולכן היא נמחקה. שום דבר לא הותקן.</value>
+  </data>
+  <data name="ComponentsFailNoSpace" xml:space="preserve">
+    <value>אין מספיק מקום פנוי בכונן.</value>
+  </data>
+  <data name="ComponentsFailDisk" xml:space="preserve">
+    <value>לא ניתן היה לקרוא או לכתוב קובץ בכונן.</value>
+  </data>
+  <data name="ComponentsFailInUse" xml:space="preserve">
+    <value>התוכנה &#x2066;Andruna&#x2069; פתוחה בהפעלה אחרת שלכם ב-&#x2066;Windows&#x2069;, שמשתמשת בקבצים של העמוד הזה. סגרו אותה שם קודם.</value>
+  </data>
+  <data name="ComponentsFailState" xml:space="preserve">
+    <value>לא ניתן לקרוא את הרישום של הרכיבים המותקנים, ולכן לא ישתנה כאן דבר. האפליקציות עצמן נמצאות בספרייה.</value>
+  </data>
+  <data name="ComponentsFailService" xml:space="preserve">
+    <value>השירות של &#x2066;Andruna&#x2069; לא ענה.</value>
+  </data>
+  <data name="ComponentsFailNotInstalled" xml:space="preserve">
+    <value>אחת האפליקציות לא הותקנה. מה שההתקנה הזו הוסיפה הוסר; אפליקציות שהיו לכם קודם נשארו.</value>
+  </data>
+  <data name="ComponentsFailHalfInstalled" xml:space="preserve">
+    <value>ההתקנה לא הסתיימה, וייתכן שהאפליקציות האלה עדיין מותקנות: &#x2068;{0}&#x2069;. התקינו את הרכיב שוב או הסירו אותו.</value>
+  </data>
+  <data name="ComponentsFailHalfRemoved" xml:space="preserve">
+    <value>ייתכן שהאפליקציות האלה עדיין מותקנות: &#x2068;{0}&#x2069;. נסו שוב.</value>
+  </data>
+  <data name="ComponentsFailOtherUnfinished" xml:space="preserve">
+    <value>ההתקנה של רכיב אחר לא הסתיימה. קודם התקינו אותו שוב או הסירו אותו.</value>
+  </data>
 </root>

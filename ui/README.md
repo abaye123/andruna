@@ -32,6 +32,7 @@ line to the running instance and exits.
 | --- | --- |
 | (none), `--page library` | The library |
 | `--page settings`, `--page notices`, `--page diagnostics` | That page |
+| `--page components` | Extra components (ADR 0286) |
 | `--page updates` | Settings, at its updates |
 | `--app <package>` | The page of one installed app |
 | `--diagnostics <package>` | Diagnostics with that app selected |
@@ -177,6 +178,15 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   Nothing is sent and no agent is started. For screenshots:
   `ANDRUNA_MANAGER_DEBUG_REPORT_SHOW` `agent`, `agent-preview`,
   `agent-ready` or `agent-failed`.
+- **Extra components** (ADR 0286): packages of apps from a signed list,
+  `src/Andruna.Manager.Core/Components/`. `ComponentSource.Product` has the
+  list's address, empty for now: the page then contacts nothing.
+  `ComponentService` downloads (with `UpdateHttp`), checks and unpacks
+  (`ComponentUnpacker`), and installs each app through the install dialog; its
+  state is in `%LOCALAPPDATA%\Andruna\components`. A Debug build reads the
+  list from `ANDRUNA_COMPONENTS_CATALOGUE` (on the loopback address), signed
+  by `ANDRUNA_UPDATE_SIGNER`. Packages are made with
+  `installer/components/build_components.py`.
 - **Report center** (ADR 0266): the public issues, read through the worker
   (`Core/Reports/ReportService.cs`), the user's own and the followed ones
   (`FollowStore.cs`, `diagnostics\my-reports.json`), and replies.

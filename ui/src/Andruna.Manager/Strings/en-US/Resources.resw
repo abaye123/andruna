@@ -3047,4 +3047,148 @@
   <data name="SettingsFollowDescription" xml:space="preserve">
     <value>While Andruna is open, it asks the report service every few hours whether something changed. The service is not told which reports you follow.</value>
   </data>
+  <data name="NavComponents" xml:space="preserve">
+    <value>Extra components</value>
+  </data>
+  <data name="ComponentsTitle" xml:space="preserve">
+    <value>Extra components</value>
+  </data>
+  <data name="ComponentsDescription" xml:space="preserve">
+    <value>Packages of apps that Andruna offers as an addition, such as speech recognition. Take only what you want. Each app is installed as any other: you see its permissions and confirm.</value>
+  </data>
+  <data name="ComponentsNone" xml:space="preserve">
+    <value>No packages are offered yet.</value>
+  </data>
+  <data name="ComponentsLoading" xml:space="preserve">
+    <value>Getting the list of packages</value>
+  </data>
+  <data name="ComponentsLeftOut" xml:space="preserve">
+    <value>Packages in the list that break Andruna's rules and are not shown: &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ComponentsRetry" xml:space="preserve">
+    <value>Try again</value>
+  </data>
+  <data name="ComponentsGoogleTitle" xml:space="preserve">
+    <value>Apps by Google</value>
+  </data>
+  <data name="ComponentsGoogleDescription" xml:space="preserve">
+    <value>Google does not allow others to give out its apps (the Google app, Speech Services, Play Store), so they are not here. The page Where to get apps shows other ways.</value>
+  </data>
+  <data name="ComponentsDetails" xml:space="preserve">
+    <value>Version &#x2068;{0}&#x2069;, &#x2068;{1}&#x2069;. Contents: &#x2068;{2}&#x2069;</value>
+  </data>
+  <data name="ComponentsLicence" xml:space="preserve">
+    <value>Licence:</value>
+  </data>
+  <data name="ComponentsSource" xml:space="preserve">
+    <value>Source</value>
+  </data>
+  <data name="ComponentsInstall" xml:space="preserve">
+    <value>Download and install</value>
+  </data>
+  <data name="ComponentsContinue" xml:space="preserve">
+    <value>Continue</value>
+  </data>
+  <data name="ComponentsUpdate" xml:space="preserve">
+    <value>Update</value>
+  </data>
+  <data name="ComponentsRemove" xml:space="preserve">
+    <value>Remove</value>
+  </data>
+  <data name="ComponentsDiscard" xml:space="preserve">
+    <value>Delete the download</value>
+  </data>
+  <data name="ComponentsDownloading" xml:space="preserve">
+    <value>Downloading, &#x2068;{0}%&#x2069;</value>
+  </data>
+  <data name="ComponentsInstalling" xml:space="preserve">
+    <value>Downloaded, &#x2068;{0}%&#x2069;. Checking and installing.</value>
+  </data>
+  <data name="ComponentsInstalled" xml:space="preserve">
+    <value>Installed, version &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ComponentsUpdateAvailable" xml:space="preserve">
+    <value>Version &#x2068;{0}&#x2069; is installed; version &#x2068;{1}&#x2069; is available</value>
+  </data>
+  <data name="ComponentsAppsMissing" xml:space="preserve">
+    <value>Installed, but some of its apps were removed</value>
+  </data>
+  <data name="ComponentsUnfinished" xml:space="preserve">
+    <value>The installation did not finish. Install it again or remove it.</value>
+  </data>
+  <data name="ComponentsNeedsNewer" xml:space="preserve">
+    <value>Needs Andruna &#x2068;{0}&#x2069; or newer</value>
+  </data>
+  <data name="ComponentsRemoveTitle" xml:space="preserve">
+    <value>Remove &#x2068;{0}&#x2069;?</value>
+  </data>
+  <data name="ComponentsRemoveMessage" xml:space="preserve">
+    <value>These apps are uninstalled and their data is deleted: &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="ComponentsRemoveNoApps" xml:space="preserve">
+    <value>No app is uninstalled: you had its apps before, or another component uses them. Only the entry here goes.</value>
+  </data>
+  <data name="ComponentsListFailed" xml:space="preserve">
+    <value>The list of packages is not available</value>
+  </data>
+  <data name="ComponentsInstallFailed" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; was not installed</value>
+  </data>
+  <data name="ComponentsRemoveFailed" xml:space="preserve">
+    <value>&#x2068;{0}&#x2069; was not removed completely</value>
+  </data>
+  <data name="ComponentsFailNetwork" xml:space="preserve">
+    <value>Andruna could not reach the server, or the connection broke. Check the internet connection. A download goes on from where it stopped.</value>
+  </data>
+  <data name="ComponentsFailBlocked" xml:space="preserve">
+    <value>The answer did not come from the packages' server. The internet filter or the network may block it.</value>
+  </data>
+  <data name="ComponentsFailServer" xml:space="preserve">
+    <value>The server answered with an error. Try again later.</value>
+  </data>
+  <data name="ComponentsFailUntrusted" xml:space="preserve">
+    <value>The list is not signed by Andruna, so nothing in it is used.</value>
+  </data>
+  <data name="ComponentsFailOlderList" xml:space="preserve">
+    <value>The server sent an older list than one Andruna has seen, so it is not used. Try again later.</value>
+  </data>
+  <data name="ComponentsFailUnknownList" xml:space="preserve">
+    <value>This version of Andruna cannot read the list. Update Andruna.</value>
+  </data>
+  <data name="ComponentsFailChanged" xml:space="preserve">
+    <value>The file on the server is not the one in the list. Nothing was installed. Try again later.</value>
+  </data>
+  <data name="ComponentsFailCorrupt" xml:space="preserve">
+    <value>The downloaded file is not the one in the list, so it was deleted. Nothing was installed.</value>
+  </data>
+  <data name="ComponentsFailBadPackage" xml:space="preserve">
+    <value>The contents of the package are not what the list says, so it was deleted. Nothing was installed.</value>
+  </data>
+  <data name="ComponentsFailNoSpace" xml:space="preserve">
+    <value>There is not enough free space on the drive.</value>
+  </data>
+  <data name="ComponentsFailDisk" xml:space="preserve">
+    <value>A file could not be read or written on the drive.</value>
+  </data>
+  <data name="ComponentsFailInUse" xml:space="preserve">
+    <value>Andruna is open in another Windows session of yours, which uses this page's files. Close it there first.</value>
+  </data>
+  <data name="ComponentsFailState" xml:space="preserve">
+    <value>Andruna cannot read its record of installed components, so it changes nothing here. The apps themselves are in the library.</value>
+  </data>
+  <data name="ComponentsFailService" xml:space="preserve">
+    <value>The Andruna service did not answer.</value>
+  </data>
+  <data name="ComponentsFailNotInstalled" xml:space="preserve">
+    <value>An app was not installed. What this installation had added was removed again; apps you had before stay.</value>
+  </data>
+  <data name="ComponentsFailHalfInstalled" xml:space="preserve">
+    <value>The installation did not finish, and these apps may still be installed: &#x2068;{0}&#x2069;. Install the component again or remove it.</value>
+  </data>
+  <data name="ComponentsFailHalfRemoved" xml:space="preserve">
+    <value>These apps may still be installed: &#x2068;{0}&#x2069;. Try again.</value>
+  </data>
+  <data name="ComponentsFailOtherUnfinished" xml:space="preserve">
+    <value>The installation of another component did not finish. Install that one again or remove it first.</value>
+  </data>
 </root>
