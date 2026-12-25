@@ -2241,10 +2241,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sysd; a normal end clears the copy, a killed process does not. Proper:
   the next start clears a copy of ours that is still the clipboard's.
   (crates/andruna-sysd/src/passwords/mod.rs)
-- **Sessions of destroyed activities** - a form that neither ended nor was
-  cancelled stays in the system server's memory, with what was typed, until
-  the app's process ends. Proper: end them when the activity's record goes.
-  (AutofillManagerService.java, ActivityTaskManagerService.java)
 
 ## Contacts provider (ADR 0231)
 

@@ -36,7 +36,6 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -70,6 +69,8 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
     private static final long CALL_TIMEOUT_MS = 10_000;
     /** How long an app may take to report its views. */
     private static final long STRUCTURE_TIMEOUT_MS = 5_000;
+    /** How long a form outlives its activity. */
+    private static final long PRUNE_DELAY_MS = 2_000;
     /** The list: rows shown before it scrolls, and its size in dp. */
     private static final int MAX_ROWS = 5;
     private static final int ROW_DP = 48;
@@ -96,7 +97,8 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
             new AtomicInteger((int) (System.currentTimeMillis() / 10));
 
     // On mHandler only.
-    private final Map<Integer, Session> mSessions = new HashMap<>();
+    private final FormSessions<IBinder, Session> mSessions = new FormSessions<>();
+    private final Runnable mPrune = this::prune;
     private final Map<IBinder, Session> mStructureRequests = new HashMap<>();
     private final Map<IBinder, Client> mClients = new HashMap<>();
 
@@ -125,7 +127,7 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
     }
 
     /** The forms of one activity, from the first field the user enters. */
-    private static final class Session {
+    private static final class Session implements FormSessions.Form<IBinder> {
         final int id;
         final BrokerCodec.Caller caller;
         IBinder activity;
@@ -155,6 +157,23 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
         Session(int id, BrokerCodec.Caller caller) {
             this.id = id;
             this.caller = caller;
+        }
+
+        @Override
+        public int id() {
+            return id;
+        }
+
+        @Override
+        public IBinder activity() {
+            return activity;
+        }
+
+        @Override
+        public void clear() {
+            values.clear();
+            initial.clear();
+            earlierUser = "";
         }
     }
 
@@ -332,13 +351,13 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
         send(result, s.id);
         mHandler.post(() -> {
             // A new request replaces the activity's form before it.
-            for (Session old : new ArrayList<>(mSessions.values())) {
+            for (Session old : mSessions.all()) {
                 if (old.activity == activityToken) {
                     s.earlierUser = userOf(old);
                     end(old);
                 }
             }
-            mSessions.put(s.id, s);
+            mSessions.put(s);
             mSysd.execute(() -> {
                 PasswordsWire.Response state = ask(s.caller, PasswordsWire.state(),
                         CALL_TIMEOUT_MS);
@@ -982,19 +1001,33 @@ public final class AutofillManagerService extends UnsupportedIAutoFillManager {
 
     private void end(Session s) {
         hideOffer(s);
-        mSessions.remove(s.id);
         if (s.structureRequest != null) {
             mStructureRequests.remove(s.structureRequest);
             s.structureRequest = null;
         }
-        s.values.clear();
-        s.initial.clear();
-        s.earlierUser = "";
+        mSessions.end(s);
+    }
+
+    /**
+     * An activity's record goes. A form of it that the app neither finished
+     * nor cancelled ends a little later: the app's last word of it is a
+     * one-way call, which may still be on its way.
+     */
+    void activityGone() {
+        if (!mHandler.hasCallbacks(mPrune)) {
+            mHandler.postDelayed(mPrune, PRUNE_DELAY_MS);
+        }
+    }
+
+    private void prune() {
+        for (Session s : mSessions.abandoned(a -> mAtm.record(a) != null)) {
+            Slog.w(TAG, "form " + s.id + " of " + s.caller.packageName + ": its activity is gone");
+            end(s);
+        }
     }
 
     private void endSessions(IBinder client) {
-        for (Iterator<Session> i = new ArrayList<>(mSessions.values()).iterator(); i.hasNext();) {
-            Session s = i.next();
+        for (Session s : mSessions.all()) {
             if (s.client.asBinder() == client) {
                 end(s);
             }

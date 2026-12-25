@@ -337,6 +337,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                ["org/andruna/server/Tasks.java", "org/andruna/server/ActivityStarts.java",
                 "org/andruna/server/AppWindows.java", "org/andruna/server/ProcessKey.java"],
                None),
+              ("org.andruna.server.FormSessionsTest",
+               ["org/andruna/server/FormSessions.java"], None),
               ("org.andruna.server.ShareRulesTest", ["org/andruna/server/ShareRules.java"], ""),
               ("org.andruna.server.ChooserRulesTest", ["org/andruna/server/ChooserRules.java"],
                None),
