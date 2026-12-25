@@ -1,0 +1,41 @@
+# Temporary: repeats andruna-app --compile-boot on arm64 runners to find a
+# rare fault of dex2oat. Removed before the branch is merged.
+name: Boot image crash (temporary)
+
+on:
+  push:
+    branches: [fix/arm64-boot-image-crash]
+    paths:
+      - '.github/workflows/boot-crash.yml'
+      - 'tests/boot-crash/**'
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  repeat:
+    name: ${{ matrix.variant }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        variant: [plain, low, low-trace, trace]
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installer-with-runtime-unsigned
+          path: out/installer
+          run-id: 51750196319
+          github-token: ${{ github.token }}
+      - name: Repeat
+        shell: pwsh
+        run: ./tests/boot-crash/repeat.ps1 -Variant ${{ matrix.variant }} -Minutes 20
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boot-crash-${{ matrix.variant }}
+          path: out/boot-crash
