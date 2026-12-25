@@ -583,6 +583,20 @@ FunctionEnd
 ; 1 when the user chose to remove the Android apps and their data.
 Var RemoveData
 
+; Removes a folder. Another program, such as a virus scanner, may hold a file
+; of it for a moment: tried again for 10 seconds, as the update does.
+!macro RemoveFolder PATH
+  StrCpy $1 0
+  ${Do}
+    RMDir /r "${PATH}"
+    ${IfNot} ${FileExists} "${PATH}\*.*"
+      ${ExitDo}
+    ${EndIf}
+    IntOp $1 $1 + 1
+    Sleep 500
+  ${LoopUntil} $1 >= 20
+!macroend
+
 Section "Uninstall"
   SetShellVarContext current
   !insertmacro StopAndruna "$INSTDIR\andruna-sysd.exe"
@@ -634,9 +648,9 @@ Section "Uninstall"
     nsExec::ExecToLog '"$INSTDIR\andruna-sysd.exe" --remove-profiles'
     Pop $0
   ${EndIf}
-  RMDir /r "$INSTDIR"
-  RMDir /r "$INSTDIR.new"
-  RMDir /r "$INSTDIR.old"
+  !insertmacro RemoveFolder "$INSTDIR"
+  !insertmacro RemoveFolder "$INSTDIR.new"
+  !insertmacro RemoveFolder "$INSTDIR.old"
   DeleteRegKey HKCU "${UNINST_KEY}"
 
   !insertmacro UnregisterType ".apk"
@@ -648,6 +662,6 @@ Section "Uninstall"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 
   ${If} $RemoveData == 1
-    RMDir /r "${DATA_DIR}"
+    !insertmacro RemoveFolder "${DATA_DIR}"
   ${EndIf}
 SectionEnd
