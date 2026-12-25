@@ -2704,7 +2704,7 @@ impl WindowManager {
                     warn!(
                         "app_window_message_unhandled",
                         package = package,
-                        message = format!("{m:?}").chars().take(48).collect::<String>()
+                        message = andruna_ipc::variant(&m)
                     );
                 }
             }

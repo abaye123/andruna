@@ -716,7 +716,10 @@ fn forward(
         // would be refused is dropped here instead.
         match m.validate() {
             Ok(()) => events.report(m),
-            Err(err) => eprintln!("andruna-app: window report dropped ({err}): {m:?}"),
+            Err(err) => eprintln!(
+                "andruna-app: window report dropped ({err}): {}",
+                andruna_ipc::variant(&m)
+            ),
         }
     }
 }

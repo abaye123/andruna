@@ -56,7 +56,7 @@ public final class ProxyService extends IProxyService.Stub {
                 while (!sAnswers.containsKey(token)) {
                     long left = end - System.currentTimeMillis();
                     if (left <= 0) {
-                        Slog.w(TAG, "no PAC answer for " + host + " in " + TIMEOUT_MS + " ms");
+                        Slog.w(TAG, "no PAC answer in " + TIMEOUT_MS + " ms");
                         return null;
                     }
                     try {

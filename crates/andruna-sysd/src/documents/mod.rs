@@ -101,6 +101,17 @@ impl From<io::Error> for DocError {
     }
 }
 
+impl DocError {
+    /// The error for the log: without the path or name it is about, which
+    /// can say what the user keeps.
+    pub fn for_log(&self) -> String {
+        match self {
+            Self::Invalid(_) => "not a valid name, path or mode".into(),
+            e => e.to_string(),
+        }
+    }
+}
+
 impl std::fmt::Display for DocError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

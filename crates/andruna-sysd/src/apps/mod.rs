@@ -1567,6 +1567,8 @@ fn spawn_output(
             let mut reader = BufReader::new(r);
             let mut line = Vec::new();
             let mut logged = 0usize;
+            // The line goes on where a part was cut off.
+            let mut cut = false;
             let mut dropped = 0usize;
             loop {
                 line.clear();
@@ -1589,28 +1591,28 @@ fn spawn_output(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .push(text);
-                // View dumps of the test automation are data, not log lines;
-                // what notifications and toasts say and the addresses apps
-                // connect to are private, and the log goes into problem
-                // reports.
-                let bulk = on_line.is_some()
-                    && ["views", "notify", "unnotify", "toast", "proxy-resolve"]
-                        .iter()
-                        .any(|k| {
-                            text.strip_prefix(crate::framework::REPLY_PREFIX)
-                                .and_then(|l| l.strip_prefix(k))
-                                .is_some_and(|l| l.starts_with(' '))
-                        });
-                if bulk {
-                    // Not logged.
-                } else if report || logged < max_logged_lines() {
+                // What of a reply the log may have; nothing of the rest of a
+                // cut one, which says no more what it is.
+                let rest = std::mem::replace(&mut cut, !line.ends_with(b"\n"));
+                let shown = match (on_line.is_some(), rest) {
+                    (true, true) => None,
+                    (true, false) => crate::framework::logged_line(text),
+                    (false, _) => Some(text.into()),
+                };
+                let Some(shown) = shown else {
+                    if let Some(f) = &on_line {
+                        f(text);
+                    }
+                    continue;
+                };
+                if report || logged < max_logged_lines() {
                     logged += 1;
                     info!(
                         "app_output",
                         package = h.key.package,
                         pid = h.pid,
                         stream = stream,
-                        line = text
+                        line = shown
                     );
                 } else {
                     dropped += 1;

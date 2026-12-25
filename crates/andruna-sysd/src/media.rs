@@ -260,7 +260,8 @@ fn keep_up(shared: &Shared, sink: &ButtonSink, open: &Open) {
                     "media_controls_shown",
                     package = package,
                     status = format!("{:?}", status(shown.state)),
-                    title = shown.title
+                    title_len = shown.title.len(),
+                    art_bytes = shown.art.as_ref().map_or(0, Vec::len)
                 ),
             }
         }

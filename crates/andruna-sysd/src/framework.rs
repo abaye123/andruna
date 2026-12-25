@@ -697,6 +697,129 @@ fn parse_activity<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<ActivityS
     })
 }
 
+/// The replies that hold nothing the user wrote, sees or plays: they are
+/// logged as they are.
+const LOGGED_WHOLE: &[&str] = &[
+    "activity",
+    "alarms",
+    "attached",
+    "awake",
+    "broker",
+    "caption",
+    "child-input",
+    "child-input-bind",
+    "child-input-hide",
+    "child-input-remove",
+    "components-changed",
+    "configured",
+    "created",
+    "drawn",
+    "failed",
+    "focus",
+    "input-channel",
+    "input-focus",
+    "installer-source",
+    "keyboard",
+    "kill-process",
+    "link",
+    "media-session-end",
+    "microphone",
+    "missing",
+    "netstats-total",
+    "open-window",
+    "package-kept",
+    "package-reset",
+    "process-state",
+    "ready",
+    "resumed",
+    "secure",
+    "start",
+    "start-process",
+    "surface",
+    "surface-dim",
+    "surface-layout",
+    "surface-remove",
+    "task-empty",
+    "task-to-back",
+    "toast-cancel",
+    "touch-mode",
+    "while-in-use",
+];
+
+/// The replies that are not logged at all: view dumps of the test
+/// automation are data, what notifications and toasts say is logged as an
+/// event of its own without the text, and the addresses apps connect to are
+/// private.
+const NOT_LOGGED: &[&str] = &["notify", "proxy-resolve", "toast", "unnotify", "views"];
+
+/// What the log may have of an output line of the system server; `None`:
+/// nothing. The log goes into problem reports, where the redaction does not
+/// see through base64 and hex, so of a reply that can hold what the user
+/// wrote, sees or plays (a track, a contact's shortcut, a document's title)
+/// only the kind, the package or process and sizes are left. A kind this
+/// does not know counts as one of those.
+pub fn logged_line(line: &str) -> Option<std::borrow::Cow<'_, str>> {
+    let Some(rest) = line.strip_prefix(REPLY_PREFIX) else {
+        return Some(line.into());
+    };
+    let words: Vec<&str> = rest.split(' ').collect();
+    let kind = words[0];
+    if LOGGED_WHOLE.contains(&kind) {
+        return Some(line.into());
+    }
+    if NOT_LOGGED.contains(&kind) {
+        return None;
+    }
+    let len = |i: usize| words.get(i).filter(|w| **w != "-").map_or(0, |w| w.len());
+    let valid = |i: usize| {
+        words
+            .get(i)
+            .copied()
+            .filter(|p| andruna_ipc::is_valid_package_name(p))
+            .unwrap_or("?")
+    };
+    let number = |i: usize| {
+        words
+            .get(i)
+            .and_then(|w| w.parse::<i64>().ok())
+            .unwrap_or(-1)
+    };
+    Some(
+        match kind {
+            "media-session" => format!(
+                "{REPLY_PREFIX}{kind} {} state={} title={} artist={} album={} (sizes)",
+                valid(1),
+                number(2),
+                len(7),
+                len(8),
+                len(9)
+            ),
+            "media-art" => format!("{REPLY_PREFIX}{kind} {} art={} (size)", valid(1), len(2)),
+            "shortcuts" => format!(
+                "{REPLY_PREFIX}{kind} {} shortcuts={} (count)",
+                valid(1),
+                words.len().saturating_sub(2)
+            ),
+            "task-title" => {
+                let mut w = words[1..].iter().copied();
+                match parse_window(&mut w) {
+                    Some(run) => {
+                        let n = |w: Option<&str>| w.filter(|w| *w != "-").map_or(0, str::len);
+                        let (label, icon) = (n(w.next()), n(w.next()));
+                        format!(
+                            "{REPLY_PREFIX}{kind} {} label={label} icon={icon} (sizes)",
+                            run.words()
+                        )
+                    }
+                    None => format!("{REPLY_PREFIX}{kind} ({} bytes)", rest.len()),
+                }
+            }
+            _ => format!("{REPLY_PREFIX}? ({} bytes)", rest.len()),
+        }
+        .into(),
+    )
+}
+
 /// Parses one output line; `None` for ordinary output and malformed replies.
 /// A package's media session for Windows' media transport controls (ADR
 /// 0133), from the system server's `media-session`, `media-art` and
@@ -3051,6 +3174,91 @@ mod tests {
 
     fn run(package: &str, pid: u32) -> Run {
         Run::new(package, package, pid)
+    }
+
+    /// Nothing the user plays, writes or sees gets into the log, in plain
+    /// text or as the reply encodes it.
+    #[test]
+    fn the_log_has_nothing_of_what_a_reply_shows() {
+        let p = "com.example.app";
+        let (title, artist, album) = ("VGhlIFNvbmc=", "VGhlIEJhbmQ=", "VGhlIEFsYnVt");
+        let (id, label) = ("6368617432", "44616e61");
+        let png = "iVBORw0KGgo=";
+        let lines = [
+            (
+                format!("media-session {p} 3 1500 1.0 61000 823 {title} {artist} {album}"),
+                Some(format!(
+                    "media-session {p} state=3 title=12 artist=12 album=12 (sizes)"
+                )),
+            ),
+            (
+                format!("media-session {p} 2 0 0.0 0 4 - - -"),
+                Some(format!(
+                    "media-session {p} state=2 title=0 artist=0 album=0 (sizes)"
+                )),
+            ),
+            (
+                format!("media-art {p} {png}"),
+                Some(format!("media-art {p} art=12 (size)")),
+            ),
+            (
+                format!("media-art {p} -"),
+                Some(format!("media-art {p} art=0 (size)")),
+            ),
+            (
+                format!("shortcuts {p} {id}:{label}:- {id}:{label}:{png}"),
+                Some(format!("shortcuts {p} shortcuts=2 (count)")),
+            ),
+            (
+                format!("shortcuts {p}"),
+                Some(format!("shortcuts {p} shortcuts=0 (count)")),
+            ),
+            (
+                format!("task-title {p} {p} 42 {label} {png}"),
+                Some(format!("task-title {p} {p} 42 label=8 icon=12 (sizes)")),
+            ),
+            // Not as it should be, and of a kind this does not know.
+            (
+                format!("task-title {label} {png}"),
+                Some("task-title (32 bytes)".into()),
+            ),
+            (
+                format!("media-art {label}"),
+                Some("media-art ? art=0 (size)".into()),
+            ),
+            (format!("{label} {png}"), Some("? (21 bytes)".into())),
+            (format!("toast {p} {label} 2000"), None),
+            (format!("notify {p} {label}"), None),
+            (format!("unnotify {p} 1 {label}"), None),
+            (format!("proxy-resolve 1 {label}"), None),
+            (format!("views 1 0 1 {png}"), None),
+        ];
+        for (reply, want) in lines {
+            let got = logged_line(&format!("{REPLY_PREFIX}{reply}")).map(|l| l.into_owned());
+            assert_eq!(got, want.map(|w| format!("{REPLY_PREFIX}{w}")), "{reply}");
+            for secret in [title, artist, album, id, label, png] {
+                assert!(!got.as_deref().unwrap_or("").contains(secret), "{got:?}");
+            }
+        }
+        for whole in ["@andruna ready", "I/Zygote: a line of the server's log", ""] {
+            assert_eq!(logged_line(whole).as_deref(), Some(whole));
+        }
+    }
+
+    /// A reply added to the protocol says what the log may have of it.
+    #[test]
+    fn every_documented_reply_has_a_form_for_the_log() {
+        let kinds: std::collections::BTreeSet<&str> = include_str!("framework.rs")
+            .lines()
+            .filter_map(|l| l.strip_prefix("//! @andruna "))
+            .filter_map(|l| l.split(' ').next())
+            .collect();
+        assert!(kinds.len() > 30, "{kinds:?}");
+        for k in kinds {
+            let l =
+                logged_line(&format!("{REPLY_PREFIX}{k} com.example.app")).map(|l| l.into_owned());
+            assert!(!l.is_some_and(|l| l.starts_with("@andruna ? ")), "{k}");
+        }
     }
 
     #[test]
