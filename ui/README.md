@@ -90,7 +90,10 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   A sysd without BeginInstall installs with InstallPackage: no steps, no
   Cancel. Refusals (bad
   signature, other signer, processor, Android version, downgrade) are
-  explained. The manager parses nothing itself (04-security.md).
+  explained. Google's own services (their package name, not signed by
+  microG) get a warning that they cannot work as an app, with a button to
+  the Google page; they can still be installed (`GoogleServicesHint`). The
+  manager parses nothing itself (04-security.md).
 - **Google** (M-4, docs/spec/07-google-services.md): the tier sysd reports
   (none, or microG after sign-in) with what it gives; Sign in
   (BeginGoogleSignIn: sysd opens Google's page), Cancel sign-in, Sign out
@@ -165,6 +168,15 @@ server and signed stand-in installers of their own (`UpdateTestTools.cs`).
   640) and `ANDRUNA_MANAGER_DEBUG_HEIGHT` for the window's size.
   With `ANDRUNA_MANAGER_ROOT` and no `ANDRUNA_REPORT_ENDPOINT` a Debug build
   has no report worker, so tests never reach the real one.
+- **Check with an AI agent**
+  ([ADR 0280](../docs/decisions/0280-an-app-problem-given-to-the-users-own-agent.md)),
+  in the crash dialog and on the report page: `Pages/AgentFolderDialog.cs`
+  shows and makes a folder under `diagnostics\agent` from the redacted
+  payload of the report (`Core/Diagnostics/AgentFolder.cs`) and the
+  instructions in `docs/agents`, which ship in `agents\` beside the manager.
+  Nothing is sent and no agent is started. For screenshots:
+  `ANDRUNA_MANAGER_DEBUG_REPORT_SHOW` `agent`, `agent-preview`,
+  `agent-ready` or `agent-failed`.
 - **Report center** (ADR 0266): the public issues, read through the worker
   (`Core/Reports/ReportService.cs`), the user's own and the followed ones
   (`FollowStore.cs`, `diagnostics\my-reports.json`), and replies.

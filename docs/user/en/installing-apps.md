@@ -13,7 +13,8 @@
   and your screen. Encrypted `.apkm` files are not supported.
 
 Install apps only from sources you trust, for example the developer's own
-site or an open-source app catalog.
+site or an open-source app catalog. **Where to get apps** in the library names
+a few places.
 
 ## Three ways to start an install
 
@@ -44,7 +45,18 @@ the bar moves without a percentage, because that step cannot tell how far
 it is. **Cancel** stops the install and removes what it had written; near
 the end, when Andruna registers the app, it can no longer be cancelled.
 When it is done the app is in Start, under All apps, and in Andruna's
-library.
+library. Tick **Put a shortcut on the desktop** before you install if you want
+one there too.
+
+## Google's own services
+
+Google Play services and Google Services Framework are part of the system
+on a phone, with permissions that no installed app gets, so as an app they
+can't work in Andruna. When you open such a file, the install dialog says so
+and offers **Open the Google page**, where microG, which stands in for them,
+is turned on and off. You can still install the file, but while Google's own
+Play services are installed microG can't run. If microG is already installed,
+the file can't be installed in its place.
 
 ## When Andruna refuses an app
 
@@ -68,7 +80,7 @@ The dialog explains why. The reasons are:
   Andruna asks whether to keep its data.
 
 The app's files, its Start menu entry and its Installed apps entry are
-removed. An app cannot be removed while it is running.
+removed. If the app is running, Andruna closes it first.
 
 <!-- Formats and splits: docs/plan/phase2/pkg.md "Per-user store, splits,
 bundles" (config splits for ABI, language, density; .apks, .xapk, .apkm, .zip
@@ -77,10 +89,11 @@ strings InstallApkButton. File association: installer/README.md (ProgID
 Andruna.Package, "Install with Andruna", default only when the extension had
 none), installer/lang/en-US.nsh InstallVerb. Install dialog: ui/README.md
 "Install dialog"; strings InstallSigner, InstallInstalling,
-InstallDoneInstalled. Compile at install: pkg.md "dex2oat at install".
+InstallDoneInstalled. Google's own services: docs/spec/07-google-services.md
+"Tier 1"; strings GoogleOwn*. Compile at install: pkg.md "dex2oat at install".
 Refusals: ui/README.md "Install dialog" (bad signature, other signer,
 processor, Android version, downgrade); crates/andruna-pkg/src/error.rs;
 crates/andruna-pkg/src/apk.rs (ABI policy). API level 37:
 docs/plan/phase2/framework-build.md (ro.build.version.sdk = 37,
-android-17.0.0_r1). Removing: ui/README.md "App page"; pkg.md "Uninstall"
-(refused while the app runs) and "Uninstall entry". -->
+android-17.0.0_r1). Removing: ui/README.md "App page"; pkg.md "Uninstall",
+crates/andruna-sysd/src/pkg.rs `uninstall_with` (a running app is stopped) and "Uninstall entry". -->

@@ -381,6 +381,7 @@ enum Cmd {
     ),
     FocusInputChannel(WindowId, Option<u64>),
     EditorReady(WindowId),
+    TouchMode(WindowId, bool),
     InputMethod(WindowId, ImeEvent),
     CreateChildInput(
         WindowId,
@@ -856,6 +857,13 @@ impl Compositor {
     /// the window that lost the focus.
     pub fn editor_ready(&self, window: WindowId) -> io::Result<()> {
         self.send(Cmd::EditorReady(window))
+    }
+
+    /// Whether windows are in touch mode now, for each of the app's windows
+    /// in this one that has an `InputChannel`, as Android's dispatcher tells
+    /// every window of a change.
+    pub fn set_touch_mode(&self, window: WindowId, on: bool) -> io::Result<()> {
+        self.send(Cmd::TouchMode(window, on))
     }
 
     /// What an input method does to the window's text, as from Windows'
@@ -1409,27 +1417,26 @@ fn command(c: Cmd) {
                 if win.spec.activity == activity {
                     return None;
                 }
+                // As in a new window: the bottom bar is not the app's.
+                let bar = chrome::bar_height(win.spec.bottom_bar, win.dpi);
                 let mon = win::monitor_of(win.hwnd);
+                let work = Size::new(mon.work.width(), mon.work.height() - bar);
                 win.fixed_dp = (!activity.resizeable).then(|| {
-                    config::fixed_content_dp(
-                        &activity,
-                        mon.work.size(),
-                        win.dpi,
-                        win.spec.size_preset,
-                    )
+                    config::fixed_content_dp(&activity, work, win.dpi, win.spec.size_preset)
                 });
                 win.spec.activity = activity;
                 Some((
                     win.hwnd,
                     win.fixed_dp,
                     win.dpi,
-                    mon.work.size(),
+                    work,
+                    bar,
                     win.sizing,
                     win.spec.size_preset,
                 ))
             })
             .flatten();
-            if let Some((h, fixed_dp, dpi, work, sizing, preset)) = changed {
+            if let Some((h, fixed_dp, dpi, work, bar, sizing, preset)) = changed {
                 // Every window stays resizable (ADR 0110).
                 let min = config::min_client_size(&activity, dpi);
                 MIN_SIZE.with(|m| m.borrow_mut().insert(h.0, min));
@@ -1440,7 +1447,7 @@ fn command(c: Cmd) {
                         // at its content size).
                         let size =
                             config::initial_client_size(&activity, fixed_dp, work, dpi, preset);
-                        win::set_client_size(h, size);
+                        win::set_client_size(h, Size::new(size.width, size.height + bar));
                         win::center_on_monitor(h);
                     } else {
                         let now = win::client_size(h);
@@ -1689,6 +1696,17 @@ fn command(c: Cmd) {
                 if w.has_focus && !keys_wait(w) {
                     w.editor_late = None;
                     pump_typed(s, w);
+                }
+            });
+        }
+        Cmd::TouchMode(window, on) => {
+            with_window(window, |_, w| {
+                let now = clock::uptime_ns();
+                let main = w.main_channels.iter_mut().map(|c| &mut c.publisher);
+                let children = w.children.iter_mut().map(|c| &mut c.publisher);
+                for p in main.chain(children) {
+                    // A full or closed channel drops it, as other events.
+                    let _ = p.publish_touch_mode(on, now);
                 }
             });
         }
@@ -2433,7 +2451,7 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
         Size::new(c.width, c.height + bar)
     });
     let saved =
-        saved.map(|p| config::widen_saved(p, &spec.activity, work, dpi, spec.size_preset, bar));
+        saved.map(|p| config::update_saved(p, &spec.activity, work, dpi, spec.size_preset, bar));
     let hwnd = probe;
     let night = with_state(|s| s.traits.night).unwrap_or(false);
     win::style_frame(
@@ -2746,8 +2764,7 @@ fn relayout(h: Hwnd) {
         let caption_px = caption_height(dpi);
         let bar_px = chrome::bar_height(w.spec.bottom_bar, dpi);
         let m = WindowMetrics {
-            client: Rect::from_size(ox - mon.rect.left, oy - mon.rect.top, size),
-            display: Rect::new(0, 0, mon.rect.width(), mon.rect.height()),
+            client: size,
             dpi,
             caption_px,
             bottom_bar_px: bar_px,
@@ -2757,23 +2774,18 @@ fn relayout(h: Hwnd) {
             .layout
             .map(|old| config::diff(&old.config, &layout.config));
         w.origin = (ox, oy);
-        if w.layout != Some(layout) {
+        let placed = w.layout != Some(layout);
+        if placed {
             let bar_top = (bar_px > 0).then_some(size.height - bar_px);
             let _ = w
                 .tree
                 .set_content(layout.content, layout.scale, Some(caption_px), bar_top);
-            let raw = (
-                (m.client.left + layout.content.left) as f32,
-                (m.client.top + layout.content.top) as f32,
-            );
-            for t in [&mut w.mouse, &mut w.touch, &mut w.pen] {
-                t.set_raw_offset(raw.0, raw.1);
-            }
-            w.gestures.set_raw_offset(raw.0, raw.1);
         }
+        let mut other_display = false;
         if w.dpi != dpi || w.monitor != mon.handle {
             w.dpi = dpi;
             w.monitor = mon.handle;
+            other_display = true;
             let target = vsync::monitor_target(mon.handle);
             let period = display_period(&s.gfx, target);
             for c in &w.display_events {
@@ -2855,6 +2867,10 @@ fn relayout(h: Hwnd) {
         let changes = match changes {
             _ if first => Some(0),
             Some(c) if c != 0 => Some(c),
+            // Nothing the app knows of its window changed, but sysd learns
+            // where the content is in the window, and of the display of an
+            // app's own window, with this event.
+            _ if placed || other_display => Some(0),
             _ => None,
         };
         if let Some(changes) = changes {

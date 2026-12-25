@@ -126,6 +126,21 @@
   <data name="GoogleOtherServicesButton" xml:space="preserve">
     <value>Open its page</value>
   </data>
+  <data name="GoogleOwnTitle" xml:space="preserve">
+    <value>Google's own services can't work in Andruna</value>
+  </data>
+  <data name="GoogleOwnMessage" xml:space="preserve">
+    <value>On a phone they are part of the system, with permissions that no installed app gets, so here they may close as soon as they start. microG stands in for them in Andruna, and you turn it on or off on the Google page.</value>
+  </data>
+  <data name="GoogleOwnKeepsMicroGOut" xml:space="preserve">
+    <value>While they are installed, microG can't run. Without them, Andruna installs microG itself.</value>
+  </data>
+  <data name="GoogleOwnMicroGInstalled" xml:space="preserve">
+    <value>microG is already installed, so this file can't be installed in its place.</value>
+  </data>
+  <data name="GoogleOwnButton" xml:space="preserve">
+    <value>Open the Google page</value>
+  </data>
   <data name="GoogleNotSupportedTitle" xml:space="preserve">
     <value>Not available in this version</value>
   </data>
@@ -2199,7 +2214,7 @@
     <value>Anyone on the internet can read it.</value>
   </data>
   <data name="SendRedactionNote" xml:space="preserve">
-    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Nothing of the report is sent before you choose to send it.</value>
+    <value>Your user name, your PC's name, e-mail addresses, the folders of your user profile, account IDs, IP and MAC addresses, Wi-Fi network names, and positions on the map, passwords and sign-in codes Andruna recognizes were replaced. App data is never included. Nothing of the report is sent before you choose to send it.</value>
   </data>
   <data name="SendButton" xml:space="preserve">
     <value>Send</value>
@@ -2347,6 +2362,60 @@
   </data>
   <data name="ReportPicturesSave" xml:space="preserve">
     <value>Save the pictures</value>
+  </data>
+  <data name="AgentButton" xml:space="preserve">
+    <value>Check with an AI agent</value>
+  </data>
+  <data name="AgentTitle" xml:space="preserve">
+    <value>Check the problem with your AI agent</value>
+  </data>
+  <data name="AgentExplain" xml:space="preserve">
+    <value>Andruna will make a folder on your PC with the details of the problem, the logs and instructions for the agent. You open it with an AI agent you already have, for example Claude Code. The agent can help find the cause, but it cannot fix the installed Andruna.</value>
+  </data>
+  <data name="AgentWarningTitle" xml:space="preserve">
+    <value>The agent sends what it reads to the company that runs it</value>
+  </data>
+  <data name="AgentWarning" xml:space="preserve">
+    <value>Andruna itself sends nothing. Personal details it recognizes were replaced, but an app can also write things to its log that were not recognized. Check the contents before you go on, and do not approve an action of the agent that you do not understand.</value>
+  </data>
+  <data name="AgentPreview" xml:space="preserve">
+    <value>See exactly what goes into the folder</value>
+  </data>
+  <data name="AgentPreparing" xml:space="preserve">
+    <value>Preparing...</value>
+  </data>
+  <data name="AgentCreate" xml:space="preserve">
+    <value>Create the folder</value>
+  </data>
+  <data name="AgentReady" xml:space="preserve">
+    <value>The folder is ready. Open the agent in it and paste the opening text. At the end, paste its summary into the description of the report and send it.</value>
+  </data>
+  <data name="AgentOpeningHeader" xml:space="preserve">
+    <value>Opening text</value>
+  </data>
+  <data name="AgentFolderHeader" xml:space="preserve">
+    <value>Folder</value>
+  </data>
+  <data name="AgentCopy" xml:space="preserve">
+    <value>Copy the opening text</value>
+  </data>
+  <data name="AgentOpen" xml:space="preserve">
+    <value>Open the folder</value>
+  </data>
+  <data name="AgentCopied" xml:space="preserve">
+    <value>The opening text was copied.</value>
+  </data>
+  <data name="AgentCopyFailed" xml:space="preserve">
+    <value>The text could not be copied: &#x2068;{0}&#x2069;. Select it and copy it yourself.</value>
+  </data>
+  <data name="AgentOpenFailed" xml:space="preserve">
+    <value>The folder could not be opened: &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="AgentFailed" xml:space="preserve">
+    <value>The folder could not be created: &#x2068;{0}&#x2069;</value>
+  </data>
+  <data name="AgentOpeningText" xml:space="preserve">
+    <value>Read AGENTS.md in this folder and follow it. Help me understand why the app does not work in Andruna. Explain in plain English. Do not send anything anywhere, and ask me before you run a command or download something.</value>
   </data>
   <data name="ReportProblemButton" xml:space="preserve">
     <value>Report a problem</value>

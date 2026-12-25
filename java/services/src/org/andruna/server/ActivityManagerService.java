@@ -768,8 +768,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             procs = new java.util.ArrayList<>(mProcs.values());
         }
         for (ProcessRecord p : procs) {
-            mAtm.updateProcessConfiguration(p.thread, LocaleManagerService.globalConfiguration(
-                    mControl.displayFor(p.key), p.packageName));
+            mAtm.updateProcessConfiguration(p.key, p.pid, p.thread);
             mAtm.onAppLocalesChanged(p.packageName);
         }
         Intent i = new Intent(Intent.ACTION_LOCALE_CHANGED);
@@ -1052,8 +1051,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                     false /* persistent */,
                     // With the app's own locales, as Android's process
                     // configuration (ADR 0139).
-                    LocaleManagerService.globalConfiguration(
-                            mControl.displayFor(l.key), l.packageName),
+                    mAtm.bindConfiguration(l.key, pid, !l.background),
                     CompatibilityInfo.DEFAULT_COMPATIBILITY_INFO,
                     isolated ? servicesOfIsolated() : null,
                     mSettings.coreSettings(), Build.UNKNOWN /* buildSerial */,
@@ -1824,6 +1822,44 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 new Intent(action).setComponent(service), connection,
                 android.content.Context.BIND_AUTO_CREATE, android.os.Process.SYSTEM_UID,
                 android.os.Process.myPid(), Packages.FRAMEWORK, asked) == 0) {
+            return false;
+        }
+        ensureServiceProcess(mPackages.process(info), "service", asked);
+        return true;
+    }
+
+    /**
+     * Ends the process of {@code service}, which does not answer the system
+     * (ADR 0282). What its app bound or started comes back as after a crash.
+     */
+    void endUnanswering(ComponentName service) {
+        android.content.pm.ServiceInfo info = mPackages.serviceInfo(service, 0);
+        if (info == null || mAppServices == null) {
+            return;
+        }
+        ProcessRecord p = mAppServices.process(mPackages.process(info));
+        if (p != null) {
+            mAppServices.exited(p.run(), "killed");
+            killProcess(p, "idle", ApplicationExitInfo.REASON_OTHER,
+                    ExitRecords.SUBREASON_UNKNOWN, "a service does not answer");
+        }
+    }
+
+    /**
+     * Binds the speech recogniser {@code service} for the app {@code uid}
+     * that asks (ADR 0285): it may use the microphone while that app may.
+     * What that app may bind was checked.
+     */
+    boolean bindRecognizer(ComponentName service, String action, IServiceConnection connection,
+            int uid, String packageName) {
+        long asked = mStops.now();
+        android.content.pm.ServiceInfo info = mPackages.serviceInfo(service, 0);
+        // Without a pid: a one-way call does not tell which process asks.
+        if (info == null || mAppServices == null || mAppServices.bindApp(service,
+                new Intent(action).setComponent(service), connection,
+                android.content.Context.BIND_AUTO_CREATE
+                        | android.content.Context.BIND_INCLUDE_CAPABILITIES,
+                uid, 0, packageName, asked) == 0) {
             return false;
         }
         ensureServiceProcess(mPackages.process(info), "service", asked);

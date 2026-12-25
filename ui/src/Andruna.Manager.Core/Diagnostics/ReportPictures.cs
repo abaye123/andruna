@@ -18,6 +18,10 @@ public static class ReportPictures
 {
     public const int MaxCount = 4;
 
+    /// <summary>The file name of the picture at <paramref name="index"/> wherever a report is saved.</summary>
+    public static string FileName(ReportPicture picture, int index) =>
+        $"{index + 1}{(picture.MediaType == "image/png" ? ".png" : ".jpg")}";
+
     /// <summary>The most bytes of one picture as it is sent.</summary>
     public const int MaxBytes = 1024 * 1024;
 

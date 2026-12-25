@@ -11,6 +11,10 @@
 //! is redone, off the threads that run guest code. `ANDRUNA_XLATE_WARM=0`
 //! turns this off; `ANDRUNA_XLATE_WARM_POOL` sets the number of spare JITs
 //! (default 1).
+//!
+//! A warm JIT holds everything the app ever ran, over 100 MiB in a large
+//! one, so at most `ANDRUNA_XLATE_WARM_THREADS` threads (default 4, the
+//! first to ask) hold one at a time. The others translate what they run.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, Once};
@@ -38,6 +42,30 @@ static WAKE: Condvar = Condvar::new();
 /// The warmth of the warmest spare JIT (entries of `list` translated).
 static READY: AtomicUsize = AtomicUsize::new(0);
 static WORKER: Once = Once::new();
+/// Warm JITs that threads hold. Grows only under `STATE`'s lock.
+static LENT: AtomicUsize = AtomicUsize::new(0);
+
+fn max_lent() -> usize {
+    static MAX: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MAX.get_or_init(|| {
+        std::env::var("ANDRUNA_XLATE_WARM_THREADS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(4)
+    })
+}
+
+/// Whether one more thread may hold a warm JIT.
+fn may_lend() -> bool {
+    LENT.load(Ordering::Acquire) < max_lent()
+}
+
+/// A JIT is freed; its thread's place goes to another one.
+pub fn dropped(parts: &JitParts) {
+    if parts.lent {
+        LENT.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 fn enabled() -> bool {
     std::env::var("ANDRUNA_XLATE_WARM").map_or(true, |v| v != "0")
@@ -74,12 +102,17 @@ pub fn add(blocks: &[u64]) {
 
 /// A warm spare JIT for a new CPU, if one is ready.
 pub fn take() -> Option<JitParts> {
-    if READY.load(Ordering::Acquire) == 0 {
+    if READY.load(Ordering::Acquire) == 0 || !may_lend() {
         return None;
     }
     let mut s = lock();
+    if !may_lend() {
+        return None;
+    }
     let best = (0..s.pool.len()).max_by_key(|&i| s.pool[i].warm)?;
-    let p = s.pool.swap_remove(best);
+    let mut p = s.pool.swap_remove(best);
+    p.lent = true;
+    LENT.fetch_add(1, Ordering::AcqRel);
     update_ready(&s);
     drop(s);
     WAKE.notify_all();
@@ -89,22 +122,29 @@ pub fn take() -> Option<JitParts> {
 /// Swaps in a warmer spare JIT (called between guest calls, with no guest
 /// state live in `parts`).
 pub fn refresh(parts: &mut JitParts) {
-    if READY.load(Ordering::Acquire) <= parts.warm {
+    if READY.load(Ordering::Acquire) <= parts.warm || !(parts.lent || may_lend()) {
         return;
     }
     let mut s = lock();
+    if !(parts.lent || may_lend()) {
+        return;
+    }
     let Some(best) = (0..s.pool.len()).max_by_key(|&i| s.pool[i].warm) else {
         return;
     };
     if s.pool[best].warm <= parts.warm {
         return;
     }
-    let warm = s.pool.swap_remove(best);
+    let mut warm = s.pool.swap_remove(best);
     trace(format_args!(
         "swap in a JIT with {} blocks translated ahead",
         warm.warm
     ));
-    let old = core::mem::replace(parts, warm);
+    warm.lent = true;
+    let mut old = core::mem::replace(parts, warm);
+    if !core::mem::take(&mut old.lent) {
+        LENT.fetch_add(1, Ordering::AcqRel);
+    }
     s.returned.push(old);
     update_ready(&s);
     drop(s);
@@ -191,4 +231,48 @@ fn lower_priority() {
     };
     // SAFETY: changes the priority of the calling thread only.
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spare(warm: usize) {
+        let mut s = lock();
+        let mut p = JitParts::new();
+        p.warm = warm;
+        s.pool.push(p);
+        update_ready(&s);
+    }
+
+    // One test: the state is the process's.
+    #[test]
+    fn only_so_many_threads_hold_a_warm_jit() {
+        assert!(take().is_none(), "nothing is warm yet");
+        let mut held = Vec::new();
+        for _ in 0..max_lent() {
+            spare(10);
+            held.push(take().expect("a place is free"));
+        }
+        spare(10);
+        assert!(take().is_none(), "every place is taken");
+        let mut cold = JitParts::new();
+        refresh(&mut cold);
+        assert_eq!(cold.warm, 0, "nor by a swap");
+        // One that holds a warm JIT may change it for a warmer one.
+        spare(20);
+        refresh(&mut held[0]);
+        assert_eq!(held[0].warm, 20);
+        assert_eq!(LENT.load(Ordering::Acquire), max_lent());
+        // The end of a thread frees its place, for a swap too.
+        held.pop();
+        refresh(&mut cold);
+        assert_eq!(cold.warm, 10);
+        spare(10);
+        assert!(take().is_none());
+        drop((held, cold));
+        assert_eq!(LENT.load(Ordering::Acquire), 0);
+        // What was given back or is spare counts for nobody.
+        assert!(take().is_some());
+    }
 }

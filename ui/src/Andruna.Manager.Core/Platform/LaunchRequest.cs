@@ -36,6 +36,9 @@ public sealed record LaunchRequest(string Page, string? Package = null, string? 
     /// <summary>What sysd knows about the crash beside its reason, for the report.</summary>
     public string? CrashDetails { get; init; }
 
+    /// <summary>The report page opens "Check with an AI agent" at once (ADR 0280), from the crash dialog.</summary>
+    public bool Agent { get; init; }
+
     /// <summary>The picture sysd took of the app's window for a report (<see cref="Diagnostics.ReportCapture"/>), or null when none was asked for.</summary>
     public string? Capture { get; init; }
 

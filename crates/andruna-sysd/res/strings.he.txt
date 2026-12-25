@@ -39,7 +39,10 @@ download_failed = ההורדה נכשלה
 share_with_windows = שיתוף דרך Windows...
 chooser_camera = מצלמה
 chooser_files = קבצים
+chooser_passkey = מפתח גישה
 # A document an app prints (ADR 0242).
 print_failed = המסמך לא הודפס.
 # An app that wants a Wi-Fi network (ADR 0267).
 wifi_no_windows_location = לאפליקציה אין גישה לרשתות Wi-Fi: המיקום כבוי לאפליקציות שולחן העבודה בהגדרות Windows (פרטיות ואבטחה, מיקום).
+# The user pressed something of the title bar that Andruna's window answers.
+manager_not_opened = לא ניתן לפתוח את החלון של Andruna. פתחו את Andruna מתפריט ההתחלה.

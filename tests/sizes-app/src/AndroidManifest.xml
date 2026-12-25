@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.sizes">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <application android:name=".App" android:label="Sizes" android:hasCode="true">
+        <activity android:name=".MainActivity" android:exported="true"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <!-- In a window of its own, and relaunched for a new size. -->
+        <activity android:name=".OtherActivity" android:documentLaunchMode="always"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+        <!-- In the main process, which it keeps without a window. -->
+        <service android:name=".MainService" android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+        <!-- In a process that never has a window. -->
+        <service android:name=".SideService" android:exported="false"
+            android:process=":side" android:foregroundServiceType="mediaPlayback" />
+    </application>
+</manifest>

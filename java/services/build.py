@@ -133,6 +133,8 @@ INTERFACES = [
     "android.nfc.INfcTag",
     # Text to speech with Windows' voices (ADR 0239).
     "android.speech.tts.ITextToSpeechManager",
+    # Speech recognition by installed apps (ADR 0285).
+    "android.speech.IRecognitionServiceManager",
 ]
 # The phase 1 outputs (d8 and the boot jars); ANDRUNA_S1_OUT points to
 # another checkout's out/s1.
@@ -254,6 +256,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.SignInFormTest", ["org/andruna/server/SignInForm.java"], None),
               ("org.andruna.server.PasskeyRulesTest", ["org/andruna/server/PasskeyRules.java"],
                None),
+              ("org.andruna.server.CredentialRulesTest",
+               ["org/andruna/server/CredentialRules.java", "org/andruna/server/PasskeyRules.java"],
+               None),
               ("org.andruna.server.SharedLibrariesTest", ["org/andruna/server/SharedLibraries.java"],
                None),
               # Its files go to a directory of the host test output.
@@ -270,6 +275,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                 "org/andruna/server/ProcessKey.java"], None),
               ("org.andruna.server.InputFocusTest",
                ["org/andruna/server/InputFocus.java", "org/andruna/server/ProcessRun.java",
+                "org/andruna/server/ProcessKey.java"], None),
+              ("org.andruna.server.TouchModeTest",
+               ["org/andruna/server/TouchMode.java", "org/andruna/server/ProcessRun.java",
                 "org/andruna/server/ProcessKey.java"], None),
               ("org.andruna.server.SecureWindowsTest", ["org/andruna/server/SecureWindows.java"],
                None),

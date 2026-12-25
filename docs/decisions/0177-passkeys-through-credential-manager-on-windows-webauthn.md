@@ -25,7 +25,8 @@ phone or a security key.
   provider selection screen: Windows' own dialog is the selection. Other
   credential types (passwords, digital credentials, custom types) get
   `TYPE_NO_CREATE_OPTIONS` and `TYPE_NO_CREDENTIAL`: Andruna has no
-  credential provider services. `clearCredentialState` succeeds (nothing
+  credential provider services (since ADR 0282 microG's is asked for its
+  types). `clearCredentialState` succeeds (nothing
   is kept); provider management calls are not answered.
 - **sysd calls Windows' WebAuthn API** (`WebAuthNAuthenticatorMakeCredential`,
   `WebAuthNAuthenticatorGetAssertion`) with the app's task window as owner,

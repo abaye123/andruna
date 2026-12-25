@@ -45,6 +45,7 @@
 //! task-config <run> <changes> <configuration...>      its window's configuration (ADR 0088)
 //! window-state <run> <focused|visible|minimized>
 //!                                                     how Windows shows the task window (ADR 0187)
+//! window-input <run>                                  the background driver gives the task window input
 //! close-request <run>                                 the user closed the task window (ADR 0187)
 //! start-activity <package> <activity|-> user          the user opened the running package (its start
 //!                                                     screen, or that activity; ADR 0187)
@@ -132,6 +133,7 @@
 //!                                                     (ADR 0234)
 //! @andruna input-channel <token> <run>                the process's window wants its InputChannel
 //! @andruna input-focus <run> <token|->                which of them has the focus and gets the keys (-: they wait)
+//! @andruna touch-mode <0|1>                           whether windows are in touch mode now, for the open ones
 //! @andruna activity <run> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|->
 //!                                                     the launched activity's window attributes
 //! @andruna configured <run> <component> <relaunch|configuration-changed> <changes hex>
@@ -549,6 +551,8 @@ pub enum Request {
         run: WindowRun,
         channel: Option<u64>,
     },
+    /// Whether windows are in touch mode now, for every open window.
+    TouchMode { on: bool },
     /// The PAC answer for `url` (ADR 0148), answered with
     /// [`SystemServer::proxy_reply`].
     ProxyResolve { token: u64, url: String },
@@ -613,6 +617,7 @@ impl Request {
             | Request::TaskTitle { run, .. } => Some(run),
             Request::Secure { run, .. } => Some(run),
             Request::PackageKept { .. }
+            | Request::TouchMode { .. }
             | Request::ProxyResolve { .. }
             | Request::NetStats { .. }
             | Request::ComponentsChanged { .. } => None,
@@ -629,7 +634,8 @@ pub type RequestHandler = std::sync::Arc<dyn Fn(Request) + Send + Sync>;
 pub struct WindowInfo {
     /// The compositor's id of the main surface handed to the app.
     pub surface: u64,
-    /// The window's bounds in display pixels (left, top, width, height).
+    /// The window's bounds in pixels (left, top, width, height): at 0, 0,
+    /// the app's screen is its window (ADR 0279).
     pub left: i32,
     pub top: i32,
     pub width: i32,
@@ -921,6 +927,13 @@ pub fn parse_reply(line: &str) -> Option<Reply> {
         "child-input-hide" => Reply::Window(Request::ChildInputHide {
             run: parse_window(&mut w)?,
             id: w.next()?.parse().ok()?,
+        }),
+        "touch-mode" => Reply::Window(Request::TouchMode {
+            on: match w.next()? {
+                "0" => false,
+                "1" => true,
+                _ => return None,
+            },
         }),
         "input-focus" => Reply::Window(Request::InputFocus {
             run: parse_window(&mut w)?,
@@ -2594,6 +2607,7 @@ impl SystemServer {
             }
             TaskChange::Display(d) => self.send(&task_display_line(run, d)),
             TaskChange::State(s) => self.send(&window_state_line(run, *s)),
+            TaskChange::Input => self.send(&format!("window-input {}\n", run.words())),
         }
     }
 
@@ -3149,6 +3163,12 @@ mod tests {
             parse_reply("@andruna input-focus com.example.app com.example.app 42 x"),
             None
         );
+        for (word, on) in [("0", Some(false)), ("1", Some(true)), ("2", None)] {
+            assert_eq!(
+                parse_reply(&format!("@andruna touch-mode {word}")),
+                on.map(|on| Reply::Window(Request::TouchMode { on }))
+            );
+        }
         assert_eq!(child_input_line(5, Some((2, 44))), "child-input 5 2 44\n");
         assert_eq!(child_input_line(5, None), "child-input 5 -\n");
         assert_eq!(surface_line(4, Some(9)), "surface 4 9\n");
@@ -3792,10 +3812,9 @@ mod tests {
     #[test]
     fn window_info_from_a_layout() {
         use andruna_compositor::config::{ActivitySpec, DeviceTraits, WindowMetrics, compute};
-        use andruna_compositor::geom::Rect;
+        use andruna_compositor::geom::Size;
         let m = WindowMetrics {
-            client: Rect::new(100, 50, 1700, 1050),
-            display: Rect::new(0, 0, 2880, 1800),
+            client: Size::new(1600, 1000),
             dpi: 144,
             caption_px: 48,
             bottom_bar_px: 0,
@@ -3807,8 +3826,8 @@ mod tests {
             w,
             WindowInfo {
                 surface: 9,
-                left: 100,
-                top: 98,
+                left: 0,
+                top: 0,
                 width: 1600,
                 height: 952,
                 density: 240,
@@ -3953,10 +3972,9 @@ mod tests {
             "task-display com.example.app com.example.app 42 2880 1800 144 120.00\n"
         );
         use andruna_compositor::config::{self, DeviceTraits, WindowMetrics};
-        use andruna_compositor::geom::{Rect, Size};
+        use andruna_compositor::geom::Size;
         let m = WindowMetrics {
-            client: Rect::from_size(100, 100, Size::new(1200, 900)),
-            display: Rect::new(0, 0, 2880, 1800),
+            client: Size::new(1200, 900),
             dpi: 144,
             caption_px: 48,
             bottom_bar_px: 0,
@@ -3982,9 +4000,9 @@ mod tests {
         // dp, landscape.
         assert_eq!(&w[4..8], ["800", "568", "568", "2"]);
         assert_eq!(w[16], "1");
-        // Bounds are the window's place on its monitor, as in freeform,
-        // below the title bar.
-        assert_eq!(w[17], "100,148,1300,1000");
+        // Bounds, app bounds and maximum bounds are the window below its
+        // title bar, at 0, 0 (ADR 0279).
+        assert_eq!(w[17..20], ["0,0,1200,852"; 3]);
         assert_eq!(w[20], "5");
     }
 

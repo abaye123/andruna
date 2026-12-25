@@ -169,7 +169,7 @@ pub fn register(o: &Object, syms: Symbols) {
         build_id,
         eh_frame_hdr: o
             .headers
-            .find(crate::elf::PT_GNU_EH_FRAME)
+            .eh_frame_hdr()
             .filter(|_| o.machine == crate::elf::EM_NATIVE)
             .map_or(0, |p| o.addr(p.p_vaddr)),
         syms,
@@ -647,7 +647,7 @@ fn write_stray_code(
                 hex_spaced(&w[..at])
             );
         }
-        if let Some(site) = crate::rawsys::copied_site(w, at, read_bytes) {
+        if let Some(site) = crate::rawsys::copied_site(w, at) {
             let _ = writeln!(
                 e,
                 "[andruna-linker]   the same bytes surround the trapped raw system call at \

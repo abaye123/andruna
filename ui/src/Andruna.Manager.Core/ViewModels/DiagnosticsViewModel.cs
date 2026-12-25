@@ -373,7 +373,7 @@ public sealed class DiagnosticsViewModel : ObservableObject
 
             for (var i = 0; i < (pictures?.Count ?? 0); i++)
             {
-                using var target = zip.CreateEntry("pictures/" + PictureName(pictures![i], i)).Open();
+                using var target = zip.CreateEntry("pictures/" + ReportPictures.FileName(pictures![i], i)).Open();
                 target.Write(pictures[i].Bytes);
             }
 
@@ -409,7 +409,7 @@ public sealed class DiagnosticsViewModel : ObservableObject
     {
         var folder = Path.Combine(ReportsDirectory, $"pictures {now:yyyy-MM-dd HHmmss}");
         Directory.CreateDirectory(folder);
-        var files = pictures.Select((p, i) => Path.Combine(folder, PictureName(p, i))).ToList();
+        var files = pictures.Select((p, i) => Path.Combine(folder, ReportPictures.FileName(p, i))).ToList();
         for (var i = 0; i < files.Count; i++)
         {
             File.WriteAllBytes(files[i], pictures[i].Bytes);
@@ -418,8 +418,20 @@ public sealed class DiagnosticsViewModel : ObservableObject
         return files;
     }
 
-    private static string PictureName(ReportPicture picture, int index) =>
-        $"{index + 1}{(picture.MediaType == "image/png" ? ".png" : ".jpg")}";
+    /// <summary>Where the folders for the user's agent go (ADR 0280): not Documents, which many have synchronized to a cloud.</summary>
+    public string AgentDirectory => Path.Combine(_paths.Diagnostics, "agent");
+
+    /// <summary>
+    /// The folder for the user's agent, in memory: <paramref name="payload"/>
+    /// (what a report of the page would send), the missing functions of its
+    /// app, the pictures, and the instructions in
+    /// <paramref name="guidance"/>.
+    /// </summary>
+    public async Task<AgentFolder> ComposeAgentFolderAsync(ReportPayload payload, IReadOnlyList<ReportPicture> pictures, string guidance, DateTimeOffset now)
+    {
+        var missing = AgentFolder.IsPackageName(payload.Package) ? (await _service.Client.GetMissingFunctionsAsync(payload.Package)).Value?.Entries : null;
+        return AgentFolder.Compose(payload, missing, pictures, _redaction, AgentGuidance.Load(guidance), now);
+    }
 
     /// <summary>The report's summary.txt, redacted.</summary>
     private async Task<string> BuildSummaryAsync()

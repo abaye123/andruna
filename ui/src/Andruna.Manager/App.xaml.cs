@@ -342,7 +342,7 @@ public partial class App : Application
 
         var waiter = NewEventsClient();
         var reporter = NewEventsClient();
-        var dialogs = new DialogPump(waiter, reporter, new DialogPresenter(_dispatcher), Loc.Strings, Language);
+        var dialogs = new DialogPump(waiter, reporter, new DialogPresenter(_dispatcher), Loc.Strings, Language, packages: reporter);
         _dispatcher.TryEnqueue(DispatcherQueuePriority.Low, PermissionWindow.WarmUp);
         _ = Task.Run(async () =>
         {

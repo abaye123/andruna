@@ -67,6 +67,10 @@
     loads the map's pictures from OpenStreetMap while you look at it, so
     OpenStreetMap sees your internet address and the area you look at.
     The list of cities works without the internet.
+  - When you choose **Download and install** for Aurora Store on the page
+    **Where to get apps**, the Andruna app reads the project's list of
+    versions at GitLab and downloads the newest one from there. The requests
+    carry nothing about you or your PC; GitLab sees your internet address.
   - When you report a problem and choose **Send**, the Andruna app
     sends that one report to Andruna's report service, which publishes it
     as a **public** issue on GitHub, with its pictures. Before that,
@@ -142,6 +146,13 @@
   save and attach yourself, or a report you review and send from the app
   ([Reporting a problem](reporting-problems.md)). They are never sent
   automatically, not even after a crash.
+- **A folder for your own AI agent** is made only when you choose **Check
+  with an AI agent** and then **Create the folder**. It stays on your PC, and
+  Andruna sends nothing and starts no agent. An agent you open in it sends
+  what it reads to the company that runs it, under that company's terms. The
+  personal data Andruna recognizes is replaced in the texts, not in pictures,
+  and you can read all of it before the folder is made
+  ([Reporting a problem](reporting-problems.md#checking-a-problem-with-your-own-ai-agent)).
 - **Your data stays on your PC**, in your user profile
   ([Where your data lives](data.md)).
 
@@ -216,7 +227,7 @@ apps); the manager's HTTP clients are
 ui/src/Andruna.Manager.Core/Updates/UpdateHttp.cs (ADR 0193; what a request
 carries: UpdateServiceTests.Requests_CarryNothingAboutTheUser) and
 ui/src/Andruna.Manager.Core/Diagnostics/ReportSender.cs ReportClient, used
-by the Send button of the review dialog (ADR 0161; the worker:
+by the Send button of the review dialog (Aurora Store: ADR 0244; ADR 0161; the worker:
 services/report-worker, rate limit keys in src/report.js rateLimits); the
 automatic installer report: ADR 0174 and docs/spec/06-compatibility-policy.md
 "Installer of record set by the user" (worker POST /installer, the

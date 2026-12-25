@@ -240,9 +240,10 @@ DLLs and the UCRT.
 
 Every build also writes, per architecture,
 `out\symbols\Andruna-<version>-symbols-<arch>.zip` (`-SymbolsDir` for
-another folder). It is kept with the release and never goes into the
-installer (the build fails if a `.debug` or `.pdb` file is in a staging
-folder). It holds:
+another folder). It is published with the release, beside the installer
+([ADR 0280](../docs/decisions/0280-an-app-problem-given-to-the-users-own-agent.md)),
+and never goes into the installer (the build fails if a `.debug` or `.pdb`
+file is in a staging folder). It holds:
 
 | What | Where in the archive | Key |
 | --- | --- | --- |

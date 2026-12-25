@@ -82,6 +82,16 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (crates/andruna-lx/src/child, crates/andruna-linker/src/vfork.rs,
   ADR 0225)
 
+- **Raw `syscall` instructions in memory of no object** - only the first
+  64 MiB of one `mprotect` are looked at, without a word about the rest; a
+  thread that already runs in the code may reach an instruction before it is
+  replaced; records of memory that was unmapped stay until an object is
+  unloaded at the same place, and those of an unloaded library go with it
+  though a copy of its code may still run. Proper: the scan before the pages
+  become executable, records dropped at `munmap`, the bytes of known sites
+  kept apart from where they were. (crates/andruna-linker/src/rawsys.rs,
+  ADR 0213)
+
 - **A program that replaces itself keeps its process** - `execve` of a
   program's own process (`env`, `nice`) starts the new program in a
   process of its own and waits for it: the program's pid is not the one
@@ -309,13 +319,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process of its own that can be ended. (crates/andruna-sysd/src/passkey.rs,
   ADR 0177)
 
-- **Passkeys: no conditional UI or provider services** - Credential
-  Manager answers only passkey create and get through Windows' dialog;
-  `prepareGetCredential`, `getCandidateCredentials` (autofill of passkeys
-  in text fields), passwords and third-party credential provider services
-  are not offered. Proper: a provider list backed by Windows' credential
-  store and the conditional UI on Windows' WebAuthn API version 7+.
-  (java/services CredentialManagerService, hello/passkeys, ADR 0177)
+- **Credential Manager: no conditional UI, only microG as a provider** -
+  Passkeys go through Windows' dialog and other credentials through the
+  provider services that are there by default, which is microG's (ADR
+  0282). `prepareGetCredential` lists nothing, `getCandidateCredentials`
+  (autofill of passkeys in text fields) is missing, only passkeys can be
+  created, providers the user would enable (password managers) are not
+  asked, a provider's actions, locked entries and remote entries are not
+  shown, and providers do not hear of `clearCredentialState`. When an app
+  cancels a request while the chooser is open, the chooser stays until the
+  user closes it (its answer is ignored). Proper: a setting for enabled
+  providers and a selector that shows all of an answer, and the conditional
+  UI on Windows' WebAuthn API version 7+. (java/services
+  CredentialManagerService, CredentialSession, hello/passkeys, ADR 0177)
+
+- **A sign-in that starts inside an app uses microG's own web page** -
+  Without an account, "Sign in with Google" opens microG's login activity.
+  It keeps its cookies in the web profile of microG's app, not in the one
+  that is thrown away after each sign-in from the management app (ADR
+  0180). Proper: send that activity to sysd's sign-in. (java/services
+  CredentialSession, ADR 0282)
 
 - **Thread stacks and I/O on lazily committed memory** - Windows writes
   a fault's exception record onto the faulting thread's stack and cannot
@@ -413,8 +436,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   fails to load): AInputTransferToken and AInputReceiver, ADisplayLuts,
   ANativeService, ANpuManager, and the system's own AActivityManager and
   ADynamicInstrumentationManager (the list that
-  crates/andruna-linker/tests/ndk_symbols.rs checks). The resolver of a
-  given network (`android_res_*`) and socket tags answer ENOSYS.
+  crates/andruna-linker/tests/ndk_symbols.rs checks). Socket tags answer
+  ENOSYS.
   AStorageManager needs a "mount" service with OBB support; without it
   `AStorageManager_new` gives null. AChoreographer and ASurfaceTexture are
   libnativedisplay's exports found through libandroid (p5-native-graphics,
@@ -556,6 +579,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   one more network of that package, suggestions in the system server's
   data; the feature needs a system server restart, as a reboot on Android.
   (WifiService, WifiNetworks, ConnectivityService)
+- **Raw DNS queries are answered from Windows' parsed records** (ADR 0065) -
+  a TXT string is cut at a NUL byte; RRSIG, DNSKEY, NSEC, NSEC3, NULL and a
+  few more types are answered "not implemented"; the thread of a canceled
+  query waits for Windows (at most 256 queries at a time); Windows answers
+  a cached "no such name" as a timeout, so such a query goes to the server
+  again. Proper: `DnsQueryRaw` with `DnsCancelQueryRaw` where Windows has
+  them, this way elsewhere. (crates/andruna-lx/src/sys/dns.rs)
 - **Network service discovery is limited by Windows' DNS-SD API**
   (ADR 0212) - advertising a subtype, a custom host name or addresses, a
   public key or a binary attribute value fails with
@@ -2316,6 +2346,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the user installed another engine that handles them. Proper: Android's
   choice between the two. (PackageManagerService.java `resolveIntent`,
   UriHandoff.java)
+- **The default speech recogniser cannot be changed** - it is the one
+  installed first. The notification about the microphone names the
+  recogniser, not the app it listens for. Proper: a choice in the
+  management app, kept by sysd, and both names. (java/services
+  Recognizers, ADR 0285)
+
+- **A speech session ends with a binder, not a process** - the calls are
+  one-way and name no pid, so an app that passes another app's binder as its
+  token keeps its own sessions counted after its end. Proper: end the
+  sessions of a uid with its last process. (java/services
+  RecognitionSession, ADR 0285)
+
 - **The voices' binder is written twice** - its codes and parcels are in the
   framework patch and in the service, and nothing but the guest test compares
   them. Proper: an AIDL interface both are built from.
@@ -2642,6 +2684,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   its alarm comes 5 s later (Android's shortest time) and sysd waits 1 s.
   Proper: the system server says that an alarm of the app is due.
   (crates/andruna-sysd/src/supervisor.rs `tell_closed`)
+- **An app that finishes its screen and ends its process** may start the
+  activity below it when that one never launched. Whether Android does too is
+  not checked. Proper: compare on a device, then keep or drop it in
+  `Tasks.processDied`.
+- **A start while the reason of a process's end is awaited** can lose its
+  intent when it goes to an activity that waits to start again. Proper: skip
+  the activities whose request changed since the loss
+  (`ActivityTaskManagerService.startAgain`).
 
 ## Several windows per app (ADR 0270)
 

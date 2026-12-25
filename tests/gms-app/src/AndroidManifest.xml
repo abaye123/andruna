@@ -13,5 +13,6 @@
         </activity>
         <activity android:name=".AccountActivity" android:exported="true" />
         <activity android:name=".ProcessesActivity" android:exported="true" />
+        <activity android:name=".CredentialActivity" android:exported="true" />
     </application>
 </manifest>

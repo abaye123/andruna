@@ -60,16 +60,18 @@ jobs:
       - name: Rust toolchain
         run: rustup show active-toolchain
 
-      - name: Cache
+      # The sources of the dependencies only. `target` would be gigabytes:
+      # restoring and saving it took longer than it saved, and it pushed
+      # every other cache out of the repository's quota.
+      - name: Cache crates
         uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: cargo-installer-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: cargo-installer-
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
 
       - name: Cache llvm-mingw
         uses: actions/cache@v4

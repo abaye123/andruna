@@ -881,6 +881,23 @@ fn manager_opener(cfg: &ServerConfig, exe_dir: &std::path::Path) -> ManagerOpene
     })
 }
 
+/// Opens the manager for a press of the user on the window of `package`;
+/// when it cannot be started, `notice` says so over that window (a package
+/// and the key of a text), as the press would otherwise do nothing.
+fn open_for_press(
+    open: &ManagerOpener,
+    args: &[&str],
+    reason: &str,
+    package: &str,
+    notice: &dyn Fn(&str, &str),
+) -> Option<u32> {
+    let pid = open(args, reason);
+    if pid.is_none() {
+        notice(package, "manager_not_opened");
+    }
+    pid
+}
+
 /// What a due alarm needs of sysd (ADR 0234).
 struct AlarmHost {
     supervisor: Arc<Supervisor>,
@@ -1127,9 +1144,12 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
             for pid in for_choice.dialogs().hosts() {
                 sys::allow_foreground(pid);
             }
-            if let Some(pid) = open_manager(
+            if let Some(pid) = open_for_press(
+                &open_manager,
                 &["--choose-location", package, "--label", label],
                 "location_choice",
+                package,
+                &|package, key| for_choice.settings_notice(package, key),
             ) {
                 sys::allow_foreground(pid);
             }
@@ -1153,9 +1173,12 @@ fn serve(cfg: &ServerConfig, layout: Layout) -> std::io::Result<i32> {
             for pid in sup.dialogs().hosts() {
                 sys::allow_foreground(pid);
             }
-            let manager = open_manager(
+            let manager = open_for_press(
+                &open_manager,
                 &["--report", package, "--capture", &capture],
                 "report_problem",
+                package,
+                &|package, key| sup.settings_notice(package, key),
             );
             if let Some(pid) = manager {
                 sys::allow_foreground(pid);
@@ -1319,6 +1342,46 @@ mod tests {
 
     fn args(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_press_that_opens_no_manager_says_so() {
+        let Mode::Server(cfg) = parse_args(&args(&[])).unwrap() else {
+            panic!("no server");
+        };
+        let said = std::cell::RefCell::new(Vec::new());
+        let notice = |package: &str, key: &str| {
+            let shown = l10n::text(l10n::Lang::En, key, &[]);
+            assert_ne!(shown, key, "no text for {key}");
+            said.borrow_mut().push((package.to_string(), shown));
+        };
+        // The product's opener, in a folder without the manager.
+        let none = manager_opener(&cfg, std::path::Path::new(r"C:\andruna-no-such-folder"));
+        assert_eq!(
+            open_for_press(
+                &none,
+                &["--report", "a.b"],
+                "report_problem",
+                "a.b",
+                &notice
+            ),
+            None
+        );
+        assert_eq!(said.borrow().len(), 1);
+        assert_eq!(said.borrow()[0].0, "a.b");
+        // A manager that opened answers the press itself.
+        let opened: ManagerOpener = Box::new(|_, _| Some(7));
+        assert_eq!(
+            open_for_press(
+                &opened,
+                &["--report", "a.b"],
+                "report_problem",
+                "a.b",
+                &notice
+            ),
+            Some(7)
+        );
+        assert_eq!(said.borrow().len(), 1);
     }
 
     #[test]

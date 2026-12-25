@@ -40,8 +40,8 @@ On the page:
    Andruna and Windows, the processor, the app's language, the app, your
    description, the crash when there is one, and the logs. Your user name,
    your PC's name, e-mail addresses, the folders of your user profile,
-   account IDs, IP and MAC addresses, Wi-Fi network names, and passwords
-   and sign-in codes it recognizes are already replaced.
+   account IDs, IP and MAC addresses, Wi-Fi network names, and positions
+   on the map, passwords and sign-in codes it recognizes are already replaced.
 6. Choose **Send**. The report is published on GitHub as a **public**
    issue, and Andruna shows you its number, with a link and a button that
    opens it in the report center. If the same crash was already reported,
@@ -76,6 +76,37 @@ On the same page, **Save report to file** saves the problem report
 sending fails (no connection, too many reports from your network in the
 last hour, or your network's filter blocks the report service), Andruna
 says what happened and offers **Save report to file** again.
+
+## Checking a problem with your own AI agent
+
+If you have an AI agent that works with files, for example Claude Code, it
+can help find out why an app does not work. It cannot repair the installed
+Andruna: a fix comes with a later version.
+
+1. Choose **Check with an AI agent** in the crash dialog or on the report
+   page. A window says what will happen, and **See exactly what goes into the
+   folder** shows all of it.
+2. **Create the folder** makes a folder in `diagnostics\agent` in Andruna's
+   data (`%LOCALAPPDATA%\Andruna`). It holds what a report from that page
+   would hold (the versions, the app, your description, the crash, the logs
+   you left ticked and the pictures), the missing functions the app called,
+   and instructions for the agent. Personal data is replaced in the texts as
+   in a report, but not in pictures. There are no app data and no
+   installation files in it.
+3. Open your agent in that folder and paste the opening text, which
+   **Copy the opening text** copies. The agent asks you before it runs a
+   command or downloads something: Andruna's source, or for some crashes the
+   symbol archive (below).
+4. The agent writes `diagnosis.md` there. Read its summary. If you agree with
+   it, paste it into the description of the report and send it.
+
+**Andruna sends nothing and does not start the agent. The agent sends what it
+reads to the company that runs it.** Andruna does not recognize everything an
+app may have written to its log, so look at the contents first, and do not
+approve an action you do not understand.
+
+Folders in which something was added or changed stay until you delete them.
+Of the others Andruna keeps the newest 10.
 
 ## The report center
 
@@ -135,9 +166,10 @@ When an app or Andruna crashes, the log records, for each step of the
 crash, which file it was in and where. Release builds ship without their
 debugging information to keep the download small. For every release that
 information is kept separately, in a **symbol archive** per processor
-architecture that is not part of the installer. The maintainer runs the
-problem report through it and gets the exact place in the source code. You
-do not need to download or install anything for this.
+architecture that is not part of the installer. From 0.1.0-alpha.6 on the
+archives are published beside the installer, for whoever looks into a crash.
+The maintainer runs the problem report through one and gets the exact place
+in the source code. You do not need to download or install anything for this.
 
 <!-- Sources: sending from the app: ADR 0161,
 ui/src/Andruna.Manager.Core/Diagnostics/ReportSender.cs,
@@ -152,4 +184,5 @@ ui/src/Andruna.Manager/Pages/ReportPage.xaml.cs SaveReportFileAsync
 (report saved under %LOCALAPPDATA%\Andruna\diagnostics\reports and shown
 in Explorer). Issue forms:
 .github/ISSUE_TEMPLATE. Symbol archive: installer/README.md "Symbol
-archive", docs/plan/phase4/symbols.md (ADR 0063). -->
+archive", docs/plan/phase4/symbols.md (ADR 0063). The folder for an agent:
+ADR 0280, ui/src/Andruna.Manager.Core/Diagnostics/AgentFolder.cs. -->

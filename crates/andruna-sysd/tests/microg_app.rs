@@ -36,6 +36,7 @@ use andruna_sysd::apps::store::{
     RuntimeState,
 };
 use andruna_sysd::binder::{Binder, ServiceManagerConfig};
+use andruna_sysd::framework::SystemServer;
 use andruna_sysd::input::{InputConfig, InputServices, InputSetup};
 use andruna_sysd::supervisor::FrameworkRuntime;
 use andruna_sysd::{Activity, Layout, Supervisor, microg};
@@ -353,9 +354,42 @@ fn apps_load_the_maps_renderer_and_a_sign_in_without_a_network_ends() {
         return;
     };
     an_app_reads_microgs_settings_and_shows_its_map(&env);
+    credential_manager_opens_microgs_sign_in(&env);
     a_sign_in_without_a_network_ends(&env);
     the_account_is_chosen_for_the_app_that_gets_it(&env);
     microgs_push_and_attestation_have_processes_of_their_own(&env);
+}
+
+/// Credential Manager's "Sign in with Google" (ADR 0282) finds microG's
+/// provider service, which without an account offers its sign-in: that opens
+/// on the app, and closes when the app cancels. The older ways to sign in
+/// are microG's too.
+fn credential_manager_opens_microgs_sign_in(env: &Setup) {
+    env.supervisor
+        .start_activity(PACKAGE, "org.andruna.gms.CredentialActivity")
+        .expect("start");
+    let said = env.wait_report("credential in front again", Duration::from_secs(150));
+    let said: Vec<&str> = said
+        .iter()
+        .filter_map(|l| l.strip_prefix("credential "))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "older activity org.microg.gms.auth.signin.AuthSignInActivity",
+            "older service org.microg.gms.auth.credentials.identity.IdentitySignInService",
+            "covered",
+            "in front again",
+        ]
+    );
+    assert!(
+        env.events("host_started", microg::GMS)
+            .iter()
+            .any(|l| l
+                .contains("activity=org.microg.gms.auth.credentials.provider.SignInProxyActivity")),
+        "microG's screen did not open"
+    );
+    let _ = env.supervisor.stop(PACKAGE);
 }
 
 /// microG's services for push messages and for attestation run in the
@@ -626,6 +660,16 @@ fn an_app_reads_microgs_settings_and_shows_its_map(env: &Setup) {
     let _ = env.supervisor.stop(SECOND);
 }
 
+/// The id of the view with the focus in `package`'s windows.
+fn focused_id(server: &SystemServer, package: &str) -> Option<String> {
+    let views = server.dump_views(package, Duration::from_secs(10)).ok()?;
+    let views = String::from_utf8_lossy(&views);
+    let view = views.lines().find(|l| l.contains(":isFocused()=4,true"))?;
+    let id = &view[view.find("mID=")? + 4..];
+    let id = &id[id.find(',')? + 1..];
+    Some(id[..id.find(' ')?].to_string())
+}
+
 /// microG's sign-in screen without a network: its "Sign in" button is
 /// pressed, it asks for Google's page (with its defaults there is no
 /// check-in before), and the page cannot load.
@@ -644,15 +688,22 @@ fn a_sign_in_without_a_network_ends(env: &Setup) {
     env.supervisor
         .wait_resumed(microg::GMS, Duration::from_secs(120))
         .expect("microG's screen");
+    let server = env.supervisor.system_server().expect("the system server");
     while !env.steps()[before..].iter().any(|s| s == "CookiesClearing") {
-        assert!(Instant::now() < end, "the button was not pressed");
+        assert!(
+            Instant::now() < end,
+            "the button was not pressed; focused: {:?}",
+            focused_id(&server, microg::GMS)
+        );
         // The focus again each time: the app's window drops one it gets
-        // before it is added.
-        let key = |code| Gesture::Key {
-            code,
+        // before it is added. The first key only ends touch mode, and
+        // another button may leave the screen: Enter goes to this one only.
+        let on_it = focused_id(&server, microg::GMS).is_some_and(|id| id == "id/next_button");
+        let key = Gesture::Key {
+            code: if on_it { ENTER } else { TAB },
             modifiers: vec![],
         };
-        for gesture in [Gesture::Focus(true), key(TAB), key(ENTER)] {
+        for gesture in [Gesture::Focus(true), key] {
             if let Err(e) = windows.drive(window, &gesture) {
                 println!("the driver's input: {e}");
             }

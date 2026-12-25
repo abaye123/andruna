@@ -61,6 +61,7 @@ public sealed class InstallViewModel : ObservableObject
     private bool _linksFailed;
     private bool _addsToDesktop;
     private bool _desktopFailed;
+    private string? _googleHint;
 
     /// <summary>How long one WaitInstall waits for a new report; a cancel waits at most this long for its turn on the connection.</summary>
     public uint WaitMs { get; init; } = 500;
@@ -218,6 +219,25 @@ public sealed class InstallViewModel : ObservableObject
 
     public bool HasProblem => Problem is not null;
 
+    /// <summary>
+    /// Why Google's own services cannot work as an app, and microG in their
+    /// place (<see cref="GoogleServicesHint"/>), or null for any other app.
+    /// It stays after the install; the user may install them all the same.
+    /// </summary>
+    public string? GoogleHint
+    {
+        get => _googleHint;
+        private set
+        {
+            if (SetProperty(ref _googleHint, value))
+            {
+                OnPropertyChanged(nameof(HasGoogleHint));
+            }
+        }
+    }
+
+    public bool HasGoogleHint => GoogleHint is not null;
+
     /// <summary>The latest progress report of a running install; null before the first and with an older sysd.</summary>
     public InstallProgress? Progress
     {
@@ -331,6 +351,7 @@ public sealed class InstallViewModel : ObservableObject
         {
             Details = r.Value;
             AsksLinks = await HasLinksToAskAsync(r.Value!);
+            GoogleHint = await GoogleServicesHint.ForInstallAsync(r.Value!, _service.Client, _strings);
             Stage = InstallStage.Confirm;
             return;
         }

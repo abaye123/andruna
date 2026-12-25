@@ -1,6 +1,7 @@
 # 0264 - A phone window stays as wide as a phone
 
-**Status:** proposed, 2026-12-24 (amends ADR 0109's fit to the work area)
+**Status:** proposed, 2026-12-24 (amends ADR 0109's fit to the work area;
+the portrait phone is 412 x 829 dp since ADR 0284)
 
 ## Context
 ADR 0109 opens an app's window as a phone, 412 x 915 dp, and scales it down

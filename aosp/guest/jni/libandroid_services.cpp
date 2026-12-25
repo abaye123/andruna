@@ -3,9 +3,9 @@
 //
 // - Networking (android/multinetwork.h): without netd, on the functions of
 //   android.net.NetworkUtils (connectivity_jni_no_netd.cpp), so that a
-//   network chosen in Java and one chosen here are the same. The resolver
-//   of a given network (android_res_*) and socket tags need netd: ENOSYS,
-//   as in Java.
+//   network chosen in Java and one chosen here are the same. Raw DNS
+//   queries (android_res_*) go to the DNS proxy through libnetd_client.so,
+//   as Java's (ADR 0065). Socket tags need netd: ENOSYS, as in Java.
 // - AThermal, APerformanceHint and ASystemHealth: a device without a
 //   thermal HAL and without a power HAL that takes hints. The status is
 //   "none", the headroom unknown (NaN), no hint session can be made, and
@@ -35,6 +35,8 @@
 #include <mutex>
 #include <thread>
 #include <vector>
+
+#include "../netd_client.h"
 
 // ---- networking ------------------------------------------------------------
 
@@ -160,6 +162,18 @@ bool isSocket(int fd) {
 std::mutex gDnsLock;
 net_handle_t gDnsNetwork = NETWORK_UNSPECIFIED;
 
+// The network id for a raw DNS query; 0, else the errno: ENONET also for a
+// handle that means no network, as from Android's net.c.
+int dnsNetwork(net_handle_t network, unsigned* netId) {
+    *netId = static_cast<unsigned>(network >> 32) & 0x7fffffffu;
+    if (network == NETWORK_UNSPECIFIED) {
+        return 0;
+    }
+    // Without Network's mark for a query past private DNS.
+    int error = NetworkUtils().bindSocket(static_cast<jlong>(network & ~(1ULL << 63)));
+    return error == EINVAL ? ENONET : error;
+}
+
 }  // namespace
 
 int android_setsocknetwork(net_handle_t network, int fd) {
@@ -210,20 +224,26 @@ int android_getaddrinfofornetwork(net_handle_t network, const char* node, const 
     return getaddrinfo(node, service, hints, res);
 }
 
-int android_res_nquery(net_handle_t, const char*, int, int, uint32_t) {
-    return -ENOSYS;
+int android_res_nquery(net_handle_t network, const char* dname, int ns_class, int ns_type,
+                       uint32_t flags) {
+    unsigned netId = 0;
+    int error = dnsNetwork(network, &netId);
+    return error != 0 ? -error : resNetworkQuery(netId, dname, ns_class, ns_type, flags);
 }
 
-int android_res_nsend(net_handle_t, const uint8_t*, size_t, uint32_t) {
-    return -ENOSYS;
+int android_res_nsend(net_handle_t network, const uint8_t* msg, size_t msglen, uint32_t flags) {
+    unsigned netId = 0;
+    int error = dnsNetwork(network, &netId);
+    return error != 0 ? -error : resNetworkSend(netId, msg, msglen, flags);
 }
 
-int android_res_nresult(int, int*, uint8_t*, size_t) {
-    return -ENOSYS;
+int android_res_nresult(int fd, int* rcode, uint8_t* answer, size_t anslen) {
+    return resNetworkResult(fd, rcode, answer, anslen);
 }
 
-// Nothing was started: no descriptor of ours can be passed.
-void android_res_cancel(int) {}
+void android_res_cancel(int nsend_fd) {
+    resNetworkCancel(nsend_fd);
+}
 
 int android_tag_socket_with_uid(int sockfd, uint32_t, uid_t) {
     return isSocket(sockfd) ? -ENOSYS : -errno;

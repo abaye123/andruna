@@ -88,6 +88,11 @@ public final class IntentSenders {
         int requestCode = -1;
         int flagsMask;
         int flagsValues;
+        /**
+         * The system gets the result ({@link ActivityTaskManagerService#answerTo}),
+         * and the activity opens on the one the app {@link #uid} shows; or null.
+         */
+        ActivityTaskManagerService.ActivityRecord answer;
 
         Caller(int uid) {
             this.uid = uid;
@@ -145,6 +150,15 @@ public final class IntentSenders {
 
         synchronized void cancel() {
             mCanceled = true;
+        }
+
+        /**
+         * This pending intent as it is now, which later requests of its
+         * creator do not change; null when it is cancelled. No app has it.
+         */
+        synchronized Sender copy() {
+            return mCanceled ? null
+                    : new Sender(type, packageName, uid, requestCode, intents(), flags);
         }
 
         synchronized void updateExtras(Intent[] intents) {

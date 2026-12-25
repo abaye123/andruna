@@ -909,6 +909,285 @@ fn resolver_over_the_proxy_socket() {
     close(fd);
 }
 
+// ---- resnsend ----------------------------------------------------------------
+
+/// Base64 as bionic's `b64_ntop` writes it.
+fn to_base64(b: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in b.chunks(3) {
+        let v = c.iter().fold(0u32, |v, &b| v << 8 | u32::from(b)) << (8 * (3 - c.len()));
+        for i in 0..4 {
+            out.push(if i <= c.len() {
+                DIGITS[(v >> (18 - 6 * i) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// `resnsend`'s command for a query of `name`.
+fn resnsend_command(name: &str, qtype: u16, flags: u32) -> String {
+    let m = dnsmsg::tests::query(0x77aa, name, qtype);
+    format!("resnsend 100 {flags} {}\0", to_base64(&m))
+}
+
+/// What the client reads: the errno, or the response code and the message.
+fn parse_res(b: &[u8]) -> Result<(i32, dnsmsg::tests::Read, Vec<u8>), i32> {
+    let mut at = 0;
+    let first = be32(b, &mut at);
+    if first < 0 {
+        assert_eq!(b.len(), 4);
+        return Err(-first);
+    }
+    let len = be32(b, &mut at) as usize;
+    assert_eq!(b.len(), 8 + len);
+    Ok((first, dnsmsg::tests::read(&b[8..]), b[8..].to_vec()))
+}
+
+/// A resolver of the tests' own.
+fn fake(name: &str, qtype: u16, bypass: bool) -> Result<Vec<dnsmsg::Record>, u32> {
+    use dnsmsg::{Part, tests::a};
+    match name {
+        "none.test" => Err(9501),
+        "nx.test" => Err(9003),
+        "servfail.test" => Err(9002),
+        "timeout.test" => Err(1460),
+        "offline.test" => Err(9852),
+        "odd.test" => Err(0xdead),
+        "cached.test" => Ok(vec![a(name, [bypass.into(), 0, 0, 0])]),
+        // As Windows finds it with a suffix of the PC.
+        "printer" => Ok(vec![a("printer.home.test", [10, 0, 0, 9])]),
+        "alias.test" => Ok(vec![
+            dnsmsg::Record {
+                rtype: 5,
+                data: vec![Part::Name(b"real.test".to_vec())],
+                ..a("alias.test", [0; 4])
+            },
+            a("real.test", [10, 0, 0, 1]),
+            a("real.test", [10, 0, 0, 2]),
+        ]),
+        "slow.test" => {
+            std::thread::sleep(Duration::from_millis(600));
+            Ok(vec![a(name, [10, 0, 0, 3])])
+        }
+        "big.test" => Ok((0..6000u32).map(|i| a(name, i.to_be_bytes())).collect()),
+        _ => Ok(vec![a(name, [10, 0, qtype as u8, 4])]),
+    }
+}
+
+fn ask_fake(name: &str, flags: u32) -> Result<(i32, dnsmsg::tests::Read, Vec<u8>), i32> {
+    let c = resnsend_command(name, 1, flags);
+    parse_res(&dns::resnsend(&c.as_bytes()[9..c.len() - 1], fake))
+}
+
+#[test]
+fn resnsend_answers_and_errors() {
+    let (rcode, r, m) = ask_fake("one.test", 0).unwrap();
+    assert_eq!(
+        (rcode, r.id, r.flags, r.records.len()),
+        (0, 0x77aa, 0x8180, 1)
+    );
+    assert_eq!(m[r.records[0].4.clone()], [10, 0, 1, 4]);
+    // A chain of names.
+    let (_, r, _) = ask_fake("alias.test", 0).unwrap();
+    let names: Vec<_> = r.records.iter().map(|r| (r.1.as_str(), r.2)).collect();
+    assert_eq!(
+        names,
+        [("alias.test", 5), ("real.test", 1), ("real.test", 1)]
+    );
+    // A short name's address is under the name that was asked.
+    assert_eq!(ask_fake("printer", 0).unwrap().1.records[0].1, "printer");
+    // No data, no name, a failing server: an answer that says so.
+    for (name, code) in [("none.test", 0), ("nx.test", 3), ("servfail.test", 2)] {
+        let (rcode, r, _) = ask_fake(name, 0).unwrap();
+        assert_eq!(
+            (rcode, r.flags, r.records.len()),
+            (code, 0x8180 | code as u16, 0)
+        );
+    }
+    // No answer: an errno.
+    for (name, errno) in [
+        ("timeout.test", ETIMEDOUT),
+        ("offline.test", ESRCH),
+        ("odd.test", EIO),
+    ] {
+        assert_eq!(ask_fake(name, 0).err(), Some(errno), "{name}");
+    }
+    // Only the flags about the cache pass it by.
+    for (flags, bypass) in [(0, 0), (1, 0), (2, 1), (4, 1)] {
+        let (_, r, m) = ask_fake("cached.test", flags).unwrap();
+        assert_eq!(m[r.records[0].4.start], bypass, "{flags}");
+    }
+    // Types Windows does not give back, and other classes.
+    let mut chaos = dnsmsg::tests::query(1, "version.bind", 16);
+    *chaos.last_mut().unwrap() = 3;
+    for m in [dnsmsg::tests::query(1, "a.test", 48), chaos] {
+        let args = format!("0 0 {}", to_base64(&m));
+        let (rcode, r, _) = parse_res(&dns::resnsend(args.as_bytes(), fake)).unwrap();
+        assert_eq!((rcode, r.records.len()), (4, 0));
+    }
+    // Not a command, not base64, not a query.
+    let good = to_base64(&dnsmsg::tests::query(1, "a.test", 1));
+    for (args, errno) in [
+        (String::new(), EINVAL),
+        (format!("0 {good}"), EINVAL),
+        (format!("0 0 {good} 1"), EINVAL),
+        (format!("x 0 {good}"), EINVAL),
+        (format!("0 -1 {good}"), EINVAL),
+        ("0 0 ".into(), EINVAL),
+        ("0 0 AAAA".into(), EINVAL),
+        ("0 0 A".into(), EILSEQ),
+        ("0 0 AA=A".into(), EILSEQ),
+        ("0 0 A===".into(), EILSEQ),
+        ("0 0 AB==".into(), EILSEQ),
+        ("0 0 A*==".into(), EILSEQ),
+    ] {
+        let r = parse_res(&dns::resnsend(args.as_bytes(), fake));
+        assert_eq!(r.err(), Some(errno), "{args}");
+    }
+    let bytes: Vec<u8> = (0..=255).collect();
+    for n in 0..bytes.len() {
+        let b = &bytes[256 - n..];
+        assert_eq!(dns::base64(to_base64(b).as_bytes()).as_deref(), Some(b));
+    }
+}
+
+const FAKE_PROXY: &str = "/dev/socket/lx-test-resnsend";
+
+fn proxy_connection(path: &str) -> i32 {
+    crate::socket::register_service(FAKE_PROXY, |c| dns::serve_with(c, fake)).unwrap();
+    let fd = socket(crate::socket::AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC);
+    let mut a = (crate::socket::AF_UNIX as u16).to_ne_bytes().to_vec();
+    a.extend_from_slice(path.as_bytes());
+    a.push(0);
+    connect(fd, &a).unwrap();
+    fd
+}
+
+fn read_all(fd: i32) -> Vec<u8> {
+    let mut reply = Vec::new();
+    loop {
+        let r = recv(fd, 4096, 0).unwrap();
+        if r.is_empty() {
+            return reply;
+        }
+        reply.extend(r);
+    }
+}
+
+/// Queries over the socket as DnsResolver makes them: the descriptor is
+/// readable when the answer is there, several run at once, and one that is
+/// closed early harms nobody.
+#[test]
+fn resnsend_over_the_proxy_socket() {
+    let ask = |name: &str| {
+        let fd = proxy_connection(FAKE_PROXY);
+        let c = resnsend_command(name, 1, 0);
+        assert_eq!(send(fd, c.as_bytes(), 0), Ok(c.len() as i64));
+        fd
+    };
+    let start = Instant::now();
+    let slow: Vec<i32> = (0..8).map(|_| ask("slow.test")).collect();
+    assert_eq!(poll1(slow[0], POLLIN, 0), 0);
+    // Given up while they run.
+    for _ in 0..8 {
+        close(ask("slow.test"));
+    }
+    let quick = ask("quick.test");
+    assert_ne!(poll1(quick, POLLIN, 10_000) & POLLIN, 0);
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "one waits for another"
+    );
+    assert_eq!(parse_res(&read_all(quick)).unwrap().1.records.len(), 1);
+    close(quick);
+    for fd in slow {
+        assert_ne!(poll1(fd, POLLIN, 10_000) & POLLIN, 0);
+        let (_, r, m) = parse_res(&read_all(fd)).unwrap();
+        assert_eq!(m[r.records[0].4.clone()], [10, 0, 0, 3]);
+        close(fd);
+    }
+    // The largest answer, whole; and closed with most of it unread.
+    let fd = ask("big.test");
+    let (_, r, m) = parse_res(&read_all(fd)).unwrap();
+    assert!(m.len() > 65000 && r.flags & 0x200 != 0, "{}", m.len());
+    close(fd);
+    let fd = ask("big.test");
+    recv(fd, 8, 0).unwrap();
+    close(fd);
+    // A command in pieces, and one that does not end.
+    let fd = proxy_connection(FAKE_PROXY);
+    for b in resnsend_command("pieces.test", 1, 0).as_bytes().chunks(7) {
+        send(fd, b, 0).unwrap();
+    }
+    assert!(parse_res(&read_all(fd)).is_ok());
+    close(fd);
+    let fd = proxy_connection(FAKE_PROXY);
+    let endless = format!("resnsend 0 0 {}", "A".repeat(4096));
+    send(fd, endless.as_bytes(), 0).unwrap();
+    assert_eq!(parse_res(&read_all(fd)).err(), Some(EMSGSIZE));
+    close(fd);
+    // Nothing is left of the queries that were given up.
+    let end = Instant::now() + Duration::from_secs(10);
+    while dns::QUERIES.load(Ordering::Relaxed) != 0 {
+        assert!(Instant::now() < end, "a query never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_bounded_number_of_queries_at_a_time() {
+    static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let mut all: Vec<_> = (0..dns::QUERIES_MAX)
+        .map(|_| dns::Slot::take(&COUNT).unwrap())
+        .collect();
+    assert!(dns::Slot::take(&COUNT).is_none());
+    assert!(dns::Slot::take(&COUNT).is_none());
+    all.pop();
+    let again = dns::Slot::take(&COUNT);
+    assert!(again.is_some());
+    drop((all, again));
+    assert_eq!(COUNT.load(Ordering::Relaxed), 0);
+}
+
+/// The real resolver, for names that need no network: the same addresses
+/// as `getaddrinfo` gives.
+#[test]
+fn resnsend_agrees_with_getaddrinfo() {
+    dns::register().unwrap();
+    let pc = std::env::var("COMPUTERNAME").unwrap();
+    for name in ["localhost", pc.as_str()] {
+        for (family, qtype) in [(2, 1), (10, 28)] {
+            let gai = dns::answer(format!("getaddrinfo {name} ^ 0 {family} 1 0 0").as_bytes());
+            let mut want: Vec<IpAddr> = match gai.starts_with(b"222") {
+                true => parse_gai(&gai).iter().map(|r| r.2.ip()).collect(),
+                // A PC without an address of this family.
+                false => Vec::new(),
+            };
+            let fd = proxy_connection(dns::PROXY_PATH);
+            send(fd, resnsend_command(name, qtype, 0).as_bytes(), 0).unwrap();
+            let (rcode, r, m) = parse_res(&read_all(fd)).unwrap();
+            close(fd);
+            let mut got: Vec<IpAddr> = r
+                .records
+                .iter()
+                .filter(|r| r.2 == qtype)
+                .map(|r| match qtype {
+                    1 => IpAddr::from(<[u8; 4]>::try_from(&m[r.4.clone()]).unwrap()),
+                    _ => IpAddr::from(<[u8; 16]>::try_from(&m[r.4.clone()]).unwrap()),
+                })
+                .collect();
+            want.sort();
+            got.sort();
+            assert_eq!(got, want, "{name} {qtype}: rcode {rcode}");
+            assert!(r.records.iter().all(|r| r.1.eq_ignore_ascii_case(name)));
+        }
+    }
+}
+
 #[test]
 fn network_access_outside_a_container() {
     // The test process runs outside any AppContainer: network access as

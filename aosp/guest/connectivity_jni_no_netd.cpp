@@ -17,10 +17,11 @@
 // - Host names are resolved by Windows on whatever network it chooses, also
 //   for a bound process; binding only the resolution succeeds for a network
 //   that exists and changes nothing.
-// - DNS queries on a chosen network (DnsResolver's raw queries), eBPF
-//   socket filters, TCP repair windows and socket cookies are not available:
-//   the calls fail with the errno Linux gives for an unsupported operation,
-//   as Java callers expect from these natives.
+// - DnsResolver's raw queries go to the DNS proxy through libnetd_client.so
+//   (netd_client.h), as on Android, and Windows answers them (ADR 0065).
+// - eBPF socket filters, TCP repair windows and socket cookies are not
+//   available: the calls fail with the errno Linux gives for an unsupported
+//   operation, as Java callers expect from these natives.
 // - setsockoptBytes is the plain setsockopt.
 
 #include <android/file_descriptor_jni.h>
@@ -28,12 +29,15 @@
 #include <errno.h>
 #include <jni.h>
 #include <nativehelper/JNIHelp.h>
+#include <nativehelper/ScopedUtfChars.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
 #include <atomic>
+
+#include "netd_client.h"
 
 #ifndef SO_BINDTOIFINDEX
 #define SO_BINDTOIFINDEX 62
@@ -310,23 +314,99 @@ jobject getTcpRepairWindow(JNIEnv* env, jclass, jobject) {
     return nullptr;
 }
 
-jobject resNetworkSend(JNIEnv* env, jclass, jlong, jbyteArray, jint, jint) {
-    jniThrowErrnoException(env, "resNetworkSend", ENOSYS);
-    return nullptr;
+// The network id for a raw DNS query; 0, else the errno. The query goes to
+// Windows' resolver whatever the network, but only for one that exists. A
+// handle that means none is ENONET here, as from Android's libandroid.
+int dnsNetwork(JNIEnv* env, jlong handle, unsigned* netId) {
+    *netId = 0;
+    if (handle == kUnspecified) {
+        return 0;
+    }
+    if ((handle & 0xffffffffL) != kHandleMagic) {
+        return ENONET;
+    }
+    // Without Network's mark for a query past private DNS, which Windows
+    // decides about.
+    *netId = static_cast<unsigned>(handle >> 32) & 0x7fffffffu;
+    int index = 0;
+    return useNetId(env, static_cast<jint>(*netId), &index);
 }
 
-jobject resNetworkQuery(JNIEnv* env, jclass, jlong, jstring, jint, jint, jint) {
-    jniThrowErrnoException(env, "resNetworkQuery", ENOSYS);
-    return nullptr;
+// The descriptor of a query under way, or the exception for a negative errno.
+jobject queryDescriptor(JNIEnv* env, const char* what, int fd) {
+    if (fd < 0) {
+        jniThrowErrnoException(env, what, -fd);
+        return nullptr;
+    }
+    jobject javaFd = AFileDescriptor_create(env);
+    if (javaFd == nullptr) {
+        resNetworkCancel(fd);
+        return nullptr;
+    }
+    AFileDescriptor_setFd(env, javaFd, fd);
+    return javaFd;
 }
 
-jobject resNetworkResult(JNIEnv* env, jclass, jobject) {
-    jniThrowErrnoException(env, "resNetworkResult", ENOSYS);
-    return nullptr;
+jobject networkSend(JNIEnv* env, jclass, jlong handle, jbyteArray message, jint length,
+        jint flags) {
+    if (message == nullptr) {
+        jniThrowNullPointerException(env, "message");
+        return nullptr;
+    }
+    jbyte bytes[ANDRUNA_DNS_COMMAND_MAX];
+    unsigned netId = 0;
+    int fd = 0;
+    if (length < 0 || length > env->GetArrayLength(message)) {
+        fd = -EINVAL;
+    } else if (length > static_cast<jint>(sizeof(bytes))) {
+        fd = -EMSGSIZE;
+    } else if (int error = dnsNetwork(env, handle, &netId); error != 0) {
+        fd = -error;
+    } else {
+        env->GetByteArrayRegion(message, 0, length, bytes);
+        fd = resNetworkSend(netId, reinterpret_cast<const uint8_t*>(bytes),
+                static_cast<size_t>(length), static_cast<uint32_t>(flags));
+    }
+    return queryDescriptor(env, "resNetworkSend", fd);
 }
 
-void resNetworkCancel(JNIEnv*, jclass, jobject) {
-    // Nothing was started.
+jobject networkQuery(JNIEnv* env, jclass, jlong handle, jstring name, jint nsClass, jint nsType,
+        jint flags) {
+    ScopedUtfChars dname(env, name);
+    if (dname.c_str() == nullptr) {
+        return nullptr;
+    }
+    unsigned netId = 0;
+    int error = dnsNetwork(env, handle, &netId);
+    int fd = error != 0 ? -error
+                        : resNetworkQuery(netId, dname.c_str(), nsClass, nsType,
+                                  static_cast<uint32_t>(flags));
+    return queryDescriptor(env, "resNetworkQuery", fd);
+}
+
+jobject networkResult(JNIEnv* env, jclass, jobject javaFd) {
+    // The size Android's native reads.
+    uint8_t answer[8 * 1024];
+    int rcode = 0;
+    int length = resNetworkResult(fdOf(env, javaFd), &rcode, answer, sizeof(answer));
+    AFileDescriptor_setFd(env, javaFd, -1);
+    if (length < 0) {
+        jniThrowErrnoException(env, "resNetworkResult", -length);
+        return nullptr;
+    }
+    jbyteArray bytes = env->NewByteArray(length);
+    if (bytes == nullptr) {
+        return nullptr;
+    }
+    env->SetByteArrayRegion(bytes, 0, length, reinterpret_cast<const jbyte*>(answer));
+    jclass cls = env->FindClass("android/net/DnsResolver$DnsResponse");
+    jmethodID ctor = cls ? env->GetMethodID(cls, "<init>", "([BI)V") : nullptr;
+    return ctor ? env->NewObject(cls, ctor, bytes, rcode) : nullptr;
+}
+
+void networkCancel(JNIEnv* env, jclass, jobject javaFd) {
+    resNetworkCancel(fdOf(env, javaFd));
+    AFileDescriptor_setFd(env, javaFd, -1);
 }
 
 jobject getDnsNetwork(JNIEnv* env, jclass) {
@@ -397,12 +477,12 @@ const JNINativeMethod kMethods[] = {
         {"getTcpRepairWindow",
          "(Ljava/io/FileDescriptor;)Landroid/net/connectivity/android/net/TcpRepairWindow;",
          reinterpret_cast<void*>(getTcpRepairWindow)},
-        {"resNetworkSend", "(J[BII)Ljava/io/FileDescriptor;", reinterpret_cast<void*>(resNetworkSend)},
+        {"resNetworkSend", "(J[BII)Ljava/io/FileDescriptor;", reinterpret_cast<void*>(networkSend)},
         {"resNetworkQuery", "(JLjava/lang/String;III)Ljava/io/FileDescriptor;",
-         reinterpret_cast<void*>(resNetworkQuery)},
+         reinterpret_cast<void*>(networkQuery)},
         {"resNetworkResult", "(Ljava/io/FileDescriptor;)Landroid/net/DnsResolver$DnsResponse;",
-         reinterpret_cast<void*>(resNetworkResult)},
-        {"resNetworkCancel", "(Ljava/io/FileDescriptor;)V", reinterpret_cast<void*>(resNetworkCancel)},
+         reinterpret_cast<void*>(networkResult)},
+        {"resNetworkCancel", "(Ljava/io/FileDescriptor;)V", reinterpret_cast<void*>(networkCancel)},
         {"getDnsNetwork", "()Landroid/net/Network;", reinterpret_cast<void*>(getDnsNetwork)},
         {"setsockoptBytes", "(Ljava/io/FileDescriptor;II[B)V",
          reinterpret_cast<void*>(setsockoptBytes)},

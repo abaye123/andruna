@@ -95,6 +95,26 @@ public final class LocaleManagerService extends UnsupportedILocaleManager {
         return c;
     }
 
+    /** Numbers the process configurations (see {@link #processConfiguration}). */
+    private static final AtomicInteger sProcessSeq = new AtomicInteger();
+
+    /**
+     * The configuration of {@code packageName}'s process whose task window
+     * is {@code task} (null: none) on display {@code d}: the global one with
+     * the window's, as Android's WindowProcessController follows the
+     * activity last added to the process. Code that asks the application
+     * for the size (React Native) gets the window's, not the monitor's.
+     */
+    public static Configuration processConfiguration(Control.DisplaySpec d, TaskConfig task,
+            String packageName) {
+        Configuration c = globalConfiguration(d, packageName);
+        c.updateFrom(overrideConfiguration(task, packageName));
+        // Newer than each one before it: a process drops one that is not,
+        // and those of two windows have numbers in any order.
+        c.seq = sProcessSeq.incrementAndGet();
+        return c;
+    }
+
     /**
      * The override configuration of {@code packageName}'s task window
      * ({@code task} null: none). For an app with its own locales the layout

@@ -174,7 +174,7 @@ if(_fw_input)
   target_link_libraries(android_ndk_so PRIVATE aosp_android android_runtime_so androidfw_so
     system_root_input system_root_binder system_root_utils system_root_cutils
     art_root_log art_root_nativehelper nativewindow_link_only nativedisplay_link_only
-    hwui_link_only -ldl)
+    hwui_link_only netd_client -ldl)
   target_link_options(android_ndk_so PRIVATE -Wl,--no-as-needed -Wl,--no-undefined
     "-Wl,--version-script,${_na}/libandroid.map.txt" -Wl,--undefined-version)
   guest_shared(android_ndk_so libandroid.so)
@@ -239,16 +239,19 @@ target_link_options(connectivity_t_jni PRIVATE -Wl,--no-undefined)
 # framework-connectivity's android.net.NetworkUtils): no netd; one network,
 # Windows' default (ADR 0095).
 add_library(connectivity_jni SHARED "${CMAKE_CURRENT_SOURCE_DIR}/connectivity_jni_no_netd.cpp")
-target_link_libraries(connectivity_jni PRIVATE aosp_android art_root_log art_root_nativehelper)
+target_link_libraries(connectivity_jni PRIVATE aosp_android art_root_log art_root_nativehelper
+  netd_client)
 target_include_directories(connectivity_jni PRIVATE
   "${AOSP}/libnativehelper/include" "${AOSP}/libnativehelper/include_jni"
+  "${AOSP}/libnativehelper/header_only_include"
   $<TARGET_PROPERTY:liblog,INTERFACE_INCLUDE_DIRECTORIES>)
 set_target_properties(connectivity_jni PROPERTIES OUTPUT_NAME "libframework-connectivity-jni.so")
 guest_shared(connectivity_jni libframework-connectivity-jni.so)
 target_link_options(connectivity_jni PRIVATE -Wl,--no-undefined)
 
 # netd's client (libnetd_client.so, loaded by libc at start): name lookups
-# go to the DNS proxy lx answers at /dev/socket/dnsproxyd.
+# go to the DNS proxy lx answers at /dev/socket/dnsproxyd, and so do the raw
+# queries of libandroid.so and libframework-connectivity-jni.so (ADR 0065).
 add_library(netd_client SHARED "${CMAKE_CURRENT_SOURCE_DIR}/netd_client_proxy.cpp")
 target_link_libraries(netd_client PRIVATE aosp_android)
 target_compile_options(netd_client PRIVATE -fvisibility=hidden)
