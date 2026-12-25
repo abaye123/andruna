@@ -77,3 +77,13 @@ test("the longest texts are checked in no time, whatever they repeat", () => {
   }
   assert.ok(worst[0] < 250, worst.join(" "));
 });
+
+test("a reporter's own words about commands are kept", () => {
+  for (const text of [
+    "When I paste text into the terminal in Termux the app closes. The command was `pkg update`",
+    "Windows says mshta.exe is blocked when I open the app",
+    "Type this in cmd and see:\n```\nError 5\n```",
+  ]) {
+    assert.ok(filed(text).body.includes(text.split("\n")[0].split("`")[0].trim()), text);
+  }
+});

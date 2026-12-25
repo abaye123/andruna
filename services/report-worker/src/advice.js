@@ -9,15 +9,15 @@
 // Matched on the text of normalize().
 const COMMANDS = [
   // PowerShell that runs what it downloads, or hides what it runs.
-  /\b(iex|invoke-expression)\b\s*[(\s$&"']/,
+  /\b(iex|invoke-expression)\b\s*([$&"']|\(\s*([$&"'(\[]|irm\b|iwr\b|curl\b|wget\b|invoke-|new-object\b))/,
   /\|\s*(iex|invoke-expression)\b/,
   /\b(irm|iwr|invoke-restmethod|invoke-webrequest)\s+(-\w+\s+)*["'(]*(\$|https?:|[\w-]+\.[\w-]+)/,
   /\bdownload(string|file|data)\s*\(\s*["'$(]/,
   /\bstart-bitstransfer\b|\bbitsadmin\b[^\n]{0,80}\/transfer/,
-  /\bfrombase64string\b/,
+  /::\s*frombase64string\b/,
   /\b(powershell|pwsh)(\.exe)?\b[^\n]{0,120}\s-((e|ec|en|enc|encodedcommand)\s|(w|windowstyle)\s+(h|hidden|1)\b)/,
   // Windows programs that run remote code.
-  /\bmshta(\.exe)?\s+\S|\bcertutil\b[^\n]{0,80}-(urlcache|decode)/,
+  /\bmshta(\.exe)?\s+["']?(https?:|javascript:|vbscript:|\\\\|[\w-]+(\.[\w-]+)+\/)|\bcertutil\b[^\n]{0,80}-(urlcache|decode)/,
   /\b(regsvr32|rundll32|msiexec|wscript|cscript)(\.exe)?\b[^\n]{0,80}https?:/,
   // A download given to a shell or an interpreter.
   /\b(curl|wget)\b[^\n|]{0,300}\|\s*(sudo\s+)?(ba|z|da)?sh\b/,
@@ -86,11 +86,11 @@ export function normalize(text) {
 
 const isHost = (host, names) => names.some((n) => host === n || host.endsWith(`.${n}`));
 
-function asksToRun(plain) {
+function asksToRun(plain, commandsOnly) {
   if (COMMANDS.some((p) => p.test(plain))) {
     return true;
   }
-  if (!SHELL.test(plain) || !PASTE.test(plain)) {
+  if (commandsOnly || !SHELL.test(plain) || !PASTE.test(plain)) {
     return false;
   }
   return INLINE.test(plain) || [...plain.matchAll(FENCE)].some(([, language, inside]) => {
@@ -107,6 +107,9 @@ function badAddress(authority, rest, archives) {
     return "link";
   }
   if (host === "github.com" && !path.includes("..") && PROJECT.test(path)) {
+    return null;
+  }
+  if (host === "f-droid.org") {
     return null;
   }
   if (isHost(host, FILE_HOSTS) || PROGRAMS.test(path)) {
@@ -127,7 +130,9 @@ function badAddress(authority, rest, archives) {
  */
 export function advice(text, archives = false) {
   const plain = normalize(text);
-  if (asksToRun(plain)) {
+  // A held back description is lost to the reporter, so only a command itself
+  // is enough there, not words that sound like advice.
+  if (asksToRun(plain, archives)) {
     return "command";
   }
   for (const [, host, rest] of plain.matchAll(URLS)) {
