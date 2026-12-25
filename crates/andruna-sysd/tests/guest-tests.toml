@@ -42,6 +42,7 @@ b = [
     "media_metadata_app",
     "package_reset",
     "platform_services",
+    "recognizer_app",
     "servicemanager",
     "speech_app",
     "tasks",
