@@ -16,7 +16,7 @@ AppContainer. Inside that process run Android's own runtime (ART) and
 framework, built from the Android Open Source Project. Everything between them
 and Windows is Andruna's own code, written in Rust.
 
-> **Status: public alpha, 0.1.0-alpha.5 (2026-12-20).** Expect
+> **Status: public alpha, 0.1.0-alpha.6 (2026-12-25).** Expect
 > problems, and please report them. See
 > [what works and what does not yet](docs/user/en/status.md).
 
@@ -24,20 +24,20 @@ and Windows is Andruna's own code, written in Rust.
 
 | File | For |
 | --- | --- |
-| [`Andruna-0.1.0-alpha.5-setup-arm64-x64.exe`](https://github.com/abaye123/andruna/releases/download/v0.1.0-alpha.5/Andruna-0.1.0-alpha.5-setup-arm64-x64.exe) (408 MiB) | Windows 11, x64 and ARM64, one installer |
+| [`Andruna-0.1.0-alpha.6-setup-arm64-x64.exe`](https://github.com/abaye123/andruna/releases/download/v0.1.0-alpha.6/Andruna-0.1.0-alpha.6-setup-arm64-x64.exe) (438 MiB) | Windows 11, x64 and ARM64, one installer |
 
-SHA-256: `88DECA4CA0BE7FFEE58CC7FD12D411094FCCE2530F2FFF503C728C10770DB828`
+SHA-256: `65C3668E4C3A74A5CE46450F4A602F934B20D74656D79E8CEADA4CFC56E72FA5`
 
 The installer is per user and needs no administrator rights. It is signed
 with the project's own certificate, which Windows does not recognize, so
 SmartScreen may warn: compare the SHA-256 first.
 
 ```powershell
-(Get-FileHash .\Andruna-0.1.0-alpha.5-setup-arm64-x64.exe).Hash
+(Get-FileHash .\Andruna-0.1.0-alpha.6-setup-arm64-x64.exe).Hash
 ```
 
 Requirements: Windows 11 (build 22000 or later), x64 or ARM64, at least 8 GB
-of RAM (16 GB for several apps), Direct3D 11 graphics, about 785 MB of disk.
+of RAM (16 GB for several apps), Direct3D 11 graphics, about 1 GB of disk.
 Details: [system requirements](docs/user/en/requirements.md).
 
 ## What works in the alpha
@@ -55,6 +55,10 @@ Details: [system requirements](docs/user/en/requirements.md).
 - **Downloads** that apps hand to Android's download manager go on after the
   app closes.
 - **Arrow keys as a touch joystick**, per app, for games that take touch only.
+- **Vulkan** on PCs whose graphics driver has what it takes.
+- **Printing, alarms, text to speech, screen readers and classic Bluetooth**
+  through Windows.
+- **Backup** of one app's data to an encrypted file, and its restore.
 - **NFC cards** through a contactless smart card reader (first stage).
 - **Web pages inside apps.** Android's WebView through Microsoft Edge
   WebView2.
@@ -83,9 +87,9 @@ PC with Google; you can turn it off on the Google page
 ([privacy](docs/user/en/privacy.md),
 [ADR 0182](docs/decisions/0182-microg-on-by-default.md)).
 
-**Not yet:** Google's own Play services and Play Store, and Vulkan.
+**Not yet:** Google's own Play services and Play Store.
 The full list is in [status](docs/user/en/status.md) and the
-[release notes](docs/release/RELEASE_NOTES-0.1.0-alpha.5.md).
+[release notes](docs/release/RELEASE_NOTES-0.1.0-alpha.6.md).
 
 ## Goals
 
