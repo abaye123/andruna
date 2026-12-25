@@ -358,6 +358,39 @@ fn several_at_once_share_a_few_processes() {
 }
 
 #[test]
+fn speech_leaves_the_list_of_voices_its_place() {
+    let (s, h) = service(limits(), "");
+    let mut held: Vec<_> = (0..3).map(|_| speak(&s, "p", "endless")).collect();
+    until("three speak", || h.count() == (3, 0));
+    let list = || {
+        let t = Instant::now();
+        let r = ask(&s, "p", Request::Voices);
+        assert!(matches!(r, Response::Voices { .. }), "{r:?}");
+        assert!(t.elapsed() < Duration::from_secs(10), "{:?}", t.elapsed());
+        until("its process is idle", || h.count() == (4, 1));
+    };
+    list();
+    // A fourth waits, and does not take the list's.
+    let next = speak(&s, "q", "a slow");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(1) {
+        assert_eq!(h.count(), (4, 1));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    list();
+    // It speaks when one of the three stops.
+    held.pop();
+    spoken(&next, "a slow");
+    // One that fails gives its place back too.
+    for _ in 0..4 {
+        fails(&speak(&s, "q", "a fail"));
+    }
+    spoken(&speak(&s, "q", "abc"), "abc");
+    drop(held);
+    until("no process works", || h.count().0 == h.count().1);
+}
+
+#[test]
 fn a_list_of_voices_that_does_not_come_is_unavailable() {
     for list in ["crash", "hang", "fail"] {
         let short = Limits {

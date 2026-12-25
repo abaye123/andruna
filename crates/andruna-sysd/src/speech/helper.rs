@@ -108,6 +108,8 @@ struct Pool {
 struct State {
     /// The processes, also those without work and those being started.
     count: usize,
+    /// Those that speak, or are taken for it.
+    speaking: usize,
     /// Those without work, and since when; the last used is the last.
     idle: Vec<(Instant, Helper)>,
     /// A thread ends those that are idle too long.
@@ -188,6 +190,7 @@ impl Drop for Helper {
 /// One of the pool's processes while it works.
 struct Lease {
     pool: Arc<Pool>,
+    speaks: bool,
     helper: Option<Helper>,
 }
 
@@ -195,7 +198,9 @@ impl Lease {
     /// Its work is done: it may get other work.
     fn give_back(mut self) {
         let Some(h) = self.helper.take() else { return };
+        let speaks = std::mem::take(&mut self.speaks);
         let mut s = self.pool.lock();
+        s.speaking -= usize::from(speaks);
         s.idle.push((Instant::now(), h));
         let watch = !std::mem::replace(&mut s.watched, true);
         drop(s);
@@ -215,9 +220,12 @@ impl Lease {
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        if let Some(h) = self.helper.take() {
-            drop(h);
-            self.pool.lock().count -= 1;
+        let ended = self.helper.take().map(drop).is_some();
+        if ended || self.speaks {
+            let mut s = self.pool.lock();
+            s.count -= usize::from(ended);
+            s.speaking -= usize::from(self.speaks);
+            drop(s);
             self.pool.freed.notify_all();
         }
     }
@@ -270,10 +278,12 @@ impl Pool {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// An idle process, or a new one while there are fewer than `most`.
+    /// An idle process, or a new one while there is a place for it. Speech
+    /// never has them all: one place is the list's, also when its process
+    /// is idle.
     fn take(
         self: &Arc<Self>,
-        most: usize,
+        speaks: bool,
         until: Instant,
         gone: &dyn Fn() -> bool,
     ) -> Result<Lease, Failed> {
@@ -282,7 +292,8 @@ impl Pool {
             // Dropped without the lock.
             let mut dead = Vec::new();
             let mut idle = None;
-            while let Some((_, h)) = s.idle.pop() {
+            let allowed = !speaks || s.speaking < self.limits.speaking;
+            while allowed && let Some((_, h)) = s.idle.pop() {
                 if h.waits() {
                     idle = Some(h);
                     break;
@@ -290,15 +301,17 @@ impl Pool {
                 s.count -= 1;
                 dead.push(h);
             }
-            let start = idle.is_none() && s.count < most;
+            let start = allowed && idle.is_none() && s.count <= self.limits.speaking;
             if start {
                 s.count += 1;
             }
             if start || idle.is_some() {
+                s.speaking += usize::from(speaks);
                 drop(s);
                 drop(dead);
                 let mut lease = Lease {
                     pool: self.clone(),
+                    speaks,
                     helper: idle,
                 };
                 if start {
@@ -392,12 +405,12 @@ impl Helpers {
         &self,
         what: &str,
         request: &Request,
-        most: usize,
+        speaks: bool,
         limit: Duration,
         gone: &dyn Fn() -> bool,
         each: &mut Each<'_>,
     ) -> Result<(), Failed> {
-        let mut lease = match self.0.take(most, Instant::now() + limit, gone) {
+        let mut lease = match self.0.take(speaks, Instant::now() + limit, gone) {
             Ok(l) => l,
             Err(_) if gone() => return Ok(()),
             Err(e) => return Err(e),
@@ -466,7 +479,7 @@ impl Synthesizer for Helpers {
         self.ask(
             "voices",
             &Request::Voices,
-            l.speaking + 1,
+            false,
             l.voices,
             &|| false,
             &mut |kind, m| match (kind, Response::decode(m)) {
@@ -554,7 +567,7 @@ impl Helpers {
         self.ask(
             "speak",
             request,
-            l.speaking,
+            true,
             l.speak,
             &|| stop.load(Ordering::Relaxed),
             &mut |kind, m| match (kind, Frame::decode(m)) {

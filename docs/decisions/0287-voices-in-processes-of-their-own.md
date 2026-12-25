@@ -19,7 +19,8 @@ of sysd for good. Any app can choose the voice and the text.
   still makes the app's pipe and sends the frames.
 - **At most six speak at once**, of all apps (four of one app, as before);
   the next waits for a free one. The list of voices may have a seventh, so it
-  never waits for speech. sysd receives an utterance as fast as the process
+  never waits for speech; speech does not take that place either when its
+  process is idle. sysd receives an utterance as fast as the process
   gives it, whatever the app does, so an app that does not read keeps no
   process.
 - **A process is kept for 60 seconds** without work: starting one costs more
