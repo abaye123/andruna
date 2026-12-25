@@ -1,0 +1,38 @@
+# Hides comments of strangers that ask people to run a command or download a
+# program (.github/comment-guard/guard.py says what and why). It acts after
+# the comment is there, usually within a minute.
+#
+# The text comes from anybody: it reaches the script only through the event
+# file and is never put into a command line. The script is the one on the
+# default branch, for every event below.
+
+name: comment guard
+
+on:
+  issue_comment:
+    types: [created, edited]
+  issues:
+    types: [opened, edited]
+
+permissions: {}
+
+jobs:
+  guard:
+    if: >-
+      !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"]'),
+      github.event_name == 'issue_comment' && format('{0}', github.event.comment.author_association)
+      || format('{0}', github.event.issue.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/comment-guard
+          persist-credentials: false
+      - run: python3 .github/comment-guard/guard.py
+        env:
+          GH_TOKEN: ${{ github.token }}
