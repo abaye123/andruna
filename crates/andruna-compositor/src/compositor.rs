@@ -5082,7 +5082,7 @@ fn key_message(m: Msg) -> Option<isize> {
         let mut w = s.wins.remove(&m.hwnd.0)?;
         if down {
             let character_key =
-                keys::map_scan_code(scan).is_some_and(|(_, c)| keycode::kcm_name(c).is_some());
+                keys::map_scan_code(scan).is_some_and(|(_, c)| keycode::types_character(c));
             if character_key {
                 match ime::translated_unit(vk as u32, raw_scan) {
                     // A dead key: the next key's character is composed by
