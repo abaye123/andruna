@@ -319,13 +319,26 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process of its own that can be ended. (crates/andruna-sysd/src/passkey.rs,
   ADR 0177)
 
-- **Passkeys: no conditional UI or provider services** - Credential
-  Manager answers only passkey create and get through Windows' dialog;
-  `prepareGetCredential`, `getCandidateCredentials` (autofill of passkeys
-  in text fields), passwords and third-party credential provider services
-  are not offered. Proper: a provider list backed by Windows' credential
-  store and the conditional UI on Windows' WebAuthn API version 7+.
-  (java/services CredentialManagerService, hello/passkeys, ADR 0177)
+- **Credential Manager: no conditional UI, only microG as a provider** -
+  Passkeys go through Windows' dialog and other credentials through the
+  provider services that are there by default, which is microG's (ADR
+  0282). `prepareGetCredential` lists nothing, `getCandidateCredentials`
+  (autofill of passkeys in text fields) is missing, only passkeys can be
+  created, providers the user would enable (password managers) are not
+  asked, a provider's actions, locked entries and remote entries are not
+  shown, and providers do not hear of `clearCredentialState`. When an app
+  cancels a request while the chooser is open, the chooser stays until the
+  user closes it (its answer is ignored). Proper: a setting for enabled
+  providers and a selector that shows all of an answer, and the conditional
+  UI on Windows' WebAuthn API version 7+. (java/services
+  CredentialManagerService, CredentialSession, hello/passkeys, ADR 0177)
+
+- **A sign-in that starts inside an app uses microG's own web page** -
+  Without an account, "Sign in with Google" opens microG's login activity.
+  It keeps its cookies in the web profile of microG's app, not in the one
+  that is thrown away after each sign-in from the management app (ADR
+  0180). Proper: send that activity to sysd's sign-in. (java/services
+  CredentialSession, ADR 0282)
 
 - **Thread stacks and I/O on lazily committed memory** - Windows writes
   a fault's exception record onto the faulting thread's stack and cannot

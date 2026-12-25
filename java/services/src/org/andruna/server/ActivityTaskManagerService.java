@@ -188,6 +188,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         ActivityRecord resultTo;
         String resultWho;
         int requestCode = -1;
+        /** This is no activity: the system itself waits for a result ({@link #answerTo}). */
+        SystemAnswer systemAnswer;
         /** Results for this activity, delivered when it resumes. */
         final List<ResultInfo> results = new ArrayList<>();
         /** The addresses its intents and results grant it, given with their delivery. */
@@ -668,20 +670,87 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     int startPendingIntent(IntentSenders.Sender sender, Intent[] intents, String resolvedType,
             IntentSenders.Caller by) {
+        ActivityRecord over = by.answer != null ? topOf(by.uid) : null;
+        if (by.answer != null && over == null) {
+            // No activity of the app to open it on.
+            return ActivityManager.START_CANCELED;
+        }
         Origin origin = by.user ? Origin.USER : Origin.PENDING_INTENT;
         List<Start> all = new ArrayList<>();
         for (int i = 0; i < intents.length; i++) {
             all.add(new Start(origin, sender.uid, sender.packageName, by.uid, intents[i],
                     i == intents.length - 1 ? resolvedType : null));
         }
-        all.get(0).source = ownRecord(by.resultTo, by.uid);
-        if (by.requestCode >= 0) {
+        all.get(0).source = over != null ? over : ownRecord(by.resultTo, by.uid);
+        if (by.answer != null) {
+            Start last = all.get(all.size() - 1);
+            last.result = by.answer;
+            last.requestCode = 0;
+        } else if (by.requestCode >= 0) {
             Start last = all.get(all.size() - 1);
             last.result = all.get(0).source;
             last.resultWho = by.resultWho;
             last.requestCode = by.requestCode;
         }
         return start(all);
+    }
+
+    /** Gets the result of an activity for the system; must not wait. */
+    interface SystemAnswer {
+        void result(int resultCode, Intent data);
+    }
+
+    /**
+     * What stands for the system where an activity's result goes (ADR 0282),
+     * for {@link IntentSenders.Caller#answer}. It is in no task.
+     */
+    static ActivityRecord answerTo(SystemAnswer answer) {
+        ActivityInfo info = new ActivityInfo();
+        info.packageName = Packages.FRAMEWORK;
+        info.name = "com.android.server.credentials.CredentialManagerService";
+        info.applicationInfo = PlatformPackage.applicationInfo();
+        ActivityRecord r = new ActivityRecord(info, new Intent(), Process.SYSTEM_UID,
+                Packages.FRAMEWORK, null, null);
+        r.systemAnswer = answer;
+        return r;
+    }
+
+    /**
+     * Finishes the activities that owe {@code answer} a result, with what
+     * they opened above them. What the app or another request put there
+     * stays.
+     */
+    void finishFor(ActivityRecord answer) {
+        List<ActivityRecord> all = new ArrayList<>();
+        synchronized (this) {
+            for (ActivityRecord r : mActivities.values()) {
+                if (r.resultTo == answer) {
+                    all.add(r);
+                }
+            }
+        }
+        for (ActivityRecord r : all) {
+            finish(r, () -> {
+                if (mTasks.taskOf(r) == null) {
+                    return List.of();
+                }
+                List<ActivityRecord> task = mTasks.members(r);
+                List<ActivityRecord> out = new ArrayList<>();
+                boolean another = false;
+                for (ActivityRecord a : task.subList(task.indexOf(r), task.size())) {
+                    ActivityRecord end = a;
+                    while (end != r && end.resultTo != null) {
+                        end = end.resultTo;
+                    }
+                    another |= end.systemAnswer != null;
+                    if (end == r || (!another && end == a && a.uid == r.uid
+                            && a.launchedFromUid == r.uid)) {
+                        out.addAll(0, alone(a).get());
+                    }
+                }
+                return out;
+            }, Activity.RESULT_CANCELED, null, null);
+        }
     }
 
     /**
@@ -2399,7 +2468,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private UriGrants.Needed resultGrants(ActivityRecord r, Intent resultData) {
         String to;
         synchronized (this) {
-            to = r.resultTo != null ? r.resultTo.component.getPackageName() : null;
+            to = r.resultTo != null && r.resultTo.systemAnswer == null
+                    ? r.resultTo.component.getPackageName() : null;
         }
         return to != null ? mUriGrants.needed(r.uid, to, resultData) : null;
     }
@@ -2758,7 +2828,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     private static void addResult(ActivityRecord to, String who, int requestCode,
             int resultCode, Intent data, UriGrants.Needed grants, Set<ActivityRecord> changed) {
-        if (to.life.alive()) {
+        if (to.systemAnswer != null) {
+            to.systemAnswer.result(resultCode, data);
+        } else if (to.life.alive()) {
             to.results.add(new ResultInfo(who, requestCode, resultCode, data));
             if (grants != null) {
                 to.grants.add(grants);
@@ -2770,6 +2842,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** {@code r}, which is resumed or waits for it, gets a result. */
     void deliverResult(ActivityRecord r, String who, int requestCode, int resultCode,
             Intent data) {
+        if (r.systemAnswer != null) {
+            r.systemAnswer.result(resultCode, data);
+            return;
+        }
         synchronized (this) {
             if (!r.life.alive()) {
                 return;

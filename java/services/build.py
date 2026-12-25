@@ -254,6 +254,9 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.SignInFormTest", ["org/andruna/server/SignInForm.java"], None),
               ("org.andruna.server.PasskeyRulesTest", ["org/andruna/server/PasskeyRules.java"],
                None),
+              ("org.andruna.server.CredentialRulesTest",
+               ["org/andruna/server/CredentialRules.java", "org/andruna/server/PasskeyRules.java"],
+               None),
               ("org.andruna.server.SharedLibrariesTest", ["org/andruna/server/SharedLibraries.java"],
                None),
               # Its files go to a directory of the host test output.

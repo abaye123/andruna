@@ -32,6 +32,9 @@ const DIR: &str = "open-by-default";
 pub const CAMERA: &str = "com.android.camera.CameraActivity";
 /// The one for Windows' file dialog (`Pickers.ACTIVITY`).
 pub const FILES: &str = "com.android.documentsui.picker.PickActivity";
+/// The one for Windows' passkey dialog, beside what credential providers
+/// offer (ADR 0282; `CredentialSession.PASSKEY`).
+pub const PASSKEY: &str = "org.andruna.credentials.Passkey";
 
 /// The name (`l10n`) of a target that is no app's; `None` for one that has
 /// its own (Windows' handler of a URI).
@@ -40,6 +43,7 @@ fn own_name(activity: &str) -> Option<&'static str> {
         crate::share::ACTIVITY => Some("share_with_windows"),
         CAMERA => Some("chooser_camera"),
         FILES => Some("chooser_files"),
+        PASSKEY => Some("chooser_passkey"),
         _ => None,
     }
 }
@@ -203,7 +207,9 @@ pub fn choose(
 /// Fills in what the dialog shows of each app, in the manager's locale:
 /// `app` gives a package's label and icon, `activity` an activity's own
 /// label (asked only where an app is offered more than once), and `text`
-/// is a text of `l10n`, for what is no app.
+/// is a text of `l10n`, for what is no app. A target of an app that came
+/// with a label keeps it (an entry of a credential provider, ADR 0282): the
+/// app's own is then the detail, so the user sees whose entry it is.
 pub fn describe(
     dialog: &mut ChooserDialog,
     text: impl Fn(&str) -> String,
@@ -219,7 +225,13 @@ pub fn describe(
         }
     }
     for t in dialog.targets.iter_mut().filter(|t| !t.package.is_empty()) {
-        (t.label, t.icon_png) = app(&t.package);
+        let (name, icon) = app(&t.package);
+        t.icon_png = icon;
+        if !t.label.is_empty() {
+            t.detail = name;
+            continue;
+        }
+        t.label = name;
         if packages.iter().filter(|p| **p == t.package).count() > 1 {
             t.detail = activity(&t.package, &t.activity)
                 .filter(|l| *l != t.label)
@@ -306,6 +318,9 @@ mod tests {
                 t("", crate::share::ACTIVITY, ""),
                 t("", CAMERA, ""),
                 t("", FILES, ""),
+                t("com.example.keys", "Provider", "Noa"),
+                t("com.example.keys", "Provider", "Dan"),
+                t("", PASSKEY, ""),
             ],
             offer_always: false,
         };
@@ -338,6 +353,9 @@ mod tests {
                 ("text share_with_windows", "", ""),
                 ("text chooser_camera", "", ""),
                 ("text chooser_files", "", ""),
+                ("Noa", "label of com.example.keys", "com.example.keys.png"),
+                ("Dan", "label of com.example.keys", "com.example.keys.png"),
+                ("text chooser_passkey", "", ""),
             ]
         );
     }

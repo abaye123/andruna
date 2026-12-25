@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.credentials.provider">
+    <uses-permission android:name="android.permission.PROVIDE_DEFAULT_ENABLED_CREDENTIAL_SERVICE" />
+    <application android:label="@string/app" android:hasCode="true">
+        <service android:name="org.andruna.credentials.provider.ProviderService"
+            android:exported="true"
+            android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.credentials.system.CredentialProviderService" />
+            </intent-filter>
+            <meta-data android:name="android.credentials.provider"
+                android:resource="@xml/provider" />
+        </service>
+        <!-- Without the permission: never asked. -->
+        <service android:name="org.andruna.credentials.provider.OpenService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.credentials.system.CredentialProviderService" />
+            </intent-filter>
+            <meta-data android:name="android.credentials.provider"
+                android:resource="@xml/provider" />
+        </service>
+        <activity android:name="org.andruna.credentials.provider.ScreenActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+    </application>
+</manifest>

@@ -1828,6 +1828,23 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         return true;
     }
 
+    /**
+     * Ends the process of {@code service}, which does not answer the system
+     * (ADR 0282). What its app bound or started comes back as after a crash.
+     */
+    void endUnanswering(ComponentName service) {
+        android.content.pm.ServiceInfo info = mPackages.serviceInfo(service, 0);
+        if (info == null || mAppServices == null) {
+            return;
+        }
+        ProcessRecord p = mAppServices.process(mPackages.process(info));
+        if (p != null) {
+            mAppServices.exited(p.run(), "killed");
+            killProcess(p, "idle", ApplicationExitInfo.REASON_OTHER,
+                    ExitRecords.SUBREASON_UNKNOWN, "a service does not answer");
+        }
+    }
+
     void unbindForSystem(IServiceConnection connection) {
         if (mAppServices != null) {
             mAppServices.unbindApp(connection, android.os.Process.SYSTEM_UID);

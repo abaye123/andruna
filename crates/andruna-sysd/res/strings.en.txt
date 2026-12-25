@@ -42,6 +42,7 @@ download_failed = Download unsuccessful
 share_with_windows = Share with Windows...
 chooser_camera = Camera
 chooser_files = Files
+chooser_passkey = Passkey
 # A document an app prints (ADR 0242).
 print_failed = The document was not printed.
 # An app that wants a Wi-Fi network (ADR 0267).

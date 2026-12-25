@@ -61,7 +61,13 @@ pub const MICROG_SIGNER: &str = "9bd06727e62796c0130eb6dab39b73157451582cbd138e8
 ///
 /// - `UPDATE_APP_OPS_STATS`: noting and starting app ops for the apps it
 ///   serves, which are the ones that use the location.
-const GRANTED_TO_MICROG: &[&str] = &["android.permission.UPDATE_APP_OPS_STATS"];
+/// - `PROVIDE_DEFAULT_ENABLED_CREDENTIAL_SERVICE`: its credential provider
+///   service is asked for "Sign in with Google" without the user enabling
+///   it, as Google Play services' is on a device (ADR 0282).
+const GRANTED_TO_MICROG: &[&str] = &[
+    "android.permission.UPDATE_APP_OPS_STATS",
+    "android.permission.PROVIDE_DEFAULT_ENABLED_CREDENTIAL_SERVICE",
+];
 
 /// Whether `rec` is microG: its name, signed by its certificate alone (the
 /// check that Google's certificate is presented by, ADR 0179).
@@ -497,36 +503,48 @@ mod tests {
     }
 
     #[test]
-    fn only_the_genuine_microg_updates_app_ops() {
-        const OPS: &str = "android.permission.UPDATE_APP_OPS_STATS";
+    fn only_the_genuine_microg_holds_its_permissions() {
+        for name in [
+            "android.permission.UPDATE_APP_OPS_STATS",
+            "android.permission.PROVIDE_DEFAULT_ENABLED_CREDENTIAL_SERVICE",
+        ] {
+            only_microg_holds(name);
+        }
+    }
+
+    fn only_microg_holds(name: &str) {
         let none = Registry::default();
         let gms = rec(
             MICROG_PACKAGE,
             MICROG_SIGNER,
-            &[OPS, "android.permission.DUMP"],
+            &[name, "android.permission.DUMP"],
         );
-        assert_eq!(granted(&gms, &none), [OPS]);
+        assert_eq!(granted(&gms, &none), [name]);
         // Not requested: not held.
-        assert!(!holds(&rec(MICROG_PACKAGE, MICROG_SIGNER, &[]), &none, OPS));
+        assert!(!holds(
+            &rec(MICROG_PACKAGE, MICROG_SIGNER, &[]),
+            &none,
+            name
+        ));
         // Its name with another signature, or with a second signer.
-        assert!(!holds(&rec(MICROG_PACKAGE, "aa", &[OPS]), &none, OPS));
+        assert!(!holds(&rec(MICROG_PACKAGE, "aa", &[name]), &none, name));
         let mut two = gms.clone();
         two.signing.signers.push("aa".into());
-        assert!(!holds(&two, &none, OPS));
+        assert!(!holds(&two, &none, name));
         // Its certificate under another name, and any other app, also as a
         // system package.
         assert!(!holds(
-            &rec("org.example.app", MICROG_SIGNER, &[OPS]),
+            &rec("org.example.app", MICROG_SIGNER, &[name]),
             &none,
-            OPS
+            name
         ));
-        let mut app = rec("org.example.app", "aa", &[OPS]);
-        assert!(!holds(&app, &none, OPS));
+        let mut app = rec("org.example.app", "aa", &[name]);
+        assert!(!holds(&app, &none, name));
         app.system = true;
-        assert!(!holds(&app, &none, OPS));
+        assert!(!holds(&app, &none, name));
         // A key that rotated from microG's is not microG's.
-        let after = rotated(rec(MICROG_PACKAGE, "aa", &[OPS]), MICROG_SIGNER, 0x17);
-        assert!(!holds(&after, &none, OPS));
+        let after = rotated(rec(MICROG_PACKAGE, "aa", &[name]), MICROG_SIGNER, 0x17);
+        assert!(!holds(&after, &none, name));
     }
 
     #[test]

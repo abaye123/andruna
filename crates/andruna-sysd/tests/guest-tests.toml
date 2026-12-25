@@ -57,6 +57,7 @@ services = [
     "class_natives",
     "clipboard_files",
     "contacts_app",
+    "credentials_app",
     "download_app",
     "download_resume",
     "drag_in",

@@ -353,9 +353,42 @@ fn apps_load_the_maps_renderer_and_a_sign_in_without_a_network_ends() {
         return;
     };
     an_app_reads_microgs_settings_and_shows_its_map(&env);
+    credential_manager_opens_microgs_sign_in(&env);
     a_sign_in_without_a_network_ends(&env);
     the_account_is_chosen_for_the_app_that_gets_it(&env);
     microgs_push_and_attestation_have_processes_of_their_own(&env);
+}
+
+/// Credential Manager's "Sign in with Google" (ADR 0282) finds microG's
+/// provider service, which without an account offers its sign-in: that opens
+/// on the app, and closes when the app cancels. The older ways to sign in
+/// are microG's too.
+fn credential_manager_opens_microgs_sign_in(env: &Setup) {
+    env.supervisor
+        .start_activity(PACKAGE, "org.andruna.gms.CredentialActivity")
+        .expect("start");
+    let said = env.wait_report("credential in front again", Duration::from_secs(150));
+    let said: Vec<&str> = said
+        .iter()
+        .filter_map(|l| l.strip_prefix("credential "))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "older activity org.microg.gms.auth.signin.AuthSignInActivity",
+            "older service org.microg.gms.auth.credentials.identity.IdentitySignInService",
+            "covered",
+            "in front again",
+        ]
+    );
+    assert!(
+        env.events("host_started", microg::GMS)
+            .iter()
+            .any(|l| l
+                .contains("activity=org.microg.gms.auth.credentials.provider.SignInProxyActivity")),
+        "microG's screen did not open"
+    );
+    let _ = env.supervisor.stop(PACKAGE);
 }
 
 /// microG's services for push messages and for attestation run in the
