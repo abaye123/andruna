@@ -47,3 +47,5 @@ chooser_passkey = Passkey
 print_failed = The document was not printed.
 # An app that wants a Wi-Fi network (ADR 0267).
 wifi_no_windows_location = This app cannot see Wi-Fi networks: location is off for desktop apps in Windows' settings (Privacy & security, Location).
+# The user pressed something of the title bar that Andruna's window answers.
+manager_not_opened = Andruna's window could not be opened. Open Andruna from the Start menu.
