@@ -33,6 +33,7 @@ b = [
     "app_processes",
     "bluetooth_classic",
     "camera2_app",
+    "credentials_app",
     "download_app",
     "exit_records",
     "hello_app",
