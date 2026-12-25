@@ -38,6 +38,7 @@ b = [
     "exit_records",
     "hello_app",
     "keystore_app",
+    "left_open_app",
     "live_locales",
     "media_metadata_app",
     "package_reset",
