@@ -22,6 +22,12 @@ public class FixedService extends RecognitionService {
         Log.w("Recognizer", "recognizer: " + s);
     }
 
+    /** Whether it might open the microphone now: 0 is yes. */
+    private int microphone() {
+        return getSystemService(AppOpsManager.class).unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_RECORD_AUDIO, Process.myUid(), getPackageName());
+    }
+
     private void give(Callback c) {
         try {
             Bundle b = new Bundle();
@@ -35,10 +41,8 @@ public class FixedService extends RecognitionService {
     @Override
     protected void onStartListening(Intent intent, Callback c) {
         String mode = intent.getStringExtra("mode");
-        int microphone = getSystemService(AppOpsManager.class).unsafeCheckOpNoThrow(
-                AppOpsManager.OPSTR_RECORD_AUDIO, Process.myUid(), getPackageName());
         say("start " + mode + " for " + c.getCallingAttributionSource().getPackageName()
-                + " microphone=" + microphone);
+                + " microphone=" + microphone());
         try {
             c.readyForSpeech(new Bundle());
         } catch (RemoteException e) {
@@ -59,7 +63,7 @@ public class FixedService extends RecognitionService {
 
     @Override
     protected void onStopListening(Callback c) {
-        say("stop");
+        say("stop microphone=" + microphone());
         give(c);
     }
 

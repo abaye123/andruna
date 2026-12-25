@@ -2346,6 +2346,18 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the user installed another engine that handles them. Proper: Android's
   choice between the two. (PackageManagerService.java `resolveIntent`,
   UriHandoff.java)
+- **The default speech recogniser cannot be changed** - it is the one
+  installed first. The notification about the microphone names the
+  recogniser, not the app it listens for. Proper: a choice in the
+  management app, kept by sysd, and both names. (java/services
+  Recognizers, ADR 0285)
+
+- **A speech session ends with a binder, not a process** - the calls are
+  one-way and name no pid, so an app that passes another app's binder as its
+  token keeps its own sessions counted after its end. Proper: end the
+  sessions of a uid with its last process. (java/services
+  RecognitionSession, ADR 0285)
+
 - **The voices' binder is written twice** - its codes and parcels are in the
   framework patch and in the service, and nothing but the guest test compares
   them. Proper: an AIDL interface both are built from.

@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.speech.RecognitionListener;
+import android.speech.RecognitionSupport;
+import android.speech.RecognitionSupportCallback;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.util.Log;
@@ -119,6 +121,31 @@ abstract class Steps extends Activity {
                         .putExtra("mode", mode));
                 return this;
             });
+        }
+
+        /** Asks what it supports, and starts it ("wait") at once; what it supports. */
+        String support() throws Exception {
+            CompletableFuture<String> f = new CompletableFuture<>();
+            main(() -> {
+                recognizer.checkRecognitionSupport(
+                        new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH), Runnable::run,
+                        new RecognitionSupportCallback() {
+                            @Override
+                            public void onSupportResult(RecognitionSupport s) {
+                                f.complete("support");
+                            }
+
+                            @Override
+                            public void onError(int error) {
+                                f.complete("support " + error);
+                            }
+                        });
+                // At once, as before the service is there.
+                recognizer.startListening(new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                        .putExtra("mode", "wait"));
+                return null;
+            });
+            return f.get(60, TimeUnit.SECONDS);
         }
 
         void destroy() throws Exception {

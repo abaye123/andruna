@@ -34,14 +34,28 @@ public final class MainActivity extends Steps {
         });
         say("canceled: " + e.next(3));
 
-        e.start("die");
-        say("its process ends: " + e.next(10) + " " + e.next(10));
-        String after = "";
-        for (int i = 0; i < 30 && !after.startsWith("listens"); i++) {
-            Thread.sleep(1_000);
-            after = e.start("ok").next(10);
+        // The next request binds it again, also after it ended twice.
+        for (int i = 0; i < 2; i++) {
+            e.start("die");
+            say("its process ends: " + e.next(60) + " " + e.next(10));
         }
-        say("after that: " + after + " " + e.next(10));
+        e.start("ok");
+        say("after that: " + e.next(60) + " " + e.next(10));
+
+        // Two calls before there is a session are of one session.
+        for (int i = 0; i < 12; i++) {
+            Ear both = new Ear().create(null, true);
+            String s = both.support() + " " + both.next(30) + " "
+                    + main(() -> {
+                        both.recognizer.stopListening();
+                        return both;
+                    }).next(10);
+            if (i == 11 || !s.startsWith("support 14 listens [")) {
+                say("asked and started: " + s);
+            }
+            both.destroy();
+            Thread.sleep(200);
+        }
 
         Ear named = new Ear().create(
                 new ComponentName("org.andruna.recognizer.second", SERVICE), true).start("ok");
@@ -71,6 +85,15 @@ public final class MainActivity extends Steps {
         f.destroy();
         e.start("wait");
         say("open: " + e.next(10));
+
+        // The user does not see the app any more.
+        main(() -> moveTaskToBack(true));
+        Thread.sleep(15_000);
+        say("in the background: " + main(() -> {
+            e.recognizer.stopListening();
+            return e;
+        }).next(10));
+        say("started there: " + e.start("ok").next(10));
         e.destroy();
     }
 }

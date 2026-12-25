@@ -24,6 +24,8 @@ final class DeviceSettings {
         volatile BooleanSupplier autoTime = () -> false;
         volatile BooleanSupplier autoTimeZone = () -> false;
         volatile String model = "";
+        /** The default speech recogniser's component; null: none is installed. */
+        volatile Supplier<String> recognizer = () -> null;
     }
 
     private static final Supplier<String> NO = () -> "0";
@@ -45,7 +47,8 @@ final class DeviceSettings {
                 // LOCATION_MODE_ON and LOCATION_MODE_OFF.
                 Map.entry("location_mode", () -> from.location.getAsBoolean() ? "3" : "0"),
                 Map.entry("mock_location", NO),
-                Map.entry("user_setup_complete", YES));
+                Map.entry("user_setup_complete", YES),
+                Map.entry("voice_recognition_service", () -> from.recognizer.get()));
         mGlobal = Map.ofEntries(
                 Map.entry("adb_enabled", NO),
                 Map.entry("airplane_mode_on", NO),
