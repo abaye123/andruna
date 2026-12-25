@@ -47,6 +47,8 @@ pub struct JitParts {
     slot: usize,
     /// How many entries of the warm list (warm.rs) are translated in it.
     pub(crate) warm: usize,
+    /// Counted among the warm JITs that threads hold (warm.rs).
+    pub(crate) lent: bool,
 }
 
 // SAFETY: a JIT that is not running may be used from any one thread at a
@@ -62,6 +64,7 @@ impl JitParts {
             tpidrro: Box::new(0),
             slot,
             warm: 0,
+            lent: false,
         };
         let cb = ffi::XlCallbacks {
             ctx: core::ptr::null_mut(),
@@ -104,6 +107,7 @@ impl Drop for JitParts {
     fn drop(&mut self) {
         registry::free_jit(self.jit);
         registry::release_slot(self.slot);
+        crate::warm::dropped(self);
     }
 }
 

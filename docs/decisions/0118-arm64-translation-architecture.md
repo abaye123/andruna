@@ -110,6 +110,10 @@ of time, and that translations are cached and shared.
   16.2 ms on the second with translation ahead off. Saving translated
   code (true ahead-of-time compilation, the spec's worker process) stays
   the later step; it would remove the worker's CPU time, not the wait.
+  Amended 2026-12-25: at most four threads hold a warm JIT at a time
+  (`ANDRUNA_XLATE_WARM_THREADS`), the first that ask. Each holds all the
+  app ever ran, and every thread got one: Waze had 5.4 GiB of private
+  memory, 2.8 GiB without translation ahead.
 - **Callbacks through entry stubs.** The loader registers each translated
   library's function entry points (defined `STT_FUNC` symbols and the
   `.eh_frame_hdr` table, present in stripped libraries); an argument of a
