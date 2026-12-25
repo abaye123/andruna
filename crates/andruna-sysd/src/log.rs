@@ -89,20 +89,27 @@ fn movable(path: &Path) -> std::io::Result<()> {
 }
 
 /// Shifts `<stem>.log` to `<stem>.1.log` and so on; whether `<stem>.log` is
-/// free for a new file. When it cannot go, the older files stay as they
-/// are. Other errors are ignored: a second process may be rotating the same
-/// files at the same moment.
+/// free for a new file. The oldest one goes only when a file below needs its
+/// place and every one of them can move: while somebody holds one, all stay
+/// as they are. A second process may be rotating the same files at the same
+/// moment, so a shift can still fail; the files below it then stay.
 fn rotate(dir: &Path, stem: &str) -> bool {
-    match movable(&path_of(dir, stem, 0)) {
-        Ok(()) => {}
-        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    // The files up to the first gap, or all with the one that goes.
+    let mut moved = 0;
+    for n in 0..=KEEP_FILES {
+        match movable(&path_of(dir, stem, n)) {
+            Ok(()) => moved = n.min(KEEP_FILES - 1) + 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return false,
+        }
     }
-    let _ = fs::remove_file(path_of(dir, stem, KEEP_FILES));
-    let mut last = Ok(());
-    for n in (0..KEEP_FILES).rev() {
-        last = fs::rename(path_of(dir, stem, n), path_of(dir, stem, n + 1));
+    for n in (0..moved).rev() {
+        match fs::rename(path_of(dir, stem, n), path_of(dir, stem, n + 1)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return false,
+            _ => {}
+        }
     }
-    last.is_ok()
+    true
 }
 
 impl Sink {
@@ -371,9 +378,9 @@ mod tests {
     #[test]
     fn a_held_rotation_holds_up_no_line() {
         let d = dir("held");
-        let oldest = path_of(&d, "t", KEEP_FILES);
-        fs::write(&oldest, "").unwrap();
-        let held = HeldFile::hold(&oldest).unwrap();
+        let older = path_of(&d, "t", 1);
+        fs::write(&older, "").unwrap();
+        let held = HeldFile::hold(&older).unwrap();
         let s = sink(&d, 100);
         let (tx, written) = mpsc::channel();
         let writer = {
@@ -471,5 +478,65 @@ mod tests {
         assert_eq!(ours, (0..600).map(|n| (0, n)).collect::<Vec<_>>());
         drop(s);
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The same for each of the older files: none is deleted, replaced or
+    /// moved while one of them is held, and every line is kept.
+    #[test]
+    fn an_older_file_somebody_holds_costs_none() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SHARE_READ_WRITE: u32 = 3;
+        for held in 1..=KEEP_FILES {
+            let d = dir(&format!("viewer-{held}"));
+            for n in 1..=KEEP_FILES {
+                fs::write(path_of(&d, "t", n), format!("9 {n}\n")).unwrap();
+            }
+            let s = sink(&d, 1000);
+            let viewer = OpenOptions::new()
+                .read(true)
+                .share_mode(SHARE_READ_WRITE)
+                .open(path_of(&d, "t", held))
+                .unwrap();
+            for n in 0..500 {
+                put(&s, &format!("0 {n}\n"));
+            }
+            settled(&s);
+            for n in 1..=KEEP_FILES {
+                let old = fs::read_to_string(path_of(&d, "t", n)).unwrap_or_default();
+                assert_eq!(old, format!("9 {n}\n"), "file {n} while {held} is held");
+            }
+            drop(viewer);
+            for n in 500..600 {
+                put(&s, &format!("0 {n}\n"));
+                settled(&s);
+            }
+            for n in 2..=KEEP_FILES {
+                let old = fs::read_to_string(path_of(&d, "t", n)).unwrap();
+                assert_eq!(old, format!("9 {}\n", n - 1), "after {held} was held");
+            }
+            let ours: Vec<_> = lines(&d).into_iter().filter(|l| l.0 == 0).collect();
+            assert_eq!(ours, (0..600).map(|n| (0, n)).collect::<Vec<_>>());
+            drop(s);
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    /// A file that is not there takes the one below it; none above moves.
+    #[test]
+    fn a_gap_costs_no_older_file() {
+        for gap in 1..=KEEP_FILES {
+            let d = dir(&format!("gap-{gap}"));
+            for n in (0..=KEEP_FILES).filter(|n| *n != gap) {
+                fs::write(path_of(&d, "t", n), format!("9 {n}\n")).unwrap();
+            }
+            assert!(rotate(&d, "t"));
+            assert!(!path_of(&d, "t", 0).exists());
+            for n in 1..=KEEP_FILES {
+                let from = if n <= gap { n - 1 } else { n };
+                let now = fs::read_to_string(path_of(&d, "t", n)).unwrap();
+                assert_eq!(now, format!("9 {from}\n"), "file {n}, gap {gap}");
+            }
+            fs::remove_dir_all(&d).unwrap();
+        }
     }
 }
