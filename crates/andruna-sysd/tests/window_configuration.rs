@@ -883,6 +883,8 @@ fn open_windows_follow_the_touch_mode() {
     let from = t.now();
     t.env.key(t.main, keycode::TAB);
     t.after(from, "main root now in touch mode false");
+    // The other window hears of it a moment later; no user is faster.
+    t.after(from, "other root now in touch mode false");
     let b = t.bounds(other);
     t.tap(other, (b.width() - 6, b.height() - 6));
     t.after(from, "other dialog at ");
