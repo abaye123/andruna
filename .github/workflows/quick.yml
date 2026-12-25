@@ -107,16 +107,18 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "dotnet test" }
           }
 
-  guest:
-    name: critical guest tests
-    needs: farm
+  # Beside the farm and the job above, so that the tests start when the guest
+  # is there. Less optimized than what is released: it links in half the time.
+  build:
+    name: critical guest tests, build
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     defaults:
       run:
         shell: pwsh
     env:
-      ANDRUNA_GLES_DEVICE: warp
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "1"
+      TESTS: quick,${{ inputs.tests }}
     steps:
       - uses: actions/checkout@v4
 
@@ -130,22 +132,66 @@ jobs:
           key: cargo-registry-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-registry-
 
+      - name: Cache llvm-mingw
+        uses: actions/cache@v4
+        with:
+          path: C:\tools\llvm-mingw
+          key: llvm-mingw-${{ runner.arch }}-${{ hashFiles('xtask/src/toolchain.rs') }}
+
+      - name: llvm-mingw
+        run: cargo xtask toolchain
+
       - name: arm64 translator JIT
         uses: ./.github/actions/xlate-jit
+
+      - name: Programs and tests
+        run: |
+          cargo build -p andruna-app -p andruna-linker -p andruna-launch --release --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw "the programs were not built" }
+          python tests/guest_tests.py build --only $env:TESTS --release --target $env:TARGET
+          if ($LASTEXITCODE -ne 0) { throw "the guest tests were not built" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: guest-tests-built
+          path: |
+            out/guest-tests-built.json
+            target/${{ env.TARGET }}/release/guest-tests
+            target/${{ env.TARGET }}/release/*.exe
+            target/${{ env.TARGET }}/release/*.dll
+            target/debug/xtask.exe
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 1
+
+  guest:
+    name: critical guest tests
+    needs: [farm, build]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      ANDRUNA_GLES_DEVICE: warp
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with: { name: guest-tests-built, path: . }
 
       - uses: ./.github/actions/guest-x64
         with:
           target: ${{ env.TARGET }}
+          prebuilt: 'true'
 
       - name: Guest tests
         timeout-minutes: 30
         env:
           TESTS: quick,${{ inputs.tests }}
         run: |
-          cargo build -p andruna-launch --release --target $env:TARGET
-          if ($LASTEXITCODE -ne 0) { throw "andruna-launch was not built" }
           $env:ANDRUNA_APP_EXE = "$PWD\target\$env:TARGET\release\andruna-app.exe"
-          python tests/guest_tests.py run $env:TESTS --release --target $env:TARGET
+          python tests/guest_tests.py run $env:TESTS --built
           if ($LASTEXITCODE -ne 0) { throw "guest tests failed" }
 
       - uses: actions/upload-artifact@v4
