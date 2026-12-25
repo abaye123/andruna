@@ -71,7 +71,9 @@ permissions hold only while the app is in use. AOSP's rules at the pinned tag
   left as on Android.
 - A page in a WebView: WebView2 captures by itself, so sysd tells the app's
   process and its WebView host has the browser end the captures (the tracks
-  get `ended`). A request is refused while the app is not in use, after the 2
+  get `ended`). Nothing says when a granted device opened, so that is repeated
+  while the app is away: every 3 seconds ten times, then every 30. A request
+  is refused while the app is not in use, after the 2
   seconds a camera waits too. That a page hears no silence but has to ask
   again is in the quality debt.
 - `AudioRecordingConfiguration.isClientSilenced` does not report the silence

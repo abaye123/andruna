@@ -155,6 +155,8 @@ enum EnvState {
 
 struct View {
     hwnd: HWND,
+    /// The environment its controller is of ([`Ui::env_generation`]).
+    generation: u64,
     controller: Option<ICoreWebView2Controller>,
     webview: Option<ICoreWebView2>,
     bounds: Bounds,
@@ -361,6 +363,8 @@ fn browser_exited(generation: u64) {
     with_ui(|ui| {
         if ui.env_generation == generation && ui.env_state == EnvState::Ready {
             ui.env = None;
+            // Its captures ended with it.
+            ui.captures = permission::Captures::default();
             ui.env_state = EnvState::None;
         }
     });
@@ -842,6 +846,7 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
             id,
             View {
                 hwnd,
+                generation: 0,
                 controller: None,
                 webview: None,
                 bounds,
@@ -1060,7 +1065,13 @@ fn placed(id: u32) {
         return;
     };
     place(hwnd, None, &bounds);
-    let env = with_ui(|ui| ui.env.clone()).flatten();
+    let env = with_ui(|ui| {
+        if let Some(v) = ui.views.get_mut(&id) {
+            v.generation = ui.env_generation;
+        }
+        ui.env.clone()
+    })
+    .flatten();
     let Some(env) = env else {
         not_created(id, "no environment".into());
         return;
@@ -1786,7 +1797,9 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
             })),
             &mut token,
         )?;
-        let generation = with_ui(|ui| ui.env_generation).unwrap_or(0);
+        let generation = with_ui(|ui| ui.views.get(&id).map(|v| v.generation))
+            .flatten()
+            .unwrap_or(0);
         wv.add_ProcessFailed(
             &ProcessFailedEventHandler::create(Box::new(move |_, a| {
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
