@@ -39,6 +39,8 @@ fn share(name: &str, answer: Result<Outcome, String>) -> (Share, Shown, PathBuf)
         Hooks {
             window_of: Box::new(|p| (p == "org.example.notes").then_some(7)),
             label_of: Box::new(|_| "Notes".into()),
+            refused: Box::new(|_, _| {}),
+            free: |_| Ok(u64::MAX),
         },
     );
     (s, shown, dir)
@@ -137,6 +139,143 @@ fn nothing_stays_of_a_share_that_did_not_happen() {
     assert_eq!(code(&s.show(&other, 3, "", "t")), ErrorCode::NoDialogHost);
     assert!(!dir.join(r"org.example.other\00000003").exists());
     assert!(shown.lock().unwrap().is_empty());
+}
+
+/// A share whose limits are bytes, and what the user was told.
+fn limited(name: &str) -> (Share, PathBuf, Arc<Mutex<Vec<Refused>>>) {
+    let (mut s, _, dir) = share(name, Ok(Outcome::Shared("Mail".into())));
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let tell = told.clone();
+    s.hooks.refused = Box::new(move |_, why| tell.lock().unwrap().push(why));
+    s.limits = Limits {
+        share: 100,
+        all: 250,
+        free: 1000,
+    };
+    (s, dir, told)
+}
+
+/// Writes one file of `n` bytes as the system server does: as much as it
+/// may, and what does not fit ends the share.
+fn send(s: &Share, c: &Caller, id: u32, n: usize) -> bool {
+    let Ok((mut f, most)) = s.write(c, id, "a.bin", "") else {
+        s.abandon(c, id);
+        return false;
+    };
+    f.write_all(&vec![1; n.min(most as usize)]).unwrap();
+    if n as u64 > most {
+        s.abandon(c, id);
+    }
+    n as u64 <= most
+}
+
+fn bytes(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return size(dir);
+    };
+    entries.map(|e| bytes(&e.unwrap().path())).sum()
+}
+
+#[test]
+fn a_share_has_a_size_and_the_user_is_told_when_it_is_more() {
+    let (s, dir, told) = limited("too-large");
+    let c = caller("org.example.notes");
+    // All of it in one, or in several files.
+    assert!(send(&s, &c, 1, 100));
+    assert_eq!(s.abandon(&c, 9), Reply::Done);
+    assert!(!send(&s, &c, 2, 101));
+    assert!(send(&s, &c, 3, 60) && send(&s, &c, 3, 40));
+    assert_eq!(*told.lock().unwrap(), [Refused::TooLarge]);
+    // Full: not even an empty one more, and told once.
+    assert!(!send(&s, &c, 3, 0));
+    assert_eq!(*told.lock().unwrap(), [Refused::TooLarge; 2]);
+    // Nothing is shared in part.
+    assert_eq!(code(&s.show(&c, 3, "", "")), ErrorCode::Invalid);
+    assert_eq!(bytes(&dir), 100);
+    // One that ends for another reason is no matter for the user.
+    assert!(send(&s, &c, 4, 10));
+    s.abandon(&c, 4);
+    assert_eq!(told.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn shares_together_have_a_size_and_the_oldest_make_room() {
+    let (s, dir, told) = limited("together");
+    let c = caller("org.example.notes");
+    for id in 1..=6 {
+        assert!(send(&s, &c, id, 90), "{id}");
+        assert!(matches!(s.show(&c, id, "", ""), Reply::ShareResult { .. }));
+        assert!(bytes(&dir) <= 250);
+        // The newest is there for its target.
+        assert_eq!(bytes(&dir.join(&c.package).join(format!("{id:08x}"))), 90);
+    }
+    assert_eq!(bytes(&dir), 180);
+    // Those still written keep what they may have; the last one gets the
+    // rest.
+    let others: Vec<_> = (0..3)
+        .map(|n| caller(&format!("org.example.o{n}")))
+        .collect();
+    let most = |c: &Caller| s.write(c, 1, "a.bin", "").map(|(_, most)| most).ok();
+    assert_eq!(
+        others.iter().map(most).collect::<Vec<_>>(),
+        [Some(100), Some(100), Some(50)]
+    );
+    assert_eq!(most(&c), None);
+    assert_eq!(*told.lock().unwrap(), [Refused::TooLarge]);
+}
+
+/// Notes the bytes that count while the sheet is open.
+struct Counting(
+    Arc<Mutex<Option<std::sync::Weak<Share>>>>,
+    Arc<Mutex<Vec<u64>>>,
+);
+
+impl Sheet for Counting {
+    fn show(&self, _: isize, _: &Content) -> Result<Outcome, String> {
+        let share = self.0.lock().unwrap().as_ref().unwrap().upgrade().unwrap();
+        self.1.lock().unwrap().push(share.state().showing);
+        Ok(Outcome::Closed)
+    }
+}
+
+#[test]
+fn files_in_an_open_sheet_count() {
+    let (s, dir, _) = limited("showing");
+    let (me, seen) = (Arc::default(), Arc::default());
+    s.set_sheet(Box::new(Counting(Arc::clone(&me), Arc::clone(&seen))));
+    let s = Arc::new(s);
+    *me.lock().unwrap() = Some(Arc::downgrade(&s));
+    let c = caller("org.example.notes");
+    assert!(send(&s, &c, 1, 90));
+    s.show(&c, 1, "", "");
+    assert_eq!(*seen.lock().unwrap(), [90]);
+    assert_eq!((s.state().showing, bytes(&dir)), (0, 0));
+}
+
+#[test]
+fn a_share_leaves_room_on_the_drive() {
+    let (mut s, dir, told) = limited("free");
+    let c = caller("org.example.notes");
+    assert!(send(&s, &c, 1, 90));
+    s.show(&c, 1, "", "");
+    s.hooks.free = |_| Ok(1030);
+    assert!(send(&s, &c, 2, 30));
+    assert!(!send(&s, &c, 3, 31));
+    assert_eq!(*told.lock().unwrap(), [Refused::NoRoom]);
+    assert_eq!(
+        bytes(&dir),
+        120,
+        "what a target has stays while there is room"
+    );
+    // None left: the old ones go, and nothing is written.
+    s.abandon(&c, 2);
+    s.hooks.free = |_| Ok(1000);
+    assert!(!send(&s, &c, 4, 1));
+    assert_eq!(told.lock().unwrap().len(), 3);
+    assert_eq!(bytes(&dir), 0);
+    // Not known is not enough.
+    s.hooks.free = |_| Err(std::io::Error::other("the drive is gone"));
+    assert!(s.write(&c, 5, "a.bin", "").is_err());
 }
 
 #[test]

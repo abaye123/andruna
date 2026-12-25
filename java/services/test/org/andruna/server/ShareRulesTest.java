@@ -19,7 +19,17 @@ public final class ShareRulesTest {
         }
     }
 
-    public static void main(String[] args) {
+    private static String copied(java.io.InputStream in, long most) throws java.io.IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        boolean all = ShareRules.copy(in, out, most);
+        return all + " " + out.size();
+    }
+
+    private static java.io.InputStream bytes(int n) {
+        return new java.io.ByteArrayInputStream(new byte[n]);
+    }
+
+    public static void main(String[] args) throws java.io.IOException {
         check(ShareRules.shares("android.intent.action.SEND"), true, "SEND");
         check(ShareRules.shares("android.intent.action.SEND_MULTIPLE"), true, "SEND_MULTIPLE");
         check(ShareRules.shares("android.intent.action.SENDTO"), false, "SENDTO");
@@ -45,6 +55,17 @@ public final class ShareRulesTest {
         check(ShareRules.name("holiday.png", "17"), "holiday.png", "the provider's name");
         check(ShareRules.name(" ", "dir/a.txt"), "a.txt", "the address's last part");
         check(ShareRules.name(null, null), "", "no name");
+
+        check(copied(bytes(0), 0), "true 0", "an empty file");
+        check(copied(bytes(200_000), 200_000), "true 200000", "as many as it may have");
+        check(copied(bytes(200_001), 200_000), "false 200000", "one more");
+        java.io.InputStream endless = new java.io.InputStream() {
+            @Override
+            public int read() {
+                return 1;
+            }
+        };
+        check(copied(endless, 100_000), "false 100000", "one without an end");
 
         if (sFailures > 0) {
             System.exit(1);

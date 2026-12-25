@@ -203,7 +203,10 @@ final class WindowsShare {
             }
             try (ParcelFileDescriptor out = Broker.adopt(r, "w");
                     OutputStream os = new FileOutputStream(out.getFileDescriptor())) {
-                in.transferTo(os);
+                // sysd tells the user when the share is abandoned for this.
+                if (!ShareRules.copy(in, os, r.size)) {
+                    throw new IOException("the files are too large to share");
+                }
                 os.flush();
             }
         }

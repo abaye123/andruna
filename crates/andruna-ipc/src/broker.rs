@@ -914,8 +914,10 @@ pub enum Call {
         path: String,
     },
     /// The next file of the caller's `share` (ADR 0229): sysd creates it in
-    /// its own data and answers [`Reply::Handle`] opened for writing. The
-    /// system server copies into it what the app shares and may read.
+    /// its own data and answers [`Reply::Handle`] opened for writing, whose
+    /// size is the most bytes the file may have. The system server copies
+    /// into it what the app shares and may read; when that is more, it
+    /// abandons the share.
     /// `name` is the provider's display name (sysd makes a file name of
     /// it), `mime_type` gives a name without an extension one.
     ShareWrite {
