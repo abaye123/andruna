@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::backend::{self, Backend, BackendInfo, Choice, OpenError};
 use crate::cert::{self, Public};
@@ -72,6 +72,9 @@ const USER_SID_FILE: &str = "user-sid";
 /// The most operations a namespace may have open.
 pub const MAX_OPS_PER_NAMESPACE: usize = 32;
 
+/// How long an operation is unused before a new one may take its place.
+const PRUNE_AFTER: Duration = Duration::from_secs(5);
+
 /// The most aliases one `list` returns (as keystore2's batches).
 pub const LIST_BATCH: usize = 1000;
 
@@ -83,6 +86,7 @@ struct OpSlot {
     /// (ADR 0169), and whether a verification for it happened.
     challenge: Option<u64>,
     authorized: bool,
+    used: Instant,
 }
 
 impl OpSlot {
@@ -116,6 +120,7 @@ pub struct Keystore {
     store: Store,
     state: Mutex<State>,
     device_locked: LockCheck,
+    prune_after: Duration,
     /// The user's secure id: what keys requiring user authentication are
     /// bound to (`USER_SECURE_ID`), the gatekeeper's root SID (ADR 0169).
     /// A new one replaces it when the user's Windows Hello PIN is removed
@@ -328,6 +333,7 @@ impl Keystore {
             store,
             state: Mutex::new(State::default()),
             device_locked: Box::new(|| false),
+            prune_after: PRUNE_AFTER,
             user_sid: AtomicU64::new(user_sid),
             last_auth_ms: Mutex::new(None),
         })
@@ -454,6 +460,11 @@ impl Keystore {
     /// for `UNLOCKED_DEVICE_REQUIRED` keys.
     pub fn set_device_locked(&mut self, f: impl Fn() -> bool + Send + Sync + 'static) {
         self.device_locked = Box::new(f);
+    }
+
+    /// Replaces [`PRUNE_AFTER`] (tests).
+    pub fn set_prune_after(&mut self, d: Duration) {
+        self.prune_after = d;
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -1178,14 +1189,6 @@ impl Keystore {
     /// `createOperation`.
     pub fn begin(&self, ns: &str, key: &KeyRef, params: &[KeyParam]) -> KsResult<Started> {
         let mut st = self.lock();
-        let open = st
-            .ops
-            .values()
-            .filter(|s| s.lock().map(|s| s.ns == ns).unwrap_or(false))
-            .count();
-        if open >= MAX_OPS_PER_NAMESPACE {
-            return Err(err(error::TOO_MANY_OPERATIONS, "too many operations"));
-        }
         let entries = self.entries(&mut st, ns)?;
         let entry = Self::find(entries, key)?.clone();
         let Some(material) = &entry.material else {
@@ -1240,6 +1243,7 @@ impl Keystore {
                 provider: *provider,
             },
         };
+        self.make_room(&mut st, ns)?;
         let begun = ops::begin(&self.backend, &entry, private, params)?;
         let id = loop {
             let b = cng::random(8)?;
@@ -1256,6 +1260,7 @@ impl Keystore {
                 op: Some(begun.op),
                 challenge,
                 authorized: false,
+                used: Instant::now(),
             })),
         );
         Ok(Started {
@@ -1263,6 +1268,39 @@ impl Keystore {
             params: begun.out,
             challenge,
         })
+    }
+
+    /// Room for one more operation of `ns`: when it has as many as it may,
+    /// the one unused for the longest ends, as keystore2 prunes operations
+    /// that apps left open; its app then finds an invalid handle. When all
+    /// are in use, the new one waits.
+    fn make_room(&self, st: &mut State, ns: &str) -> KsResult<()> {
+        let mut open: Vec<(Instant, u64)> = st
+            .ops
+            .iter()
+            .filter_map(|(id, s)| {
+                let s = s.lock().unwrap_or_else(|e| e.into_inner());
+                (s.ns == ns).then_some((s.used, *id))
+            })
+            .collect();
+        if open.len() < MAX_OPS_PER_NAMESPACE {
+            return Ok(());
+        }
+        open.sort_unstable();
+        match open.first() {
+            Some((used, id)) if used.elapsed() >= self.prune_after => {
+                st.ops.remove(id);
+                Ok(())
+            }
+            _ => Err(err(error::BACKEND_BUSY, "too many operations")),
+        }
+    }
+
+    /// How many unfinished operations `ns` has.
+    pub fn open_operations(&self, ns: &str) -> usize {
+        let st = self.lock();
+        let ours = |s: &&Arc<Mutex<OpSlot>>| s.lock().is_ok_and(|s| s.ns == ns);
+        st.ops.values().filter(ours).count()
     }
 
     fn slot(&self, ns: &str, op: u64) -> KsResult<Arc<Mutex<OpSlot>>> {
@@ -1273,7 +1311,13 @@ impl Keystore {
             .cloned()
             .ok_or_else(|| err(error::INVALID_OPERATION_HANDLE, "no such operation"))?;
         drop(st);
-        let ok = s.lock().map(|s| s.ns == ns).unwrap_or(false);
+        let ok = s.lock().is_ok_and(|mut s| {
+            let ours = s.ns == ns;
+            if ours {
+                s.used = Instant::now();
+            }
+            ours
+        });
         if !ok {
             // Another package's operation looks the same as none.
             return Err(err(error::INVALID_OPERATION_HANDLE, "no such operation"));

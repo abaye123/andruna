@@ -142,7 +142,8 @@ public final class SystemServer {
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(InputManagerService.NAME, new InputManagerService());
-        s.put(KeystoreService.NAME, new KeystoreService(control));
+        KeystoreService keystore = new KeystoreService(control);
+        s.put(KeystoreService.NAME, keystore);
         // Which app was granted which content address (ADR 0196); the
         // persisted grants are kept across runs in the system server's data.
         UriGrants uriGrants = new UriGrants(control, packages, new java.io.File(
@@ -471,6 +472,7 @@ public final class SystemServer {
         am.setProcessDeaths(pid -> {
             sensors.processDied(pid);
             audio.processDied(pid);
+            keystore.processDied(pid);
             if (nfc != null) {
                 nfc.processDied(pid);
             }

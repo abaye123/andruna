@@ -8,7 +8,7 @@ mod common;
 
 use andruna_keystore::cert::Public;
 use andruna_keystore::cng::{self, Hash};
-use andruna_keystore::keystore::authenticator;
+use andruna_keystore::keystore::{MAX_OPS_PER_NAMESPACE, authenticator};
 use andruna_keystore::params::{
     algorithm, block_mode, digest, ec_curve, error, padding, purpose, security_level, tag,
 };
@@ -1258,4 +1258,38 @@ fn wire_requests_reach_the_keystore() {
         }
     );
     assert_eq!(wire::handle(ks, A, Request::Count), Response::Count(1));
+}
+
+/// An app that leaves operations open can still start new ones: the one
+/// unused for the longest ends. Nothing in use ends, nor another app's.
+#[test]
+fn a_new_operation_takes_the_place_of_one_left_open() {
+    let mut t = open("prune", Choice::Software).unwrap();
+    for ns in [A, B] {
+        let p = aes_params(128, block_mode::CBC, padding::PKCS7);
+        t.ks().generate(ns, "key", &p, false).unwrap();
+    }
+    let begin = |t: &TestStore, ns| t.ks().begin(ns, &alias("key"), &CBC_ENC).map(|s| s.op);
+    let other = begin(&t, B).unwrap();
+    let ops: Vec<u64> = (0..MAX_OPS_PER_NAMESPACE)
+        .map(|_| begin(&t, A).unwrap())
+        .collect();
+    // All are in use: the framework tries again, or tells the app.
+    assert_eq!(begin(&t, A).unwrap_err().code, error::BACKEND_BUSY);
+    let another = begin(&t, B).unwrap();
+    t.ks().abort(B, another).unwrap();
+    // The first one is used, so the second is the one left open.
+    t.ks.as_mut()
+        .unwrap()
+        .set_prune_after(std::time::Duration::ZERO);
+    t.ks().update(A, ops[0], b"a").unwrap();
+    let new = begin(&t, A).unwrap();
+    assert_eq!(
+        t.ks().update(A, ops[1], b"a").unwrap_err().code,
+        error::INVALID_OPERATION_HANDLE
+    );
+    for op in [ops[0], ops[2], new] {
+        t.ks().finish(A, op, b"", None).unwrap();
+    }
+    t.ks().finish(B, other, b"", None).unwrap();
 }

@@ -550,14 +550,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   changes (a registry or store change notification); implement KeyChain's
   user store and `platform_compat`. (ADR 0127)
 
-- **Keystore operations of a dead app** - the system server's keystore
-  service aborts an app's unfinished operation when its operation object
-  is garbage collected (after the app's process dies and Binder drops the
-  reference), so sysd's slots (32 per package) can stay taken until the
-  system server collects. Proper: the service watches each app's death
-  (linkToDeath on the caller, or sysd's process exit event) and aborts
-  that package's operations at once. (p4-keystore-java, ADR 0091)
-
 - **Connectivity** - apps follow Windows' network as it changes
   (ADR 0188), but only the network Windows uses, with the one that carries
   a VPN, is theirs: a request for another connected adapter (Wi-Fi beside
