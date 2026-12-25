@@ -46,6 +46,7 @@ this installer and run it once. Your apps and their data stay either way.
 ## Fixed
 
 - **Sign in with Google in apps that use Android's Credential Manager** is answered by the built-in microG, after you choose the account in its window (ADR 0282). They said that no credential provider was found.
+- **Voice input** through a speech recogniser that you install as an app, in the languages it has. The microphone needs your permission in both apps (ADR 0285). Andruna has no recogniser of its own.
 - **A press that cannot open Andruna's window** says so, instead of doing nothing.
 - **Search in Waze** finds places: apps that ask for internet addresses themselves get answers (ADR 0065).
 - **Buttons out of reach or that did not react**: an app is told the place and size of its own window everywhere. Leumi's terms can be accepted (#145), and Tadiran's first page fits its window (#57, #111) (ADR 0279).
@@ -77,6 +78,7 @@ this installer and run it once. Your apps and their data stay either way.
 - Wi-Fi joining and classic Bluetooth were tested against simulated adapters, not yet against devices. Please report what happens with yours.
 - Narrator, the touch keyboard and several windows were tested by programs, not yet by people, and not on several monitors.
 - Sign in with Google through Credential Manager was tested with test apps and microG, not yet with a real account in a real app.
+- Voice input was tested with a test recogniser only, not yet with a real one.
 - A backup was not tried on an exFAT stick or a second PC.
 - Behind a filter that replaces certificates, Aurora Store's anonymous sign-in does not work: Aurora accepts only its own server's certificate.
 - Aurora Store may say that an app has no version to download. Google decides this by the device model, and Andruna tells apps the real model of your PC, which Google does not know. In Aurora Store, open the spoof manager, choose a phone (Google Pixel 9a worked in our test) and sign in again. This changes only what Aurora Store tells Google; other apps still see your PC's real model.
