@@ -83,6 +83,7 @@ d = [
     "server",
     "several_windows",
     "special_access",
+    "start_while_closing",
     "system_services",
     "texture_frames",
     "window_activity_app_owned",

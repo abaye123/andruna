@@ -317,7 +317,8 @@ final class InstallRequests {
         } catch (IOException | RuntimeException | android.os.RemoteException e) {
             // Android's installer tells the user when the file cannot be
             // opened ("problem parsing the package").
-            Slog.w(TAG, "cannot open " + uri + " for " + caller.packageName + ": " + e);
+            Slog.w(TAG, "cannot open an APK for " + caller.packageName + ": "
+                    + e.getClass().getSimpleName());
             return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_APK,
                     "cannot open " + uri + ": " + e.getMessage(), !(e instanceof SecurityException));
         }
@@ -336,7 +337,8 @@ final class InstallRequests {
             os.flush();
             return null;
         } catch (IOException | RuntimeException e) {
-            Slog.w(TAG, "cannot read " + uri + " for " + caller.packageName + ": " + e);
+            Slog.w(TAG, "cannot read an APK for " + caller.packageName + ": "
+                    + e.getClass().getSimpleName());
             return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_APK,
                     "cannot read " + uri + ": " + e.getMessage(), false);
         }
@@ -359,7 +361,8 @@ final class InstallRequests {
             return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_URI, e.getMessage(),
                     false);
         } catch (IOException | RuntimeException e) {
-            Slog.w(TAG, "cannot read " + uri + " for " + caller.packageName + ": " + e);
+            Slog.w(TAG, "cannot read an APK for " + caller.packageName + ": "
+                    + e.getClass().getSimpleName());
             return new NotStaged(PackageManager.INSTALL_FAILED_INVALID_APK, e.getMessage(),
                     e instanceof FileNotFoundException);
         }

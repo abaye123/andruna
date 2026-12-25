@@ -31,6 +31,41 @@ public class IssueReportTests
         Assert.Equal(@"from <email> mutex=Local\Andruna.sysd.<sid>.default", r);
     }
 
+    // Logs that an earlier version wrote are still there after an update.
+    [Theory]
+    [InlineData("line=\"@andruna media-session org.a.b 3 1500 1.0 61000 823 VGhlIFNvbmc= VGhlIEJhbmQ= -\" x=1",
+        "line=\"@andruna media-session org.a.b <private>\" x=1")]
+    [InlineData("line=\"@andruna media-art org.a.b iVBORw0KGgo=\"\nnext", "line=\"@andruna media-art org.a.b <private>\"\nnext")]
+    [InlineData("line=\"@andruna shortcuts org.a.b 6368617432:44616e61:-\"", "line=\"@andruna shortcuts org.a.b <private>\"")]
+    [InlineData("line=\"@andruna task-title org.a.b org.a.b 42 44616e61 -\"", "line=\"@andruna task-title org.a.b <private>\"")]
+    [InlineData("event=media_controls_shown package=org.a.b status=\"Playing\" title=\"The \\\"Song\\\" title=2\"\nnext",
+        "event=media_controls_shown package=org.a.b status=\"Playing\" title=<private>\nnext")]
+    [InlineData("event=media_controls_shown package=org.a.b status=Playing title=\u05e9\u05d9\u05e8",
+        "event=media_controls_shown package=org.a.b status=Playing title=<private>")]
+    [InlineData("event=uri_handoff package=org.a.b scheme=https host=www.example.org handler=Browser",
+        "event=uri_handoff package=org.a.b scheme=https host=<private> handler=Browser")]
+    [InlineData("event=download_place_failed path=\"Pictures/My day.jpg\" error=\"denied\"",
+        "event=download_place_failed path=<private> error=\"denied\"")]
+    [InlineData("org.a.b/.Main task description: label=Letter to Dan primary color #ff", "org.a.b/.Main task description: label=<private> primary color #ff")]
+    public void Redact_HidesContentInLogsOfEarlierVersions(string text, string want)
+    {
+        Assert.Equal(want, Redactor.Redact(text, Pc));
+    }
+
+    // What the log says today holds no content and stays.
+    [Theory]
+    [InlineData("line=\"@andruna media-session org.a.b state=3 title=12 artist=12 album=0 (sizes)\"")]
+    [InlineData("line=\"@andruna media-art org.a.b art=12 (size)\"")]
+    [InlineData("line=\"@andruna shortcuts org.a.b shortcuts=2 (count)\"")]
+    [InlineData("line=\"@andruna task-title org.a.b org.a.b 42 label=8 icon=0 (sizes)\"")]
+    [InlineData("line=\"@andruna media-session-end org.a.b\"")]
+    [InlineData("event=media_controls_shown package=org.a.b status=Playing title_len=8 art_bytes=0")]
+    [InlineData("event=uri_handoff package=org.a.b scheme=https handler=Browser")]
+    public void Redact_KeepsTheLogLinesWithoutContent(string text)
+    {
+        Assert.Equal(text, Redactor.Redact(text, Pc));
+    }
+
     // Every value is made up, joined from parts so that no scanner takes
     // it for a real one.
     [Theory]

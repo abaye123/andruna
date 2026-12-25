@@ -214,7 +214,7 @@ public final class NsdService extends UnsupportedINsdManager {
             try {
                 s.setAttribute(a.key, a.value);
             } catch (IllegalArgumentException e) {
-                Slog.w(TAG, "attribute " + a.key + " of " + i.name + " left out: "
+                Slog.w(TAG, "attribute " + a.key + " of a service left out: "
                         + e.getMessage());
             }
         }
@@ -597,7 +597,8 @@ public final class NsdService extends UnsupportedINsdManager {
                 }
                 NsdServiceInfo s = new NsdServiceInfo(info);
                 s.setServiceName(r.name);
-                Slog.i(TAG, caller.packageName + ": registered " + r.name);
+                // Not the name: it is often the user's or the PC's.
+                Slog.i(TAG, caller.packageName + ": registered a " + info.getServiceType());
                 call(() -> cb.onRegisterServiceSucceeded(key, s));
             });
         }

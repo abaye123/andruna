@@ -59,6 +59,10 @@ this installer and run it once. Your apps and their data stay either way.
 - **Apps with libraries made with Go** no longer end when they start (tried with Feeder).
 - **arm64 apps** that handle faults themselves go on instead of ending.
 - **Large arm64 apps take less memory**: Waze about 2.7 GB after its start instead of 4.9.
+- An app opened at the very moment it closes opens; the start could be lost.
+- A new window of a running app could hang for 10 seconds and restart the app.
+- Music goes on when its window is closed while Windows is slow to show its media controls.
+- While a window is resized, an app no longer gets the new size together with the settings of the one before.
 - **arm64 apps that unpack or check their own code** no longer crash at start (for example Mercantile Business, #132).
 - **Apps with packed code on x64 PCs** start (Anker soundcore 5, #51, #64, #108, #143): system calls in code they unpack, copy or write themselves reach Andruna, and ART has the separate libraries Android has (ADR 0281). Checked up to its terms of use.
 - **Apps without a window of their own yet** are told that the PC has a touchscreen, where it has one.
@@ -70,6 +74,7 @@ this installer and run it once. Your apps and their data stay either way.
 - **An app you stopped** does not come back for a request from before the stop, and a service started in the background always gets its work.
 - Missing parts that ended apps: text direction natives, raw system calls in copied or generated code, a camera preview without a surface.
 - Passwords, tokens, cookies, keys and positions on the map are removed from a report before it is sent.
+- Andruna's own log lines no longer hold what an app plays (titles, artists, pictures), the names of its shortcuts and windows, the sites it opens in Windows, or the names of files. Earlier versions wrote some of these, and a report carries the log. What an app itself prints is still in the log.
 
 ## Good to know
 

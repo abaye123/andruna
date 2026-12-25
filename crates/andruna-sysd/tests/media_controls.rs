@@ -278,6 +278,33 @@ fn a_playing_session_shows_in_windows_media_controls() {
     });
 
     supervisor.shutdown();
+    // What plays is nobody's business: the log goes into problem reports.
+    // The app may print what it likes.
+    let text = std::fs::read_to_string(&log).unwrap();
+    let ours: Vec<&str> = text
+        .lines()
+        .filter(|l| !(l.contains("event=app_output") && l.contains(&format!("package={PACKAGE} "))))
+        .collect();
+    for kind in [
+        "@andruna media-session ",
+        "@andruna media-art ",
+        "event=media_controls_shown",
+    ] {
+        assert!(ours.iter().any(|l| l.contains(kind)), "no line `{kind}`");
+    }
+    for l in ours {
+        // The title, the artist and the album, and each in base64, and the
+        // start of a PNG in base64.
+        for secret in [
+            "Andruna Song",
+            "QW5kcnVuYSBTb25n",
+            "QW5kcnVuYQ==",
+            "VGVzdHM=",
+            "iVBORw0KGgo",
+        ] {
+            assert!(!l.contains(secret), "`{secret}` in the log: {l}");
+        }
+    }
     drop(_inputd);
     drop(sm);
 }

@@ -2471,32 +2471,31 @@ impl WindowManager {
     /// Connects the app's side of `window`: `link` carries what sysd sends
     /// from now on, starting with the window's spec (and the location
     /// indicator's state, when the app already used the location).
+    ///
+    /// Others get the link once all of that is queued: the app refuses a
+    /// channel that starts with anything but the spec. A change that comes
+    /// before that is in what is sent here, a later one follows it.
     pub fn connect(&self, window: WindowId, link: Arc<dyn AppLink>) -> io::Result<()> {
-        let (spec, location, joystick, icon) = {
-            let mut g = self.slots();
-            let s = g
-                .get_mut(&window)
-                .ok_or_else(|| io::Error::other("no such app window"))?;
-            s.link = Some(link);
-            (
-                s.spec.clone(),
-                s.location,
-                s.joystick.clone(),
-                s.icon.clone(),
-            )
-        };
-        if !self.send(window, ToApp::Spec(Box::new(spec))) {
+        // Not one that was cut off. The broker counts none of these messages.
+        if !self.state().broker.sent(window, &ToApp::Focus) {
             return Err(io::Error::other("the window spec was not sent"));
         }
-        if joystick.is_some() {
-            self.send(window, ToApp::Joystick(joystick));
+        let mut g = self.slots();
+        let s = g
+            .get_mut(&window)
+            .ok_or_else(|| io::Error::other("no such app window"))?;
+        link.send(&ToApp::Spec(Box::new(s.spec.clone())))?;
+        let state = [
+            s.joystick.clone().map(|j| ToApp::Joystick(Some(j))),
+            s.icon.clone().map(ToApp::SetIcon),
+            s.location.map(ToApp::LocationUsed),
+        ];
+        for m in state.into_iter().flatten() {
+            if let Err(e) = link.send(&m) {
+                warn!("app_window_send_failed", window = window.0, error = e);
+            }
         }
-        if let Some(ico) = icon {
-            self.send(window, ToApp::SetIcon(ico));
-        }
-        if let Some(u) = location {
-            self.send(window, ToApp::LocationUsed(u));
-        }
+        s.link = Some(link);
         Ok(())
     }
 
@@ -2704,7 +2703,7 @@ impl WindowManager {
                     warn!(
                         "app_window_message_unhandled",
                         package = package,
-                        message = format!("{m:?}").chars().take(48).collect::<String>()
+                        message = andruna_ipc::variant(&m)
                     );
                 }
             }
@@ -2943,6 +2942,50 @@ fn event_loop(wm: Weak<WindowManager>, events: Receiver<Event>) {
 mod tests {
     use super::broker::{ScriptedLink, tests as b};
     use super::*;
+
+    /// What changes a window while its app connects comes after the spec: an
+    /// app refuses a channel that starts with anything else, and its window
+    /// never opens.
+    #[test]
+    fn nothing_overtakes_the_spec_of_a_connecting_app() {
+        let dir = std::env::temp_dir().join(format!("andruna-wm-spec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("window-settings.txt"), "window_owner=app\n").unwrap();
+        let wm = WindowManager::new();
+        wm.set_window_settings(Some(WindowSettings::new(dir.clone())));
+        if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
+            return;
+        }
+        let opened = wm
+            .open_task(&TaskSpec {
+                package: "org.example.notes".into(),
+                title: "Notes".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let w = opened.window;
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let colors = std::sync::atomic::AtomicU32::new(0);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    let c = colors.fetch_add(1, Ordering::SeqCst) & 0xff_ffff;
+                    wm.set_app_color(w, Some(c));
+                }
+            });
+            let mut wrong = 0;
+            for _ in 0..20_000 {
+                let link = Arc::new(ScriptedLink::default());
+                wm.connect(w, link.clone()).unwrap();
+                wrong += usize::from(!matches!(link.take().first(), Some(ToApp::Spec(_))));
+            }
+            done.store(true, Ordering::SeqCst);
+            assert_eq!(wrong, 0, "channels that did not start with the spec");
+        });
+        wm.close(w);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// The app path end to end, with a scripted app: sysd opens no window,
     /// sends the spec when the app connects, turns the app's messages into

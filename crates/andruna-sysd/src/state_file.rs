@@ -101,3 +101,18 @@ pub(crate) fn settle(path: &Path) -> io::Result<()> {
     }
     std::fs::rename(next(path, *newest), path)
 }
+
+/// Deletes `path` with every state kept beside it. Those go first: a rename
+/// that is still to come then fails, and one that came is deleted as the
+/// file. On the thread that keeps the file's states.
+pub(crate) fn remove(path: &Path) -> io::Result<()> {
+    let gone = |p: &Path| match std::fs::remove_file(p) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    for n in kept(path) {
+        gone(&next(path, n))?;
+    }
+    gone(&path.with_extension("tmp"))?;
+    gone(path)
+}

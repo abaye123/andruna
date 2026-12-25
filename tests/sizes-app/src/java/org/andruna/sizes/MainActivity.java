@@ -16,6 +16,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowManager;
 import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.FrameLayout;
@@ -35,7 +36,9 @@ import android.widget.Spinner;
  * window is in touch mode, and which view has the focus. A and R open
  * popups along the bottom and the right edge, U one that moves, and E a
  * dialog as large as the window, with A for a popup of its own. L releases
- * the stopped activity of the other window.
+ * the stopped activity of the other window. W has the window
+ * manager lay the window out at every frame, while threads keep the
+ * activity task manager busy.
  */
 public class MainActivity extends Activity {
     /** The other window's activity, for L. */
@@ -90,6 +93,37 @@ public class MainActivity extends Activity {
             }
             return true;
         }
+    }
+
+    /**
+     * The window manager is asked for the window's place and configuration
+     * at every frame, and the lock its answers depend on is in demand: an
+     * answer comes at each moment of a resize.
+     */
+    private void relayoutAlways() {
+        for (int i = 0; i < 4; i++) {
+            Thread t = new Thread(() -> {
+                while (!isDestroyed()) {
+                    isTaskRoot();
+                }
+            });
+            t.setDaemon(true);
+            t.start();
+        }
+        mRoot.getViewTreeObserver().addOnPreDrawListener(() -> {
+            mRoot.post(this::relayout);
+            return true;
+        });
+        relayout();
+        report("lays out always");
+    }
+
+    private void relayout() {
+        WindowManager.LayoutParams p = getWindow().getAttributes();
+        // Any change makes ViewRootImpl ask again.
+        p.dimAmount = p.dimAmount == 0.25f ? 0.5f : 0.25f;
+        getWindow().setAttributes(p);
+        mRoot.invalidate();
     }
 
     private int dp(int v) {
@@ -284,6 +318,9 @@ public class MainActivity extends Activity {
                 m.show();
                 return true;
             }
+            case KeyEvent.KEYCODE_W:
+                relayoutAlways();
+                return true;
             case KeyEvent.KEYCODE_O:
                 startActivity(new Intent(this, OtherActivity.class));
                 return true;

@@ -144,7 +144,7 @@ public final class StorageManagerService extends UnsupportedIStorageManager {
     @Override
     public void fixupAppDir(String path) {
         if (path == null || !AppStoragePaths.pattern(volumeRoot()).matcher(path).matches()) {
-            Slog.e(TAG, "Path " + path + " is not a valid application-specific directory");
+            Slog.e(TAG, "Not a valid application-specific directory");
         }
     }
 

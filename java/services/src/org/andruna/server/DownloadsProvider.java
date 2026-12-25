@@ -479,7 +479,7 @@ public final class DownloadsProvider extends ContentProviderNative implements Sy
         try {
             ask(call);
         } catch (IOException | RuntimeException e) {
-            Slog.w(TAG, "cannot delete " + path + ": " + e);
+            Slog.w(TAG, "cannot delete a file: " + e.getClass().getSimpleName());
         }
     }
 

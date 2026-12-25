@@ -211,7 +211,7 @@ fn inside(f: &File, root: &Path) -> Result<PathBuf, DocError> {
     if starts_with_ci(&at, root) && at.components().count() > root.components().count() {
         Ok(at)
     } else {
-        warn!("shared_storage_escape_refused", path = at.display());
+        warn!("shared_storage_escape_refused", root = root.display());
         Err(DocError::Denied)
     }
 }

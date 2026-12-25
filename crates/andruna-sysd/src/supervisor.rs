@@ -3641,15 +3641,24 @@ impl Supervisor {
                 format!("`{a}` is not a valid activity name"),
             ));
         }
-        let (pid, already_running) = self.start_with(package, activity, false, None)?;
+        let Started {
+            pid,
+            already_running,
+            asked,
+        } = self.start_with(package, activity, false, None)?;
         if already_running
             && !origin.server_has_activity()
             && let Some(server) = self.system_server()
-            && let Err(e) = server.open_activity(package, activity)
+            && let Err(e) = server.open_activity(package, activity, asked)
         {
             warn!("open_activity_failed", package = package, error = e);
         }
         Ok((pid, already_running))
+    }
+
+    /// The number of the last stop, for a start that is asked for now.
+    pub fn asked(&self) -> Asked {
+        self.processes().asked()
     }
 
     /// The user clicked the notification `id` with `tag` of `package`: the
@@ -3797,6 +3806,7 @@ impl Supervisor {
         );
         let asked = self.processes().asked();
         self.start_with(package, None, true, Some(asked))
+            .map(Started::into_pair)
     }
 
     /// Starts the process `key` without a task window, for background work
@@ -3829,6 +3839,7 @@ impl Supervisor {
             Some(asked),
             isolated,
         )
+        .map(Started::into_pair)
     }
 
     /// Starts `activity` in the process `key`, which the system server says
@@ -3854,6 +3865,7 @@ impl Supervisor {
             Some(asked),
             false,
         )
+        .map(Started::into_pair)
     }
 
     /// The process `activity` of `package` runs in (`None`: the activity a
@@ -4108,7 +4120,7 @@ impl Supervisor {
         activity: Option<&str>,
         background: bool,
         asked: Option<Asked>,
-    ) -> Result<(u32, bool), Failure> {
+    ) -> Result<Started, Failure> {
         self.start_in(
             package,
             || {
@@ -4164,8 +4176,27 @@ impl Supervisor {
         background: bool,
         asked: Option<Asked>,
         isolated: bool,
-    ) -> Result<(u32, bool), Failure> {
+    ) -> Result<Started, Failure> {
         let begun = self.begin_start(package, asked, key)?;
+        let asked = self.processes().begun_at(&begun.key);
+        let (pid, already_running) =
+            self.go_on_with(&begun, package, activity, background, isolated)?;
+        Ok(Started {
+            pid,
+            already_running,
+            asked,
+        })
+    }
+
+    /// The start `begun`, as for [`Self::start_in`].
+    fn go_on_with(
+        self: &Arc<Self>,
+        begun: &Begun<'_>,
+        package: &str,
+        activity: Option<&str>,
+        background: bool,
+        isolated: bool,
+    ) -> Result<(u32, bool), Failure> {
         let key = begun.key.clone();
         if !background {
             self.processes().begun_with_window(&key);
@@ -5546,6 +5577,21 @@ impl Supervisor {
         }
         self.job.terminate(1);
         self.windows.shutdown();
+    }
+}
+
+/// What a start came to.
+struct Started {
+    pid: u32,
+    already_running: bool,
+    /// The last stop before the start had its turn: what waited for one to
+    /// end comes after it.
+    asked: Asked,
+}
+
+impl Started {
+    fn into_pair(self) -> (u32, bool) {
+        (self.pid, self.already_running)
     }
 }
 

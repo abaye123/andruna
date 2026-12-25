@@ -147,7 +147,7 @@ public final class PermissionRequests {
         if (!list && data != null && !own.equals(data.getSchemeSpecificPart())) {
             Missing.count(source.uid, ActivityTaskManagerService.NAME
                     + ".startActivity.specialAccess.otherPackage");
-            Slog.w(TAG, intent.getAction() + " of " + data + " from " + own
+            Slog.w(TAG, intent.getAction() + " for another package from " + own
                     + ": not started");
             return ActivityManager.START_INTENT_NOT_RESOLVED;
         }

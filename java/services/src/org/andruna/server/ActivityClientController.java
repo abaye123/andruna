@@ -358,8 +358,9 @@ public final class ActivityClientController extends UnsupportedIActivityClientCo
             return;
         }
         mAtm.setTaskDescription(r, values);
-        Slog.i(TAG, r.component.flattenToShortString() + " task description: label="
-                + values.getLabel() + " primary color #"
+        // Not the label: it can be a document's name or a person's.
+        Slog.i(TAG, r.component.flattenToShortString() + " task description: "
+                + (values.getLabel() != null ? "a label" : "no label") + ", primary color #"
                 + Integer.toHexString(values.getPrimaryColor()));
     }
 

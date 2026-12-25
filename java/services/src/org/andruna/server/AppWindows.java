@@ -51,6 +51,9 @@ final class AppWindows {
     }
 
     private final Map<Integer, Process> mProcesses = new HashMap<>();
+    /** How many windows the user closed, and the number of each process's last one. */
+    private long mCloses;
+    private final Map<ProcessKey, Long> mLastClose = new HashMap<>();
 
     /** The process {@code pid} has its first window: with its start, or again. */
     void first(int pid) {
@@ -123,7 +126,31 @@ final class AppWindows {
         return true;
     }
 
-    /** The window has nothing to show, or did not open; false when it is gone already. */
+    /** The user closed a window of the process {@code key}. */
+    void userClosed(ProcessKey key) {
+        mLastClose.put(key, ++mCloses);
+    }
+
+    /** The number of the last window the user closed, for what they start from here on. */
+    long closes() {
+        return mCloses;
+    }
+
+    /** Whether the user closed a window of {@code key} after {@code number} ({@link #closes}). */
+    boolean closedSince(ProcessKey key, long number) {
+        return mLastClose.getOrDefault(key, 0L) > number;
+    }
+
+    /**
+     * The window has nothing to show: it is given up, unless an activity
+     * came into it since that was looked at. {@code running} as for
+     * {@link #choose}. False when it stays or is gone already.
+     */
+    boolean giveUpEmpty(int pid, int window, IntPredicate running) {
+        return !running.test(window) && giveUp(pid, window);
+    }
+
+    /** The window goes, or did not open; false when it is gone already. */
     boolean giveUp(int pid, int window) {
         Process p = mProcesses.get(pid);
         return p != null && p.windows.remove(window) != null;

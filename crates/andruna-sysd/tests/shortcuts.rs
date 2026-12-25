@@ -144,6 +144,10 @@ fn an_apps_shortcuts_are_shown_and_open() {
             .any(|l| (l.contains("chat") || l.contains("Dana")) && !l.contains("event=app_output")),
         "a shortcut is in the log"
     );
+    // Nor as the system server tells it, in hex.
+    let hex = |s: &str| s.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+    assert!(log.contains("@andruna shortcuts "));
+    assert!(!log.contains(&hex(DANA)) && !log.contains(&hex("chat 2")));
     assert!(t.supervisor.open_shortcut(PACKAGE, "", None).is_err());
 
     // Updated: read again from the new files, they stay.

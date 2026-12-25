@@ -432,6 +432,7 @@ pub fn uninstall_with(
                         error = e
                     );
                 }
+                forget_missing(&layout, package);
                 let ks = supervisor.keystore().clone();
                 let p = package.to_string();
                 let _ = std::thread::Builder::new()
@@ -633,6 +634,19 @@ fn tree_size(dir: &Path) -> u64 {
         .sum()
 }
 
+/// The package's missing-function counters go with its data. After
+/// `reset_package_in_framework`, from which on the system server's counts of
+/// before are not taken any more.
+fn forget_missing(layout: &crate::Layout, package: &str) {
+    if let Err(e) = crate::diagnostics::forget(&layout.diagnostics_dir(), package) {
+        warn!(
+            "missing_functions_not_forgotten",
+            package = package,
+            error = e
+        );
+    }
+}
+
 /// `ClearPackageData`: Android's "Clear cache" (`cache_only`) and "Clear
 /// storage". Clearing all data stops the app first, as Android does, then
 /// empties its data directory and deletes its keystore keys and URI
@@ -683,6 +697,7 @@ pub fn clear_data(ctx: &Context, package: &str, cache_only: bool) -> Response {
         let r = empty_all(&data);
         ctx.supervisor.documents().forget_package(package);
         ctx.supervisor.reset_package_in_framework(package, false);
+        forget_missing(&ctx.layout, package);
         let ks = ctx.supervisor.keystore().clone();
         let p = package.to_string();
         let _ = std::thread::Builder::new()

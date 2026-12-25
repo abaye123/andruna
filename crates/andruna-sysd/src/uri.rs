@@ -282,23 +282,6 @@ pub fn normalize(uri: &str) -> Result<String, Refused> {
     Ok(out)
 }
 
-/// The host of a hierarchical URI (`scheme://[user@]host[:port]/...`),
-/// for the log; empty for other URIs (`mailto:`, `tel:`).
-pub fn host(uri: &str) -> &str {
-    let Some((_, rest)) = uri.split_once("://") else {
-        return "";
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or("");
-    if host_port.starts_with('[') {
-        return host_port
-            .split(']')
-            .next()
-            .map_or("", |h| &host_port[..h.len() + 1]);
-    }
-    host_port.split(':').next().unwrap_or("")
-}
-
 /// Whether Windows' `handler` may be started: a chosen app (not the
 /// "pick an app" dialog) that is not a script host.
 pub fn usable(handler: &ProtocolHandler) -> bool {
@@ -531,11 +514,11 @@ impl UriHandoff {
             );
             return Err(Refused::RateLimited);
         }
+        // Not where it leads: the log goes into problem reports.
         info!(
             "uri_handoff",
             package = caller.package,
             scheme = scheme,
-            host = host(&uri),
             handler = handler.name
         );
         self.start(caller, uri, &scheme);
@@ -720,14 +703,6 @@ mod tests {
         assert_eq!(normalize("https://a/%41").unwrap(), "https://a/%41");
         assert!(normalize("https://a/\n").is_err());
         assert!(normalize(&format!("https://a/{}", "\u{5d0}".repeat(MAX_URI / 4))).is_err());
-    }
-
-    #[test]
-    fn hosts() {
-        assert_eq!(host("https://user:pw@Example.org:8443/a?b"), "Example.org");
-        assert_eq!(host("https://[::1]:80/"), "[::1]");
-        assert_eq!(host("mailto:a@b.org"), "");
-        assert_eq!(host("https://github.com"), "github.com");
     }
 
     #[test]
