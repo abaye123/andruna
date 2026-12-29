@@ -205,6 +205,9 @@ public sealed class InstallViewModel : ObservableObject
         private set => SetProperty(ref _outcome, value);
     }
 
+    /// <summary>sysd was told to install and its answer did not come (a broken connection, a timeout): it may still be installing.</summary>
+    public bool IsOutcomeUnknown { get; private set; }
+
     public UserMessage? Problem
     {
         get => _problem;
@@ -393,12 +396,14 @@ public sealed class InstallViewModel : ObservableObject
                 return;
             }
 
+            IsOutcomeUnknown = r.Outcome != SysdOutcome.ServiceError;
             Fail(r);
             return;
         }
 
         if (!begun.IsOk)
         {
+            IsOutcomeUnknown = begun.Outcome != SysdOutcome.ServiceError;
             Fail(begun);
             return;
         }
@@ -424,6 +429,7 @@ public sealed class InstallViewModel : ObservableObject
                 }
 
                 _cancelling = false;
+                IsOutcomeUnknown = r.Outcome != SysdOutcome.ServiceError;
                 Fail(r);
                 return;
             }

@@ -2,6 +2,9 @@
 // deduplication marker and the issue text. No I/O here, so that
 // `node --test` covers them without a network or a Workers runtime.
 
+import { postable } from "./advice.js";
+import { HELD_BACK, HELD_BACK_TITLE } from "./notes.js";
+
 /** Kinds each endpoint takes. */
 export const KINDS = {
   "/report": ["crash", "problem"],
@@ -168,6 +171,10 @@ export function validate(path, input) {
     return { ok: false, error: "description_too_short" };
   }
 
+  // Checked before it is made inert. The report is never refused for it: a
+  // real reporter would lose the crash and the log with it.
+  const shown = postable(description);
+
   const crash = stripControl(fields.crash).trim().slice(0, MAX_CRASH);
   if (fields.kind === "crash" && crash.length === 0) {
     return { ok: false, error: "invalid_crash" };
@@ -185,7 +192,8 @@ export function validate(path, input) {
       windowsVersion: fields.windows_version,
       architecture: fields.architecture,
       language,
-      description,
+      description: shown ?? "",
+      heldBack: shown === null,
       crash: fields.kind === "suggestion" ? "" : crash,
       log,
     },
@@ -245,6 +253,7 @@ export function hasMarker(body, mark) {
 }
 
 export function title(report) {
+  const about = report.heldBack ? HELD_BACK_TITLE : titleText(report.description);
   switch (report.kind) {
     case "crash": {
       const exception = signatureSource(report).split("|")[0];
@@ -252,9 +261,9 @@ export function title(report) {
       return `Crash: ${report.package}${what}`;
     }
     case "problem":
-      return `Problem${report.package ? ` with ${report.package}` : ""}: ${titleText(report.description)}`;
+      return `Problem${report.package ? ` with ${report.package}` : ""}: ${about}`;
     default:
-      return `Suggestion: ${titleText(report.description)}`;
+      return `Suggestion: ${about}`;
   }
 }
 
@@ -285,7 +294,7 @@ export function body(report, mark, max = MAX_ISSUE_BODY) {
     }
     parts.push("_Sent from the Andruna app. The text was written by the user; personal data was replaced before sending._", "");
     const heading = report.kind === "suggestion" ? "### Suggestion" : "### What happened";
-    parts.push(heading, "", report.description ? proseText(report.description) : "_No description._", "");
+    parts.push(heading, "", report.heldBack ? HELD_BACK : report.description ? proseText(report.description) : "_No description._", "");
     parts.push("### Environment", "", environment(report), "");
     if (report.crash) {
       parts.push("### Crash", "", "```", codeText(report.crash), "```", "");

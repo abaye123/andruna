@@ -108,6 +108,8 @@ jobs:
       - name: Guest tests are in a list
         if: matrix.arch == 'x64'
         run: |
+          python .github/comment-guard/guard_test.py
+          if ($LASTEXITCODE -ne 0) { throw "the comment guard is wrong" }
           python tests/guest_tests_test.py
           if ($LASTEXITCODE -ne 0) { throw "guest_tests.py is wrong" }
           python tests/guest_tests.py check
@@ -372,6 +374,10 @@ jobs:
       # andruna-sysd.exe it built.
       - name: Test
         run: dotnet test ui/tests/Andruna.Manager.Tests -nologo
+
+      # The tool that makes the packages of extra components (ADR 0286).
+      - name: Component packages
+        run: python installer/components/build_components_test.py
 
       # The manager end to end against a private sysd, driven through UI
       # Automation (tests/manager-e2e/README.md); no guest here, so the app

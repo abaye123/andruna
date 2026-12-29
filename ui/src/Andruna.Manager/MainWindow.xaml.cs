@@ -121,6 +121,9 @@ public sealed partial class MainWindow : Window
             case "passwords":
                 Nav.SelectedItem = PasswordsItem;
                 break;
+            case "components":
+                Nav.SelectedItem = ComponentsItem;
+                break;
             case "get-apps":
                 Nav.SelectedItem = LibraryItem;
                 Navigate(typeof(GetAppsPage), null);
@@ -254,6 +257,9 @@ public sealed partial class MainWindow : Window
             case "passwords":
                 Navigate(typeof(PasswordsPage), null);
                 break;
+            case "components":
+                Navigate(typeof(ComponentsPage), null);
+                break;
             case "report":
                 Navigate(typeof(ReportPage), null);
                 break;
@@ -298,6 +304,7 @@ public sealed partial class MainWindow : Window
             : e.SourcePageType == typeof(ReportCenterPage) || e.SourcePageType == typeof(ReportIssuePage) ? ReportCenterItem
             : e.SourcePageType == typeof(GooglePage) ? GoogleItem
             : e.SourcePageType == typeof(PasswordsPage) ? PasswordsItem
+            : e.SourcePageType == typeof(ComponentsPage) ? ComponentsItem
             : null;
         _syncingSelection = false;
     }

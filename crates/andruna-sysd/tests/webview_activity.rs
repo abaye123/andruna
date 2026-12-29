@@ -1057,7 +1057,8 @@ fn a_webview_asks_the_app_about_downloads_credentials_and_certificates() {
 /// for another origin does not reach the page; ports work both ways, also
 /// one the page sent, with Android's refusals; a page captures only when
 /// the app grants everything it asked for and holds `CAMERA` and
-/// `RECORD_AUDIO` itself, and never without `onPermissionRequest`.
+/// `RECORD_AUDIO` itself, and never without `onPermissionRequest`. What it
+/// captures ends when the app is left.
 #[test]
 fn a_webview_posts_exchanges_messages_and_captures_with_the_apps_consent() {
     let _run = LONG_RUN.lock().unwrap_or_else(|e| e.into_inner());
@@ -1138,6 +1139,19 @@ fn a_webview_posts_exchanges_messages_and_captures_with_the_apps_consent() {
             "{what}"
         );
     }
+    // A capture that goes on ends once the app is left, not before (ADR
+    // 0248), and there can be another when it is back.
+    assert_eq!(r.wait("msg-capture kept ", t), "audio,video");
+    assert_eq!(r.wait("msg-leaves ", t), "true");
+    let mut ended = [r.wait("msg-ended ", t), r.wait("msg-ended ", t)];
+    ended.sort();
+    assert_eq!(ended, ["audio left=true", "video left=true"]);
+    assert_eq!(
+        supervisor.uses_now(PACKAGE),
+        Some(andruna_sysd::apps::in_use::Uses::default())
+    );
+    supervisor.start(PACKAGE).expect("bring it back");
+    assert_eq!(r.wait("msg-capture back ", t), "audio,video");
     r.wait("msg-done", t);
     supervisor.shutdown();
 }

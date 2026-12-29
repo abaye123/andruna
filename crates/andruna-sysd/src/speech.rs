@@ -5,13 +5,15 @@
 //! sound itself, as on a phone. The system server's `texttospeech` service
 //! asks for the list and for one utterance at a time (`Call::Speech`). An
 //! utterance is answered at once with one end of a pipe; a thread of its
-//! own synthesizes and sends [`Frame`]s until the app closes the pipe, so
-//! no request waits for another app's.
+//! own lets a voice synthesize and sends [`Frame`]s until the app closes the
+//! pipe, so no request waits for another app's. The voices run in processes
+//! of their own ([`helper`], ADR 0287).
 //!
 //! What is spoken belongs to the app: it is neither logged nor kept.
 
 use std::collections::HashMap;
 use std::os::windows::io::RawHandle;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +22,8 @@ use andruna_ipc::speech::{Frame, MAX_AUDIO, MAX_TEXT, Request, Response, Voice};
 use andruna_seqpacket::{Send as How, SeqPacket};
 
 use crate::warn;
+
+pub mod helper;
 
 /// How many utterances of one app are synthesized at the same time. An
 /// engine has one synthesis thread, which may still be closing the
@@ -50,6 +54,10 @@ pub struct Utterance<'a> {
 pub trait Synthesizer: Send + Sync {
     /// The id of the default voice (empty: none) and the voices.
     fn voices(&self) -> Result<(String, Vec<Voice>), Failed>;
+    /// Whether there is a voice with this id.
+    fn has(&self, voice: &str) -> Result<bool, Failed> {
+        Ok(self.voices()?.1.iter().any(|v| v.id == voice))
+    }
     /// Synthesizes: gives `out` the format, the ranges and the sound, and
     /// stops when it returns false. While there is nothing to give yet it
     /// looks at `gone`, and ends when the app does not listen any more.
@@ -104,9 +112,9 @@ pub struct SpeechService {
 }
 
 impl SpeechService {
-    /// Windows' voices.
-    pub fn windows() -> Self {
-        Self::with_synthesizer(Arc::new(win::Windows))
+    /// Windows' voices, in processes of `sysd`, this program.
+    pub fn windows(sysd: &Path) -> Self {
+        Self::with_synthesizer(Arc::new(helper::Helpers::of(sysd)))
     }
 
     pub fn with_synthesizer(s: Arc<dyn Synthesizer>) -> Self {
@@ -130,32 +138,34 @@ impl SpeechService {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let voices = synth.voices();
-        let r = match (request, voices) {
-            (_, Err(Failed(code))) => {
-                warn!("speech_voices_failed", hresult = format!("{code:#010x}"));
-                Response::Unavailable
-            }
-            (Request::Voices, Ok((default, voices))) => Response::Voices { default, voices },
-            (Request::Speak { text, .. }, _) if text.encode_utf16().count() > MAX_TEXT => {
+        let unavailable = |Failed(code)| {
+            warn!("speech_voices_failed", hresult = format!("{code:#010x}"));
+            Response::Unavailable
+        };
+        let r = match request {
+            Request::Voices => match synth.voices() {
+                Ok((default, voices)) => Response::Voices { default, voices },
+                Err(e) => unavailable(e),
+            },
+            Request::Speak { text, .. } if text.encode_utf16().count() > MAX_TEXT => {
                 return Reply::error(ErrorCode::Invalid, "the text is too long");
             }
-            (Request::Speak { voice, .. }, Ok((_, v))) if !v.iter().any(|v| v.id == voice) => {
-                Response::NoVoice
-            }
-            (
-                Request::Speak {
-                    voice,
-                    text,
-                    rate,
-                    pitch,
-                },
-                Ok(_),
-            ) => match Place::take(&self.running, &caller.package) {
-                None => Response::Busy,
-                Some(place) => match start(synth, place, voice, text, rate, pitch, peer) {
-                    Ok(handle) => Response::Speaking { handle },
-                    Err(e) => return Reply::error(ErrorCode::Io, format!("no speech pipe: {e}")),
+            Request::Speak {
+                voice,
+                text,
+                rate,
+                pitch,
+            } => match synth.has(&voice) {
+                Err(e) => unavailable(e),
+                Ok(false) => Response::NoVoice,
+                Ok(true) => match Place::take(&self.running, &caller.package) {
+                    None => Response::Busy,
+                    Some(place) => match start(synth, place, voice, text, rate, pitch, peer) {
+                        Ok(handle) => Response::Speaking { handle },
+                        Err(e) => {
+                            return Reply::error(ErrorCode::Io, format!("no speech pipe: {e}"));
+                        }
+                    },
                 },
             },
         };
@@ -276,7 +286,14 @@ fn frame_at(ticks: i64, rate: u32) -> u32 {
     u32::try_from(i128::from(ticks.max(0)) * i128::from(rate) / 10_000_000).unwrap_or(u32::MAX)
 }
 
-/// Windows' speech synthesizer.
+/// `--speech`: this process is one of [`helper::Helpers`], with Windows'
+/// voices. The exit code.
+pub(crate) fn run_helper() -> i32 {
+    crate::winrt::keep();
+    helper::serve(&win::Windows)
+}
+
+/// Windows' speech synthesizer. Only a helper process uses it, and tests.
 mod win {
     use windows::Foundation::TimeSpan;
     use windows::Media::Core::{SpeechCue, TimedMetadataKind};
@@ -646,7 +663,7 @@ mod tests {
     /// than the time a stopped one keeps its place.
     #[test]
     fn a_stop_cancels_windows() {
-        let s = SpeechService::windows();
+        let s = SpeechService::with_synthesizer(Arc::new(win::Windows));
         let Response::Voices { voices, .. } = ask(&s, "p", Request::Voices) else {
             panic!("no list");
         };
@@ -731,7 +748,7 @@ mod tests {
     /// PC has, each speaks its request; a PC without voices has none.
     #[test]
     fn windows_voices_speak() {
-        let s = SpeechService::windows();
+        let s = SpeechService::with_synthesizer(Arc::new(win::Windows));
         let Response::Voices { default, voices } = ask(&s, "p", Request::Voices) else {
             panic!("no list");
         };

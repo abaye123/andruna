@@ -70,6 +70,33 @@ public static class SafeMarkdown
         return Blocks(lines, ref at, ref left, 0);
     }
 
+    /// <summary>
+    /// The same text with nothing in it to click: a link's address stands
+    /// beside its words. Pictures stay, which open nothing.
+    /// </summary>
+    public static IReadOnlyList<MdBlock> WithoutLinks(IReadOnlyList<MdBlock> blocks)
+    {
+        static MdInline Plain(MdInline i)
+        {
+            if (i.Link is not { } link || i.IsPicture)
+            {
+                return i;
+            }
+
+            var address = Shown(link);
+            return i with { Text = i.Text == address ? address : $"{i.Text} ({address})", Link = null };
+        }
+
+        static IReadOnlyList<MdInline> Line(IReadOnlyList<MdInline> text) => text.Select(Plain).ToList();
+
+        return blocks.Select(b => b with
+        {
+            Text = Line(b.Text),
+            Rows = b.Rows.Select(r => (IReadOnlyList<IReadOnlyList<MdInline>>)r.Select(Line).ToList()).ToList(),
+            Children = WithoutLinks(b.Children),
+        }).ToList();
+    }
+
     /// <summary>One line of a stranger's text (a title, a name), safe to put into a sentence.</summary>
     public static string Line(string? text, int max = 300)
     {

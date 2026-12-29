@@ -76,8 +76,21 @@ internal static class DebugOverrides
         && Environment.GetEnvironmentVariable("ANDRUNA_UPDATE_SIGNER")?.Split(':') is [var thumbprint, var sha256]
             ? new Core.Updates.UpdateSource(list, list.GetLeftPart(UriPartial.Authority) + "/download/", new[] { new Core.Updates.PinnedSigner(thumbprint, sha256) })
             : null;
+
+    /// <summary>
+    /// Debug builds only: the list of extra components comes from
+    /// <c>ANDRUNA_COMPONENTS_CATALOGUE</c> (on the loopback address), signed
+    /// by <c>ANDRUNA_UPDATE_SIGNER</c>; without them there is no list.
+    /// </summary>
+    public static Core.Components.ComponentSource ComponentSource =>
+        Uri.TryCreate(Environment.GetEnvironmentVariable("ANDRUNA_COMPONENTS_CATALOGUE"), UriKind.Absolute, out var list) && list.IsLoopback
+        && Environment.GetEnvironmentVariable("ANDRUNA_UPDATE_SIGNER")?.Split(':') is [var thumbprint, var sha256]
+            ? new Core.Components.ComponentSource(list, new[] { new Core.Updates.PinnedSigner(thumbprint, sha256) }) { AllowLoopback = true }
+            : new Core.Components.ComponentSource(null, Array.Empty<Core.Updates.PinnedSigner>());
 #else
     public static Core.Updates.UpdateSource? UpdateSource => Core.Updates.UpdateSource.Product;
+
+    public static Core.Components.ComponentSource ComponentSource => Core.Components.ComponentSource.Product;
 #endif
 
     /// <summary><c>--instance</c> and <c>--root</c> for what the manager starts, or empty.</summary>

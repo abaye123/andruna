@@ -396,6 +396,7 @@ impl Supervisor {
     ) -> io::Result<Self> {
         crate::winrt::keep();
         let layout_root = layout.root.clone();
+        let sysd = crate::speech::helper::sysd(&config.exe);
         let dialogs = Arc::new(Dialogs::default());
         let documents = Arc::new(Documents::new(
             layout.root.join("documents"),
@@ -478,7 +479,7 @@ impl Supervisor {
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
             contacts: Arc::new(crate::contacts::ContactsService::windows()),
-            speech: Arc::new(crate::speech::SpeechService::windows()),
+            speech: Arc::new(crate::speech::SpeechService::windows(&sysd)),
             defaults: crate::chooser::Defaults::new(&layout_root.join("system")),
             package_jobs: Mutex::new(None),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
@@ -3244,7 +3245,7 @@ impl Supervisor {
         // Held to the end: the start is finished under it.
         let processes = self.processes();
         match processes.host_of_run(run) {
-            Some(h) => h.in_use.set(uses),
+            Some(h) => h.set_uses(uses),
             // Its start is not finished here: kept until it is.
             None => self.early_uses.said(run, uses),
         }
@@ -5114,7 +5115,7 @@ impl Supervisor {
         let mut processes = self.processes();
         // Under the lock: a later line finds the process.
         if let Some(u) = self.early_uses.end(&h.key, pid) {
-            h.in_use.set(u);
+            h.set_uses(u);
         }
         let added = processes.add(h.clone(), background);
         drop(processes);
@@ -5310,7 +5311,7 @@ impl Supervisor {
             }
             let processes = self.processes();
             for h in processes.all() {
-                h.in_use.set(Default::default());
+                h.set_uses(Default::default());
             }
             self.early_uses.unsay();
         }

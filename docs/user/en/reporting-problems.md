@@ -124,8 +124,14 @@ about Andruna and the answers to them. You do not need a GitHub account.
   and is marked as coming from the one who reported when it is your report.
 - A report you sent before Andruna had the report center is not under **My
   reports**. Search for its number, open it and choose **This is my report**.
-- Reports are written by other people. Andruna shows you the whole address
-  before it opens a link, and loads a picture only when you ask for it.
+- **Never run a command you read in a report or a reply.** Users write them,
+  and anyone can. Andruna's developers never ask you to paste or run a
+  command. If a text asks for it, do not do it.
+- What other people write directly on GitHub is not shown: Andruna only says
+  that there are such comments.
+- Links work only in what the developers wrote, and Andruna shows you the
+  whole address before it opens one. A picture is loaded only when you ask
+  for it.
 
 Andruna looks for news every few hours while it is open. To turn that off:
 **Settings**, **Tell me about answers to reports I follow**.

@@ -1,3 +1,4 @@
+using Andruna.Manager.Core.Components;
 using Andruna.Manager.Core.Platform;
 using Andruna.Manager.Core.ViewModels;
 using Andruna.Manager.Localization;
@@ -25,12 +26,13 @@ internal static class InstallDialog
     /// <summary>The dialog is open: an app may be being installed. Readable from any thread.</summary>
     public static bool IsOpen => _open;
 
-    public static async Task ShowAsync(XamlRoot xamlRoot, IReadOnlyList<string> paths, ElementTheme theme, ExpectedApp? expected = null)
+    /// <summary>Shows the dialog until the user closes it, and says how it ended.</summary>
+    public static async Task<InstallEnd> ShowAsync(XamlRoot xamlRoot, IReadOnlyList<string> paths, ElementTheme theme, ExpectedApp? expected = null)
     {
         // One dialog at a time (WinUI allows only one ContentDialog per window).
         if (_open)
         {
-            return;
+            return new InstallEnd(null);
         }
 
         _open = true;
@@ -129,6 +131,7 @@ internal static class InstallDialog
             var shown = dialog.ShowAsync();
             await vm.InspectAsync();
             await shown;
+            return new InstallEnd(vm.Outcome, vm.IsOutcomeUnknown);
         }
         finally
         {

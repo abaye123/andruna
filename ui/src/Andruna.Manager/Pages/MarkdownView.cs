@@ -11,7 +11,7 @@ using Microsoft.UI.Xaml.Media.Imaging;
 namespace Andruna.Manager.Pages;
 
 /// <summary>
-/// Shows what strangers wrote (<see cref="SafeMarkdown"/>) with plain text
+/// Shows what users and developers wrote (<see cref="SafeMarkdown"/>) with plain text
 /// elements: a link only calls back, and a picture is loaded only after a
 /// click. Each paragraph is laid out in the direction of its own text.
 /// </summary>

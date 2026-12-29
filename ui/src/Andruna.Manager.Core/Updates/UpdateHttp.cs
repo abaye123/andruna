@@ -56,6 +56,9 @@ public sealed record FeedResult(
     TimeSpan? RetryAfter = null,
     string? Detail = null);
 
+/// <summary>The answer to a request for a small file.</summary>
+public sealed record BytesResult(UpdateFailure Failure, byte[]? Bytes = null, string? Detail = null);
+
 /// <summary>How a download attempt ended.</summary>
 public sealed record DownloadResult(UpdateFailure Failure, bool Resumed = false, TimeSpan? RetryAfter = null, string? Detail = null);
 
@@ -121,14 +124,53 @@ public sealed class UpdateHttp(HttpClient http, TimeSpan? timeout = null)
                 return new FeedResult(failure, RetryAfter: after, Detail: $"HTTP {(int)response.StatusCode}");
             }
 
-            var text = await ReadLimitedAsync(response.Content, timer.Token).ConfigureAwait(false);
-            return text is not null && ReleaseList.Parse(text, architecture, source.Downloads) is { } list
+            var bytes = await ReadLimitedAsync(response.Content, MaxList, timer.Token).ConfigureAwait(false);
+            return bytes is not null && ReleaseList.Parse(Encoding.UTF8.GetString(bytes), architecture, source.Downloads) is { } list
                 ? new FeedResult(UpdateFailure.None, list, response.Headers.ETag?.ToString())
                 : new FeedResult(UpdateFailure.Blocked, Detail: "the answer is not a release list");
         }
         catch (Exception e) when (Failure(e, cancel) is { } f)
         {
             return new FeedResult(f, Detail: e.Message);
+        }
+    }
+
+    /// <summary>Gets a file of at most <paramref name="max"/> bytes into memory (the list of extra components, ADR 0286). What it is, the caller checks.</summary>
+    public async Task<BytesResult> FetchBytesAsync(Uri address, int max, CancellationToken cancel)
+    {
+        using var timer = CancellationTokenSource.CreateLinkedTokenSource(cancel);
+        timer.CancelAfter(_timeout);
+        using var request = NewRequest(address, "*/*");
+        try
+        {
+            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timer.Token).ConfigureAwait(false);
+            if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+            {
+                return new BytesResult(UpdateFailure.Server, Detail: $"HTTP {(int)response.StatusCode}");
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return new BytesResult(Refusal(response).Failure, Detail: $"HTTP {(int)response.StatusCode}");
+            }
+
+            if (response.Content.Headers.ContentType?.MediaType is "text/html" or "application/xhtml+xml")
+            {
+                return new BytesResult(UpdateFailure.Blocked, Detail: "a page came in place of the file");
+            }
+
+            return await ReadLimitedAsync(response.Content, max, timer.Token).ConfigureAwait(false) is { } bytes
+                ? new BytesResult(UpdateFailure.None, bytes)
+                : new BytesResult(UpdateFailure.Blocked, Detail: "the file is too long");
+        }
+        catch (Exception e) when (Failure(e, cancel) is { } f)
+        {
+            return new BytesResult(f, Detail: e.Message);
+        }
+        catch (IOException e)
+        {
+            // The connection broke while the body came: nothing here touches the disk.
+            return new BytesResult(UpdateFailure.Network, Detail: e.Message);
         }
     }
 
@@ -333,7 +375,7 @@ public sealed class UpdateHttp(HttpClient http, TimeSpan? timeout = null)
         }, after);
     }
 
-    private static async Task<string?> ReadLimitedAsync(HttpContent content, CancellationToken cancel)
+    private static async Task<byte[]?> ReadLimitedAsync(HttpContent content, int max, CancellationToken cancel)
     {
         var body = await content.ReadAsStreamAsync(cancel).ConfigureAwait(false);
         using var text = new MemoryStream();
@@ -341,7 +383,7 @@ public sealed class UpdateHttp(HttpClient http, TimeSpan? timeout = null)
         int n;
         while ((n = await body.ReadAsync(buffer, cancel).ConfigureAwait(false)) > 0)
         {
-            if (text.Length + n > MaxList)
+            if (text.Length + n > max)
             {
                 return null;
             }
@@ -349,7 +391,7 @@ public sealed class UpdateHttp(HttpClient http, TimeSpan? timeout = null)
             text.Write(buffer, 0, n);
         }
 
-        return Encoding.UTF8.GetString(text.GetBuffer(), 0, (int)text.Length);
+        return text.ToArray();
     }
 
     /// <summary>What an exception of a request means; null when it is none of a request's, or the caller cancelled.</summary>

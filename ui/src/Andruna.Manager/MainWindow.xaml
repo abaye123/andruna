@@ -55,6 +55,11 @@
                         <FontIcon Glyph="&#xE8D7;" />
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
+                <NavigationViewItem x:Name="ComponentsItem" Tag="components" Content="{l:Str Key=NavComponents}">
+                    <NavigationViewItem.Icon>
+                        <FontIcon Glyph="&#xE710;" />
+                    </NavigationViewItem.Icon>
+                </NavigationViewItem>
             </NavigationView.MenuItems>
             <NavigationView.FooterMenuItems>
                 <!-- The updater's state (ADR 0193), only while there is something to tell; opens its part of the settings page. -->

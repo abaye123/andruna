@@ -908,13 +908,15 @@ fn closed_compositors_leave_no_handles() {
     assert!(grown < 8, "handles per compositor: {seen:?}");
 }
 
-/// What an activity's end of its channel got, focus changes and keys;
+/// What an activity's end of its channel got: focus changes, keys and touches;
 /// [`got`] finishes them.
 #[derive(Debug, PartialEq)]
 enum Got {
     Focus(bool),
     /// The action, the code and whether it is canceled.
     Key(i32, i32, bool),
+    /// The action.
+    Motion(i32),
 }
 
 fn got(app: &andruna_seqpacket::SeqPacket) -> Vec<Got> {
@@ -932,6 +934,10 @@ fn got(app: &andruna_seqpacket::SeqPacket) -> Vec<Got> {
                     body.key_code,
                     body.flags & key::FLAG_CANCELED != 0,
                 ));
+                seq
+            }
+            Message::Motion { seq, head, .. } => {
+                all.push(Got::Motion(head.action));
                 seq
             }
             _ => continue,
@@ -1030,6 +1036,75 @@ fn keys_wait_for_the_window_that_gets_the_focus() {
     c.close(w).unwrap();
 }
 
+/// The pointer goes where the focus is: a press right after an activity was
+/// left is for the one below, though the window of the one that ends is still
+/// there. A gesture stays with the window it started in.
+#[test]
+fn a_press_is_for_the_window_that_has_the_focus() {
+    use andruna_compositor::android::motion::{ACTION_DOWN, ACTION_MOVE, ACTION_UP};
+    use andruna_compositor::drive::{Contact, Point, Step};
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna pointer focus test".into(),
+            client_size: Some(Size::new(400, 300)),
+            no_activate: true,
+            ..Default::default()
+        })
+        .expect("window");
+    config_of(&rx, w).expect("configuration");
+    let touch = |x: f32, down| {
+        let at = Point::app(x, 100.0);
+        let contacts = vec![Contact { id: 0, at, down }];
+        c.drive(w, Step::Touch(contacts)).unwrap();
+    };
+    let tap = || {
+        touch(100.0, true);
+        touch(100.0, false);
+    };
+    let motions = |app: &andruna_seqpacket::SeqPacket| -> Vec<i32> {
+        got(app)
+            .into_iter()
+            .filter_map(|g| match g {
+                Got::Motion(action) => Some(action),
+                _ => None,
+            })
+            .collect()
+    };
+    let whole = [ACTION_DOWN, ACTION_UP];
+
+    let home = c.create_input_channel(w, Some(1)).unwrap();
+    c.focus_input_channel(w, Some(1)).unwrap();
+    tap();
+    assert_eq!(motions(&home), whole);
+
+    // The finger is down while another activity opens.
+    touch(100.0, true);
+    c.focus_input_channel(w, None).unwrap();
+    let page = c.create_input_channel(w, Some(2)).unwrap();
+    c.focus_input_channel(w, Some(2)).unwrap();
+    touch(150.0, true);
+    touch(150.0, false);
+    assert_eq!(motions(&home), [ACTION_DOWN, ACTION_MOVE, ACTION_UP]);
+    assert_eq!(motions(&page), []);
+    tap();
+    assert_eq!(motions(&page), whole);
+    assert_eq!(motions(&home), []);
+
+    // It is left; its window has not gone yet.
+    c.focus_input_channel(w, None).unwrap();
+    c.focus_input_channel(w, Some(1)).unwrap();
+    tap();
+    assert_eq!(motions(&home), whole);
+    assert_eq!(motions(&page), []);
+    // Nor do the presses after it wait for that.
+    drop(page);
+    tap();
+    assert_eq!(motions(&home), whole);
+    c.close(w).unwrap();
+}
+
 /// What an input method did as the app's editor is told, for a while; every
 /// commit is answered as the editor's.
 fn texts(c: &Compositor, rx: &std::sync::mpsc::Receiver<Event>, ms: u64) -> Vec<String> {
@@ -1055,6 +1130,43 @@ fn texts(c: &Compositor, rx: &std::sync::mpsc::Receiver<Event>, ms: u64) -> Vec<
         }
     }
     all
+}
+
+/// The app's key character map types the keys of the number pad, as it does
+/// the others: their characters are not sent as text too.
+#[test]
+fn the_number_pad_types_once() {
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna number pad test".into(),
+            client_size: Some(Size::new(400, 300)),
+            no_activate: true,
+            ..Default::default()
+        })
+        .expect("window");
+    config_of(&rx, w).expect("configuration");
+    let hwnd = win::Hwnd(c.native_window(w).unwrap().unwrap());
+    // 0 to 9 with Num Lock on, then * + - . and /.
+    let digits = [
+        0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49_u16,
+    ];
+    let pad = digits.into_iter().zip(0x60_usize..).chain([
+        (0x37, 0x6A),
+        (0x4E, 0x6B),
+        (0x4A, 0x6D),
+        (0x53, 0x6E),
+        (0xE035, 0x6F),
+    ]);
+    for (scan, vk) in pad {
+        inject::post(hwnd, 0x100, vk, inject::key_lparam(scan, true)).unwrap();
+        inject::post(hwnd, 0x101, vk, inject::key_lparam(scan, false)).unwrap();
+    }
+    // WM_CHAR without a key: text.
+    inject::post(hwnd, 0x102, 0x5E9, 1).unwrap();
+    assert_eq!(texts(&c, &rx, 1500), ["commit \u{5e9}"]);
+    c.close(w).unwrap();
 }
 
 /// A window with two activities' channels, the first in front with its

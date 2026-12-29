@@ -160,13 +160,16 @@ export class Reads {
 /** Each gives the fields of the answer, or `{ status, error }`. */
 const LOAD = {
   async list(ask, repo, env, { query, page }) {
-    const r = await ask("GET", `/search/issues?q=${encodeURIComponent(query)}&sort=updated&order=desc&per_page=${PAGE}&page=${page}`);
+    const [r, login] = await Promise.all([ask("GET", `/search/issues?q=${encodeURIComponent(query)}&sort=updated&order=desc&per_page=${PAGE}&page=${page}`), writer(env, ask)]);
     if (!r.ok) {
       return refusal(r);
     }
+    if (!login) {
+      return UNKNOWN_WRITER;
+    }
     const found = await r.json();
     const total = Math.min(found.total_count ?? 0, PAGE * MAX_PAGE);
-    return { issues: found.items.filter((i) => !i.pull_request).map(issueRow), page, total, more: page * PAGE < total };
+    return { issues: found.items.filter((i) => !i.pull_request).map((i) => issueRow(i, login)), page, total, more: page * PAGE < total };
   },
 
   async issue(ask, repo, env, { number }) {
@@ -191,12 +194,15 @@ const LOAD = {
   },
 
   async activity(ask, repo, env, { page }) {
-    const r = await ask("GET", `${repo}/issues?state=all&sort=updated&direction=desc&per_page=${ACTIVITY_PAGE}&page=${page}`);
-    return r.ok ? activityPage(await r.json()) : refusal(r);
+    const [r, login] = await Promise.all([ask("GET", `${repo}/issues?state=all&sort=updated&direction=desc&per_page=${ACTIVITY_PAGE}&page=${page}`), writer(env, ask)]);
+    if (!r.ok) {
+      return refusal(r);
+    }
+    return login ? activityPage(await r.json(), login) : UNKNOWN_WRITER;
   },
 };
 
-/** Without the account's name, what users wrote would be shown as the developer's. */
+/** Without the account's name nobody can tell what came through the app from what a stranger wrote. */
 const UNKNOWN_WRITER = { status: 502, error: "github_error" };
 
 /** GitHub's refusal: gone, busy, or failed. */

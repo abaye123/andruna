@@ -23,7 +23,7 @@ public enum IssueAuthor
     /// <summary>Someone who works on Andruna, on GitHub.</summary>
     Developer,
 
-    /// <summary>Anyone else on GitHub.</summary>
+    /// <summary>Anyone else on GitHub: what they wrote is not shown.</summary>
     Other,
 }
 
@@ -106,7 +106,7 @@ public sealed class ReportService(HttpClient http, ReportEndpointConfig endpoint
         var i = root.GetProperty("issue");
         return Row(i) is { } row && row.Number == number
             ? new IssueText(row, Uri.TryCreate(Text(i, "url"), UriKind.Absolute, out var url) && url.Scheme == Uri.UriSchemeHttps ? url : null,
-                True(i, "locked"), True(i, "can_reply"), Author(i), Text(i, "name"), Text(i, "body") ?? string.Empty)
+                True(i, "locked"), True(i, "can_reply"), Author(i), Text(i, "name"), WithoutWarning(Text(i, "body") ?? string.Empty))
             : null;
     }, null, cancel);
 
@@ -273,6 +273,18 @@ public sealed class ReportService(HttpClient http, ReportEndpointConfig endpoint
     private static IssueComment? Comment(JsonElement c) => Number(c, "id") is > 0 and var id
         ? new IssueComment(id, Time(c, "created"), Author(c), Text(c, "name"), True(c, "reporter"), Text(c, "body") ?? string.Empty)
         : null;
+
+    /// <summary>
+    /// The service starts each issue's text with a warning, for versions that
+    /// have none of their own. This one has (ReportCenterWarning), in the
+    /// user's language.
+    /// </summary>
+    private static string WithoutWarning(string body)
+    {
+        const string end = "<!-- andruna-text -->";
+        var at = body.IndexOf(end, StringComparison.Ordinal);
+        return at < 0 ? body : body[(at + end.Length)..].TrimStart('\n');
+    }
 
     private static IssueAuthor Author(JsonElement e) => Text(e, "author") switch
     {

@@ -4,8 +4,8 @@
 
 The Andruna app (in Start: "Andruna") is where you install and manage
 Android apps. Its pages are on the left: **Library**, **Google**,
-**Passwords**, **Report a problem**, **Report center**, **Diagnostics** and
-**Settings**.
+**Passwords**, **Extra components**, **Report a problem**, **Report center**,
+**Diagnostics** and **Settings**.
 
 Andruna's work is done by a background service, the Andruna service. It
 starts when you open the Andruna app or an Android app, and stops by itself
@@ -111,6 +111,29 @@ within five minutes. If Windows Hello is not set up, choosing is enough.
   there is no list and no question to save.
 - Sign-in pages that an app shows as a web page are not filled yet.
 
+## Extra components
+
+Packages of apps that Andruna offers as an addition, for example for speech
+recognition. No packages are offered yet; the page says so, and then connects
+to nothing.
+
+- Each package shows what is in it, its size, its licence and where its
+  source code is. **Download and install** gets it and checks that it is
+  exactly what Andruna's developer signed. If anything differs, nothing is
+  installed.
+- Each app in it is installed like any other: you see its permissions and
+  confirm. If you decline one, the apps this installation had added are
+  removed again.
+- **Cancel**, or leaving the page, stops a download. **Continue** goes on from
+  there, also after a restart; **Delete the download** frees the space.
+- **Update** appears when there is a newer version. **Remove** uninstalls the
+  apps the package brought, with their data, and names them first. Apps you
+  had before stay.
+- Apps that turn speech into text use the recogniser that was installed
+  first. There is no setting yet to choose another.
+- Google does not let others give out its apps, so they are not here; the
+  page leads to **Where to get apps**.
+
 ## Report center
 
 The public reports about Andruna and the answers to them, your own reports
@@ -178,6 +201,7 @@ manager exits when sysd is gone), "System dialogs", "Notifications";
 ui/src/Andruna.Manager/MainWindow.xaml (navigation items);
 ui/src/Andruna.Manager/Pages/GooglePage.xaml and docs/spec/07-google-services.md (Google page;
 sign-in and sign-out through sysd, ADR 0180 and ADR 0181);
+extra components: ADR 0286 and ADR 0285, ui/tests/Andruna.Manager.Tests/ComponentTests.cs;
 ui/src/Andruna.Manager/Pages/AppPage.xaml (not available yet: GPU); strings in ui/src/Andruna.Manager/Strings/en-US/Resources.resw.
 Service idle stop: crates/andruna-sysd/src/lib.rs DEFAULT_IDLE_TIMEOUT,
 crates/andruna-sysd/src/activity.rs. Apps do not run yet:

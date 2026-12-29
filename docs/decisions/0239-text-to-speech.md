@@ -88,7 +88,8 @@ not in a debug form (`Secret`).
 - Apps that read aloud work, in the languages of the user's voices; a user
   without a voice for their language is sent to Windows' settings by the app,
   as on a phone.
-- Synthesis runs in sysd, so a voice that crashes takes sysd with it.
+- Synthesis ran in sysd, so a voice that crashed took sysd with it; since
+  [ADR 0287](0287-voices-in-processes-of-their-own.md) it does not.
 - The first sound of an utterance waits for the whole of it. On the
   maintainer's PC (Windows 11, four voices, a debug build) sysd took 115 to 270
   ms for three words and Windows about 0.7 s for 3990 characters.

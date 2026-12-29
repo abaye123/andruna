@@ -9,6 +9,7 @@ The Andruna installer, built with NSIS
 | `lang/<language>.nsh` | Installer strings, `en-US` and `he-IL` (NSIS's own pages come translated with NSIS) |
 | `lang/terms-<language>.txt` | The terms page's text, also shown by the manager; Hebrew is shown from `lang/terms-he-IL.rtf`, the same text with each paragraph right to left and right aligned, which a manager test keeps in step |
 | `build.ps1` | Publishes, stages, signs, builds and verifies |
+| `components/` | Makes the packages of the manager's page "Extra components", which are not in the installer ([README](components/README.md)) |
 
 ## Build
 

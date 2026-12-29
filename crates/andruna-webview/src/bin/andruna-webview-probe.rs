@@ -22,11 +22,16 @@
 //! with 0, or with 1 when the view could not be created. A page's camera
 //! and microphone requests are granted (the tests use fake devices), or
 //! answered as the page's last console message `ANSWER <what>` says: `all`,
-//! `audio`, `none`, or `late` (granted only once it was canceled).
+//! `audio`, `none`, or `late` (granted only once it was canceled). `USES
+//! <all|camera|microphone|none>` says what an app may use of the two from
+//! then on, as sysd does, and `USES_SOON` says it half a second later.
+//! `https://frame.invalid/` is the page itself again, for a frame of
+//! another origin.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+use andruna_webview::host::{InUse, set_in_use};
 use andruna_webview::proto::{Bounds, Command, Settings};
 use andruna_webview::{Config, Host, Parent, configure, set_task_layout};
 use windows::Win32::Foundation::HWND;
@@ -130,6 +135,16 @@ mod own_window {
     }
 }
 
+/// Where the page of `html:` is again.
+const FRAME: &str = "https://frame.invalid/";
+
+fn uses(what: &str) {
+    set_in_use(InUse {
+        camera: matches!(what, "all" | "camera"),
+        microphone: matches!(what, "all" | "microphone"),
+    });
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() < 4 {
@@ -184,7 +199,11 @@ fn main() {
         },
         Vec::new(),
     );
-    match args[3].strip_prefix("html:") {
+    let page = args[3].strip_prefix("html:");
+    if page.is_some_and(|p| p.contains(FRAME)) {
+        host.send(Command::Intercept { id: 1, on: true }, Vec::new());
+    }
+    match page {
         Some(page) => host.send(
             Command::LoadData {
                 id: 1,
@@ -228,6 +247,27 @@ fn main() {
                     .and_then(|m| m.strip_prefix("ANSWER "))
                 {
                     *answers.borrow_mut() = w.to_string();
+                }
+                let said = |p| e["message"].as_str().and_then(|m| m.strip_prefix(p));
+                if let Some(w) = said("USES ") {
+                    uses(w);
+                } else if let Some(w) = said("USES_SOON ").map(str::to_string) {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(500));
+                        uses(&w);
+                    });
+                }
+            }
+            Some("resource") => {
+                let mine = e["url"] == FRAME;
+                let answer = serde_json::json!({
+                    "op": "resource", "token": e["token"], "status": 200,
+                    "mime": "text/html", "pass": !mine,
+                });
+                let data = page.filter(|_| mine).unwrap_or_default();
+                match serde_json::from_value(answer) {
+                    Ok(c) => host.send(c, data.as_bytes().to_vec()),
+                    Err(e) => println!("exit: {e}"),
                 }
             }
             Some("permission") if what != "late" => grant(&e["token"], &what),
