@@ -484,3 +484,111 @@ fn damaged_files() {
         }
     }
 }
+
+/// `packet` in a picture.
+fn with_xmp(packet: &[u8]) -> Vec<u8> {
+    jpeg(&[segment(0xE1, &[XMP, packet].concat())])
+}
+
+/// What is no end of an element is not taken for one.
+#[test]
+fn an_xmp_element_with_its_own_name_in_it() {
+    for inner in [&b"/x:GPSA"[..], b"", b"/x:GPSA31.7767N"] {
+        let b = with_xmp(&[b"<x:GPSA>", inner, b"</x:GPSA><kept/>"].concat());
+        let r = redacted(&b);
+        assert!(!has(&r, PLACE) && has(&r, b"</x:GPSA><kept/>"));
+    }
+}
+
+/// Elements whose end is far away cost no search each.
+#[test]
+fn an_xmp_packet_of_many_open_elements() {
+    let mut b = [
+        &b"\x89PNG\r\n\x1A\n"[..],
+        &(4u32 << 20).to_be_bytes(),
+        b"iTXt",
+    ]
+    .concat();
+    let end = b.len() + (4 << 20);
+    while b.len() < end - 8 {
+        b.extend(b"<x:GPSA ");
+    }
+    b.resize(end - 2, b' ');
+    b.extend(b"/>");
+    let begin = std::time::Instant::now();
+    assert_eq!(find(&mut Cursor::new(b)).unwrap(), []);
+    assert!(begin.elapsed().as_secs() < 5, "{:?}", begin.elapsed());
+}
+
+/// Values on top of each other are written once.
+#[test]
+fn cuts_do_not_overlap() {
+    let n = 65_535u16;
+    let mut t = b"MM\0\x2A\0\0\0\x08\0\x01".to_vec();
+    t.extend([0x88, 0x25, 0, 4, 0, 0, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0]);
+    t.extend(n.to_be_bytes());
+    for i in 0..u32::from(n) {
+        t.extend([0, 2, 0, 7]);
+        t.extend((2u32 << 20).to_be_bytes());
+        t.extend((32 + i).to_be_bytes());
+    }
+    t.resize(2 << 20, 1);
+    let cuts = find(&mut Cursor::new(&t)).unwrap();
+    assert!(cuts.iter().map(|c| c.len).sum::<u64>() <= t.len() as u64);
+    assert!(cuts.is_sorted_by(|a, b| a.at + a.len <= b.at));
+    assert!(redacted(&t)[32..].iter().all(|b| *b == 0));
+}
+
+/// A HEIF file of many items and places costs no search for each.
+#[test]
+fn a_heif_of_many_items() {
+    let infe = [&[2, 0, 0, 0, 0, 1, 0, 0][..], b"Exif\0"].concat();
+    let iinf = [&[0; 6][..], &mp4_box(b"infe", &infe).repeat(300_000)].concat();
+    // One item in many parts, each past the end.
+    let mut iloc = vec![0, 0, 0, 0, 0x44, 0, 0, 1, 0, 2, 0, 0];
+    iloc.extend(60_000u16.to_be_bytes());
+    iloc.extend([0xFF; 8].repeat(60_000));
+    let parts = [
+        &[0; 4][..],
+        &mp4_box(b"iinf", &iinf),
+        &mp4_box(b"iloc", &iloc),
+    ]
+    .concat();
+    let b = [mp4_box(b"ftyp", b"heic\0\0\0\0"), mp4_box(b"meta", &parts)].concat();
+    let begin = std::time::Instant::now();
+    let _ = find(&mut Cursor::new(b));
+    assert!(begin.elapsed().as_secs() < 5, "{:?}", begin.elapsed());
+}
+
+/// A file cut off somewhere loses the place that is still in it.
+#[test]
+fn files_that_end_early() {
+    let place = mp4_box(b"udta", &mp4_box(b"\xA9xyz", PLACE));
+    let moov = mp4_box(b"moov", &[&place[..], &[0; 500]].concat());
+    let whole = [mp4_box(b"ftyp", b"isom\0\0\0\0"), moov].concat();
+    gone(&whole[..whole.len() - 100], &[]);
+    // In the middle of the box itself.
+    gone(&whole[..whole.len() - 500], &[]);
+    // Boxes larger than the one they are in, up to where they say.
+    let mut large = place.clone();
+    large[..4].copy_from_slice(&(place.len() as u32 + 40).to_be_bytes());
+    gone(&[mp4_box(b"moov", &large), vec![0; 10]].concat(), &[]);
+    let mut small = [mp4_box(b"moov", &place), vec![0; 10]].concat();
+    small[..4].copy_from_slice(&20u32.to_be_bytes());
+    gone(&small, &[]);
+    // An XMP packet.
+    let b = with_xmp(&xmp());
+    let end = b.windows(PLACE.len()).rposition(|w| w == PLACE).unwrap() + PLACE.len();
+    gone(&b[..end], &[]);
+    // The metadata of an iPhone's video, whose last box says too much.
+    let keys = [
+        &[0, 0, 0, 0, 0, 0, 0, 1][..],
+        &mp4_box(b"mdta", b"a.location"),
+    ]
+    .concat();
+    let data = mp4_box(b"data", &[&[0; 8][..], PLACE].concat());
+    let mut ilst = mp4_box(b"ilst", &mp4_box(&[0, 0, 0, 1], &data));
+    ilst[3] += 50;
+    let meta = [&[0; 4][..], &mp4_box(b"keys", &keys), &ilst].concat();
+    gone(&mp4_box(b"moov", &mp4_box(b"meta", &meta)), &[]);
+}

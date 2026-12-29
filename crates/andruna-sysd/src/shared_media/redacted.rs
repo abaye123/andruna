@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
@@ -87,10 +87,37 @@ trait Source: Read + Seek + Send + 'static {
     fn stamp(&self) -> io::Result<Stamp>;
 }
 
-impl Source for File {
+/// An open file read at a position of its own: Windows keeps one for all the
+/// handles that were duplicated from each other, which a later call moves.
+struct Positioned {
+    file: File,
+    at: u64,
+}
+
+impl Read for Positioned {
+    fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+        let n = self.file.seek_read(b, self.at)?;
+        self.at += n as u64;
+        Ok(n)
+    }
+}
+
+impl Seek for Positioned {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let at = match to {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.at.checked_add_signed(n),
+            SeekFrom::End(n) => self.file.metadata()?.len().checked_add_signed(n),
+        };
+        self.at = at.ok_or(io::ErrorKind::InvalidInput)?;
+        Ok(self.at)
+    }
+}
+
+impl Source for Positioned {
     fn stamp(&self) -> io::Result<Stamp> {
-        let (written, changed) = files::changed(self)?;
-        Ok((self.metadata()?.len(), written, changed))
+        let (written, changed) = files::changed(&self.file)?;
+        Ok((self.file.metadata()?.len(), written, changed))
     }
 }
 
@@ -194,10 +221,13 @@ impl Copies {
         }
         let key = (files::file_id(f)?, copy);
         let modified = f.metadata()?.modified()?;
-        // Its position is this one's too, which the work may have moved
-        // when it is ready now.
-        let source = f.try_clone()?;
+        let source = Positioned {
+            file: f.try_clone()?,
+            at: 0,
+        };
         let r = self.ask(key, source, modified)?;
+        // Reads at a position move that of `f` too. With an answer the work
+        // on it is over.
         f.seek(SeekFrom::Start(0))?;
         Ok(r)
     }
@@ -516,10 +546,19 @@ impl Shared {
         // Of the copy: the file may have changed since it was looked at.
         for Cut { at, len, fill } in filelocation::find(&mut Watched(&mut copy, step))? {
             copy.seek(SeekFrom::Start(at))?;
+            let mut left = len.min(done.saturating_sub(at));
+            // Of the block, no more than is written of it.
+            let n = block.len().min(usize::try_from(left).unwrap_or(usize::MAX));
             match fill {
-                Fill::Free => copy.write_all(b"free")?,
-                Fill::Zero => io::copy(&mut io::repeat(0).take(len), &mut copy).map(drop)?,
-                Fill::Space => io::copy(&mut io::repeat(b' ').take(len), &mut copy).map(drop)?,
+                Fill::Free => block[..n].copy_from_slice(&b"free"[..n]),
+                Fill::Zero => block[..n].fill(0),
+                Fill::Space => block[..n].fill(b' '),
+            }
+            while left > 0 {
+                step()?;
+                let n = block.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+                copy.write_all(&block[..n])?;
+                left -= n as u64;
             }
         }
         copy.set_modified(modified)?;

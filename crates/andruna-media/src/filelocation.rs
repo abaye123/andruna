@@ -9,7 +9,7 @@
 //! without a location; one that makes no sense where its location would be
 //! has none that a reader finds.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Seek, SeekFrom};
 
 /// The most bytes that one file may have looked at.
@@ -24,6 +24,8 @@ const WINDOW: usize = 4096;
 /// The most directories of one EXIF block, and parts of a HEIF's items.
 const MAX_DIRECTORIES: usize = 4096;
 const MAX_EXTENTS: usize = 65_536;
+/// The most places of one file that say it.
+const MAX_CUTS: usize = 65_536;
 /// How deep boxes are looked into.
 const MAX_DEPTH: usize = 12;
 
@@ -63,7 +65,8 @@ enum Stop {
 type Look<T> = Result<T, Stop>;
 
 /// The bytes of `f` that say where it was made; none for a file that does
-/// not, or of a kind that is no picture or video.
+/// not, or of a kind that is no picture or video. They are in the file, one
+/// after another, and none has a byte of another.
 pub fn find(f: &mut (impl Read + Seek)) -> io::Result<Vec<Cut>> {
     let len = f.seek(SeekFrom::End(0))?;
     let mut s = Finder {
@@ -114,6 +117,7 @@ pub fn find(f: &mut (impl Read + Seek)) -> io::Result<Vec<Cut>> {
         _ => Ok(()),
     };
     r.or_else(sense)?;
+    s.merge();
     Ok(s.cuts)
 }
 
@@ -192,10 +196,46 @@ impl<T: Read + Seek> Finder<'_, T> {
         }
     }
 
-    fn cut(&mut self, at: u64, len: u64, fill: Fill) {
+    fn cut(&mut self, at: u64, len: u64, fill: Fill) -> Look<()> {
+        let len = len.min(self.len.saturating_sub(at));
         if len > 0 {
             self.cuts.push(Cut { at, len, fill });
+            if self.cuts.len() >= 2 * MAX_CUTS {
+                self.merge();
+                if self.cuts.len() > MAX_CUTS {
+                    return Err(too_much());
+                }
+            }
         }
+        Ok(())
+    }
+
+    /// Sorts the cuts and has each byte in one of them.
+    fn merge(&mut self) {
+        self.cuts.sort_by_key(|c| c.at);
+        let mut out: Vec<Cut> = Vec::new();
+        for mut c in self.cuts.drain(..) {
+            if let Some(last) = out.last_mut() {
+                let end = last.at + last.len;
+                let over = end.saturating_sub(c.at);
+                if over > 0 {
+                    if over >= c.len {
+                        continue;
+                    }
+                    if last.fill == c.fill && c.fill != Fill::Free {
+                        last.len += c.len - over;
+                        continue;
+                    }
+                    (c.at, c.len) = (end, c.len - over);
+                    // No whole type is left of it.
+                    if c.fill == Fill::Free {
+                        c.fill = Fill::Zero;
+                    }
+                }
+            }
+            out.push(c);
+        }
+        self.cuts = out;
     }
 
     fn jpeg(&mut self, base: u64) -> Look<()> {
@@ -313,9 +353,9 @@ impl<T: Read + Seek> Finder<'_, T> {
                 let tag = num(&e[..2]);
                 if gps {
                     if size <= 4 {
-                        self.cut(value, 4, Fill::Zero);
+                        self.cut(value, 4, Fill::Zero)?;
                     } else if base + points < end {
-                        self.cut(base + points, size.min(end - base - points), Fill::Zero);
+                        self.cut(base + points, size.min(end - base - points), Fill::Zero)?;
                     }
                 } else if tag == 0x8825 {
                     left.push((points, true));
@@ -333,8 +373,12 @@ impl<T: Read + Seek> Finder<'_, T> {
     /// The values of `exif:GPS...` in the packet `at..end`: attributes, or
     /// elements with a text.
     fn xmp(&mut self, at: u64, end: u64) -> Look<()> {
-        let b = self.all(at, end)?;
+        // One that is cut off says what is there.
+        let b = self.all(at, end.min(self.len))?;
         let mut i = 0;
+        // The first `>` after the last place that was asked about: looked
+        // for once, however many names come before it.
+        let mut open = 0;
         while let Some(found) = b[i..].windows(4).position(|w| w == b":GPS") {
             let name = i + found + 1;
             let word = |c: &u8| !c.is_ascii_alphanumeric();
@@ -350,17 +394,20 @@ impl<T: Read + Seek> Finder<'_, T> {
                 _ => false,
             };
             let (from, to) = if element {
-                let Some(open) = b[after..].iter().position(|c| *c == b'>') else {
-                    return Ok(());
-                };
-                if b[after + open - 1] == b'/' {
+                if open < after {
+                    let Some(next) = b[after..].iter().position(|c| *c == b'>') else {
+                        return Ok(());
+                    };
+                    open = after + next;
+                }
+                if b[open - 1] == b'/' {
                     continue;
                 }
                 // Up to its own end, also with other elements in it.
-                let from = after + open + 1;
-                let close = [b"/", &b[before.map_or(0, |p| p + 1)..after]].concat();
+                let from = open + 1;
+                let close = [b"</", &b[before.map_or(0, |p| p + 1)..after]].concat();
                 let to = b[from..].windows(close.len()).position(|w| w == close);
-                (from, from + to.map_or(b.len() - from, |t| t - 1))
+                (from, from + to.unwrap_or(b.len() - from))
             } else {
                 let Some(open) = b[after..]
                     .iter()
@@ -373,7 +420,7 @@ impl<T: Read + Seek> Finder<'_, T> {
                 let close = b[open + 1..].iter().position(|c| *c == b[open]);
                 (open + 1, open + 1 + close.unwrap_or(b.len() - open - 1))
             };
-            self.cut(at + from as u64, (to - from) as u64, Fill::Space);
+            self.cut(at + from as u64, (to - from) as u64, Fill::Space)?;
             i = to;
         }
         Ok(())
@@ -389,9 +436,12 @@ impl<T: Read + Seek> Finder<'_, T> {
                 n => (8, n),
             };
             let to = at.checked_add(size).ok_or(Stop::Sense)?;
-            if size < from || to > end {
+            if size < from {
                 return Err(Stop::Sense);
             }
+            // One larger than what it is in, or than what is left of the
+            // file: a reader may take what is there.
+            let to = to.min(self.len);
             let from = at + from;
             match &h[4..] {
                 // What is deeper is not known to say nothing.
@@ -402,8 +452,8 @@ impl<T: Read + Seek> Finder<'_, T> {
                     return Err(too_much());
                 }
                 b"loci" | b"\xA9xyz" | b"gps " | b"gps0" => {
-                    self.cut(at + 4, 4, Fill::Free);
-                    self.cut(from, to - from, Fill::Zero);
+                    self.cut(at + 4, 4, Fill::Free)?;
+                    self.cut(from, to - from, Fill::Zero)?;
                 }
                 b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" | b"udta" | b"moof" | b"traf" => {
                     Self::part(self.boxes(from, to, depth + 1))?;
@@ -430,9 +480,15 @@ impl<T: Read + Seek> Finder<'_, T> {
     fn list(&mut self, mut at: u64, end: u64) -> Look<Vec<([u8; 4], u64, u64)>> {
         let mut out = Vec::new();
         while at < end {
-            let h = self.get(at, 8)?;
-            let to = at + be(&h[..4]);
-            if to < at + 8 || to > end {
+            let Some(h) = self.get(at, 8).map(Some).or_else(|e| match e {
+                Stop::Sense => Ok(None),
+                e => Err(e),
+            })?
+            else {
+                break;
+            };
+            let to = (at + be(&h[..4])).min(self.len);
+            if to < at + 8 {
                 break;
             }
             out.push(([h[4], h[5], h[6], h[7]], at + 8, to));
@@ -467,12 +523,12 @@ impl<T: Read + Seek> Finder<'_, T> {
             }
             let parts = self.list(from, to)?;
             if parts.is_empty() {
-                self.cut(from, to - from, Fill::Zero);
+                self.cut(from, to - from, Fill::Zero)?;
             }
             for (kind, from, to) in parts {
                 // Its type and language first.
                 let from = if &kind == b"data" { from + 8 } else { from };
-                self.cut(from, to.saturating_sub(from), Fill::Zero);
+                self.cut(from, to.saturating_sub(from), Fill::Zero)?;
             }
         }
         Ok(())
@@ -490,8 +546,8 @@ impl<T: Read + Seek> Finder<'_, T> {
         let idat = one(b"idat").map(|(_, from, _)| from);
         // Its version and the number of items.
         let first = info + if self.get(info, 1)?[0] == 0 { 6 } else { 8 };
-        // (item, whether it is XMP)
-        let mut wanted = Vec::new();
+        // By item: whether it is EXIF, and whether it is XMP.
+        let mut wanted: HashMap<u64, [bool; 2]> = HashMap::new();
         for (kind, from, to) in self.list(first, info_end)? {
             let b = self.all(from, to.min(from + 64))?;
             let wide = match b.first() {
@@ -506,8 +562,8 @@ impl<T: Read + Seek> Finder<'_, T> {
             }
             let item = be(&b[4..4 + wide]);
             match &b[kind_at..kind_at + 4] {
-                b"Exif" => wanted.push((item, false)),
-                b"mime" => wanted.push((item, true)),
+                b"Exif" => wanted.entry(item).or_default()[0] = true,
+                b"mime" => wanted.entry(item).or_default()[1] = true,
                 _ => {}
             }
         }
@@ -547,8 +603,13 @@ impl<T: Read + Seek> Finder<'_, T> {
                     _ => None,
                 }
                 .and_then(|f| f.checked_add(start)?.checked_add(o));
-                let kinds = wanted.iter().filter(|(i, _)| *i == item);
-                for (xmp, from) in kinds.filter_map(|(_, xmp)| Some((*xmp, from?))) {
+                let (Some(from), Some(kinds)) = (from, wanted.get(&item)) else {
+                    continue;
+                };
+                for xmp in [false, true] {
+                    if !kinds[usize::from(xmp)] {
+                        continue;
+                    }
                     let to = if n == 0 {
                         self.len
                     } else {
