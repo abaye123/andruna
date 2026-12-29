@@ -47,6 +47,7 @@ public class ProductGoldenTests
         { "request.get_app_network", SysdRequest.GetAppNetwork("com.example.app") },
         { "request.set_app_proxy", SysdRequest.SetAppProxy("com.example.app", new(ProxyMode.Own, "proxy.example", 3128, "me", "s3cret")) },
         { "request.set_app_proxy_keep", SysdRequest.SetAppProxy("com.example.app", new(ProxyMode.Own, "proxy.example", 3128, "me", null)) },
+        { "request.set_app_proxy_socks5", SysdRequest.SetAppProxy("com.example.app", new(ProxyMode.Own, "proxy.example", 3128, "me", "s3cret", ProxyKind.Socks5, true)) },
         { "request.set_app_adapter", SysdRequest.SetAppAdapter("com.example.app", "{A1}", true) },
         { "request.set_app_links", SysdRequest.SetAppLinks("com.example.app", LinkChoice.On) },
         { "request.list_running_apps", SysdRequest.ListRunningApps() },
@@ -79,6 +80,10 @@ public class ProductGoldenTests
         {
             "response.app_network", new SysdResponse.AppNetwork(new AppNetworkInfo(
                 ProxyMode.Own, "proxy.example", 3128, "me", true, "{A1}", "Work VPN", true, false, [new("{B2}", "Wi-Fi")]))
+        },
+        {
+            "response.app_network_socks5", new SysdResponse.AppNetwork(new AppNetworkInfo(
+                ProxyMode.Own, "proxy.example", 3128, "me", true, "{A1}", "Work VPN", true, false, [new("{B2}", "Wi-Fi")], ProxyKind.Socks5, true))
         },
         {
             "response.app_network_unreadable", new SysdResponse.AppNetwork(new AppNetworkInfo(
@@ -165,20 +170,28 @@ public class ProductGoldenTests
     [Fact]
     public void Decoder_RejectsEveryTruncation_AndHugeCounts()
     {
-        foreach (var (_, payload) in Golden.Where(g => g.Key.StartsWith("response.", StringComparison.Ordinal)).Select(g => g.Value))
+        foreach (var (name, (_, payload)) in Golden.Where(g => g.Key.StartsWith("response.", StringComparison.Ordinal)))
         {
             for (var cut = 0; cut < payload.Length; cut++)
             {
+                if (name.StartsWith("response.app_network", StringComparison.Ordinal) && cut == payload.Length - 2)
+                {
+                    // As an older sysd sends it: an HTTP proxy, and not for all connections.
+                    var old = Assert.IsType<SysdResponse.AppNetwork>(SysdWire.DecodeResponse(payload.AsSpan(0, cut)).Response);
+                    Assert.Equal((ProxyKind.Http, false), (old.Value.Kind, old.Value.All));
+                    continue;
+                }
+
                 Assert.Throws<SysdProtocolException>(() => SysdWire.DecodeResponse(payload.AsSpan(0, cut)));
             }
 
             Assert.Throws<SysdProtocolException>(() => SysdWire.DecodeResponse([.. payload, 0]));
         }
 
-        foreach (var name in new[] { "response.package_infos", "response.missing_functions" })
+        foreach (var counted in new[] { "response.package_infos", "response.missing_functions" })
         {
-            var huge = Golden[name].Payload.ToArray();
-            var at = name == "response.package_infos" ? SysdWire.HeaderLength : SysdWire.HeaderLength + 8;
+            var huge = Golden[counted].Payload.ToArray();
+            var at = counted == "response.package_infos" ? SysdWire.HeaderLength : SysdWire.HeaderLength + 8;
             huge.AsSpan(at, 4).Fill(0xFF);
             Assert.Throws<SysdProtocolException>(() => SysdWire.DecodeResponse(huge));
         }

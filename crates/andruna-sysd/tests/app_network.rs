@@ -306,6 +306,45 @@ fn an_app_has_the_proxy_and_the_adapter_the_user_chose() {
     started.join().unwrap();
     app.comes_to(&["net=null", "all=0", "tcp=ENETUNREACH", "udp=ENETUNREACH"]);
 
+    // All connections through the proxy (ADR 0289): the running app ends, and
+    // from its next start its own sockets go there too, or nowhere.
+    n.set_adapter(APP, None, false).unwrap();
+    let mut c = Chosen {
+        mode: ProxyMode::Own,
+        kind: ProxyKind::Http,
+        all: true,
+        host: "127.0.0.1",
+        port,
+        user: "me",
+        password: Password::Set("s3cret".into()),
+    };
+    for all in [true, false] {
+        let pid = sup.host_pid(APP).unwrap();
+        c.all = all;
+        sup.set_app_proxy(APP, &c).unwrap();
+        sup.wait_exit(APP, pid, Duration::from_secs(15));
+        heads.lock().unwrap().clear();
+        sup.start(APP).expect("start after the switch");
+        let l = app.comes_to(&if all {
+            ["http=proxied", "tcp=connected", "udp=ENETUNREACH"]
+        } else {
+            ["http=proxied", "udp=sent", "net=100"]
+        });
+        let connects = heads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|h| h.starts_with("CONNECT 192.0.2.1:9 HTTP/1.1\r\n"))
+            .count();
+        assert_eq!(connects > 0, all, "{l}");
+        // Another proxy, and the app goes on.
+        let pid = sup.host_pid(APP).unwrap();
+        sup.set_app_proxy(APP, &c).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(sup.host_pid(APP), Some(pid));
+    }
+    assert!(!other.said().iter().any(|l| l.contains("tcp=connected")));
+
     // The password is nowhere: not in the log, not in the file.
     let log = std::fs::read_to_string(world.root.join("sysd.log")).unwrap();
     assert!(!log.contains("s3cret") && !log.contains("bWU6czNjcmV0"));
