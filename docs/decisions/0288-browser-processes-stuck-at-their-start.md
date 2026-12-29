@@ -13,6 +13,21 @@ not end when the pipe gets free; by the pipe's full name, or outside a
 container, it ends at once. It happens when the PC is busy. The fault is in
 Windows and WebView2; an app cannot recover from it.
 
+Measured on GitHub's runners with 8 busy processes on 4 cores (run
+51767113949, 2026-12-25; a round is the contained tests of
+`crates/andruna-webview`, a hang a probe that ran for over 20 s):
+
+| | Rounds | Hangs | Waits ended |
+|---|---|---|---|
+| arm64, without this decision | 77 | 33 | |
+| arm64, with it | 186 | 0 | 207 |
+| x64, without it | 70 | 3 | |
+| x64, with it | 34 | 0 | 0 |
+
+The three on x64 finished and their tests passed, so they were slow, and no
+wait had to be ended there. The hang is not shown on x64, though the wait by
+a `LOCAL\` name does not end there either.
+
 ## Decision
 The WebView host ends that wait (`crates/andruna-webview/src/start_wait.rs`),
 from the app's own process and only in an AppContainer.
@@ -20,7 +35,8 @@ from the app's own process and only in an AppContainer.
 - **Which processes.** Before the browser starts, the host puts itself into a
   job of its own. The job limits nothing; it tells which processes start in
   it. Looked at are those in the job that run `msedgewebview2.exe`. A handle
-  held from the start keeps a process id from being used again.
+  held from the start keeps a process id from being used again, and a thread
+  is touched only while it belongs to that process.
 - **When.** 2 seconds after the start, then once a second until 20 seconds.
   The thread that does it sleeps while no browser process is starting.
 - **What counts as stuck.** At most 8 threads, and the first of them is in
