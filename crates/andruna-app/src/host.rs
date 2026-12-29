@@ -275,10 +275,13 @@ fn set_route(r: host::Route) {
     });
 }
 
-/// The proxy of the process's WebViews (ADR 0250).
-fn web_proxy(p: &host::WebProxy) -> andruna_webview::Proxy {
+/// The proxy of the process's WebViews (ADR 0250), with `all` for all they do
+/// (ADR 0289).
+fn web_proxy(p: &host::WebProxy, all: bool) -> andruna_webview::Proxy {
     use andruna_webview::Proxy;
     let through = match p {
+        // There is always one then.
+        host::WebProxy::Windows | host::WebProxy::None if all => return Proxy::Only(None),
         host::WebProxy::Windows => return Proxy::Windows,
         host::WebProxy::None => return Proxy::None,
         host::WebProxy::Through(e) => e.parse::<SocketAddr>().ok(),
@@ -293,11 +296,16 @@ fn web_proxy(p: &host::WebProxy) -> andruna_webview::Proxy {
         .map_err(|e| e.to_string())
     });
     match port {
+        Ok(p) if all => Proxy::Only(Some(p)),
         Ok(p) => Proxy::Loopback(p),
         // No way out is not the way past the user's choice.
         Err(e) => {
             eprintln!("andruna-app: the WebViews have no way out: {e}");
-            Proxy::Unavailable
+            if all {
+                Proxy::Only(None)
+            } else {
+                Proxy::Unavailable
+            }
         }
     }
 }
@@ -940,7 +948,11 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
         } else {
             host::WEBVIEW_PROFILE
         };
-        crate::configure_webview(Path::new(&a.data_dir), profile, web_proxy(&a.web_proxy));
+        crate::configure_webview(
+            Path::new(&a.data_dir),
+            profile,
+            web_proxy(&a.web_proxy, a.through),
+        );
         // Until sysd says that the app is in use (ADR 0248).
         andruna_webview::host::set_in_use(andruna_webview::host::InUse {
             camera: false,
