@@ -1721,11 +1721,17 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
     /**
      * The service an app's start, stop or bind names: its explicit component, or the
      * first service of the intent's package whose filters match (the
-     * client requires one of them since API 21); null when none.
+     * client requires one of them since API 21); null when none, or when it
+     * runs without the Android Runtime, which no process of Andruna does.
      */
     private ComponentName resolveService(Intent service, String resolvedType) {
         ComponentName cn = service.getComponent();
         if (cn != null) {
+            if (NativeServices.is(mPackages.serviceInfo(cn, 0))) {
+                Slog.w(TAG, cn.flattenToShortString()
+                        + " is a native service, which is not supported");
+                return null;
+            }
             return cn;
         }
         if (service.getPackage() == null) {
@@ -1733,7 +1739,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         }
         java.util.List<android.content.pm.ResolveInfo> r =
                 mPackages.query(service, resolvedType, 0, true, false);
-        return r.isEmpty() ? null
+        return r.isEmpty() || NativeServices.is(r.get(0).serviceInfo) ? null
                 : new ComponentName(r.get(0).serviceInfo.packageName, r.get(0).serviceInfo.name);
     }
 
