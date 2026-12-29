@@ -288,3 +288,65 @@ fn measure() {
         );
     }
 }
+
+/// Through the files as the calls open them: questions while the work reads
+/// do not move it.
+#[test]
+fn questions_do_not_disturb_the_copy() {
+    let dir = Dir::new("file");
+    let mut whole = video(PLACE, 40 << 20);
+    let media = whole.len() - (40 << 20);
+    for (i, b) in whole[media..].chunks_exact_mut(4).enumerate() {
+        b.copy_from_slice(&(i as u32).to_le_bytes());
+    }
+    let path = dir.0.join("video.mp4");
+    fs::write(&path, &whole).unwrap();
+    let c = Copies::with_limits(dir.0.join("copies"), Limits { wait: MS, ..LIMITS });
+    let mut waits = 0;
+    // One call after another on the same open file, as well as on others.
+    let mut f = File::open(&path).unwrap();
+    let (mut copy, n) = loop {
+        match c.of(&mut f, whole.len() as u64, true).unwrap() {
+            Ok(Redacted::Copy(f, n)) => break (f, n),
+            Ok(r) => panic!("{r:?}"),
+            Err(Wait) => waits += 1,
+        }
+        if waits % 100 == 0 {
+            f = File::open(&path).unwrap();
+        }
+    };
+    assert!(waits > 0);
+    let mut got = Vec::new();
+    copy.read_to_end(&mut got).unwrap();
+    assert_eq!((n, got.len()), (whole.len() as u64, whole.len()));
+    assert!(got[media..] == whole[media..], "the media is as it was");
+    assert!(!got.windows(PLACE.len()).any(|w| w == PLACE));
+}
+
+/// Work that was given up ends in the middle of writing over the place too.
+#[test]
+fn writing_over_the_place_can_be_stopped() {
+    let dir = Dir::new("over");
+    let c = Copies::with_limits(dir.0.clone(), limits());
+    let place = vec![b'1'; 8 << 20];
+    let data = video(&place, 0);
+    // The reads of the file and of the copy, and one for each block.
+    let (mut steps, mut all) = (0, 0);
+    let copy = |most: u32, steps: &mut u32| {
+        let size = data.len() as u64;
+        let now = SystemTime::now();
+        let mut step = || {
+            *steps += 1;
+            if *steps > most {
+                return Err(io::Error::other("given up"));
+            }
+            Ok(())
+        };
+        c.0.copy(&mut Cursor::new(&data), size, now, 0, &mut step)
+            .map(drop)
+    };
+    copy(u32::MAX, &mut all).unwrap();
+    assert!(all >= 9 + 8, "{all}");
+    assert!(copy(all - 1, &mut steps).is_err());
+    assert_eq!(count(&dir.0), 0);
+}

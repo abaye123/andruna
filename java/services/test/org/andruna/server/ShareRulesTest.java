@@ -21,7 +21,7 @@ public final class ShareRulesTest {
 
     private static String copied(java.io.InputStream in, long most) throws java.io.IOException {
         java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-        boolean all = ShareRules.copy(in, out, most);
+        boolean all = ShareRules.copy(in, () -> true, out, most);
         return all + " " + out.size();
     }
 
@@ -66,6 +66,16 @@ public final class ShareRulesTest {
             }
         };
         check(copied(endless, 100_000), "false 100000", "one without an end");
+
+        // One that stops in the middle and does not close.
+        int[] asked = {0};
+        try {
+            ShareRules.copy(endless, () -> asked[0]++ < 3, java.io.OutputStream.nullOutputStream(),
+                    Long.MAX_VALUE);
+            check(true, false, "a silent provider");
+        } catch (java.io.IOException e) {
+            check(asked[0], 4, "asked before each read");
+        }
 
         if (sFailures > 0) {
             System.exit(1);

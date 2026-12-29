@@ -69,7 +69,10 @@ store and through their paths.
   needs. The work fails when the drive gives nothing for 30 s and stops when
   nobody asks for 30 s; the copy stays for 5 s to 2 minutes, by what it
   cost, for the next open. A file whose metadata cannot be read, or is more
-  than is looked at, does not open for such an app. `MediaStore.setRequireOriginal` throws
+  than is looked at, does not open for such an app. What an app may read is
+  decided when it opens the file, as Android's MediaProvider takes the ranges
+  it leaves out at the open: a handle to a file that was empty or said no
+  place then also reads what is written to it later. `MediaStore.setRequireOriginal` throws
   `UnsupportedOperationException` for it.
 
 ## Alternatives

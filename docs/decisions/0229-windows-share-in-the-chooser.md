@@ -61,7 +61,8 @@ it.
   they are closed. So while shares are written, or their files are in use,
   there can be up to twice the 4 GB. A share that has more than it may is
   not shared in part: it is abandoned, and a text over the app's window says
-  why. The app hears of no choice.
+  why. The app hears of no choice. A provider that gives nothing of a file
+  for 60 s ends the share.
 
 ## Consequences
 - Shares reach Windows' mail, chat and nearby sharing without an Android
