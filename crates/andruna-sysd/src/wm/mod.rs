@@ -86,6 +86,7 @@ use andruna_compositor::compositor::{
 use andruna_compositor::config::WindowLayout;
 use andruna_compositor::geom::Rect;
 use andruna_compositor::input::joystick::JoystickConfig;
+use andruna_compositor::input::pointer::SwipeBack;
 use andruna_compositor::sys::gfx::Image;
 use andruna_compositor::sys::toast::{
     ToastPresenter, monitor_anchor_of, primary_anchor, window_anchor,
@@ -517,6 +518,7 @@ struct ImeApps {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TitleBarSetting {
     app_color: bool,
+    swipe_back: SwipeBack,
     file_time: Option<std::time::SystemTime>,
 }
 
@@ -562,6 +564,7 @@ impl WindowManager {
             starting: Mutex::new(HashMap::new()),
             title_bar: Mutex::new(TitleBarSetting {
                 app_color: true,
+                swipe_back: SwipeBack::Off,
                 file_time: None,
             }),
             input_replies: Default::default(),
@@ -643,6 +646,9 @@ impl WindowManager {
     pub fn set_window_settings(&self, s: Option<WindowSettings>) {
         let setting = TitleBarSetting {
             app_color: s.as_ref().is_none_or(WindowSettings::app_title_bar),
+            swipe_back: s
+                .as_ref()
+                .map_or(SwipeBack::Off, |s| s.choices().swipe_back),
             file_time: s.as_ref().and_then(WindowSettings::modified),
         };
         *self
@@ -658,6 +664,14 @@ impl WindowManager {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .app_color
+    }
+
+    /// The touchpad swipe that goes back now (ADR 0290).
+    fn swipe_back(&self) -> SwipeBack {
+        self.title_bar
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .swipe_back
     }
 
     /// The color `window`'s title bar shows for the app's color `c`.
@@ -704,12 +718,19 @@ impl WindowManager {
         self.apply_joysticks();
         {
             let mut g = self.title_bar.lock().unwrap_or_else(|e| e.into_inner());
-            let app_color = s.app_title_bar();
-            if g.app_color == app_color {
+            let choices = s.choices();
+            let (app_color, swipe_back) = (choices.app_title_bar, choices.swipe_back);
+            if g.app_color == app_color && g.swipe_back == swipe_back {
                 return;
             }
+            if g.app_color != app_color {
+                info!("title_bar_setting", app_color = app_color);
+            }
+            if g.swipe_back != swipe_back {
+                info!("swipe_back_setting", direction = format!("{swipe_back:?}"));
+            }
             g.app_color = app_color;
-            info!("title_bar_setting", app_color = app_color);
+            g.swipe_back = swipe_back;
         }
         let colors: Vec<(WindowId, Option<u32>)> = self
             .state()
@@ -721,6 +742,8 @@ impl WindowManager {
             if self.brokered(w) {
                 // The app's window follows the setting (ADR 0172).
                 self.send(w, ToApp::Settings(self.app_settings()));
+            } else if let Some(comp) = self.running() {
+                let _ = comp.set_swipe_back(w, self.swipe_back());
             }
             self.apply_caption_color(w, self.shown_color(color));
         }
@@ -729,6 +752,11 @@ impl WindowManager {
     fn app_settings(&self) -> proto::Settings {
         proto::Settings {
             app_title_bar: self.app_title_bar(),
+            swipe_back: match self.swipe_back() {
+                SwipeBack::Off => proto::SwipeBack::Off,
+                SwipeBack::Left => proto::SwipeBack::Left,
+                SwipeBack::Right => proto::SwipeBack::Right,
+            },
         }
     }
 
@@ -1208,6 +1236,7 @@ impl WindowManager {
             icon: spec.icon.clone(),
             caption_color: self.shown_color(app_color),
             joystick: joystick.clone(),
+            swipe_back: self.swipe_back(),
             ..Default::default()
         })?;
         let (comp_end, app_end) =

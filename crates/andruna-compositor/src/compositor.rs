@@ -36,7 +36,7 @@ use crate::input::joystick::{JoystickConfig, Stick, TouchMix};
 use crate::input::kcm::{self, Mods};
 use crate::input::keys::{self, KeyTracker, SCAN_PAUSE, system_back};
 use crate::input::pointer::{
-    PointerFrame, PointerKind, PointerSample, PointerTracker, SCROLL_DP_PER_DETENT,
+    PointerFrame, PointerKind, PointerSample, PointerTracker, SCROLL_DP_PER_DETENT, SwipeBack,
     TouchpadGestures, TouchpadUpdate,
 };
 use crate::input::{ImeEvent, InputEvent};
@@ -185,6 +185,8 @@ pub struct WindowSpec {
     pub chrome_text: ChromeText,
     /// The arrow keys as a touch joystick (ADR 0228); `None`: off.
     pub joystick: Option<JoystickConfig>,
+    /// The two-finger touchpad swipe that goes back (ADR 0290).
+    pub swipe_back: SwipeBack,
 }
 
 /// A drag the window's app starts ([`Compositor::start_drag`]).
@@ -348,6 +350,7 @@ enum Cmd {
     SetSurfaceOrientation(WindowId, SurfaceId, Option<u32>),
     SetCaptionColor(WindowId, Option<u32>),
     SetJoystick(WindowId, Option<JoystickConfig>),
+    SetSwipeBack(WindowId, SwipeBack),
     PickJoystickAnchor(WindowId),
     SetActivity(WindowId, ActivitySpec),
     SetAppProcess(WindowId, usize),
@@ -682,6 +685,11 @@ impl Compositor {
 
     pub fn set_caption_color(&self, w: WindowId, rgb: Option<u32>) -> io::Result<()> {
         self.send(Cmd::SetCaptionColor(w, rgb))
+    }
+
+    /// Sets which way a two-finger touchpad swipe goes back (ADR 0290).
+    pub fn set_swipe_back(&self, w: WindowId, s: SwipeBack) -> io::Result<()> {
+        self.send(Cmd::SetSwipeBack(w, s))
     }
 
     /// Turns the window's joystick on with `j` or off (`None`; ADR 0228).
@@ -1510,6 +1518,9 @@ fn command(c: Cmd) {
         }
         Cmd::EndDrag(w) => {
             with_window(w, end_drag);
+        }
+        Cmd::SetSwipeBack(w, b) => {
+            with_window(w, |_, win| win.gestures.set_swipe_back(b));
         }
         Cmd::SetJoystick(w, j) => {
             let h = with_window(w, |s, win| {
@@ -2530,7 +2541,11 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 touch: PointerTracker::new(PointerKind::Touch),
                 pen: PointerTracker::new(PointerKind::Pen),
                 touchpad: touchpad_viewport(hwnd),
-                gestures: TouchpadGestures::default(),
+                gestures: {
+                    let mut g = TouchpadGestures::default();
+                    g.set_swipe_back(spec.swipe_back);
+                    g
+                },
                 touchpad_seen: None,
                 keys: KeyTracker::new(),
                 joystick: spec.joystick.clone().map(JoystickConfig::clamped),
@@ -4827,26 +4842,41 @@ enum PointerOutcome {
 /// location indicator asks for the manual location choice, the report
 /// button for the report page.
 fn press(h: Hwnd, b: Button) {
-    // Back closes the touch keyboard first, as on Android.
-    if matches!(b, Button::CaptionBack | Button::BarBack)
-        && with_keyboard(h, |p| p.keyboard().visible && p.try_hide())
-    {
+    if matches!(b, Button::CaptionBack | Button::BarBack) {
+        let shown = with_state(|s| s.wins.get(&h.0).is_some_and(|w| w.chrome.rect(b).is_some()));
+        if shown == Some(true) {
+            go_back(h);
+        }
+        return;
+    }
+    with_state(|s| {
+        let Some(w) = s.wins.remove(&h.0) else {
+            return;
+        };
+        if w.chrome.rect(b).is_some() {
+            match b {
+                // Handled above.
+                Button::CaptionBack | Button::BarBack => {}
+                Button::Location => emit(s, Event::LocationIndicator { window: w.id }),
+                Button::Report => emit(s, Event::ReportProblem { window: w.id }),
+            }
+        }
+        s.wins.insert(h.0, w);
+    });
+}
+
+/// Back, from a back button or the touchpad's swipe: closes the touch
+/// keyboard first, as on Android, else goes to the app.
+fn go_back(h: Hwnd) {
+    if with_keyboard(h, |p| p.keyboard().visible && p.try_hide()) {
         return;
     }
     with_state(|s| {
         let Some(mut w) = s.wins.remove(&h.0) else {
             return;
         };
-        if w.chrome.rect(b).is_some() {
-            match b {
-                Button::CaptionBack | Button::BarBack => {
-                    for k in system_back(clock::uptime_ns()) {
-                        deliver(s, &mut w, InputEvent::Key(k));
-                    }
-                }
-                Button::Location => emit(s, Event::LocationIndicator { window: w.id }),
-                Button::Report => emit(s, Event::ReportProblem { window: w.id }),
-            }
+        for k in system_back(clock::uptime_ns()) {
+            deliver(s, &mut w, InputEvent::Key(k));
         }
         s.wins.insert(h.0, w);
     });
@@ -4963,7 +4993,7 @@ fn touchpad_contact(m: Msg) -> Option<isize> {
 fn touchpad_tick(hwnd: Hwnd) {
     let (sx, sy) = dmanip::cursor_pos();
     let time = clock::uptime_ns();
-    let ended = with_state(|s| {
+    let (ended, back) = with_state(|s| {
         let mut w = s.wins.remove(&hwnd.0)?;
         let updates = match w.touchpad.as_ref() {
             Some(t) => {
@@ -4995,7 +5025,7 @@ fn touchpad_tick(hwnd: Hwnd) {
         // Window pixels of one detent: the content follows the fingers.
         let px_per_detent = SCROLL_DP_PER_DETENT * density as f32 / 160.0 * scale;
         let meta = w.keys.meta_state(win::locks());
-        let mut ended = false;
+        let (mut ended, mut back) = (false, false);
         for u in updates {
             ended = u == TouchpadUpdate::End;
             let mouse = &w.mouse;
@@ -5004,12 +5034,16 @@ fn touchpad_tick(hwnd: Hwnd) {
             for e in events {
                 deliver(s, &mut w, e);
             }
+            back |= w.gestures.take_back();
         }
         s.wins.insert(hwnd.0, w);
-        Some(ended)
+        Some((ended, back))
     })
     .flatten()
-    .unwrap_or(true);
+    .unwrap_or((true, false));
+    if back {
+        go_back(hwnd);
+    }
     if ended {
         win::kill_timer(hwnd, TOUCHPAD_TIMER);
     }

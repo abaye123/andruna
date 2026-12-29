@@ -250,6 +250,25 @@ public sealed class SettingsViewModel : ObservableObject
     }
 
     /// <summary>
+    /// The two-finger touchpad swipe that goes back, as an index of
+    /// <see cref="SwipeBack"/> (ADR 0290). Open windows change at once.
+    /// </summary>
+    public int SwipeBackIndex
+    {
+        get => (int)_windowChoices.SwipeBack;
+        set
+        {
+            if (value < 0 || value > (int)SwipeBack.Right || value == (int)_windowChoices.SwipeBack)
+            {
+                return;
+            }
+
+            UpdateWindows(_windowChoices with { SwipeBack = (SwipeBack)value });
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
     /// Camera: an app that takes a photo may get an image file the user chooses
     /// instead (ADR 0175). Off by default; sysd reads it at the next camera use.
     /// </summary>
@@ -402,7 +421,7 @@ public sealed class SettingsViewModel : ObservableObject
     private void UpdateWindows(WindowSizeChoices next)
     {
         // Per-app choices made on app pages since this page opened are kept.
-        _windowChoices = _windows.Load() with { Default = next.Default, Remember = next.Remember, AppTitleBar = next.AppTitleBar };
+        _windowChoices = _windows.Load() with { Default = next.Default, Remember = next.Remember, AppTitleBar = next.AppTitleBar, SwipeBack = next.SwipeBack };
         try
         {
             _windows.Save(_windowChoices);

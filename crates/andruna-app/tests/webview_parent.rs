@@ -46,6 +46,7 @@ fn spec() -> w::Spec {
         chrome_text: w::ChromeText::default(),
         settings: w::Settings {
             app_title_bar: false,
+            ..Default::default()
         },
     }
 }

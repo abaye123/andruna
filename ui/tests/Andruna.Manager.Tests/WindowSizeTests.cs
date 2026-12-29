@@ -58,7 +58,7 @@ public sealed class WindowSizeTests : IDisposable
         {
             ["org.example.notes"] = WindowSizePreset.Large,
             ["com.example.game"] = WindowSizePreset.PhoneLandscape,
-        }) { AppTitleBar = false };
+        }) { AppTitleBar = false, SwipeBack = SwipeBack.Left };
 
         Store.Save(choices);
 
@@ -67,6 +67,7 @@ public sealed class WindowSizeTests : IDisposable
         Assert.Equal(choices.Default, back.Default);
         Assert.Equal(choices.Remember, back.Remember);
         Assert.False(back.AppTitleBar);
+        Assert.Equal(SwipeBack.Left, back.SwipeBack);
         Assert.Equal(choices.Apps.OrderBy(a => a.Key), back.Apps.OrderBy(a => a.Key));
         Assert.False(File.Exists(Store.SettingsFile + ".tmp"));
     }
@@ -89,13 +90,13 @@ public sealed class WindowSizeTests : IDisposable
         });
 
         Assert.Equal(
-            "# set by hand\nwindow_owner=app\ndefault=tablet_portrait\nfuture_key=1\napp.org.example.new=large\nremember=no\nlast=yes\ntitlebar=app\n",
+            "# set by hand\nwindow_owner=app\ndefault=tablet_portrait\nfuture_key=1\napp.org.example.new=large\nremember=no\nlast=yes\ntitlebar=app\nswipe_back=off\n",
             File.ReadAllText(Store.SettingsFile));
 
         // A later change keeps them again.
         Store.SetApp("org.example.new", null);
         Assert.Equal(
-            "# set by hand\nwindow_owner=app\ndefault=tablet_portrait\nfuture_key=1\nremember=no\nlast=yes\ntitlebar=app\n",
+            "# set by hand\nwindow_owner=app\ndefault=tablet_portrait\nfuture_key=1\nremember=no\nlast=yes\ntitlebar=app\nswipe_back=off\n",
             File.ReadAllText(Store.SettingsFile));
     }
 
@@ -111,6 +112,28 @@ public sealed class WindowSizeTests : IDisposable
         Assert.True(c.Remember);
         Assert.True(c.AppTitleBar);
         Assert.Empty(c.Apps);
+    }
+
+    /// <summary>The touchpad swipe that goes back (ADR 0290): off by default, saved for sysd.</summary>
+    [Fact]
+    public void Settings_SwipeBack_IsSavedForSysd()
+    {
+        var vm = Settings();
+        Assert.Equal((int)SwipeBack.Off, vm.SwipeBackIndex);
+
+        vm.SwipeBackIndex = (int)SwipeBack.Right;
+        Assert.Contains("swipe_back=right\n", File.ReadAllText(Store.SettingsFile));
+        Assert.Equal((int)SwipeBack.Right, Settings().SwipeBackIndex);
+
+        // Other choices keep it, and a list without a selection changes nothing.
+        vm.RememberWindowSize = false;
+        vm.SwipeBackIndex = -1;
+        Assert.Equal(SwipeBack.Right, Store.Load().SwipeBack);
+
+        vm.SwipeBackIndex = (int)SwipeBack.Off;
+        Assert.Contains("swipe_back=off\n", File.ReadAllText(Store.SettingsFile));
+        WriteFile(Store.SettingsFile, "swipe_back=up\n");
+        Assert.Equal(SwipeBack.Off, Store.Load().SwipeBack);
     }
 
     /// <summary>
@@ -129,7 +152,7 @@ public sealed class WindowSizeTests : IDisposable
 
         vm.AppColoredTitleBar = false;
 
-        Assert.Equal("default=phone_portrait\nremember=yes\ntitlebar=windows\napp.com.example.game=large\n", File.ReadAllText(Store.SettingsFile));
+        Assert.Equal("default=phone_portrait\nremember=yes\ntitlebar=windows\nswipe_back=off\napp.com.example.game=large\n", File.ReadAllText(Store.SettingsFile));
         Assert.Contains(nameof(SettingsViewModel.AppColoredTitleBar), changed);
         Assert.False(vm.HasSaveError);
         Assert.False(Settings().AppColoredTitleBar);
@@ -160,7 +183,7 @@ public sealed class WindowSizeTests : IDisposable
         Store.SetApp("com.example.game", WindowSizePreset.PhoneLandscape);
         vm.RememberWindowSize = false;
 
-        Assert.Equal("default=large\nremember=no\ntitlebar=app\napp.com.example.game=phone_landscape\n", File.ReadAllText(Store.SettingsFile));
+        Assert.Equal("default=large\nremember=no\ntitlebar=app\nswipe_back=off\napp.com.example.game=phone_landscape\n", File.ReadAllText(Store.SettingsFile));
         Assert.Contains(nameof(SettingsViewModel.WindowSizeIndex), changed);
         Assert.Contains(nameof(SettingsViewModel.RememberWindowSize), changed);
         Assert.False(vm.HasSaveError);

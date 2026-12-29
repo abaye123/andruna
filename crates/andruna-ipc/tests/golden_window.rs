@@ -1,5 +1,5 @@
 //! Golden payloads of the window channel (`andruna_ipc::window`, ADR 0172),
-//! in `tests/golden/window-v3.txt`: one message per line, a name and the
+//! in `tests/golden/window-v4.txt`: one message per line, a name and the
 //! payload (header and body, without the length prefix) in hex. The test
 //! checks that the encoder produces exactly those bytes, that the decoder
 //! reads them back, and that every app message in the file passes
@@ -12,7 +12,7 @@ use andruna_ipc::window::{
     ActivitySpec, AndroidConfig, CHILD_INPUT_FOCUSABLE, CHILD_INPUT_TOUCH_MODAL,
     CHILD_INPUT_WATCH_OUTSIDE, Capture, ChromeText, Contact, Display, DragMotion, FromApp,
     ImeEvent, Joystick, Layout, LocationUse, Orientation, Placement, Point, Rect, Settings,
-    SizePreset, Space, Spec, Splash, SplashColors, StartingWindow, Step, ToApp,
+    SizePreset, Space, Spec, Splash, SplashColors, StartingWindow, Step, SwipeBack, ToApp,
 };
 
 pub fn spec() -> Spec {
@@ -65,6 +65,7 @@ pub fn spec() -> Spec {
         },
         settings: Settings {
             app_title_bar: true,
+            swipe_back: SwipeBack::Left,
         },
     }
 }
@@ -157,6 +158,7 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
             "to_app.settings",
             ToApp::Settings(Settings {
                 app_title_bar: false,
+                swipe_back: SwipeBack::Right,
             }),
         ),
         (
@@ -577,7 +579,7 @@ fn render() -> String {
 
 #[test]
 fn golden_window_payloads() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/window-v3.txt");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/window-v4.txt");
     let expected = render();
     if std::env::var_os("ANDRUNA_BLESS").is_some() {
         std::fs::write(&path, &expected).unwrap();

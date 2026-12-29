@@ -44,6 +44,7 @@ use andruna_compositor::config::{
 };
 use andruna_compositor::drive::{Contact, Point, Space, Step};
 use andruna_compositor::geom::{Rect, Size};
+use andruna_compositor::input::pointer::SwipeBack;
 use andruna_compositor::input::{ImeEvent, InputEvent};
 use andruna_compositor::producer::Connection;
 use andruna_compositor::sys::gfx::Image;
@@ -158,6 +159,16 @@ pub fn window_spec(s: &w::Spec) -> WindowSpec {
         },
         // Comes with `ToApp::Joystick` after the spec (ADR 0228).
         joystick: None,
+        swipe_back: swipe_back(s.settings.swipe_back),
+    }
+}
+
+/// Which way the touchpad's swipe goes back (ADR 0290).
+fn swipe_back(s: w::SwipeBack) -> SwipeBack {
+    match s {
+        w::SwipeBack::Off => SwipeBack::Off,
+        w::SwipeBack::Left => SwipeBack::Left,
+        w::SwipeBack::Right => SwipeBack::Right,
     }
 }
 
@@ -475,7 +486,10 @@ impl WindowHost {
             ToApp::SetTitle(t) => c.set_title(w, &t)?,
             ToApp::SetIcon(ico) => c.set_icon(w, &ico)?,
             ToApp::SetCaptionColor(rgb) => self.set_caption(|g| g.app = rgb)?,
-            ToApp::Settings(s) => self.set_caption(|g| g.settings = s)?,
+            ToApp::Settings(s) => {
+                self.set_caption(|g| g.settings = s)?;
+                c.set_swipe_back(w, swipe_back(s.swipe_back))?;
+            }
             ToApp::LocationUsed(u) => c.location_used(w, location_use(u))?,
             ToApp::Joystick(j) => c.set_joystick(w, j.as_ref().map(joystick))?,
             ToApp::Focus => {
@@ -816,6 +830,7 @@ mod tests {
             },
             settings: w::Settings {
                 app_title_bar: true,
+                swipe_back: w::SwipeBack::Left,
             },
         }
     }
@@ -875,11 +890,14 @@ mod tests {
             client_size: Some((640, 480)),
             settings: w::Settings {
                 app_title_bar: false,
+                swipe_back: w::SwipeBack::Off,
             },
             ..spec()
         };
         let ws = window_spec(&s);
         assert_eq!(ws.icon_bytes, None);
+        assert_eq!(ws.swipe_back, SwipeBack::Off);
+        assert_eq!(window_spec(&spec()).swipe_back, SwipeBack::Left);
         assert_eq!(ws.app_user_model_id, None);
         assert!(ws.splash.is_none());
         assert_eq!(ws.client_size, Some(Size::new(640, 480)));
