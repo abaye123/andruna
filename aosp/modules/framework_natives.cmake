@@ -151,6 +151,9 @@ if(EXISTS "${ANDRUNA_SYSTEM_ROOT}/lib64/libinput.so" AND EXISTS "${ANDRUNA_INPUT
     "android_view_KeyCharacterMap.cpp"    register_android_view_KeyCharacterMap
     "android_view_InputDevice.cpp"        register_android_view_InputDevice
     "android_view_VelocityTracker.cpp"    register_android_view_VelocityTracker
+    # Made from the window's input channel (getInputTransferToken); of
+    # libgui it takes only the header.
+    "android_window_InputTransferToken.cpp" register_android_window_InputTransferToken
     # android.app.NativeActivity and the android.view.InputQueue it hands
     # to native code (ADR 0113); the window from Andruna's view natives
     # (aosp/guest/jni/native_activity_surface.cpp).
@@ -348,6 +351,8 @@ if(_input_jni)
   # shadow nothing.
   set_source_files_properties("${_jni}/android_view_InputEventReceiver.cpp" PROPERTIES
     COMPILE_OPTIONS "-idirafter;${_fw}/libs/hwui;-idirafter;${_fnat}/libs/gui/include")
+  set_source_files_properties("${_jni}/android_window_InputTransferToken.cpp" PROPERTIES
+    COMPILE_OPTIONS "-idirafter;${_fnat}/libs/gui/include")
   # MotionEvent.transform reads an android.graphics.Matrix with
   # AMatrix_getContents, which is libhwui's (ADR 0076): renamed to the
   # loader's lazy copy (aosp/guest/graphics/input_jni_matrix.cpp), since

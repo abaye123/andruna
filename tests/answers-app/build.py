@@ -17,6 +17,10 @@ def main():
         "headless_build", os.path.join(HERE, "..", "headless-activity", "build.py"))
     b = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(b)
+    # android:nativeService is an attribute of API 37.
+    tools, android_jar = b.sdk()
+    platforms = os.path.dirname(os.path.dirname(android_jar))
+    b.sdk = lambda: (tools, os.path.join(platforms, "android-37.0", "android.jar"))
     b.build(os.path.join(HERE, "src"), os.path.join(HERE, "answers.apk"), "answers-app")
 
 
