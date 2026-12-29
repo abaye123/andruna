@@ -297,3 +297,28 @@ impl Drop for EventWatch {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window's channel may go before the watch on its event: the watch
+    /// has a handle of its own. Closing a handle the thread pool still waits
+    /// on ends the process with STATUS_INVALID_HANDLE when the pool next
+    /// builds its list of waits, so this makes it do so many times.
+    #[test]
+    fn an_event_may_go_before_its_watch() {
+        let me = crate::sys::win::current_thread_id();
+        for _ in 0..2000 {
+            let events: Vec<Event> = (0..4).map(|_| Event::create().unwrap()).collect();
+            let watches: Vec<EventWatch> = events
+                .iter()
+                .map(|e| EventWatch::new(e, me, 0x8000 + 0x56).unwrap())
+                .collect();
+            // A signal just before: the pool waits again after it.
+            events.iter().for_each(Event::set);
+            drop(events);
+            drop(watches);
+        }
+    }
+}
