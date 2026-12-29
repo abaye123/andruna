@@ -143,12 +143,6 @@ fn messages_reach_only_their_page_and_post_sends_its_body() {
     call(json!({"op": "post", "id": 1, "url": url}), &form);
     let o = v.wait("override", |e| e["ev"] == "override");
     assert_eq!(o["url"], format!("{}/landed", a.origin));
-    // The canceled navigation ends first: WebView2 drops one started before
-    // that (as it does for a GET).
-    v.seen.clear();
-    v.wait("the end of the canceled navigation", |e| {
-        e["ev"] == "historyList"
-    });
     v.send(json!({"op": "navigate", "id": 1, "url": o["url"]}));
     v.finished(&format!("{}/landed", a.origin));
     assert_eq!(a.seen("/landed")[0].method, "GET");

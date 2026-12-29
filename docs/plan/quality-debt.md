@@ -2633,6 +2633,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   and the isolated service `a.b.Service` of the main process have the same
   key, and the service is not started; Android keeps the two apart.
   (java/services Packages.java `isIsolated`)
+- **A refused page is still asked for** - WebView2 sends the request of a
+  navigation that is canceled at its start for `shouldOverrideUrlLoading`
+  (7 of 7 in a local test), so a page the app lets pass is requested twice
+  and one it takes itself once. Android asks the app first. Proper: the
+  decision before the request, for example with the request itself held
+  back. (crates/andruna-webview/src/ui.rs, `navigation_starting`)
 - **A hung browser stays while its app runs** - WebView2's processes that an
   ended process started are left alone as long as any process of the app
   runs, also when none of them uses them. Proper: ask who holds the data

@@ -28,7 +28,7 @@
 //! COM or Win32 call with arguments that live across the call.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -157,9 +157,17 @@ struct View {
     bounds: Bounds,
     settings: Settings,
     ask_override: bool,
-    /// The next navigation was started by the app (loadUrl and the like):
-    /// not offered to `shouldOverrideUrlLoading`.
-    own_next: bool,
+    /// The browser URLs of navigations the app started (loadUrl and the
+    /// like) that have not begun yet, oldest first: not offered to
+    /// `shouldOverrideUrlLoading` ([`take_own`]).
+    own: VecDeque<String>,
+    /// WebView2's id of a navigation refused at its start to ask
+    /// `shouldOverrideUrlLoading`, until its completion. WebView2 drops a
+    /// navigation started in between without any event, and the app's
+    /// answer is usually faster.
+    refused: Option<u64>,
+    /// What the app loads meanwhile, for after that completion.
+    after_refused: Vec<(Command, Vec<u8>)>,
     /// Documents of `loadDataWithBaseURL`, by browser URL.
     docs: HashMap<String, (String, Vec<u8>)>,
     /// Script ids of JavaScript interfaces, by object name.
@@ -200,6 +208,11 @@ struct View {
 
 /// The timer of a held navigation error (see `View::held`).
 const HELD_TIMER: usize = 1;
+/// The timer of a refused navigation (see `View::refused`).
+const REFUSED_TIMER: usize = 2;
+/// How long the app's loads wait for a refused navigation's completion,
+/// should WebView2 not report it.
+const REFUSED_MS: u32 = 2000;
 /// How long an aborted navigation's error waits for its download.
 const HELD_MS: u32 = 1000;
 
@@ -425,6 +438,16 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 with_ui(|ui| ui.views.iter().find(|(_, v)| v.hwnd == h).map(|(i, _)| *i)).flatten();
             if let Some(id) = id {
                 flush_held(id);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == REFUSED_TIMER => {
+            // SAFETY: stops this window's own timer.
+            let _ = unsafe { KillTimer(Some(h), REFUSED_TIMER) };
+            let id =
+                with_ui(|ui| ui.views.iter().find(|(_, v)| v.hwnd == h).map(|(i, _)| *i)).flatten();
+            if let Some(id) = id {
+                refused_ended(id);
             }
             LRESULT(0)
         }
@@ -848,7 +871,9 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
                 bounds,
                 settings,
                 ask_override: false,
-                own_next: false,
+                own: VecDeque::new(),
+                refused: None,
+                after_refused: Vec::new(),
                 docs: HashMap::new(),
                 interfaces: HashMap::new(),
                 queued: Vec::new(),
@@ -1339,7 +1364,53 @@ fn interface_script(name: &str, methods: &[String]) -> String {
     )
 }
 
+/// Whether the command starts a navigation.
+fn navigates(c: &Command) -> bool {
+    matches!(
+        c,
+        Command::Load { .. }
+            | Command::Post { .. }
+            | Command::LoadData { .. }
+            | Command::Navigate { .. }
+            | Command::Back { .. }
+            | Command::Forward { .. }
+            | Command::Reload { .. }
+    )
+}
+
+/// The refused navigation ended: what the app loads instead starts now.
+fn refused_ended(id: u32) {
+    let next = with_ui(|ui| {
+        let v = ui.views.get_mut(&id)?;
+        v.refused.take()?;
+        // SAFETY: stops this view's own timer.
+        let _ = unsafe { KillTimer(Some(v.hwnd), REFUSED_TIMER) };
+        Some(std::mem::take(&mut v.after_refused))
+    })
+    .flatten()
+    .unwrap_or_default();
+    for (c, data) in next {
+        view_command(id, c, data);
+    }
+}
+
 fn view_command(id: u32, c: Command, data: Vec<u8>) {
+    if navigates(&c) {
+        let wait = with_ui(|ui| {
+            ui.views
+                .get(&id)
+                .is_some_and(|v| v.refused.is_some() && v.webview.is_some())
+        })
+        .unwrap_or(false);
+        if wait {
+            with_ui(|ui| {
+                if let Some(v) = ui.views.get_mut(&id) {
+                    v.after_refused.push((c, data));
+                }
+            });
+            return;
+        }
+    }
     let Some((hwnd, controller, wv)) = with_ui(|ui| {
         ui.views
             .get(&id)
@@ -1393,8 +1464,8 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                 url: u, headers, ..
             } => {
                 progress::report(Progress::Requested);
-                set_own(id);
                 let target = url::to_browser(&u);
+                set_own(id, &target);
                 if headers.is_empty() {
                     if let Err(e) = wv.Navigate(&hs(&target)) {
                         navigation_failed(id, &u, &e.to_string());
@@ -1405,7 +1476,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
             }
             Command::Post { url: u, .. } => {
                 progress::report(Progress::Requested);
-                set_own(id);
+                set_own(id, &u);
                 let headers = [(
                     "Content-Type".to_string(),
                     "application/x-www-form-urlencoded".to_string(),
@@ -1416,13 +1487,20 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
             | Command::PortMessage { .. }
             | Command::PortClose { .. }) => messages::command(id, &wv, c, data),
             Command::Navigate { url: u, .. } => {
-                set_own(id);
-                let _ = wv.Navigate(&hs(&url::to_browser(&u)));
+                let target = url::to_browser(&u);
+                set_own(id, &target);
+                let _ = wv.Navigate(&hs(&target));
             }
             Command::LoadData { base_url, mime, .. } => {
                 let base =
                     base_url.filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case("about:blank"));
-                set_own(id);
+                set_own(
+                    id,
+                    base.as_deref()
+                        .map(url::to_browser)
+                        .as_deref()
+                        .unwrap_or(""),
+                );
                 match base {
                     None => {
                         let text = String::from_utf8_lossy(&data);
@@ -1490,6 +1568,11 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                 let _ = wv.Reload();
             }
             Command::Stop { .. } => {
+                with_ui(|ui| {
+                    if let Some(v) = ui.views.get_mut(&id) {
+                        v.after_refused.clear();
+                    }
+                });
                 let _ = wv.Stop();
             }
             Command::Override { ask, .. } => {
@@ -1639,6 +1722,8 @@ fn load_request(
 }
 
 fn navigation_failed(id: u32, app_url: &str, why: &str) {
+    // It never begins.
+    with_ui(|ui| ui.views.get_mut(&id).and_then(|v| v.own.pop_back()));
     progress::report(Progress::NotLoaded(0));
     emit(
         "error",
@@ -1646,12 +1731,31 @@ fn navigation_failed(id: u32, app_url: &str, why: &str) {
     );
 }
 
-fn set_own(id: u32) {
+/// The app starts a navigation to `url` (empty: a document of its own).
+fn set_own(id: u32, url: &str) {
     with_ui(|ui| {
         if let Some(v) = ui.views.get_mut(&id) {
-            v.own_next = true;
+            v.own.push_back(url.to_string());
         }
     });
+}
+
+/// Whether the navigation that begins is one the app started, which it then
+/// takes off the list, with those before it that never began. (WebView2
+/// calls the app's navigations user initiated, so that tells nothing.)
+fn take_own(own: &mut VecDeque<String>, url: &str, redirect: bool) -> bool {
+    if redirect {
+        return false;
+    }
+    let same = |o: &String| o.trim_end_matches('/') == url.trim_end_matches('/');
+    match own.iter().position(same) {
+        Some(i) => {
+            own.drain(..=i);
+            true
+        }
+        // The browser writes some URLs in another way.
+        None => own.pop_front().is_some(),
+    }
 }
 
 fn percent_encode(b: &[u8]) -> String {
@@ -1700,7 +1804,13 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
         wv.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |s, a| {
                 if let (Some(s), Some(a)) = (s, a) {
+                    let mut nav_id = 0u64;
+                    let _ = a.NavigationId(&mut nav_id);
                     navigation_completed(id, &s, &a);
+                    let refused = with_ui(|ui| ui.views.get(&id).and_then(|v| v.refused));
+                    if refused.flatten() == Some(nav_id) {
+                        refused_ended(id);
+                    }
                 }
                 Ok(())
             })),
@@ -1912,7 +2022,7 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
     };
     let ask = with_ui(|ui| {
         let v = ui.views.get_mut(&id)?;
-        let own = std::mem::take(&mut v.own_next) && !redirect.as_bool();
+        let own = take_own(&mut v.own, &browser_url, redirect.as_bool());
         Some(
             v.ask_override
                 && !own
@@ -1929,6 +2039,13 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
         // `navigate` when the WebView should load it after all.
         // SAFETY: a setter on the event's arguments.
         let _ = unsafe { a.SetCancel(true) };
+        with_ui(|ui| {
+            if let Some(v) = ui.views.get_mut(&id) {
+                v.refused = Some(nav_id);
+                // SAFETY: a timer of this view's own window.
+                unsafe { SetTimer(Some(v.hwnd), REFUSED_TIMER, REFUSED_MS, None) };
+            }
+        });
         emit(
             "override",
             json!({"id": id, "url": app_url, "redirect": redirect.as_bool(),
@@ -2003,6 +2120,12 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
     })
     .flatten()
     .unwrap_or_default();
+    let refused = with_ui(|ui| ui.views.get(&id).and_then(|v| v.refused)).flatten();
+    if refused == Some(nav_id) {
+        // The app was asked about it and it was canceled for that: neither
+        // an error nor the end of a page.
+        return;
+    }
     if http >= 400 || ok.as_bool() {
         progress::report(Progress::Loaded(http));
     }
@@ -2041,8 +2164,13 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
         if status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED {
             // Also how a navigation that became a download ends, before
             // DownloadStarting: held until it comes or the timer ends.
+            // And how one ends that the app replaced with its next load,
+            // which is no error.
             let held = with_ui(|ui| {
                 let v = ui.views.get_mut(&id)?;
+                if !v.own.is_empty() {
+                    return Some(());
+                }
                 v.held = Some((app_url.clone(), status.0));
                 // SAFETY: a timer of this view's own window.
                 unsafe { SetTimer(Some(v.hwnd), HELD_TIMER, HELD_MS, None) };
@@ -2789,6 +2917,29 @@ fn history_list(id: u32, answer: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_apps_own_loads_are_told_from_the_pages() {
+        let mut own = VecDeque::new();
+        assert!(!take_own(&mut own, "https://a/1", false));
+        // Two loads in a row are both the app's; what follows is the page's.
+        own.extend(["https://a/1".to_string(), "https://a/2".to_string()]);
+        assert!(take_own(&mut own, "https://a/1", false));
+        assert!(take_own(&mut own, "https://a/2", false));
+        assert!(!take_own(&mut own, "https://a/2", false));
+        // The first never began.
+        own.extend(["https://a/1".to_string(), "https://a".to_string()]);
+        assert!(take_own(&mut own, "https://a/", false));
+        assert!(own.is_empty());
+        // A redirect uses none up.
+        own.push_back("https://a/1".to_string());
+        assert!(!take_own(&mut own, "https://a/x", true));
+        assert!(take_own(&mut own, "https://a/1", false));
+        // A document of the app's own, and a URL written in another way.
+        own.extend([String::new(), "HTTPS://A/%7e".to_string()]);
+        assert!(take_own(&mut own, "data:text/html,x", false));
+        assert!(take_own(&mut own, "https://a/~", false));
+    }
 
     #[test]
     fn only_the_pages_own_process_takes_the_page_with_it() {
