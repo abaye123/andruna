@@ -1516,6 +1516,32 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         });
     }
 
+    /**
+     * Andruna freezes no process: a cached one ends when Windows needs its
+     * memory. The answers are those of a device without the freezer.
+     * BinderProxy, in this process too, asks for it to be off while it
+     * counts its proxies.
+     */
+    @Override
+    public boolean isAppFreezerSupported() {
+        return false;
+    }
+
+    @Override
+    public boolean isAppFreezerEnabled() {
+        return false;
+    }
+
+    /** False: nothing changed. As on Android, for the system only. */
+    @Override
+    public boolean enableAppFreezer(boolean enable) {
+        int uid = Binder.getCallingUid();
+        if (uid != android.os.Process.SYSTEM_UID) {
+            throw new SecurityException("Caller uid " + uid + " cannot set freezer state ");
+        }
+        return false;
+    }
+
     @Override
     public void publishService(IBinder token, IBinder bindToken, IBinder service) {
         if (mAppServices != null) {
