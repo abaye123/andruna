@@ -4,9 +4,13 @@
 //! may take long to open. Fake devices: the browser is started with them in
 //! a process made for it.
 
-use std::process::Command as Process;
+use std::io::Read;
+use std::os::windows::io::AsHandle;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
+use andruna_sysd::Layout;
+use andruna_sysd::appcontainer::{self, Capability, Launch, Salt};
 use andruna_webview::host::{InUse, set_in_use};
 use andruna_webview::proto::{Bounds, Command, Settings};
 use andruna_webview::{Config, Host, Parent, configure};
@@ -115,7 +119,7 @@ fn used(camera: bool) {
 fn with_fake_devices() {
     let root = std::env::var_os(ROOT).expect("started by the other test");
     assert!(configure(Config {
-        user_data: std::path::Path::new(&root).join("app_webview"),
+        user_data: Path::new(&root).join("app_webview"),
         suffixes: true,
         parent: Parent::None,
         proxy: Default::default(),
@@ -159,26 +163,68 @@ fn with_fake_devices() {
 
 #[test]
 fn captures_end_in_the_browser_after_a_crashed_one() {
-    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("webview-left-{}", std::process::id()));
+    let root =
+        Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("webview-left-{}", std::process::id()));
     // An earlier run may have had this process id.
     let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    let out = Process::new(std::env::current_exe().unwrap())
-        .args(["--exact", "with_fake_devices", "--ignored", "--nocapture"])
-        .env(ROOT, &root)
-        .env(
-            "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-            "--use-fake-device-for-media-stream",
-        )
-        .output()
-        .unwrap();
+    let install = root.join("install");
+    std::fs::create_dir_all(&install).unwrap();
+    let this = std::env::current_exe().unwrap();
+    let exe = install.join("left.exe");
+    std::fs::copy(&this, &exe).unwrap();
+    // The GNU builds open the loader beside the program (build.rs puts it
+    // beside the probe).
+    let loader =
+        Path::new(env!("CARGO_BIN_EXE_andruna-webview-probe")).with_file_name("WebView2Loader.dll");
+    if loader.is_file() {
+        std::fs::copy(&loader, install.join("WebView2Loader.dll")).unwrap();
+    }
+    appcontainer::grant_runtime(&install).unwrap();
+    let layout = Layout::new(root.clone());
+    let name = format!("org.andruna.test.webview.left.p{}", std::process::id());
+    let salt = Salt::generate().unwrap();
+    let sandbox = appcontainer::install(&layout, &name, &salt).unwrap();
+    let data = appcontainer::data_dir(&layout, &name);
+    let temp = data.join("tmp");
+    std::fs::create_dir_all(&temp).unwrap();
+
+    // In a container, as an app's process: WebView2 does not take the
+    // arguments of the environment from an elevated process, which the
+    // tests are on the CI runners.
+    let mut env = appcontainer::container_environment(&temp);
+    env.push(format!("{ROOT}={}", data.display()));
+    env.push("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--use-fake-device-for-media-stream".into());
+    let args = ["--exact", "with_fake_devices", "--ignored", "--nocapture"].map(String::from);
+    let (mut out_r, out_w) = std::io::pipe().unwrap();
+    let process = appcontainer::launch(&Launch {
+        sandbox: &sandbox,
+        capabilities: &[Capability::Runtime],
+        exe: &exe,
+        args: &args,
+        stdio: [None, Some(out_w.as_handle()), Some(out_w.as_handle())],
+        inherit: &[],
+        job: None,
+        environment: Some(&env),
+        handle_env: None,
+        current_dir: Some(&data),
+        suspended: false,
+        less_privileged: None,
+    })
+    .unwrap();
+    drop(out_w);
+    let reader = std::thread::spawn(move || {
+        let mut log = Vec::new();
+        let _ = out_r.read_to_end(&mut log);
+        String::from_utf8_lossy(&log).into_owned()
+    });
+    let code = process.wait(Duration::from_secs(300)).unwrap();
+    if code.is_none() {
+        process.kill();
+    }
+    let log = reader.join().unwrap();
+    let _ = appcontainer::uninstall(&layout, &name, &salt);
     let _ = std::fs::remove_dir_all(&root);
-    let log = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "{}{log}",
-        String::from_utf8_lossy(&out.stdout)
-    );
+    assert_eq!(code, Some(0), "none: still running after 300 s\n{log}");
+    assert!(log.contains("1 passed"), "the test did not run: {log}");
     println!("{log}");
 }
