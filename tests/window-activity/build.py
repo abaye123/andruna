@@ -11,6 +11,8 @@ declares the size and layout configChanges: onConfigurationChanged),
 window_dialog.apk (org.andruna.window.dialog, which shows an AlertDialog
 over the activity after its first draw), window_software.apk
 (org.andruna.window.software: the activity in a window drawn on the CPU),
+window_handover.apk (org.andruna.window.handover: a CPU-drawn activity
+and two drawn by HWUI in turn in one task window),
 window_surfaces.apk (org.andruna.window.surfaces: SurfacesActivity, a
 SurfaceView drawn with lockCanvas and a software layer), window_gl.apk
 (org.andruna.window.gl: the same with a GLSurfaceView),
@@ -68,6 +70,7 @@ def main():
                           ("AndroidManifest-configchanges.xml", "window_cc.apk"),
                           ("AndroidManifest-dialog.xml", "window_dialog.apk"),
                           ("AndroidManifest-software.xml", "window_software.apk"),
+                          ("AndroidManifest-handover.xml", "window_handover.apk"),
                           ("AndroidManifest-surfaces.xml", "window_surfaces.apk"),
                           ("AndroidManifest-gl.xml", "window_gl.apk"),
                           ("AndroidManifest-software-gl.xml", "window_software_gl.apk"),
