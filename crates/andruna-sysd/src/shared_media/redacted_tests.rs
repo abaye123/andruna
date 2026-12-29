@@ -261,7 +261,7 @@ fn measure() {
         .concat(),
     )
     .unwrap();
-    let block: Vec<u8> = (0..1 << 20).map(|i: u32| (i * 31 >> 3) as u8).collect();
+    let block: Vec<u8> = (0..1 << 20).map(|i: u32| ((i * 31) >> 3) as u8).collect();
     for _ in 0..mib {
         f.write_all(&block).unwrap();
     }

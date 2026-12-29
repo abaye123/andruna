@@ -398,9 +398,13 @@ impl Share {
         Reply::Done
     }
 
-    /// Deletes the files of a share that did not happen, now or later.
+    /// Deletes the files of a share that did not happen: at once, also those
+    /// still open where Windows lets them go, and the others later.
     fn discard(&self, state: &mut State, dir: PathBuf) {
-        if let Err(dir) = self.delete(&dir) {
+        if let Err(e) = std::fs::remove_dir_all(&dir)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            warn!("share_files_not_deleted", dir = dir.display(), error = e);
             let bytes = size_of(&dir);
             state.given.insert(
                 0,

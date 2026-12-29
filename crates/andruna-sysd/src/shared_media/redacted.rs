@@ -99,7 +99,11 @@ enum Made {
     Itself,
     Located,
     /// The handle keeps the copy; each reader gets one of its own.
-    Copy(PathBuf, File, u64),
+    Copy(
+        PathBuf,
+        #[expect(dead_code, reason = "the copy goes when it is closed")] File,
+        u64,
+    ),
     Failed(io::ErrorKind, String),
 }
 

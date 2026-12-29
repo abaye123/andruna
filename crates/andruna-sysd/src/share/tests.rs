@@ -259,11 +259,14 @@ fn files_in_use_stay_and_count() {
     // They have their room, so the next may have the rest.
     let (f, most) = s.write(&c, 4, "a.bin", "").unwrap();
     assert_eq!(most, 250 - 180);
-    // The writer of an abandoned one has it still.
+    // One that did not happen, and cannot be deleted yet, goes later too.
+    drop(f);
+    let mut o = OpenOptions::new();
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, 1);
+    let scanner = o.read(true).open(of(4).join("a.bin")).unwrap();
     s.abandon(&c, 4);
     assert!(of(4).exists());
-    drop(f);
-    drop((first, second));
+    drop((first, second, scanner));
     assert!(send(&s, &c, 5, 100));
     assert_eq!(bytes(&dir), 190);
     assert!(!of(1).exists() && !of(2).exists() && !of(4).exists());
