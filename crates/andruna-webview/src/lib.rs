@@ -25,6 +25,7 @@
 //! - [`host`]: the queues and the process's [`host::Host`].
 //! - [`body`]: response bodies streamed from the Java side.
 //! - [`ui`]: the WebView2 thread.
+//! - [`start_wait`]: browser processes that hang as they start.
 
 /// An (unsafe) function pointer type with the guest convention.
 #[cfg(target_arch = "x86_64")]
@@ -58,6 +59,7 @@ mod loader;
 mod pdf;
 pub mod progress;
 pub mod proto;
+pub mod start_wait;
 mod ui;
 pub mod url;
 
