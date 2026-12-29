@@ -15,7 +15,8 @@ use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use andruna_ipc::ProxyMode;
+use andruna_ipc::{ProxyKind, ProxyMode};
+use andruna_sysd::app_network::{Chosen, Password};
 use andruna_sysd::network::{Adapter, Level, Link, Signal, Snapshot, Source, Transport};
 
 mod common;
@@ -186,11 +187,14 @@ fn an_app_has_the_proxy_and_the_adapter_the_user_chose() {
     let own = |package: &str, port| {
         n.set_proxy(
             package,
-            ProxyMode::Own,
-            "127.0.0.1",
-            port,
-            "me",
-            &andruna_sysd::app_network::Password::Set("s3cret".into()),
+            &Chosen {
+                mode: ProxyMode::Own,
+                kind: ProxyKind::Http,
+                host: "127.0.0.1",
+                port,
+                user: "me",
+                password: Password::Set("s3cret".into()),
+            },
         )
         .unwrap();
         sup.app_network_changed(package);
@@ -227,15 +231,7 @@ fn an_app_has_the_proxy_and_the_adapter_the_user_chose() {
     own(APP, dead);
     app.comes_to(&[&p, "http=failed"]);
     // None.
-    n.set_proxy(
-        APP,
-        ProxyMode::None,
-        "",
-        0,
-        "",
-        &andruna_sysd::app_network::Password::Keep,
-    )
-    .unwrap();
+    n.set_proxy(APP, &Chosen::plain(ProxyMode::None)).unwrap();
     sup.app_network_changed(APP);
     app.comes_to(&["proxy=none", "link=none", "property=null", "told=none"]);
 

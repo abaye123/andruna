@@ -43,6 +43,7 @@ mod resume;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -553,8 +554,15 @@ pub type LocalNetwork = Box<dyn Fn(&str) -> bool + Send + Sync>;
 /// asked. Only for the question; what is connected to is checked again
 /// ([`Via::checked`]), so a name that does not resolve, or does so
 /// otherwise a moment later, reaches no device.
-fn is_local_host(url: &Url) -> bool {
+///
+/// A name that only the app's proxy looks up is not looked up here for it.
+fn is_local_host(url: &Url, via: &Via) -> bool {
     let host = url.host.trim_start_matches('[').trim_end_matches(']');
+    if matches!(via, Via::Way(w) if w.names_there()) {
+        return host
+            .parse()
+            .is_ok_and(|ip| local::is_local(&SocketAddr::new(ip, url.port)));
+    }
     crate::app_proxy::addresses(host, url.port).is_ok_and(|l| l.iter().any(local::is_local))
 }
 
@@ -1351,10 +1359,6 @@ impl Downloads {
                 warn!("download_refused", id = job.request.id, reason = why);
                 Err(Ended::Failed(status::HTTP_DATA_ERROR))
             };
-            let local = is_local_host(&url);
-            if local && !(self.local_network)(&job.caller.package) {
-                return refused("the local network");
-            }
             let via = match (self.way)(&job.caller.package) {
                 Ok(v) => v,
                 Err(e) => {
@@ -1362,6 +1366,10 @@ impl Downloads {
                     return Err(Ended::Failed(status::HTTP_DATA_ERROR));
                 }
             };
+            let local = is_local_host(&url, &via);
+            if local && !(self.local_network)(&job.caller.package) {
+                return refused("the local network");
+            }
             let get = |proxy| http::get(&url, &job.request.headers, resume, proxy);
             let sent = match (via.checked(local), &via) {
                 (Some(w), _) => crate::app_proxy::bridge(w)

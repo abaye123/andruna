@@ -57,7 +57,7 @@ pub use links::{AppLink, LinkApp, LinkState, SiteLink, SiteState};
 pub use location::{
     LocationUses, MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation,
 };
-pub use network::{AdapterInfo, AppNetworkState, ProxyMode};
+pub use network::{AdapterInfo, AppNetworkState, ProxyKind, ProxyMode};
 pub use passwords::{PasswordApp, PasswordOwner, PasswordsRequest, PasswordsResponse, SavedSignIn};
 pub use permissions::{PermissionSetting, PermissionState};
 pub use running::{RunState, RunningApp};
@@ -567,6 +567,7 @@ pub enum Request {
         port: u16,
         user: String,
         password: Option<crate::account::Secret>,
+        kind: ProxyKind,
     },
     /// Sets the package's adapter; an empty `id` is Windows' choice.
     SetAppAdapter {
@@ -1532,6 +1533,7 @@ impl Request {
                 port,
                 user,
                 password,
+                kind: speaks,
             } => {
                 let mut w = Writer::new(kind::SET_APP_PROXY, id);
                 w.str(package);
@@ -1543,6 +1545,7 @@ impl Request {
                 if let Some(p) = password {
                     w.str(&String::from_utf8_lossy(p.expose()));
                 }
+                w.u8(speaks.to_u8());
                 w
             }
             Self::SetAppAdapter {
@@ -1738,6 +1741,7 @@ impl Request {
                 } else {
                     None
                 },
+                kind: ProxyKind::read_last(&mut r)?,
             },
             kind::SET_APP_ADAPTER => Self::SetAppAdapter {
                 package: r.str()?,

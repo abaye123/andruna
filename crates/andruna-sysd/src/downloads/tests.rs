@@ -1397,6 +1397,7 @@ fn a_download_takes_the_app_s_own_way() {
         Answer::Redirect("http://site.invalid/last".into())
     });
     let own = Own {
+        kind: crate::app_network::Kind::Http,
         host: "127.0.0.1".into(),
         port,
         login: Some(("me".into(), "s3cret".into())),
