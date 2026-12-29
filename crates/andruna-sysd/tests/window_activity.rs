@@ -54,6 +54,9 @@ const TOP_BAR_DP: u32 = 24;
 /// MainActivity.BACKGROUND_CONFIGURED: set by onConfigurationChanged.
 const BACKGROUND_CONFIGURED: (u8, u8, u8) = (0x00, 0x69, 0x5C);
 const PACKAGE_SOFTWARE: &str = "org.andruna.window.software";
+const PACKAGE_HANDOVER: &str = "org.andruna.window.handover";
+/// The last of HandoverActivity.COLORS.
+const HANDOVER_LAST: (u8, u8, u8) = (0x2E, 0x7D, 0x32);
 const PACKAGE_SURFACES: &str = "org.andruna.window.surfaces";
 const PACKAGE_GL: &str = "org.andruna.window.gl";
 const PACKAGE_SOFTWARE_GL: &str = "org.andruna.window.softwaregl";
@@ -988,6 +991,24 @@ fn an_activity_draws_into_its_task_window() {
         ms(t_software.elapsed())
     );
     let _ = window_software;
+
+    // Activities in turn in one task window, the first drawn on the CPU:
+    // the last one's renderer gets the surface the first one drew into.
+    let (_, shot) = start_and_wait(
+        &supervisor,
+        &store,
+        "window_handover.apk",
+        PACKAGE_HANDOVER,
+        &root,
+        |shot| {
+            near(
+                rgb(shot, shot.width / 2, shot.height / 2),
+                HANDOVER_LAST,
+                12,
+            )
+        },
+    );
+    write_png(&root.join("handover.png"), &shot);
 
     // Surfaces beside the window's (ADR 0120): a GLSurfaceView and a
     // SurfaceView drawn with lockCanvas get child surfaces below the

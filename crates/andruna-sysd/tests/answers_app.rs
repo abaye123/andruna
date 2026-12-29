@@ -68,6 +68,22 @@ const ANSWERS: &[(&str, &str)] = &[
     ("user in the foreground", "true"),
     ("administrator", "true"),
     ("user running", "true"),
+    // SurfaceFlinger's rates and the framework's velocity mapping.
+    ("suggested frame rates", "60.0 90.0"),
+    ("frame rates of velocities", "3"),
+    ("input transfer token", "true"),
+    ("a provider not created yet", "own"),
+    ("bind a native service", "false"),
+    ("start a native service", "null"),
+    ("bind an isolated service", "true"),
+    ("turn the freezer off", "SecurityException"),
+    ("schedule a triggered job", "1"),
+    ("runs without a change", "0"),
+    ("runs after a change", "1"),
+    (
+        "told",
+        "content://org.andruna.answers.first/items/7 org.andruna.answers.first",
+    ),
 ];
 
 fn framework_missing(what: &str) {

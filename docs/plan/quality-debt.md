@@ -619,6 +619,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   a pin request asks the user and makes a Start menu shortcut to
   `--shortcut <id>`; share targets in the share sheet (ADR 0229); Android's
   limit per activity. (ShortcutService, ManifestShortcuts)
+- **Native services** - a service with `android:nativeService` (API 37, an
+  isolated process without the Android Runtime whose code is in a library)
+  is not run: `bindService` answers false and `startService` null, as for a
+  service that is not there, so that an app takes its other way (browsers
+  have a service with a class beside it). Proper: a process that loads the
+  library and calls its `ANativeService_onCreate`, with ANativeService in
+  libandroid.so. (NativeServices, ActivityManagerService.resolveService)
 - **Jobs** - `jobscheduler` starts an app's process for a ready job
   (`start-process <package> job`), persists jobs with `isPersisted`
   (jobs.bin in the system server's data), and decides charging and
@@ -626,7 +633,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   data volume's free space; but power and storage are looked at again
   only every 60 s while a job waits on them (no change callback),
   device idle is always unmet (jobs with it wait for their deadline), and
-  content-trigger and user-initiated jobs are not supported. Proper:
+  user-initiated jobs are not supported. Proper:
   change notifications for power and storage, Windows' idle state. The
   network constraint follows Windows' changes (ADR 0188).
   (JobSchedulerService, p3-app-sweep-headless)

@@ -17,11 +17,18 @@
 //! ```c
 //! int andruna_window_lock(ANativeWindow *w, ANativeWindow_Buffer *out, ARect *in_out_dirty);
 //! int andruna_window_unlock_and_post(ANativeWindow *w);
+//! void andruna_window_disconnect_cpu(ANativeWindow *w);
 //! ```
 //!
 //! A window drawn through EGL has its own swap chain on the same handle;
 //! locking it fails (`-EINVAL`), as Android refuses a CPU connection to a
-//! queue EGL is connected to. A window that is not one of andruna-gles'
+//! queue EGL is connected to. The other way around as well: a window drawn
+//! by the CPU gets no EGL surface until `andruna_window_disconnect_cpu`,
+//! which is called when its buffer queue ends. On Android every window has a
+//! queue of its own and the CPU's connection ends with it; here the windows
+//! of an app's activities take turns on the task window's one surface.
+//!
+//! A window that is not one of andruna-gles'
 //! (a libgui Surface on a buffer queue) fails with `-ENODEV`: its caller
 //! locks it through the queue.
 
@@ -94,6 +101,8 @@ struct CpuBuffer {
     /// The rows bottom-up, for the upload.
     upload: Vec<u8>,
     locked: bool,
+    /// Its queue ended while it was locked: it goes when it is unlocked.
+    ended: bool,
 }
 
 // SAFETY: the device is created without the single-threaded flag, so it
@@ -234,6 +243,7 @@ pub fn lock(win: usize) -> Result<GuestBuffer, i32> {
                 pixels: vec![0; n * bytes_per_pixel(format) as usize],
                 upload: vec![0; n * 4],
                 locked: false,
+                ended: false,
             },
         );
     }
@@ -261,6 +271,11 @@ pub fn unlock_and_post(win: usize) -> Result<(), i32> {
         return Err(-EINVAL);
     }
     b.locked = false;
+    if b.ended {
+        // As a post to an abandoned queue.
+        g.as_mut().and_then(|m| m.remove(&win));
+        return Err(-ENODEV);
+    }
     let row = (b.width * 4) as usize;
     let src_row = (b.width * bytes_per_pixel(b.format)) as usize;
     for (dst, src) in b
@@ -343,6 +358,20 @@ pub fn guest_lock(win: usize, out: usize, dirty: usize) -> i32 {
     }
 }
 
+/// The CPU producer of window `win` is done: its buffer and swap chain go,
+/// so that another producer (EGL, Vulkan) can have the window. A buffer that
+/// is locked is still being drawn into and goes when it is unlocked.
+pub fn disconnect(win: usize) {
+    let mut g = BUFFERS.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(map) = g.as_mut() else { return };
+    match map.get_mut(&win) {
+        Some(b) if b.locked => b.ended = true,
+        _ => {
+            map.remove(&win);
+        }
+    }
+}
+
 /// Forgets a window's CPU buffer (the window is gone).
 pub fn forget(win: usize) {
     let removed = BUFFERS
@@ -368,6 +397,12 @@ gfn! {
     }
 }
 
+gfn! {
+    unsafe fn window_disconnect_cpu(win: usize) -> () {
+        crate::guard((), || disconnect(win))
+    }
+}
+
 /// The guest functions, by name.
 pub fn symbols() -> Vec<(&'static str, usize)> {
     vec![
@@ -376,6 +411,10 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
             "andruna_window_unlock_and_post",
             window_unlock_and_post as usize,
         ),
+        (
+            "andruna_window_disconnect_cpu",
+            window_disconnect_cpu as usize,
+        ),
     ]
 }
 
@@ -383,6 +422,20 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
 mod tests {
     use super::*;
     use crate::harness::HarnessWindow;
+
+    #[test]
+    fn a_locked_buffer_outlives_its_queue_until_it_is_unlocked() {
+        let win = crate::native_window::create(HarnessWindow::headless(16, 16).unwrap()) as usize;
+        let b = lock(win).expect("lock");
+        disconnect(win);
+        // SAFETY: the locked buffer: 16 x 16 RGBA pixels, still there.
+        unsafe { std::slice::from_raw_parts_mut(b.bits as *mut u8, 16 * 16 * 4) }.fill(1);
+        assert_eq!(lock(win), Err(-EINVAL), "still locked");
+        assert_eq!(unlock_and_post(win), Err(-ENODEV));
+        lock(win).expect("a new buffer");
+        unlock_and_post(win).expect("post");
+        crate::native_window::release(win);
+    }
 
     #[test]
     fn locks_draws_and_posts_a_headless_window() {

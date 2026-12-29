@@ -131,8 +131,12 @@ final class Providers {
             }
             if (caller != null && ProviderPlace.runsIn(home, pi.multiprocess, caller.key)) {
                 // The caller makes the instance itself: its own process has
-                // not installed it yet, or each process has one.
-                return new ContentProviderHolder(pi);
+                // not installed it yet, or each process has one. Without
+                // mLocal, ActivityThread.acquireProvider waits its 20 s for
+                // another process to publish it and then finds none.
+                ContentProviderHolder own = new ContentProviderHolder(pi);
+                own.mLocal = true;
+                return own;
             }
             if (p != null) {
                 return p.holder;

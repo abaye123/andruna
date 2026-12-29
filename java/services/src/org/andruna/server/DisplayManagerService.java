@@ -104,6 +104,10 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
         return mControl.displayFor(run != null ? run.key : null);
     }
 
+    /** RefreshRateSelector's rates for the frame rate categories. */
+    private static final float NORMAL_FRAME_RATE = 60f;
+    private static final float HIGH_FRAME_RATE = 90f;
+
     /** The display's DisplayInfo. */
     public static DisplayInfo info(Control.DisplaySpec s) {
         DisplayInfo d = new DisplayInfo();
@@ -134,6 +138,16 @@ public final class DisplayManagerService extends UnsupportedIDisplayManager
         d.userPreferredModeId = 1;
         d.supportedModes = new Display.Mode[] {mode};
         d.supportedRefreshRates = new float[] {s.refreshRate};
+        // What an app that picks its own frame rate asks for
+        // (Display.getSuggestedFrameRate, getFrameRateVelocityMapping):
+        // SurfaceFlinger's rates of its two categories, the same for every
+        // display, and Android's mapping for a display that names none.
+        d.frameRateCategoryRate = new android.view.FrameRateCategoryRate(
+                NORMAL_FRAME_RATE, HIGH_FRAME_RATE);
+        d.frameRateVelocityMapping = java.util.List.of(
+                new android.view.FrameRateVelocityPoint(60f, 0f),
+                new android.view.FrameRateVelocityPoint(80f, 125f),
+                new android.view.FrameRateVelocityPoint(120f, 300f));
         d.colorMode = Display.COLOR_MODE_DEFAULT;
         d.supportedColorModes = new int[] {Display.COLOR_MODE_DEFAULT};
         // No HDR: Display.getHdrCapabilities reports none.

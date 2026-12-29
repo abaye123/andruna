@@ -317,6 +317,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.JobsTest", ["org/andruna/server/JobConstraints.java",
                                                "org/andruna/server/JobStore.java", *STATE],
                "jobs"),
+              ("org.andruna.server.ContentTriggerTest",
+               ["org/andruna/server/ContentTrigger.java"], None),
               ("org.andruna.server.ExitRecordsTest",
                [*STATE, "org/andruna/server/ExitRecords.java",
                 "org/andruna/server/ProcessKey.java", "org/andruna/server/ProcessRun.java"],

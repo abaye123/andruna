@@ -74,6 +74,9 @@ SurfaceFlinger layer does, so a hole would have shown nothing either.
   `unlockCanvasAndPost` posts it. A window drawn through EGL cannot be
   locked (one swap chain per surface), as Android refuses a CPU connection
   to a queue EGL holds.
+  The CPU's buffer and swap chain go with the window's buffer queue
+  (`andruna_window_disconnect_cpu`), so that the next activity's renderer
+  can have the task window's surface.
 
 - **GL from Java.** The framework's natives of `android.opengl` (EGL14,
   EGL15, EGLExt, GLES10 to GLES32) and `com.google.android.gles_jni`

@@ -366,7 +366,7 @@ public final class SystemServer {
         });
         // Persisted jobs are kept across runs in the system server's data.
         JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices,
-                new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),
+                content, new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "jobs.bin")));
         jobs.setProcessStarter((key, asked) -> am.startProcess(key, "job",
                 Broadcasts.START_TIMEOUT_MS, asked) != null);

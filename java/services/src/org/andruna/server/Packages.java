@@ -269,6 +269,7 @@ public final class Packages {
             Slog.w(TAG, "cannot parse " + apk, e);
             return null;
         }
+        NativeServices.mark(p);
         mParsed.put(name, p);
         return p;
     }
