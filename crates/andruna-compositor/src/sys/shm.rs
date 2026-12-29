@@ -246,8 +246,13 @@ impl Event {
 
 /// A thread pool wait that posts a thread message each time an event is
 /// set (the compositor thread waits for messages, not for handles).
+///
+/// It waits on a handle of its own: the thread pool ends the process when a
+/// handle it waits on is closed, and the window drops its channel, with the
+/// event, before the watch.
 pub struct EventWatch {
     wait: HANDLE,
+    _event: Handle,
     _target: Box<(u32, u32)>,
 }
 
@@ -266,13 +271,15 @@ impl EventWatch {
     /// Posts `msg` to `thread` whenever `event` is set.
     pub fn new(event: &Event, thread: u32, msg: u32) -> io::Result<Self> {
         let target = Box::new((thread, msg));
+        // SAFETY: a fresh duplicate, which nothing else owns.
+        let event = unsafe { Handle::from_raw(event.0.duplicate_into(None)?) };
         let mut wait = HANDLE::default();
-        // SAFETY: the event is valid; the context pointer stays valid until
-        // the wait is unregistered with completion (drop).
+        // SAFETY: the event is valid and, as the context pointer, stays so
+        // until the wait is unregistered with completion (drop).
         unsafe {
             RegisterWaitForSingleObject(
                 &mut wait,
-                event.0.0,
+                event.0,
                 Some(post_on_signal),
                 Some(&*target as *const (u32, u32) as *const core::ffi::c_void),
                 INFINITE,
@@ -282,6 +289,7 @@ impl EventWatch {
         }
         Ok(Self {
             wait,
+            _event: event,
             _target: target,
         })
     }
@@ -294,6 +302,31 @@ impl Drop for EventWatch {
         // is no longer used when it is freed.
         unsafe {
             let _ = UnregisterWaitEx(self.wait, Some(INVALID_HANDLE_VALUE));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window's channel may go before the watch on its event: the watch
+    /// has a handle of its own. Closing a handle the thread pool still waits
+    /// on ends the process with STATUS_INVALID_HANDLE when the pool next
+    /// builds its list of waits, so this makes it do so many times.
+    #[test]
+    fn an_event_may_go_before_its_watch() {
+        let me = crate::sys::win::current_thread_id();
+        for _ in 0..2000 {
+            let events: Vec<Event> = (0..4).map(|_| Event::create().unwrap()).collect();
+            let watches: Vec<EventWatch> = events
+                .iter()
+                .map(|e| EventWatch::new(e, me, 0x8000 + 0x56).unwrap())
+                .collect();
+            // A signal just before: the pool waits again after it.
+            events.iter().for_each(Event::set);
+            drop(events);
+            drop(watches);
         }
     }
 }
