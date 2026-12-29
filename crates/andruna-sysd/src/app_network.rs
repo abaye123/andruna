@@ -44,6 +44,8 @@ pub enum Kind {
 #[derive(Clone, PartialEq, Eq)]
 pub struct Own {
     pub kind: Kind,
+    /// Also the connections the app opens itself (ADR 0289).
+    pub all: bool,
     pub host: String,
     pub port: u16,
     /// The user name and the password.
@@ -119,6 +121,9 @@ pub struct Told {
     pub route: Route,
     /// Only at its start.
     pub web_proxy: WebProxy,
+    /// All connections through the app's own proxy. Only at its start: a
+    /// change ends the app's processes.
+    pub through: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -139,6 +144,9 @@ enum KeptProxy {
         /// Not in a file from before there was a choice.
         #[serde(default)]
         kind: Kind,
+        /// All connections go through it.
+        #[serde(default)]
+        all: bool,
         host: String,
         port: u16,
         #[serde(default)]
@@ -185,6 +193,7 @@ pub enum Password {
 pub struct Chosen<'a> {
     pub mode: ProxyMode,
     pub kind: ProxyKind,
+    pub all: bool,
     pub host: &'a str,
     pub port: u16,
     pub user: &'a str,
@@ -197,6 +206,7 @@ impl Chosen<'_> {
         Chosen {
             mode,
             kind: ProxyKind::Http,
+            all: false,
             host: "",
             port: 0,
             user: "",
@@ -299,6 +309,7 @@ impl AppNetworks {
             Some(Err(())) => Kept {
                 proxy: KeptProxy::Own {
                     kind: Kind::Http,
+                    all: true,
                     host: String::new(),
                     port: 0,
                     user: String::new(),
@@ -323,6 +334,7 @@ impl AppNetworks {
         let &Chosen {
             mode,
             kind,
+            all,
             host,
             port,
             user,
@@ -365,6 +377,7 @@ impl AppNetworks {
                                 port: p,
                                 user: u,
                                 password,
+                                all: _,
                             } if (*k, h.as_str(), *p, u.as_str()) == (kind, host, port, user) => {
                                 password.clone()
                             }
@@ -373,6 +386,7 @@ impl AppNetworks {
                     };
                     KeptProxy::Own {
                         kind,
+                        all,
                         host: host.into(),
                         port,
                         user: user.into(),
@@ -414,6 +428,7 @@ impl AppNetworks {
                 KeptProxy::None => Proxy::None,
                 KeptProxy::Own {
                     kind,
+                    all,
                     host,
                     port,
                     user,
@@ -434,6 +449,7 @@ impl AppNetworks {
                         }
                         s => Proxy::Own(Own {
                             kind: *kind,
+                            all: *all,
                             host: host.clone(),
                             port: *port,
                             login: (!user.is_empty())
@@ -442,6 +458,16 @@ impl AppNetworks {
                     }
                 }
             },
+        }
+    }
+
+    /// Whether all of the app's connections go through its own proxy; also
+    /// when nobody can say what the user chose.
+    pub fn through(&self, package: &str) -> bool {
+        match self.entry(package) {
+            None => false,
+            Some(Err(())) => true,
+            Some(Ok(k)) => matches!(k.proxy, KeptProxy::Own { all: true, .. }),
         }
     }
 
@@ -491,6 +517,7 @@ impl AppNetworks {
                 Proxy::None if !tied => WebProxy::None,
                 _ => WebProxy::Through(own),
             },
+            through: self.through(package),
         }
     }
 
@@ -549,6 +576,7 @@ impl AppNetworks {
         let mut s = AppNetworkState {
             mode: ProxyMode::Windows,
             kind: ProxyKind::Http,
+            all: self.through(package),
             host: String::new(),
             port: 0,
             user: String::new(),
@@ -570,6 +598,7 @@ impl AppNetworks {
             KeptProxy::None => s.mode = ProxyMode::None,
             KeptProxy::Own {
                 kind,
+                all: _,
                 host,
                 port,
                 user,
@@ -630,6 +659,7 @@ pub fn handle(ctx: &Context, req: Request, peer_pid: Option<u32>) -> Response {
     }
     let networks = ctx.supervisor.app_networks();
     let adapters = ctx.supervisor.network_adapters();
+    let tell = |r: io::Result<()>| r.inspect(|()| ctx.supervisor.app_network_changed(&package));
     let changed = match req {
         Request::SetAppProxy {
             mode,
@@ -638,6 +668,7 @@ pub fn handle(ctx: &Context, req: Request, peer_pid: Option<u32>) -> Response {
             user,
             password,
             kind,
+            all,
             ..
         } => {
             let password = match password {
@@ -647,14 +678,15 @@ pub fn handle(ctx: &Context, req: Request, peer_pid: Option<u32>) -> Response {
             let chosen = Chosen {
                 mode,
                 kind,
+                all,
                 host: &host,
                 port,
                 user: &user,
                 password,
             };
-            Some(networks.set_proxy(&package, &chosen))
+            Some(ctx.supervisor.set_app_proxy(&package, &chosen))
         }
-        Request::SetAppAdapter { id, fall_back, .. } => Some(if id.is_empty() {
+        Request::SetAppAdapter { id, fall_back, .. } => Some(tell(if id.is_empty() {
             networks.set_adapter(&package, None, false)
         } else {
             let known = networks.describe(&package, &adapters);
@@ -670,17 +702,14 @@ pub fn handle(ctx: &Context, req: Request, peer_pid: Option<u32>) -> Response {
                     "the PC has no such adapter",
                 )),
             }
-        }),
+        })),
         _ => None,
     };
     match changed {
         Some(Err(e)) => {
             return Response::error(ErrorCode::Internal, format!("cannot keep the choice: {e}"));
         }
-        Some(Ok(())) => {
-            info!("app_network_set", package = package);
-            ctx.supervisor.app_network_changed(&package);
-        }
+        Some(Ok(())) => info!("app_network_set", package = package),
         None => {}
     }
     Response::AppNetwork(networks.describe(&package, &adapters))
@@ -717,6 +746,7 @@ mod tests {
         Chosen {
             mode: ProxyMode::Own,
             kind: ProxyKind::Http,
+            all: false,
             host,
             port: 3128,
             user,
@@ -770,9 +800,16 @@ mod tests {
             panic!()
         };
         assert_eq!((o.kind, o.host.as_str()), (Kind::Http, "proxy.example"));
+        assert!(!o.all && !n.through("a.b"));
         assert_eq!(n.describe("a.b", &[]).kind, ProxyKind::Http);
         // A kind of a later version is not taken for another.
         assert_eq!(n.proxy("c.d"), Proxy::Unreadable);
+        assert!(n.through("c.d") && n.told("c.d", &[], Vec::new()).through);
+        // Another choice made anew does not open this one.
+        n.set_adapter("c.d", None, false).unwrap();
+        assert!(n.through("c.d"));
+        n.set_proxy("c.d", &Chosen::plain(NONE)).unwrap();
+        assert!(!n.through("c.d"));
         let mut c = proxy("proxy.example", "a:b", Password::Set("s3cret".into()));
         c.kind = ProxyKind::Socks5;
         n.set_proxy("a.b", &c).unwrap();
@@ -782,7 +819,17 @@ mod tests {
         };
         assert_eq!(o.kind, Kind::Socks5);
         assert_eq!(o.login, Some(("a:b".into(), "s3cret".into())));
-        assert_eq!(again.describe("a.b", &[]).kind, ProxyKind::Socks5);
+        let s = again.describe("a.b", &[]);
+        assert_eq!((s.kind, s.all), (ProxyKind::Socks5, false));
+        // The switch keeps the password and is kept.
+        (c.all, c.password) = (true, Password::Keep);
+        again.set_proxy("a.b", &c).unwrap();
+        let n = AppNetworks::new(d.0.clone());
+        let Proxy::Own(o) = n.proxy("a.b") else {
+            panic!()
+        };
+        assert!(o.all && o.login.is_some_and(|l| l.1 == "s3cret"));
+        assert!(n.through("a.b") && n.describe("a.b", &[]).all && !n.through("e.f"));
     }
 
     #[test]
@@ -903,6 +950,7 @@ mod tests {
             local_proxies: windows(),
             route: Route::Auto,
             web_proxy: WebProxy::Windows,
+            through: false,
         };
         own(&n, "a.b", "me", Password::Set("s3cret".into())).unwrap();
         n.set_proxy("c.d", &Chosen::plain(NONE)).unwrap();

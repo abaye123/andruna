@@ -775,6 +775,7 @@ fn golden_network_payloads() {
         user: "me".into(),
         password: password.map(Into::into),
         kind,
+        all: kind == ProxyKind::Socks5,
     };
     let requests = [
         (
@@ -811,6 +812,7 @@ fn golden_network_payloads() {
     let state = |mode| AppNetworkState {
         mode,
         kind: ProxyKind::Http,
+        all: false,
         host: "proxy.example".into(),
         port: 3128,
         user: "me".into(),
@@ -843,6 +845,7 @@ fn golden_network_payloads() {
             62,
             Response::AppNetwork(AppNetworkState {
                 kind: ProxyKind::Socks5,
+                all: true,
                 ..state(ProxyMode::Own)
             }),
         ),
@@ -863,11 +866,11 @@ fn golden_network_payloads() {
     // From before there was a kind: an HTTP proxy.
     let (_, id, now) = &requests[1];
     let mut before = now.encode(*id);
-    before.pop();
+    before.truncate(before.len() - 2);
     assert_eq!(Request::decode(&before), Ok((*id, now.clone())));
     let now = Response::AppNetwork(state(ProxyMode::Own));
     let mut before = now.encode(60);
-    before.pop();
+    before.truncate(before.len() - 2);
     assert_eq!(Response::decode(&before), Ok((60, now)));
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/v1-network.txt");
     if std::env::var_os("ANDRUNA_BLESS").is_some() {

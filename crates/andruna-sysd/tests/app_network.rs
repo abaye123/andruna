@@ -190,6 +190,7 @@ fn an_app_has_the_proxy_and_the_adapter_the_user_chose() {
             &Chosen {
                 mode: ProxyMode::Own,
                 kind: ProxyKind::Http,
+                all: false,
                 host: "127.0.0.1",
                 port,
                 user: "me",

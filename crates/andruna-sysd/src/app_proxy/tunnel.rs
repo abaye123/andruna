@@ -363,6 +363,7 @@ mod tests {
         let s = TcpStream::connect(at).unwrap();
         let own = Own {
             kind,
+            all: false,
             host: "127.0.0.1".into(),
             port: at.port(),
             login: login.map(|(u, p)| (u.into(), p.into())),
@@ -505,6 +506,7 @@ mod tests {
             let l = TcpListener::bind("127.0.0.1:0").unwrap();
             let own = Own {
                 kind,
+                all: false,
                 host: "127.0.0.1".into(),
                 port: l.local_addr().unwrap().port(),
                 login: None,
@@ -521,6 +523,7 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let own = Own {
             kind: Kind::Http,
+            all: false,
             host: "127.0.0.1".into(),
             port: l.local_addr().unwrap().port(),
             login: None,

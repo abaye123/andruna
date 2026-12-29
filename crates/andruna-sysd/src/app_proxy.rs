@@ -84,7 +84,7 @@ pub struct Way {
 impl Way {
     /// Whether the names of hosts go to the user's proxy and nowhere else.
     pub fn names_there(&self) -> bool {
-        matches!(&self.upstream, Upstream::Proxy(p) if p.kind == Kind::Socks5)
+        matches!(&self.upstream, Upstream::Proxy(p) if p.all || p.kind == Kind::Socks5)
     }
 }
 
@@ -120,6 +120,43 @@ pub fn open(pid: u32, family: i32, way: Way) -> Result<Vec<u8>, i32> {
         .spawn(move || {
             let _count = count;
             if let Err(e) = serve(app, upstream, &way, false) {
+                info!("app_proxy_ended", pid = pid, reason = e);
+            }
+        })
+        .map_err(|_| EIO)?;
+    Ok(info)
+}
+
+/// Opens a connection of process `pid` to `host` through the user's proxy
+/// (ADR 0289): the app's end, once the proxy has the other one. The app
+/// hears of a proxy that refuses, or is not there, as of the host itself.
+pub fn open_through(
+    pid: u32,
+    family: i32,
+    way: Way,
+    host: &str,
+    port: u16,
+) -> Result<Vec<u8>, i32> {
+    let count = Counted::take(&way.open).ok_or(EMFILE)?;
+    // Only for an app whose user chose it; never a direct connection.
+    let Upstream::Proxy(own) = &way.upstream else {
+        return Err(ECONNREFUSED);
+    };
+    let target = tunnel::Target::new(host, port).ok_or(EHOSTUNREACH)?;
+    if !target.allowed(way.local_network) {
+        return Err(ECONNREFUSED);
+    }
+    let up = connect(&own.host, own.port, way.route, |_| true)?;
+    tunnel::open(&up, own, &target).map_err(|e| {
+        info!("app_proxy_refused", pid = pid, reason = e.word());
+        e.errno()
+    })?;
+    let (info, app) = pair(pid, family)?;
+    std::thread::Builder::new()
+        .name("app-proxy".into())
+        .spawn(move || {
+            let _count = count;
+            if let Err(e) = relay(app, up) {
                 info!("app_proxy_ended", pid = pid, reason = e);
             }
         })
@@ -604,10 +641,13 @@ fn pass(mut from: &TcpStream, mut to: &TcpStream) {
                 return;
             }
             Ok(n) if to.write_all(&buf[..n]).is_ok() => {}
-            // Broken on one side: both ends go.
+            // Broken on one side: both ends go, and neither for one that
+            // came to its end.
             _ => {
-                let _ = from.shutdown(Shutdown::Both);
-                let _ = to.shutdown(Shutdown::Both);
+                for s in [from, to] {
+                    win::reset_on_close(s);
+                    let _ = s.shutdown(Shutdown::Read);
+                }
                 return;
             }
         }
@@ -678,6 +718,7 @@ mod tests {
         });
         let own = Own {
             kind: Kind::Http,
+            all: false,
             host: "127.0.0.1".into(),
             port,
             login: None,
@@ -762,7 +803,7 @@ mod tests {
                 let mut s = s.unwrap();
                 let tx = tx.clone();
                 std::thread::spawn(move || -> io::Result<()> {
-                    let mut next = |n: usize, s: &mut TcpStream| {
+                    let next = |n: usize, s: &mut TcpStream| {
                         let mut b = vec![0u8; n];
                         s.read_exact(&mut b).map(|()| b)
                     };
@@ -792,6 +833,7 @@ mod tests {
         });
         let own = Own {
             kind: Kind::Socks5,
+            all: false,
             host: "127.0.0.1".into(),
             port,
             login: Some(("me".into(), "s3cret".into())),
@@ -859,6 +901,58 @@ mod tests {
         assert!(asked.try_iter().next().is_none());
     }
 
+    /// Connections apps open themselves (ADR 0289): two apps with a proxy
+    /// each, many at once, and every way that leads nowhere.
+    #[test]
+    fn connections_go_through_the_proxy_of_their_app_or_nowhere() {
+        let pid = std::process::id();
+        let apps = [socks("one "), socks("two ")];
+        let ways: Vec<Way> = apps
+            .iter()
+            .map(|(o, _)| way(Upstream::Proxy(o.clone())))
+            .collect();
+        let ts: Vec<_> = (0..40)
+            .map(|i| {
+                let w = ways[i % 2].clone();
+                std::thread::spawn(move || {
+                    let family = if i % 4 < 2 { AF_INET } else { AF_INET6 };
+                    let info = open_through(pid, family, w, "site.invalid", 5000).unwrap();
+                    let tag = ["one ", "two "][i % 2];
+                    assert_eq!(talk(stream(&info), "hi"), format!("{tag}hi"));
+                })
+            })
+            .collect();
+        for t in ts {
+            t.join().unwrap();
+        }
+        for (_, asked) in &apps {
+            assert_eq!(asked.try_iter().count(), 20);
+        }
+        let open_to = |w: &Way, host: &str| open_through(pid, AF_INET, w.clone(), host, 80).err();
+        let w = &ways[0];
+        for host in ["127.0.0.1", "localhost", "::1", "10.255.255.1", "tv.local"] {
+            assert_eq!(open_to(w, host), Some(ECONNREFUSED), "{host}");
+        }
+        assert_eq!(open_to(w, "a b"), Some(EHOSTUNREACH));
+        // The choice changed meanwhile: never a direct connection.
+        assert_eq!(open_to(&way(DIRECT), "192.0.2.1"), Some(ECONNREFUSED));
+        let mut gone = w.clone();
+        gone.route = Route::Gone;
+        assert_eq!(open_to(&gone, "site.invalid"), Some(ENETUNREACH));
+        gone.open.store(MAX_OPEN, Ordering::SeqCst);
+        assert_eq!(open_to(&gone, "site.invalid"), Some(EMFILE));
+        assert!(apps[0].1.try_iter().next().is_none());
+        // One that never answers.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut silent = apps[1].0.clone();
+        silent.port = l.local_addr().unwrap().port();
+        let t = Instant::now();
+        let w = way(Upstream::Proxy(silent));
+        assert_eq!(open_to(&w, "site.invalid"), Some(ETIMEDOUT));
+        assert!(t.elapsed() < Duration::from_secs(10));
+        assert_eq!(w.open.load(Ordering::SeqCst), 0);
+    }
+
     /// Windows' resolver is not asked for a host the proxy looks up.
     #[test]
     fn a_name_for_a_socks5_proxy_is_not_looked_up_here() {
@@ -914,6 +1008,7 @@ mod tests {
             .port();
         let own = Own {
             kind: Kind::Http,
+            all: false,
             host: "127.0.0.1".into(),
             port,
             login: None,

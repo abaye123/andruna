@@ -4467,6 +4467,25 @@ impl Supervisor {
         self.network().with_all(crate::network::adapters_of)
     }
 
+    /// Sets `package`'s proxy as the user chose. The app's processes end
+    /// when that changes whether all connections go through it (ADR 0289):
+    /// nothing that was open before, no web page and no program the app
+    /// started goes on past the proxy.
+    pub fn set_app_proxy(
+        self: &Arc<Self>,
+        package: &str,
+        chosen: &crate::app_network::Chosen<'_>,
+    ) -> io::Result<()> {
+        let n = self.app_networks();
+        let before = n.through(package);
+        n.set_proxy(package, chosen)?;
+        self.app_network_changed(package);
+        if n.through(package) != before {
+            let _ = self.stop_for(package, StopCause::Stopped);
+        }
+        Ok(())
+    }
+
     /// The user changed `package`'s proxy or adapter: tells its process and
     /// the system server.
     pub fn app_network_changed(self: &Arc<Self>, package: &str) {
@@ -4573,6 +4592,7 @@ impl Supervisor {
                     local_proxies: Vec::new(),
                     route: crate::app_network::Route::Gone,
                     web_proxy: andruna_ipc::host::WebProxy::Windows,
+                    through: true,
                 },
             }),
             way: Arc::new(move || way.0.upgrade().ok_or(111)?.app_way(&way.1)),

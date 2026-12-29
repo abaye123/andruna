@@ -10,7 +10,7 @@
 /// `ALXC` (little-endian).
 const MAGIC: u32 = 0x4358_4c41;
 /// Version of the record; the parent and the child are the same build.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 /// Upper bound of any count or length (a corrupt record is refused, not
 /// allocated).
 const MAX_ITEMS: u32 = 1 << 24;
@@ -74,6 +74,9 @@ pub struct ChildStart {
     /// The app whose processes find each other's sockets by name
     /// ([`crate::socket::join`]); empty for none.
     pub sockets: Vec<u8>,
+    /// All connections go through the user's proxy, which a program the app
+    /// starts cannot use ([`crate::inet::through`]).
+    pub through: bool,
     pub mounts: Vec<MountSpec>,
     pub properties: Vec<(Vec<u8>, Vec<u8>)>,
     /// The loader's library directories (Windows paths).
@@ -190,6 +193,7 @@ impl ChildStart {
         w.i32(self.target_sdk);
         w.u32(u32::from(self.handles_enabled));
         w.bytes(&self.sockets);
+        w.u32(u32::from(self.through));
         w.list(&self.mounts, |w, (l, dirs)| {
             w.bytes(l);
             w.list(dirs, |w, d| w.wide(d));
@@ -250,6 +254,7 @@ impl ChildStart {
             target_sdk: r.i32()?,
             handles_enabled: r.u32()? != 0,
             sockets: r.bytes()?,
+            through: r.u32()? != 0,
             mounts: r.list(|r| Ok((r.bytes()?, r.list(|r| r.wide())?)))?,
             properties: r.list(|r| Ok((r.bytes()?, r.bytes()?)))?,
             search: r.list(|r| r.wide())?,
@@ -303,6 +308,7 @@ mod tests {
             target_sdk: 34,
             handles_enabled: false,
             sockets: b"org.example".to_vec(),
+            through: true,
             mounts: vec![
                 (b"/".to_vec(), vec!["\\\\?\\C:\\d".encode_utf16().collect()]),
                 (

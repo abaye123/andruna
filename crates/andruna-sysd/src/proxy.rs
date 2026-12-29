@@ -691,6 +691,20 @@ pub mod win {
         ws::SOCKET(s.as_raw_socket() as usize)
     }
 
+    /// The connection ends with a reset when it is closed.
+    pub fn reset_on_close(s: &std::net::TcpStream) {
+        let now = ws::LINGER {
+            l_onoff: 1,
+            l_linger: 0,
+        };
+        // SAFETY: a plain-data structure viewed as its bytes.
+        let value = unsafe {
+            std::slice::from_raw_parts((&raw const now).cast::<u8>(), size_of::<ws::LINGER>())
+        };
+        // SAFETY: a live socket and an option value of its size.
+        unsafe { ws::setsockopt(raw(s), ws::SOL_SOCKET, ws::SO_LINGER, Some(value)) };
+    }
+
     /// Connects to `target` through the adapter `index`; never through
     /// another one.
     pub fn connect(target: SocketAddr, index: Option<u32>) -> Result<std::net::TcpStream, i32> {

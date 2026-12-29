@@ -4,14 +4,16 @@
 //! ```text
 //! GetAppNetwork  str package                         -> AppNetwork
 //! SetAppProxy    str package, u8 mode, str host, u16 port, str user,
-//!                u8 flag, str password (flag 1), u8 kind -> AppNetwork
+//!                u8 flag, str password (flag 1), u8 kind, u8 all
+//!                                                    -> AppNetwork
 //! SetAppAdapter  str package, str id (or empty), u8 fall back -> AppNetwork
 //! AppNetwork     u8 mode, str host, u16 port, str user, u8 has password,
 //!                str id, str name, u8 fall back, u8 connected,
-//!                u32 count, count * (str id, str name), u8 kind
+//!                u32 count, count * (str id, str name), u8 kind, u8 all
 //! ```
 //!
-//! `kind` came later (ADR 0289); without it the proxy is an HTTP proxy.
+//! `kind` and `all` (all connections go through the proxy) came later
+//! (ADR 0289); without them it is an HTTP proxy, and not all do.
 //!
 //! Without the flag, `SetAppProxy` keeps the password there is, as long as
 //! the proxy and the user stay the same. The password is never sent back.
@@ -85,10 +87,11 @@ impl ProxyKind {
         }
     }
 
-    pub(super) fn read_last(r: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    /// The kind and whether all connections go through the proxy.
+    pub(super) fn read_last(r: &mut Reader<'_>) -> Result<(Self, bool), DecodeError> {
         Ok(match r.end() {
-            Ok(()) => Self::Http,
-            Err(_) => Self::from_u8(r.u8()?),
+            Ok(()) => (Self::Http, false),
+            Err(_) => (Self::from_u8(r.u8()?), r.bool()?),
         })
     }
 }
@@ -106,6 +109,8 @@ pub struct AdapterInfo {
 pub struct AppNetworkState {
     pub mode: ProxyMode,
     pub kind: ProxyKind,
+    /// All connections of the app go through its own proxy.
+    pub all: bool,
     pub host: String,
     pub port: u16,
     pub user: String,
@@ -138,11 +143,13 @@ pub(super) fn write(w: &mut Writer, s: &AppNetworkState) {
         w.str(&a.name);
     }
     w.u8(s.kind.to_u8());
+    w.u8(u8::from(s.all));
 }
 
 pub(super) fn read(r: &mut Reader<'_>) -> Result<AppNetworkState, DecodeError> {
     let mut s = AppNetworkState {
         kind: ProxyKind::Http,
+        all: false,
         mode: ProxyMode::from_u8(r.u8()?),
         host: r.str()?,
         port: r.u16()?,
@@ -164,6 +171,6 @@ pub(super) fn read(r: &mut Reader<'_>) -> Result<AppNetworkState, DecodeError> {
                 .collect::<Result<_, DecodeError>>()?
         },
     };
-    s.kind = ProxyKind::read_last(r)?;
+    (s.kind, s.all) = ProxyKind::read_last(r)?;
     Ok(s)
 }

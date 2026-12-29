@@ -50,6 +50,7 @@ use andruna_ipc::media::{FileReply, FileRequest};
 use andruna_ipc::window::FIRST_WINDOW;
 use andruna_lx::fs::shared;
 use andruna_lx::inet::local::{Access, Ask, Gate};
+use andruna_lx::inet::through;
 
 use crate::framework::{self, Role, SystemRoot};
 use crate::{
@@ -107,6 +108,9 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
 /// How long a connection through sysd may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// And one through the user's proxy: more than sysd gives the way to the
+/// proxy and its answers together.
+const THROUGH_TIMEOUT: Duration = Duration::from_secs(120);
 /// Linux `ETIMEDOUT`.
 const ETIMEDOUT: i32 = 110;
 
@@ -133,6 +137,17 @@ fn connect_through_sysd(family: i32, target: SocketAddr) -> Option<Result<Vec<u8
 
 /// Has sysd make a connection and duplicate it into this process.
 fn ask_sysd_to_connect(family: i32, target: SocketAddr) -> Result<Vec<u8>, i32> {
+    ask_for_socket(CONNECT_TIMEOUT, |id| FromHost::Connect {
+        id,
+        family,
+        target: target.to_string(),
+    })
+}
+
+fn ask_for_socket(
+    timeout: Duration,
+    request: impl FnOnce(u32) -> FromHost,
+) -> Result<Vec<u8>, i32> {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = mpsc::channel();
     PENDING
@@ -140,16 +155,40 @@ fn ask_sysd_to_connect(family: i32, target: SocketAddr) -> Result<Vec<u8>, i32> 
         .unwrap_or_else(|e| e.into_inner())
         .get_or_insert_with(HashMap::new)
         .insert(id, tx);
-    send(&FromHost::Connect {
-        id,
-        family,
-        target: target.to_string(),
-    });
-    let r = rx.recv_timeout(CONNECT_TIMEOUT).unwrap_or(Err(ETIMEDOUT));
+    send(&request(id));
+    let r = rx.recv_timeout(timeout);
     if let Some(m) = PENDING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         m.remove(&id);
     }
-    r
+    // An answer that came between the two counts.
+    r.or_else(|_| rx.try_recv()).unwrap_or(Err(ETIMEDOUT))
+}
+
+/// lx's way through the user's proxy (ADR 0289).
+struct ThroughSysd;
+
+impl through::Way for ThroughSysd {
+    fn connect(&self, family: i32, host: &through::Host, port: u16) -> Result<Vec<u8>, i32> {
+        let host = match host {
+            through::Host::Ip(ip) => ip.to_string(),
+            through::Host::Name(n) => n.clone(),
+        };
+        ask_for_socket(THROUGH_TIMEOUT, |id| FromHost::Through {
+            id,
+            family,
+            host,
+            port,
+        })
+    }
+
+    fn refused(&self, what: through::Refused) {
+        let what = match what {
+            through::Refused::Datagram => "a datagram (UDP) to outside the local network",
+            through::Refused::Incoming => "something from outside the local network",
+            through::Refused::Lookup => "a question to the resolver for more than an address",
+        };
+        eprintln!("andruna-app: all connections go through the app's proxy; refused: {what}");
+    }
 }
 
 /// Whether the app may use the local network (ADR 0247), as sysd says.
@@ -269,8 +308,13 @@ fn on_connected(id: u32, result: Result<Vec<u8>, i32>) {
         .unwrap_or_else(|e| e.into_inner())
         .as_mut()
         .and_then(|m| m.remove(&id));
-    if let Some(tx) = tx {
-        let _ = tx.send(result);
+    let left = match tx {
+        Some(tx) => tx.send(result).err().map(|e| e.0),
+        None => Some(result),
+    };
+    if let Some(Ok(info)) = left {
+        // Nobody waits for it any more.
+        andruna_lx::inet::discard(&info);
     }
 }
 
@@ -279,6 +323,10 @@ fn on_connected(id: u32, result: Result<Vec<u8>, i32>) {
 fn enable_network(a: &Attach) {
     set_local_proxies(&a.local_proxies);
     set_route(a.route);
+    if a.through {
+        through::set_way(Box::new(ThroughSysd));
+        through::require();
+    }
     andruna_lx::inet::set_loopback_connector(Box::new(connect_through_sysd));
     if a.local_network {
         LOCAL_NETWORK.set(LocalAccess::Allowed);
@@ -994,6 +1042,7 @@ mod tests {
             local_network: false,
             route: host::Route::Auto,
             web_proxy: host::WebProxy::Windows,
+            through: false,
         }
     }
 
