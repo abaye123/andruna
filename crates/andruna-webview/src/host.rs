@@ -83,6 +83,32 @@ pub(crate) fn local_network() -> bool {
     LOCAL_NETWORK.get().is_none_or(|f| f())
 }
 
+/// The devices pages may capture with now (ADR 0248).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InUse {
+    pub camera: bool,
+    pub microphone: bool,
+}
+
+/// A process nobody limits (Andruna's tools and tests) may use both.
+static IN_USE: Mutex<InUse> = Mutex::new(InUse {
+    camera: true,
+    microphone: true,
+});
+
+/// The app is in use, or not any more, as sysd says it: a page's capture
+/// with a device that is not allowed now ends, and none begins.
+pub fn set_in_use(now: InUse) {
+    *IN_USE.lock().unwrap_or_else(|e| e.into_inner()) = now;
+    if let Some(h) = HOST.get() {
+        h.send(Command::InUse, Vec::new());
+    }
+}
+
+pub(crate) fn in_use() -> InUse {
+    *IN_USE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// One of the process's task windows, by its number (ADR 0270).
 #[derive(Clone, Debug, Default)]
 struct Layout {

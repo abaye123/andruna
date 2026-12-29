@@ -893,6 +893,11 @@ fn start_framework(a: &Attach, from_sysd: File) -> Result<std::convert::Infallib
             host::WEBVIEW_PROFILE
         };
         crate::configure_webview(Path::new(&a.data_dir), profile, web_proxy(&a.web_proxy));
+        // Until sysd says that the app is in use (ADR 0248).
+        andruna_webview::host::set_in_use(andruna_webview::host::InUse {
+            camera: false,
+            microphone: false,
+        });
         andruna_webview::host::set_local_network(|| {
             matches!(
                 LOCAL_NETWORK.access(Ask::No, Duration::ZERO),
@@ -942,6 +947,12 @@ fn run_attached(p: crate::Plan, mut from_sysd: File) -> Result<std::convert::Inf
                     Ok(Some(ToHost::Connected { id, result })) => on_connected(id, result),
                     Ok(Some(ToHost::Stored { id, reply })) => on_stored(id, reply),
                     Ok(Some(ToHost::LocalNetwork(a))) => LOCAL_NETWORK.set(a),
+                    Ok(Some(ToHost::InUse { camera, microphone })) => {
+                        andruna_webview::host::set_in_use(andruna_webview::host::InUse {
+                            camera,
+                            microphone,
+                        });
+                    }
                     // sysd closed the channel: it ends the process through
                     // the job when it needs to.
                     Ok(None) | Err(_) => break,
