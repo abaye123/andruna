@@ -670,14 +670,51 @@ pub const PINCH_START: f32 = 0.02;
 /// `AXIS_VSCROLL` or `AXIS_HSCROLL` (`config_verticalScrollFactor`).
 pub const SCROLL_DP_PER_DETENT: f32 = 64.0;
 
+/// How far two fingers move, in dp of content, before a gesture is taken as
+/// a scroll or as the swipe that goes back (Android's touch slop). Only
+/// while the swipe is on: without it a scroll starts at once.
+const SWIPE_SLOP_DP: f32 = 8.0;
+
+/// How far the swipe goes sideways, in dp of content, before it sends Back.
+pub const SWIPE_BACK_DP: f32 = 80.0;
+
+/// The two-finger touchpad swipe that goes back (ADR 0290), by where the
+/// fingers move. The other sideways direction still scrolls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SwipeBack {
+    #[default]
+    Off,
+    Left,
+    Right,
+}
+
+/// What a touchpad gesture turned out to be, while the swipe is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Swipe {
+    /// Moved less than the slop so far: the last position, scrolled to when
+    /// the gesture ends without more.
+    #[default]
+    Undecided,
+    Held(f32, f32),
+    Scroll,
+    /// The swipe, and whether it sent Back.
+    Back(bool),
+}
+
 /// Turns a touchpad's two-finger gestures into what Android apps get from
 /// a touchpad: a scroll as `ACTION_SCROLL` (smooth, in fractions of a
 /// detent, as the wheel; the content follows the fingers), a pinch as the
 /// two synthetic fingers of [`PinchConverter`]. A gesture that starts as a
 /// scroll becomes a pinch when its scale changes by [`PINCH_START`]; a
-/// pinch stays one until the fingers lift.
+/// pinch stays one until the fingers lift. With [`SwipeBack`] on, a
+/// gesture that starts sideways in its direction is no scroll: it goes back
+/// once ([`TouchpadGestures::take_back`]), and the app sees none of it.
 #[derive(Debug, Default)]
 pub struct TouchpadGestures {
+    swipe_back: SwipeBack,
+    swipe: Swipe,
+    /// The swipe went far enough and Back was not taken yet.
+    back: bool,
     /// The transform last turned into events; `None` until the first one
     /// after a start, which only sets it.
     last: Option<(f32, f32, f32)>,
@@ -688,6 +725,53 @@ pub struct TouchpadGestures {
 }
 
 impl TouchpadGestures {
+    /// Turns the swipe that goes back on or off. A gesture in progress goes
+    /// on as what it is.
+    pub fn set_swipe_back(&mut self, s: SwipeBack) {
+        self.swipe_back = s;
+    }
+
+    /// Whether the last update completed the swipe that goes back: true once
+    /// per swipe.
+    pub fn take_back(&mut self) -> bool {
+        std::mem::take(&mut self.back)
+    }
+
+    /// Takes the fingers' way since the gesture's start, in dp of content,
+    /// while the swipe is on; whether the update is dealt with (no scroll).
+    fn swiped(&mut self, dx: f32, dy: f32, at: (f32, f32)) -> bool {
+        // Positive: toward the side that goes back.
+        let toward = match self.swipe_back {
+            SwipeBack::Off => 0.0,
+            SwipeBack::Left => -dx,
+            SwipeBack::Right => dx,
+        };
+        match self.swipe {
+            Swipe::Scroll => return false,
+            Swipe::Back(_) => {}
+            Swipe::Undecided | Swipe::Held(..) => {
+                if self.swipe_back == SwipeBack::Off {
+                    self.swipe = Swipe::Scroll;
+                    return false;
+                }
+                if dx.hypot(dy) < SWIPE_SLOP_DP {
+                    self.swipe = Swipe::Held(at.0, at.1);
+                    return true;
+                }
+                if toward < 2.0 * dy.abs() {
+                    self.swipe = Swipe::Scroll;
+                    return false;
+                }
+                self.swipe = Swipe::Back(false);
+            }
+        }
+        if self.swipe == Swipe::Back(false) && toward >= SWIPE_BACK_DP {
+            self.swipe = Swipe::Back(true);
+            self.back = true;
+        }
+        true
+    }
+
     /// Whether a pinch is in progress.
     pub fn pinching(&self) -> bool {
         self.pinching
@@ -717,8 +801,18 @@ impl TouchpadGestures {
                             .into_iter()
                             .map(InputEvent::Motion),
                     );
+                } else if let (Swipe::Held(x, y), Some((_, last_x, last_y))) =
+                    (self.swipe, self.last)
+                    && px_per_detent > 0.0
+                    && (x != last_x || y != last_y)
+                {
+                    // A scroll too short to tell from a swipe is still one.
+                    let v = (y - last_y) / px_per_detent;
+                    let h = -(x - last_x) / px_per_detent;
+                    out.push(InputEvent::Motion(scroll(v, h)));
                 }
                 self.last = None;
+                self.swipe = Swipe::Undecided;
             }
             TouchpadUpdate::Transform { scale, x, y } => {
                 if !(scale.is_finite() && scale > 0.0 && x.is_finite() && y.is_finite()) {
@@ -729,7 +823,10 @@ impl TouchpadGestures {
                     self.base_scale = scale;
                     return out;
                 };
-                if !self.pinching && (scale / self.base_scale - 1.0).abs() >= PINCH_START {
+                if !self.pinching
+                    && !matches!(self.swipe, Swipe::Back(_))
+                    && (scale / self.base_scale - 1.0).abs() >= PINCH_START
+                {
                     self.pinching = true;
                     out.extend(
                         self.pinch
@@ -760,6 +857,11 @@ impl TouchpadGestures {
                         );
                     }
                 } else if px_per_detent > 0.0 && (x != last_x || y != last_y) {
+                    // Until the gesture is a scroll, `last` stays its start.
+                    let dp = SCROLL_DP_PER_DETENT / px_per_detent;
+                    if self.swiped((x - last_x) * dp, (y - last_y) * dp, (x, y)) {
+                        return out;
+                    }
                     // Fingers moving down move the content down: the view
                     // scrolls up (positive AXIS_VSCROLL); moving right
                     // scrolls left (negative AXIS_HSCROLL).
@@ -1174,6 +1276,121 @@ mod tests {
             (50.0, 60.0)
         );
         assert!(!g.pinching());
+    }
+
+    /// The touchpad's swipe tests: 32 window pixels per detent of 64 dp, so
+    /// one pixel is 2 dp. The events, and how often Back came.
+    fn swipe(s: SwipeBack, updates: &[TouchpadUpdate]) -> (Vec<MotionEvent>, usize) {
+        let mut g = TouchpadGestures::default();
+        g.set_swipe_back(s);
+        let (mut ev, mut back) = (Vec::new(), 0);
+        for u in updates {
+            ev.extend(touchpad(&mut g, &[*u]));
+            back += usize::from(g.take_back());
+        }
+        (ev, back)
+    }
+
+    #[test]
+    fn a_swipe_goes_back_once_and_the_app_sees_none_of_it() {
+        for (s, sign) in [(SwipeBack::Left, -1.0), (SwipeBack::Right, 1.0)] {
+            let one = [
+                tf(1.0, 0.0, 0.0),
+                tf(1.0, sign * 2.0, 0.0),
+                tf(1.0, sign * 20.0, 3.0),
+                tf(1.0, sign * 39.0, 5.0),
+                // Far enough; a pinch's scale and the inertia change nothing.
+                tf(1.0, sign * 41.0, 5.0),
+                tf(1.05, sign * 90.0, 60.0),
+                tf(1.0, sign * 200.0, 60.0),
+                TouchpadUpdate::End,
+            ];
+            assert_eq!(swipe(s, &one[..4]), (vec![], 0));
+            assert_eq!(swipe(s, &one), (vec![], 1));
+            // Each swipe goes back again.
+            assert_eq!(swipe(s, &[one, one].concat()), (vec![], 2));
+        }
+    }
+
+    #[test]
+    fn a_swipe_that_stops_short_does_nothing() {
+        let (ev, back) = swipe(
+            SwipeBack::Left,
+            &[
+                tf(1.0, 0.0, 0.0),
+                tf(1.0, -30.0, 0.0),
+                tf(1.0, 0.0, 0.0),
+                TouchpadUpdate::End,
+            ],
+        );
+        assert_eq!((ev, back), (vec![], 0));
+    }
+
+    #[test]
+    fn with_the_swipe_on_other_gestures_stay_scrolls_and_pinches() {
+        let scrolled = |ev: &[MotionEvent]| {
+            assert!(ev.iter().all(|e| e.action == ACTION_SCROLL));
+            ev.iter().fold((0.0, 0.0), |(v, h), e| {
+                let c = &e.current()[0];
+                (v + c.get(AXIS_VSCROLL), h + c.get(AXIS_HSCROLL))
+            })
+        };
+        // The other way, down, and a diagonal: all of the way scrolls, with
+        // what was held back until the slop. A scroll that turns sideways
+        // later stays one.
+        for (x, y) in [(64.0, 0.0), (0.0, 64.0), (-64.0, 64.0)] {
+            let (ev, back) = swipe(
+                SwipeBack::Left,
+                &[
+                    tf(1.0, 0.0, 0.0),
+                    tf(1.0, x / 32.0, y / 32.0),
+                    tf(1.0, x / 4.0, y / 4.0),
+                    tf(1.0, x, y),
+                    TouchpadUpdate::End,
+                ],
+            );
+            assert_eq!((scrolled(&ev), back), ((y / 32.0, -x / 32.0), 0));
+        }
+        let (ev, back) = swipe(
+            SwipeBack::Left,
+            &[
+                tf(1.0, 0.0, 0.0),
+                tf(1.0, 0.0, 16.0),
+                tf(1.0, -160.0, 16.0),
+                TouchpadUpdate::End,
+            ],
+        );
+        assert_eq!((scrolled(&ev), back), ((0.5, 5.0), 0));
+        // Shorter than the slop: scrolled when the fingers lift.
+        let (ev, back) = swipe(
+            SwipeBack::Left,
+            &[tf(1.0, 0.0, 0.0), tf(1.0, -2.0, 0.0), TouchpadUpdate::End],
+        );
+        assert_eq!((scrolled(&ev), back), ((0.0, 0.0625), 0));
+        // A tap scrolls nothing.
+        assert_eq!(
+            swipe(SwipeBack::Left, &[tf(1.0, 0.0, 0.0), TouchpadUpdate::End]),
+            (vec![], 0)
+        );
+        let (ev, back) = swipe(
+            SwipeBack::Left,
+            &[tf(1.0, 0.0, 0.0), tf(1.2, -1.0, 0.0), TouchpadUpdate::End],
+        );
+        assert_eq!((ev[0].action, back), (ACTION_DOWN, 0));
+    }
+
+    #[test]
+    fn without_the_swipe_sideways_is_a_scroll_from_the_first_pixel() {
+        let (ev, back) = swipe(
+            SwipeBack::Off,
+            &[
+                tf(1.0, 0.0, 0.0),
+                tf(1.0, -1.0, 0.0),
+                tf(1.0, -200.0, 0.0),
+                TouchpadUpdate::End,
+            ],
+        );
+        assert_eq!((ev.len(), back), (2, 0));
     }
 
     #[test]

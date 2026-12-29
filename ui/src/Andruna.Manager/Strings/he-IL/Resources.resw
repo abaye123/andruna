@@ -378,6 +378,21 @@
   <data name="SettingsAppTitleBarDescription" xml:space="preserve">
     <value>שורת הכותרת של חלון כל אפליקציה מקבלת את צבע האפליקציה. כשהאפשרות כבויה: סגנון &#x2066;Windows&#x2069;. חלונות פתוחים משתנים מיד</value>
   </data>
+  <data name="SettingsSwipeBackTitle" xml:space="preserve">
+    <value>חזרה בהחלקה עם שתי אצבעות</value>
+  </data>
+  <data name="SettingsSwipeBackDescription" xml:space="preserve">
+    <value>במשטח המגע, במקום לחצן החזרה. כשהאפשרות פעילה, החלקה לכיוון הזה לא גוללת את האפליקציה לצדדים. חלונות פתוחים משתנים מיד</value>
+  </data>
+  <data name="SwipeBackOff" xml:space="preserve">
+    <value>כבוי</value>
+  </data>
+  <data name="SwipeBackLeft" xml:space="preserve">
+    <value>החלקה שמאלה</value>
+  </data>
+  <data name="SwipeBackRight" xml:space="preserve">
+    <value>החלקה ימינה</value>
+  </data>
   <data name="SettingsAlarmsHeader" xml:space="preserve">
     <value>שעון מעורר</value>
   </data>

@@ -157,6 +157,7 @@ fn spec(package: &str) -> w::Spec {
         },
         settings: w::Settings {
             app_title_bar: true,
+            ..Default::default()
         },
     }
 }

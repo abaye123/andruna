@@ -378,6 +378,21 @@
   <data name="SettingsAppTitleBarDescription" xml:space="preserve">
     <value>The title bar of each app's window takes the app's color. Off: the Windows style. Open windows change at once</value>
   </data>
+  <data name="SettingsSwipeBackTitle" xml:space="preserve">
+    <value>Swipe with two fingers to go back</value>
+  </data>
+  <data name="SettingsSwipeBackDescription" xml:space="preserve">
+    <value>On a touchpad, instead of the back button. While it is on, a swipe that way does not scroll the app sideways. Open windows change at once</value>
+  </data>
+  <data name="SwipeBackOff" xml:space="preserve">
+    <value>Off</value>
+  </data>
+  <data name="SwipeBackLeft" xml:space="preserve">
+    <value>Swipe left</value>
+  </data>
+  <data name="SwipeBackRight" xml:space="preserve">
+    <value>Swipe right</value>
+  </data>
   <data name="SettingsAlarmsHeader" xml:space="preserve">
     <value>Alarms</value>
   </data>
