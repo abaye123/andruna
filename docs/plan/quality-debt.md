@@ -2281,9 +2281,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   own window. (crates/andruna-sysd/src/share/win.rs `wait`)
 - **Shared files are cleaned up by time** - they stay 24 hours after a
   choice, checked only at the next share and at sysd's start; a share that
-  needs their room deletes the oldest before that, also when its target
-  still reads it. Proper: delete them when the target is done
-  (`DataPackage.Destroyed`). (crates/andruna-sysd/src/share/mod.rs)
+  needs their room deletes the oldest before that, also when its target did
+  not read them yet (one that has a file open keeps it). Proper: delete them
+  when the target is done (`DataPackage.Destroyed`). (crates/andruna-sysd/src/share/mod.rs)
 - **HTML and links are shared as plain text** - `EXTRA_HTML_TEXT` is not
   passed on and a text that is a link is not offered as one. Proper:
   `SetHtmlFormat` and `SetWebLink`. (java/services/src/org/andruna/server/WindowsShare.java,

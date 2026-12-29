@@ -9,8 +9,9 @@
 //!
 //! A target may read the files long after it was chosen (a mail being
 //! written), so they stay for [`KEEP`], or until sysd starts again, or until
-//! later shares need their room ([`Limits`]). The files of a share that did
-//! not happen are deleted at once.
+//! later shares need their room ([`Limits`]), which is known when those are
+//! written. Files that a target has open stay until it closed them. The
+//! files of a share that did not happen are deleted at once.
 //!
 //! Each file comes with the most bytes it may have. The system server stops
 //! there and abandons the share: nothing is shared in part, and the user is
@@ -48,7 +49,7 @@ pub const KEEP: Duration = Duration::from_secs(24 * 60 * 60);
 pub struct Limits {
     /// The files of one share.
     pub share: u64,
-    /// Those of all shares together, also those a target has.
+    /// Those of all shares together, once they are written.
     pub all: u64,
     /// What stays free on the drive.
     pub free: u64,
@@ -130,6 +131,8 @@ struct Given {
     dir: PathBuf,
     since: Instant,
     bytes: u64,
+    /// It is to go as soon as nothing has a file of it open.
+    over: bool,
 }
 
 #[derive(Default)]
@@ -145,6 +148,14 @@ struct State {
 /// The size of a file that may be gone.
 fn size(p: &Path) -> u64 {
     p.metadata().map_or(0, |m| m.len())
+}
+
+/// The bytes of the files in the directory of a share.
+fn size_of(dir: &Path) -> u64 {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    files.flatten().map(|f| size(&f.path())).sum()
 }
 
 pub struct Share {
@@ -220,15 +231,16 @@ impl Share {
     }
 
     /// The bytes the next file of the share `key` may have, of which
-    /// `before` are used, and what sets the limit. The oldest shares that
-    /// targets have make room for it.
+    /// `before` are used, and what sets the limit. How large the file is
+    /// nobody knows yet, so what targets have stays as long as the drive has
+    /// any room: [`Share::trim`] makes room for what was written.
     fn room(
         &self,
         state: &mut State,
         key: &(String, u32),
         before: u64,
     ) -> std::io::Result<(u64, Refused)> {
-        let wanted = self.limits.share.saturating_sub(before);
+        self.trim(state);
         let others = || state.open.iter().filter(|(k, _)| *k != key).map(|(_, o)| o);
         let reserved: u64 = others().map(|o| o.before + o.allowed).sum();
         let writing = |o: &Open| {
@@ -236,22 +248,69 @@ impl Share {
                 .saturating_sub(o.files.last().map_or(0, |f| size(f)))
         };
         let writing: u64 = others().map(writing).sum();
-        loop {
-            let kept: u64 = state.given.iter().map(|g| g.bytes).sum();
-            let left = self
-                .limits
-                .all
-                .saturating_sub(reserved + before + state.showing + kept);
-            let free = (self.hooks.free)(&self.dir)?.saturating_sub(self.limits.free + writing);
-            if (left >= wanted && free > 0) || state.given.is_empty() {
-                let most = wanted.min(left);
-                return Ok(if free < most {
-                    (free, Refused::NoRoom)
-                } else {
-                    (most, Refused::TooLarge)
-                });
+        let free = || {
+            let free = (self.hooks.free)(&self.dir)?;
+            std::io::Result::Ok(free.saturating_sub(self.limits.free + writing))
+        };
+        let mut room = free()?;
+        let mut i = 0;
+        while room == 0 && i < state.given.len() {
+            if self.end(&mut state.given, i) {
+                room = free()?;
+            } else {
+                i += 1;
             }
-            self.delete(&state.given.remove(0).dir);
+        }
+        // What could not be deleted has its room.
+        let stuck: u64 = state.given.iter().filter(|g| g.over).map(|g| g.bytes).sum();
+        let left = self
+            .limits
+            .all
+            .saturating_sub(reserved + before + state.showing + stuck);
+        let most = self.limits.share.saturating_sub(before).min(left);
+        Ok(if room < most {
+            (room, Refused::NoRoom)
+        } else {
+            (most, Refused::TooLarge)
+        })
+    }
+
+    /// Deletes the shares whose time is over, and the oldest that targets
+    /// have while all together are more than [`Limits::all`]. The newest is
+    /// for its target.
+    fn trim(&self, state: &mut State) {
+        let State {
+            open,
+            showing,
+            given,
+        } = state;
+        let written = |o: &Open| o.before + o.files.last().map_or(0, |f| size(f));
+        let others = *showing + open.values().map(written).sum::<u64>();
+        let mut i = 0;
+        while i < given.len() {
+            let all = others + given.iter().map(|g| g.bytes).sum::<u64>();
+            let g = &given[i];
+            let old = g.over || g.since.elapsed() >= KEEP;
+            let newest = i + 1 == given.len();
+            if !(old || all > self.limits.all && !newest) || !self.end(given, i) {
+                i += 1;
+            }
+        }
+    }
+
+    /// Deletes the files of `given[i]`; false when they are in use, and it
+    /// stays to be deleted later.
+    fn end(&self, given: &mut Vec<Given>, i: usize) -> bool {
+        match self.delete(&given[i].dir) {
+            Ok(()) => {
+                given.remove(i);
+                true
+            }
+            Err(left) => {
+                let g = &mut given[i];
+                (g.bytes, g.dir, g.over) = (size_of(&left), left, true);
+                false
+            }
         }
     }
 
@@ -266,7 +325,6 @@ impl Share {
     ) -> Result<(File, u64), Reply> {
         let io = |e: std::io::Error| Reply::error(ErrorCode::Io, format!("cannot share: {e}"));
         let key = (caller.package.clone(), share);
-        self.sweep();
         let mut state = self.state();
         if !state.open.contains_key(&key)
             && state.open.keys().filter(|k| k.0 == key.0).count() >= MAX_OPEN
@@ -285,8 +343,8 @@ impl Share {
         if allowed == 0 {
             // Abandoned next: the user hears of it once.
             state.open.remove(&key);
+            self.discard(&mut state, self.share_dir(&caller.package, share));
             drop(state);
-            self.delete(&self.share_dir(&caller.package, share));
             self.refuse(&caller.package, why);
             return Err(Reply::error(ErrorCode::Io, "no room for the shared files"));
         }
@@ -328,10 +386,11 @@ impl Share {
     /// when its last file had all the bytes it may have.
     pub fn abandon(&self, caller: &Caller, share: u32) -> Reply {
         let key = (caller.package.clone(), share);
-        let open = self.state().open.remove(&key);
-        if let Some(o) = open {
+        let mut state = self.state();
+        if let Some(o) = state.open.remove(&key) {
             let full = o.files.last().is_some_and(|f| size(f) >= o.allowed);
-            self.delete(&self.share_dir(&caller.package, share));
+            self.discard(&mut state, self.share_dir(&caller.package, share));
+            drop(state);
             if full {
                 self.refuse(&caller.package, o.why);
             }
@@ -339,44 +398,60 @@ impl Share {
         Reply::Done
     }
 
-    fn delete(&self, dir: &Path) {
-        if let Err(e) = std::fs::remove_dir_all(dir)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            warn!("share_files_not_deleted", dir = dir.display(), error = e);
+    /// Deletes the files of a share that did not happen, now or later.
+    fn discard(&self, state: &mut State, dir: PathBuf) {
+        if let Err(dir) = self.delete(&dir) {
+            let bytes = size_of(&dir);
+            state.given.insert(
+                0,
+                Given {
+                    dir,
+                    since: Instant::now(),
+                    bytes,
+                    over: true,
+                },
+            );
         }
     }
 
-    /// Deletes the files targets had for [`KEEP`].
-    fn sweep(&self) {
-        let old: Vec<PathBuf> = {
-            let mut state = self.state();
-            let (old, kept) = std::mem::take(&mut state.given)
-                .into_iter()
-                .partition(|g| g.since.elapsed() >= KEEP);
-            state.given = kept;
-            old.into_iter().map(|g: Given| g.dir).collect()
+    /// Deletes the directory of a share, or none of its files while one is
+    /// open: where what stays is now.
+    fn delete(&self, dir: &Path) -> Result<(), PathBuf> {
+        // Windows renames no directory with an open file in it.
+        let gone = dir.with_extension("gone");
+        let renamed = match std::fs::rename(dir, &gone) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            r => r.map_err(|e| (e, dir)),
         };
-        for dir in old {
-            self.delete(&dir);
-        }
+        renamed
+            .and_then(|()| std::fs::remove_dir_all(&gone).map_err(|e| (e, &*gone)))
+            .map_err(|(e, left)| {
+                warn!("share_files_not_deleted", dir = left.display(), error = e);
+                left.to_path_buf()
+            })
     }
 
     /// `Share`: Windows' share sheet over the caller's window.
     pub fn show(&self, caller: &Caller, share: u32, subject: &str, text: &str) -> Reply {
-        self.sweep();
         let package = &caller.package;
-        let files = self
-            .state()
-            .open
-            .remove(&(package.clone(), share))
-            .map_or(Vec::new(), |o| o.files);
+        let (files, bytes) = {
+            let mut state = self.state();
+            self.trim(&mut state);
+            let open = state.open.remove(&(package.clone(), share));
+            let files = open.map_or(Vec::new(), |o| o.files);
+            let bytes: u64 = files.iter().map(|f| size(f)).sum();
+            // Counted without a gap.
+            state.showing += bytes;
+            (files, bytes)
+        };
         let dir = self.share_dir(package, share);
         if files.is_empty() && text.is_empty() {
             return Reply::error(ErrorCode::Invalid, "nothing to share");
         }
         let Some(hwnd) = (self.hooks.window_of)(package) else {
-            self.delete(&dir);
+            let mut state = self.state();
+            state.showing -= bytes;
+            self.discard(&mut state, dir);
             return Reply::error(ErrorCode::NoDialogHost, "the app has no window");
         };
         let label = (self.hooks.label_of)(package);
@@ -387,8 +462,6 @@ impl Share {
             files,
         };
         let sheet = self.sheet.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let bytes: u64 = content.files.iter().map(|f| size(f)).sum();
-        self.state().showing += bytes;
         let outcome = sheet.show(hwnd, &content);
         // What is shared is the user's: only its size is logged.
         info!(
@@ -409,11 +482,13 @@ impl Share {
                 dir,
                 since: Instant::now(),
                 bytes,
+                over: false,
             });
+            self.trim(&mut state);
         } else {
-            drop(state);
-            self.delete(&dir);
+            self.discard(&mut state, dir);
         }
+        drop(state);
         match outcome {
             Ok(Outcome::Shared(target)) => Reply::ShareResult {
                 shared: true,

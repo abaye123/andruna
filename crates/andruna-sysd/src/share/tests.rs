@@ -97,7 +97,7 @@ fn files_and_text_reach_the_sheet_and_stay_for_the_target() {
     }
     // Shared once: the number means nothing any more.
     assert_eq!(code(&s.show(&c, 5, "", "")), ErrorCode::Invalid);
-    s.sweep();
+    s.trim(&mut s.state());
     assert!(got.files[0].is_file(), "the target may still read it");
     // sysd starts again.
     drop(share("given", Ok(Outcome::Closed)));
@@ -211,6 +211,13 @@ fn shares_together_have_a_size_and_the_oldest_make_room() {
         assert_eq!(bytes(&dir.join(&c.package).join(format!("{id:08x}"))), 90);
     }
     assert_eq!(bytes(&dir), 180);
+    // A small one takes no large one's place, nor one that does not come to
+    // be.
+    assert!(send(&s, &c, 7, 1));
+    s.show(&c, 7, "", "");
+    assert!(send(&s, &c, 8, 90));
+    s.abandon(&c, 8);
+    assert_eq!(bytes(&dir), 181);
     // Those still written keep what they may have; the last one gets the
     // rest.
     let others: Vec<_> = (0..3)
@@ -223,6 +230,44 @@ fn shares_together_have_a_size_and_the_oldest_make_room() {
     );
     assert_eq!(most(&c), None);
     assert_eq!(*told.lock().unwrap(), [Refused::TooLarge]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a target reads stays whole, counts, and goes when it is closed.
+#[test]
+fn files_in_use_stay_and_count() {
+    let (s, dir, told) = limited("in-use");
+    let c = caller("org.example.notes");
+    let of = |id: u32| dir.join(&c.package).join(format!("{id:08x}"));
+    let reads = |id: u32| {
+        // With and without the right to delete it beside.
+        let mut o = OpenOptions::new();
+        std::os::windows::fs::OpenOptionsExt::share_mode(&mut o, if id == 1 { 1 } else { 7 });
+        o.read(true).open(of(id).join("a.bin")).unwrap()
+    };
+    // The file before the one in use stays too.
+    assert!(send(&s, &c, 1, 50) && send(&s, &c, 1, 40));
+    s.show(&c, 1, "", "");
+    let first = reads(1);
+    assert!(send(&s, &c, 2, 90));
+    s.show(&c, 2, "", "");
+    let second = reads(2);
+    assert!(send(&s, &c, 3, 90));
+    s.show(&c, 3, "", "");
+    // More than all may have: both were to go, and the newest stays.
+    assert_eq!([bytes(&of(1)), bytes(&of(2)), bytes(&of(3))], [90; 3]);
+    // They have their room, so the next may have the rest.
+    let (f, most) = s.write(&c, 4, "a.bin", "").unwrap();
+    assert_eq!(most, 250 - 180);
+    // The writer of an abandoned one has it still.
+    s.abandon(&c, 4);
+    assert!(of(4).exists());
+    drop(f);
+    drop((first, second));
+    assert!(send(&s, &c, 5, 100));
+    assert_eq!(bytes(&dir), 190);
+    assert!(!of(1).exists() && !of(2).exists() && !of(4).exists());
+    assert!(told.lock().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
