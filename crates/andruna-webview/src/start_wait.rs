@@ -35,10 +35,10 @@ use windows::Win32::System::JobObjects::{
 use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_TYPE_BYTE};
 use windows::Win32::System::SystemServices::JOB_OBJECT_MSG_NEW_PROCESS;
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetCurrentThreadId, GetProcessTimes, GetThreadTimes, INFINITE, OpenProcess,
-    OpenProcessToken, OpenThread, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW, THREAD_ACCESS_RIGHTS, THREAD_GET_CONTEXT,
-    THREAD_QUERY_LIMITED_INFORMATION, THREAD_TERMINATE,
+    GetCurrentProcess, GetCurrentThreadId, GetProcessIdOfThread, GetProcessTimes, GetThreadTimes,
+    INFINITE, OpenProcess, OpenProcessToken, OpenThread, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, THREAD_ACCESS_RIGHTS,
+    THREAD_GET_CONTEXT, THREAD_QUERY_LIMITED_INFORMATION, THREAD_TERMINATE,
 };
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
@@ -259,14 +259,14 @@ impl Starting {
             return Look::Done;
         }
         let times = |id: &u32| {
-            let t = thread(*id, THREAD_QUERY_LIMITED_INFORMATION)?;
+            let t = thread(self.pid, *id, THREAD_QUERY_LIMITED_INFORMATION)?;
             Some((created_and_used(&t)?.0, *id))
         };
         let Some((_, first)) = threads.iter().filter_map(times).min() else {
             return Look::Wait;
         };
         let access = THREAD_QUERY_LIMITED_INFORMATION | THREAD_GET_CONTEXT;
-        let Some(t) = thread(first, access) else {
+        let Some(t) = thread(self.pid, first, access) else {
             return Look::Wait;
         };
         let before = (created_and_used(&t), waits_in(&t));
@@ -281,7 +281,8 @@ impl Starting {
         }
         std::thread::sleep(STILL);
         // Opened before the second look, so that it is the same thread.
-        let Some(end) = thread(first, THREAD_TERMINATE) else {
+        let access = THREAD_QUERY_LIMITED_INFORMATION | THREAD_TERMINATE;
+        let Some(end) = thread(self.pid, first, access) else {
             return Look::Wait;
         };
         if (created_and_used(&t), waits_in(&t)) != before {
@@ -320,9 +321,15 @@ fn threads(pid: u32) -> Option<Vec<u32>> {
     }
 }
 
-fn thread(id: u32, access: THREAD_ACCESS_RIGHTS) -> Option<OwnedHandle> {
-    // SAFETY: a new handle, owned at once.
-    unsafe { OpenThread(access, false, id).ok().map(|h| owned(h)) }
+/// Thread `id` of process `pid`, with `access`, which includes
+/// `THREAD_QUERY_LIMITED_INFORMATION`. `None` when the id is another
+/// process's by now: nothing kept the thread from ending since it was listed.
+fn thread(pid: u32, id: u32, access: THREAD_ACCESS_RIGHTS) -> Option<OwnedHandle> {
+    // SAFETY: a new handle, owned at once, and a query of it.
+    unsafe {
+        let t = owned(OpenThread(access, false, id).ok()?);
+        (GetProcessIdOfThread(raw(&t)) == pid).then_some(t)
+    }
 }
 
 /// When the thread was made, and how long it ran.
@@ -367,6 +374,12 @@ fn waits_in(t: &OwnedHandle) -> Option<u16> {
 /// (`NtFsControlFile`), which changes with Windows' versions: read from a
 /// thread of this process that listens at a pipe of its own.
 fn pipe_call() -> Option<u16> {
+    pipe_call_after(Duration::ZERO)
+}
+
+/// [`pipe_call`] of a thread that waits for something else for `pause`
+/// before it listens.
+fn pipe_call_after(pause: Duration) -> Option<u16> {
     let (tx, rx) = std::sync::mpsc::channel();
     let name = format!(r"\\.\pipe\LOCAL\andruna-start-{}", std::process::id());
     let listener = std::thread::spawn(move || {
@@ -387,17 +400,20 @@ fn pipe_call() -> Option<u16> {
             }
             let h = owned(h);
             let _ = tx.send(GetCurrentThreadId());
+            if !pause.is_zero() {
+                std::thread::sleep(pause);
+            }
             let _ = ConnectNamedPipe(raw(&h), None);
         }
     });
     let id = rx.recv().ok()?;
     let access = THREAD_QUERY_LIMITED_INFORMATION | THREAD_GET_CONTEXT | THREAD_TERMINATE;
-    let t = thread(id, access)?;
-    let mut number = None;
-    // Until it is in the call, and then until it came back.
+    let t = thread(std::process::id(), id, access)?;
+    // Until it is in the call: the number is that of the wait that could be
+    // ended, not of one before it.
     for _ in 0..200 {
         std::thread::sleep(Duration::from_millis(5));
-        number = number.or_else(|| waits_in(&t));
+        let number = waits_in(&t);
         // SAFETY: a thread's handle with the right for this.
         if number.is_some() && unsafe { CancelSynchronousIo(raw(&t)) }.is_ok() {
             let _ = listener.join();
@@ -405,4 +421,24 @@ fn pipe_call() -> Option<u16> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_is_opened_only_as_one_of_its_own_process() {
+        // SAFETY: no pointers.
+        let (own, id) = (std::process::id(), unsafe { GetCurrentThreadId() });
+        assert!(thread(own, id, THREAD_QUERY_LIMITED_INFORMATION).is_some());
+        // As when the id was given to this process's thread meanwhile.
+        assert!(thread(own + 4, id, THREAD_QUERY_LIMITED_INFORMATION).is_none());
+    }
+
+    #[test]
+    fn the_pipe_call_is_not_an_earlier_wait_of_the_listener() {
+        let call = pipe_call().expect("the call's number");
+        assert_eq!(pipe_call_after(Duration::from_millis(100)), Some(call));
+    }
 }
