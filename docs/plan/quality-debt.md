@@ -2285,6 +2285,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   needs their room deletes the oldest before that, also when its target did
   not read them yet (one that has a file open keeps it). Proper: delete them
   when the target is done (`DataPackage.Destroyed`). (crates/andruna-sysd/src/share/mod.rs)
+- **Slow providers hold the room of shares** - a file that is copied for a
+  share has all the bytes it may have reserved until the copy ends, as its
+  size is not known. A provider that gives nothing for 60 s ends it, but one
+  that gives a byte now and then does not, and two such files keep other
+  apps from sharing files. Proper: a bound per app, or room reserved as it is
+  written. (crates/andruna-sysd/src/share/mod.rs `room`,
+  java/services/src/org/andruna/server/WindowsShare.java)
 - **HTML and links are shared as plain text** - `EXTRA_HTML_TEXT` is not
   passed on and a text that is a link is not offered as one. Proper:
   `SetHtmlFormat` and `SetWebLink`. (java/services/src/org/andruna/server/WindowsShare.java,

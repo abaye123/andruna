@@ -12,6 +12,10 @@ import android.content.res.AssetFileDescriptor;
 import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructPollfd;
 import android.util.Slog;
 
 import java.io.FileOutputStream;
@@ -32,6 +36,8 @@ import java.util.function.Function;
  */
 final class WindowsShare {
     private static final String TAG = "AndrunaWindowsShare";
+    /** How long the provider of a shared file may give nothing. */
+    private static final int QUIET_MS = 60_000;
 
     /** As sysd's {@code share::ACTIVITY}: it names the target for the user. */
     static final String ACTIVITY = UriHandoff.PACKAGE + ".WindowsShare";
@@ -204,11 +210,23 @@ final class WindowsShare {
             try (ParcelFileDescriptor out = Broker.adopt(r, "w");
                     OutputStream os = new FileOutputStream(out.getFileDescriptor())) {
                 // sysd tells the user when the share is abandoned for this.
-                if (!ShareRules.copy(in, os, r.size)) {
+                if (!ShareRules.copy(in, () -> ready(fd), os, r.size)) {
                     throw new IOException("the files are too large to share");
                 }
                 os.flush();
             }
+        }
+    }
+
+    /** Whether {@code fd} has something to read, or ended, within {@link #QUIET_MS}. */
+    private static boolean ready(AssetFileDescriptor fd) throws IOException {
+        StructPollfd p = new StructPollfd();
+        p.fd = fd.getFileDescriptor();
+        p.events = (short) OsConstants.POLLIN;
+        try {
+            return Os.poll(new StructPollfd[] {p}, QUIET_MS) > 0;
+        } catch (ErrnoException e) {
+            throw new IOException("a shared file: " + e.getMessage(), e);
         }
     }
 
