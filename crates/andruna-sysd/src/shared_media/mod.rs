@@ -34,6 +34,7 @@ use crate::documents::shared::{self, How, Place};
 use crate::documents::{DocError, Mode, mime, win as files};
 use crate::info;
 use crate::user_folders::{Listing, SharedFolder};
+use redacted::Redacted;
 
 pub mod index;
 mod redacted;
@@ -280,18 +281,17 @@ impl SharedMedia {
         if !matches!(kind, MediaKind::Image | MediaKind::Video) {
             return Ok((f, size));
         }
-        let cuts = redacted::find(&mut f).map_err(DocError::Io)?;
-        if cuts.is_empty() {
-            return Ok((f, size));
-        }
-        if how.write {
+        let redacted = self.copies.of(&mut f, size, !how.write);
+        match redacted.map_err(DocError::Io)? {
+            Err(redacted::Wait) => Err(DocError::Again),
+            Ok(Redacted::Itself) => Ok((f, size)),
+            Ok(Redacted::Copy(copy, size)) => Ok((copy, size)),
             // What it writes must reach the file, which it may not read.
-            return Err(DocError::Io(io::Error::other(
+            Ok(Redacted::Located) => Err(DocError::Io(io::Error::other(
                 "the file says where it was taken, which the app may not read: \
                  it can be opened to read or to write, not for both",
-            )));
+            ))),
         }
-        self.copies.make(f).map_err(DocError::Io)
     }
 
     /// A file of an app's own storage, opened in `mode`, for the app
@@ -562,6 +562,8 @@ impl SharedMedia {
 fn errno(e: &DocError) -> i32 {
     match e {
         DocError::NotFound => 2,
+        // `EAGAIN`, which no file gives for another reason.
+        DocError::Again => andruna_ipc::media::AGAIN,
         DocError::Denied => 13,
         DocError::Io(e) if e.kind() == io::ErrorKind::AlreadyExists => 17,
         DocError::Io(e) if e.kind() == io::ErrorKind::StorageFull => 28,

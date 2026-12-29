@@ -379,6 +379,8 @@ public final class BrokerCodec {
     public static final int E_NO_DIALOG_HOST = 4;
     public static final int E_IO = 5;
     public static final int E_UNSUPPORTED = 6;
+    /** The file is being made ready: ask again ({@link WhenReady}). */
+    public static final int E_AGAIN = 7;
 
     private BrokerCodec() {}
 

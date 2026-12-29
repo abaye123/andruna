@@ -89,6 +89,8 @@ pub enum DocError {
     NoDialogHost,
     Io(io::Error),
     Unsupported(&'static str),
+    /// It takes longer than a call may: ask again.
+    Again,
 }
 
 impl From<io::Error> for DocError {
@@ -121,6 +123,7 @@ impl std::fmt::Display for DocError {
             Self::NoDialogHost => f.write_str("no manager could show the file picker"),
             Self::Io(e) => write!(f, "{e}"),
             Self::Unsupported(m) => f.write_str(m),
+            Self::Again => f.write_str("the file is not ready yet"),
         }
     }
 }

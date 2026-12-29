@@ -170,6 +170,7 @@ fn doc_error(e: DocError) -> Reply {
         DocError::NoDialogHost => ErrorCode::NoDialogHost,
         DocError::Io(_) => ErrorCode::Io,
         DocError::Unsupported(_) => ErrorCode::Unsupported,
+        DocError::Again => ErrorCode::Again,
     };
     Reply::error(code, e.to_string())
 }

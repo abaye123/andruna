@@ -1103,6 +1103,9 @@ pub enum ErrorCode {
     Io,
     /// `UnsupportedOperationException`.
     Unsupported,
+    /// The file is being made ready, which takes longer than a call may:
+    /// the system server asks again. sysd ends it when it gets nowhere.
+    Again,
     Other(u16),
 }
 
@@ -1115,6 +1118,7 @@ impl ErrorCode {
             Self::NoDialogHost => 4,
             Self::Io => 5,
             Self::Unsupported => 6,
+            Self::Again => 7,
             Self::Other(v) => v,
         }
     }
@@ -1127,6 +1131,7 @@ impl ErrorCode {
             4 => Self::NoDialogHost,
             5 => Self::Io,
             6 => Self::Unsupported,
+            7 => Self::Again,
             v => Self::Other(v),
         }
     }

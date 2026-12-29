@@ -61,8 +61,15 @@ store and through their paths.
   owner, for `ACCESS_MEDIA_LOCATION` and for all files access. Every other
   app, also one the owner granted the item to, reads a picture or video
   without the GPS fields of its EXIF, XMP and MP4 metadata, by address and by
-  path: a copy that sysd makes for that open and that is gone with its last
-  handle. `MediaStore.setRequireOriginal` throws
+  path: a copy that sysd makes. That of a file of up to 32 MB is made within
+  the open and gone with its last handle. A larger file is looked at and
+  copied beside the calls, at most four at a time: the open is answered
+  "again" (`EAGAIN`, `ErrorCode::Again`) until it is ready, and the system
+  server or the app's process asks again, so it takes as long as the drive
+  needs. The work fails when the drive gives nothing for 30 s and stops when
+  nobody asks for 30 s; the copy stays for 5 s to 2 minutes, by what it
+  cost, for the next open. A file whose metadata cannot be read, or is more
+  than is looked at, does not open for such an app. `MediaStore.setRequireOriginal` throws
   `UnsupportedOperationException` for it.
 
 ## Alternatives

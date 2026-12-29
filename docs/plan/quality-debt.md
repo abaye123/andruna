@@ -1457,8 +1457,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `shared_media`)
 - **A picture without its location is a copy** (ADR 0255) - an app that may
   not know where another app's picture or video was taken reads a copy of the
-  whole file, made at each open, so a long video with a location opens
-  slowly; and it cannot open such a file to read and write at once (Android
+  whole file, so a long video with a location opens as slowly as the drive
+  copies it, needs its size again on the drive, and an open through the media
+  store keeps a Binder thread of the system server until then; and it cannot open such a file to read and write at once (Android
   leaves the bytes out as it reads). Proper: a file system of sysd's that
   leaves them out, or reads through sysd. (andruna-sysd
   `shared_media::redacted`)

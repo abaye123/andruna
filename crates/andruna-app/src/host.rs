@@ -46,7 +46,7 @@ use std::sync::{Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 use andruna_ipc::host::{self, Attach, Entry, FromHost, LocalAccess, ToHost};
-use andruna_ipc::media::{FileReply, FileRequest};
+use andruna_ipc::media::{AGAIN, AGAIN_AFTER, FileReply, FileRequest};
 use andruna_ipc::window::FIRST_WINDOW;
 use andruna_lx::fs::shared;
 use andruna_lx::inet::local::{Access, Ask, Gate};
@@ -333,7 +333,7 @@ impl shared::Tree for SysdTree {
         path: &str,
         how: shared::Open,
     ) -> Result<std::os::windows::io::OwnedHandle, i32> {
-        match Self::ask(FileRequest::Open {
+        let request = FileRequest::Open {
             path: path.into(),
             read: how.read,
             write: how.write,
@@ -341,9 +341,17 @@ impl shared::Tree for SysdTree {
             create: how.create,
             new: how.new,
             truncate: how.truncate,
-        })? {
-            FileReply::Handle(h) => Ok(Self::handle(h)),
-            _ => Err(EIO),
+        };
+        loop {
+            return match Self::ask(request.clone()) {
+                Ok(FileReply::Handle(h)) => Ok(Self::handle(h)),
+                Ok(_) => Err(EIO),
+                Err(AGAIN) => {
+                    std::thread::sleep(AGAIN_AFTER);
+                    continue;
+                }
+                Err(e) => Err(e),
+            };
         }
     }
 

@@ -22,6 +22,7 @@ import android.os.ICancellationSignal;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.RemoteCallback;
+import android.os.SystemClock;
 import android.os.UserHandle;
 import android.provider.BaseColumns;
 import android.provider.MediaStore;
@@ -318,7 +319,7 @@ public final class MediaStoreProvider extends ContentProviderNative implements S
         call.mode = mode;
         call.name = reader.packageName;
         try {
-            BrokerCodec.Message r = ask(call);
+            BrokerCodec.Message r = WhenReady.ask(() -> ask(call), SystemClock::sleep);
             if (r.kind != BrokerCodec.HANDLE) {
                 throw new FileNotFoundException("sysd gave no file for " + path);
             }
