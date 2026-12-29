@@ -68,7 +68,7 @@ pub const MAX_PERSISTED: usize = 512;
 
 /// Windows share flags of opened documents: other programs may keep
 /// using the file, as on Android.
-const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+pub(crate) const SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
 /// `FILE_FLAG_BACKUP_SEMANTICS`: needed to open a folder.
 pub(crate) const BACKUP_SEMANTICS: u32 = 0x0200_0000;
 /// `FILE_READ_ATTRIBUTES`.
@@ -89,6 +89,8 @@ pub enum DocError {
     NoDialogHost,
     Io(io::Error),
     Unsupported(&'static str),
+    /// It takes longer than a call may: ask again.
+    Again,
 }
 
 impl From<io::Error> for DocError {
@@ -121,6 +123,7 @@ impl std::fmt::Display for DocError {
             Self::NoDialogHost => f.write_str("no manager could show the file picker"),
             Self::Io(e) => write!(f, "{e}"),
             Self::Unsupported(m) => f.write_str(m),
+            Self::Again => f.write_str("the file is not ready yet"),
         }
     }
 }

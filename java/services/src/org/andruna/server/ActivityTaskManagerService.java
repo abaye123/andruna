@@ -3259,6 +3259,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 mActivities.remove(r.token);
                 mUriGrants.end(r.token);
             }
+            if (!gone.isEmpty()) {
+                formsGone();
+            }
             for (ActivityRecord r : gone) {
                 if (r.resultTo != null) {
                     addResult(r.resultTo, r.resultWho, r.requestCode, Activity.RESULT_CANCELED,
@@ -3420,11 +3423,20 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /** Activities are no more: what was typed in their forms goes too. */
+    private void formsGone() {
+        AutofillManagerService autofill = mAutofill;
+        if (autofill != null) {
+            autofill.activityGone();
+        }
+    }
+
     /** {@code r} is no more; with the lock held. */
     private void forget(ActivityRecord r) {
         r.life.destroyed();
         mActivities.remove(r.token);
         mTasks.remove(r);
+        formsGone();
         // Only now: a stopped activity, and one whose instance was released,
         // keeps its addresses.
         mUriGrants.end(r.token);

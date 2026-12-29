@@ -9,6 +9,7 @@
 #include <jni.h>
 #include <stdint.h>
 
+#include <atomic>
 #include <memory>
 #include <string>
 #include <vector>
@@ -58,6 +59,8 @@ public:
     virtual int64_t size() = 0;
     // Bytes read (0 at the end), or a negative errno.
     virtual int64_t readAt(uint64_t offset, void* buf, size_t len) = 0;
+    // Its user ended while it read: the rest is not asked for.
+    std::atomic<bool> ended{false};
 };
 
 // A range of a file descriptor (duplicated); length < 0: to the end.

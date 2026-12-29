@@ -1,5 +1,8 @@
 package org.andruna.server;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -66,6 +69,24 @@ final class ShareRules {
             }
         }
         return "";
+    }
+
+    /**
+     * Copies {@code in}, which may never end, to {@code out}: false when it
+     * has more than {@code most} bytes, which are written then.
+     */
+    static boolean copy(InputStream in, OutputStream out, long most) throws IOException {
+        byte[] b = new byte[64 * 1024];
+        long left = most;
+        int n;
+        while ((n = in.read(b)) >= 0) {
+            out.write(b, 0, (int) Math.min(n, left));
+            if (n > left) {
+                return false;
+            }
+            left -= n;
+        }
+        return true;
     }
 
     /** The display name of one shared file: the provider's, else the address's last part. */

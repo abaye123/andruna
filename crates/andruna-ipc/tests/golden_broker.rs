@@ -175,6 +175,7 @@ fn messages() -> Vec<(&'static str, u32, Message)> {
                 caller: c.clone(),
                 path: "DCIM/Camera/IMG_1.jpg".into(),
                 mode: "rw".into(),
+                reader: "com.example.gallery".into(),
             }),
         ),
         (

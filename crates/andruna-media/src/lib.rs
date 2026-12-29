@@ -73,6 +73,7 @@ pub mod codecs;
 pub mod decode;
 pub mod devices;
 pub mod extractor;
+pub mod filelocation;
 pub mod filemeta;
 pub mod format;
 pub mod host;

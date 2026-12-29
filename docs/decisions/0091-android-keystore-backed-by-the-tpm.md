@@ -54,6 +54,10 @@ and OAEP decryption with MGF1 over the OAEP digest, and no raw RSA.
   paddings, modes, validity, usage counts) are reported at the `KEYSTORE`
   level, as keystore2 does for its own enforcement. StrongBox is
   `HARDWARE_TYPE_UNAVAILABLE`.
+- **Unfinished operations** end with the app's process. A package has at
+  most 32; one more takes the place of the one unused for the longest, when
+  that is 5 s or more, and is otherwise `BACKEND_BUSY`, which the framework
+  tries again or tells the app (`BackendBusyException`).
 - **No attestation.** A generation with an attestation challenge or an
   attestation key fails with `ATTESTATION_KEYS_NOT_PROVISIONED`.
   Certificates are self-signed with the key, or unsigned when the key

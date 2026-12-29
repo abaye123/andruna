@@ -37,6 +37,8 @@ download_failed = ההורדה נכשלה
 # Windows' share sheet, among the apps that take what an app shares
 # (ADR 0229).
 share_with_windows = שיתוף דרך Windows...
+share_too_large = הקבצים גדולים מדי לשיתוף דרך Windows: עד 2 ג'יגה-בייט בכל פעם.
+share_no_room = אין מספיק מקום פנוי בדיסק כדי לשתף את הקבצים האלה.
 chooser_camera = מצלמה
 chooser_files = קבצים
 chooser_passkey = מפתח גישה

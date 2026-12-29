@@ -550,14 +550,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   changes (a registry or store change notification); implement KeyChain's
   user store and `platform_compat`. (ADR 0127)
 
-- **Keystore operations of a dead app** - the system server's keystore
-  service aborts an app's unfinished operation when its operation object
-  is garbage collected (after the app's process dies and Binder drops the
-  reference), so sysd's slots (32 per package) can stay taken until the
-  system server collects. Proper: the service watches each app's death
-  (linkToDeath on the caller, or sysd's process exit event) and aborts
-  that package's operations at once. (p4-keystore-java, ADR 0091)
-
 - **Connectivity** - apps follow Windows' network as it changes
   (ADR 0188), but only the network Windows uses, with the one that carries
   a VPN, is theirs: a request for another connected adapter (Wi-Fi beside
@@ -1047,14 +1039,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   asked, over a change by another thread in between. Not seen with an app.
   Proper: a private copy for such mappings, and the protection read under
   lx's mapping lock. (ADR 0213, `rawsys::replace`)
-- **Alarms do not wake the PC and have no quota** - an alarm starts a
-  stopped Andruna (ADR 0234), but not a sleeping PC: the setting that lets
-  the task wake it is missing. Android limits how often an app's alarms
+- **Alarms have no quota** - Android limits how often an app's alarms
   allowed while idle go off; here an app that sets one exact alarm after
   another starts Andruna each time. An alarm is delivered at the start of
-  its window. Persisted jobs do not start Andruna. Proper: the setting in
-  the manager (`WakeToRun` of the task), Android's quotas, and jobs whose
-  deadline comes. (ADR 0105, 0234)
+  its window. Persisted jobs do not start Andruna. Proper: Android's quotas,
+  and jobs whose deadline comes. (ADR 0105, 0234)
 - **Exact alarm permission without a setting** - SCHEDULE_EXACT_ALARM for
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app
@@ -1458,8 +1447,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `.pending-` or `.trashed-`, and empties the trash after 30 days); videos
   have no thumbnail and music no album art; the details of Matroska and WebM
   files are not read; `album_id`, `artist_id` and the collections of albums,
-  artists, genres and playlists are missing; a picture's location is given to
-  apps without `ACCESS_MEDIA_LOCATION`; an app can learn that an item id is
+  artists, genres and playlists are missing; an app can learn that an item id is
   in use, and by which app, from `checkUriPermission` for another uid and
   from the addresses in change notices; `MediaStore.setIncludePending` is not
   followed (`QUERY_ARG_MATCH_PENDING` is); each change of a folder has all
@@ -1467,6 +1455,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the user's folders are items only after `scan_file`. Proper: each of these,
   and an incremental watch. (MediaStoreProvider, andruna-sysd
   `shared_media`)
+- **A picture without its location is a copy** (ADR 0255) - an app that may
+  not know where another app's picture or video was taken reads a copy of the
+  whole file, so a long video with a location opens as slowly as the drive
+  copies it, needs its size again on the drive, and an open through the media
+  store keeps a Binder thread of the system server until then; and it cannot open such a file to read and write at once (Android
+  leaves the bytes out as it reads). Proper: a file system of sysd's that
+  leaves them out, or reads through sysd. (andruna-sysd
+  `shared_media::redacted`)
 - **Values of system settings are checked for a few names** - Android
   validates every public `Settings.System` value; its validators are not
   in framework.jar, so `SystemSettings.valid` checks the switches, the
@@ -1912,12 +1908,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   per request, stages 2 and 3, and a client library check that may run in
   CI if one becomes allowed.
 
-- **A MediaPlayer released from its own MediaDataSource** - while it plays,
-  `readAt` runs on the player's thread, so a `release()` or `reset()`
-  called inside it would have that thread join itself; the join is refused
-  and the media is closed under the read. Proper fix: hand the end to the
-  player's thread when the caller is that thread. Where: `stopThreads` in
-  `aosp/guest/jni/media_player.cpp`.
 - **App ops** - notes are not kept (no usage history), and the watchers of
   active, started and noted ops are not told (those of modes are). Proper:
   Android's attributed op history and its watchers.
@@ -2171,10 +2161,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   got it with. Proper: give it when the job is scheduled, with the job as
   the owner, and end it when the job is done. (ADR 0196)
   (java/services/src/org/andruna/server/JobSchedulerService.java)
-- **Providers of a second process are not published** - an app has one
-  process here, so a provider declared for another one (`android:process`)
-  is not found by other apps. Proper: processes by name. (ADR 0196)
-  (java/services/src/org/andruna/server/Providers.java)
 - **Overlay windows stay in the app's window, and nothing follows
   Settings.System** - a `TYPE_APPLICATION_OVERLAY` window shows only inside
   its app's own task window, so a floating button is gone when that window
@@ -2250,10 +2236,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sysd; a normal end clears the copy, a killed process does not. Proper:
   the next start clears a copy of ours that is still the clipboard's.
   (crates/andruna-sysd/src/passwords/mod.rs)
-- **Sessions of destroyed activities** - a form that neither ended nor was
-  cancelled stays in the system server's memory, with what was typed, until
-  the app's process ends. Proper: end them when the activity's record goes.
-  (AutofillManagerService.java, ActivityTaskManagerService.java)
 
 ## Contacts provider (ADR 0231)
 
@@ -2307,10 +2289,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   10 minutes with the app's activity paused. Proper: an event of the sheet's
   own window. (crates/andruna-sysd/src/share/win.rs `wait`)
 - **Shared files are cleaned up by time** - they stay 24 hours after a
-  choice, checked only at the next share and at sysd's start, and their
-  size has no limit but the disk's. Proper: delete them when the target is
-  done (`DataPackage.Destroyed`), with a bound on their size.
-  (crates/andruna-sysd/src/share/mod.rs)
+  choice, checked only at the next share and at sysd's start; a share that
+  needs their room deletes the oldest before that, also when its target did
+  not read them yet (one that has a file open keeps it). Proper: delete them
+  when the target is done (`DataPackage.Destroyed`). (crates/andruna-sysd/src/share/mod.rs)
 - **HTML and links are shared as plain text** - `EXTRA_HTML_TEXT` is not
   passed on and a text that is a link is not offered as one. Proper:
   `SetHtmlFormat` and `SetWebLink`. (java/services/src/org/andruna/server/WindowsShare.java,

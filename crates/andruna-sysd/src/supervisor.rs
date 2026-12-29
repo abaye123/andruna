@@ -2987,7 +2987,7 @@ impl Supervisor {
     pub fn share(self: &Arc<Self>) -> &Arc<crate::share::Share> {
         self.share.get_or_init(|| {
             let windows = self.windows.clone();
-            let me = Arc::downgrade(self);
+            let (me, teller) = (Arc::downgrade(self), Arc::downgrade(self));
             Arc::new(crate::share::Share::new(
                 self.layout.root.join("system").join("share"),
                 Box::new(crate::share::WindowsSheet),
@@ -3009,6 +3009,16 @@ impl Supervisor {
                             })
                             .unwrap_or_else(|| package.to_string())
                     }),
+                    refused: Box::new(move |package, why| {
+                        let key = match why {
+                            crate::share::Refused::TooLarge => "share_too_large",
+                            crate::share::Refused::NoRoom => "share_no_room",
+                        };
+                        if let Some(s) = teller.upgrade() {
+                            s.settings_notice(package, key);
+                        }
+                    }),
+                    free: crate::sys::disk_free,
                 },
             ))
         })
@@ -5670,6 +5680,13 @@ impl crate::shared_media::Host for MediaHost {
             .upgrade()
             .and_then(|s| s.store.runtime(package))
             .map_or(0, |i| crate::permissions::shared_access(&i))
+    }
+
+    fn sees_locations(&self, package: &str) -> bool {
+        self.0
+            .upgrade()
+            .and_then(|s| s.store.runtime(package))
+            .is_some_and(|i| crate::permissions::sees_locations(&i))
     }
 
     fn first_use(&self, package: &str) {

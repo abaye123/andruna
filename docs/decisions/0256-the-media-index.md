@@ -57,4 +57,4 @@ date, and only simple selections.
 - `cargo test -p andruna-sysd shared_media` prints the time for 10,000 files.
 - Without sysd's answer an app sees its own items only.
 - Left (quality-debt.md): albums and artists as collections, thumbnails of
-  videos, details of Matroska files, hiding the location in a picture.
+  videos, details of Matroska files.

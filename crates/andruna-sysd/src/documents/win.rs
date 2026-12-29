@@ -87,6 +87,27 @@ pub fn file_id(f: &File) -> io::Result<(u64, u128)> {
     ))
 }
 
+/// When the bytes of an open file, and when anything of it changed last, in
+/// Windows' time.
+pub fn changed(f: &File) -> io::Result<(i64, i64)> {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx,
+    };
+    let mut i = FILE_BASIC_INFO::default();
+    // SAFETY: an open handle borrowed from `f`, and a buffer of the type
+    // and size that `FileBasicInfo` fills.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(f.as_raw_handle()),
+            FileBasicInfo,
+            (&raw mut i).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    }
+    .map_err(|_| io::Error::last_os_error())?;
+    Ok((i.LastWriteTime, i.ChangeTime))
+}
+
 /// Deletes the file `f` is open on (with `DELETE` access), whatever its
 /// path names by now.
 pub fn delete_open(f: &File) -> io::Result<()> {
