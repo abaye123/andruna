@@ -2,8 +2,8 @@
 
 [עברית](../he/status.md) | [User guide](README.md)
 
-State of version 0.1.0-alpha.6; what is new in it is in the
-[release notes](../../release/RELEASE_NOTES-0.1.0-alpha.6.md). This
+State of version 0.1.0-alpha.7; what is new in it is in the
+[release notes](../../release/RELEASE_NOTES-0.1.0-alpha.7.md). This
 page is derived from the project's plan documents; each line names its
 source in a hidden comment. When a plan document changes, this page is
 updated with it.

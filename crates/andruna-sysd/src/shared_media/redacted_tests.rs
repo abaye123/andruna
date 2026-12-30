@@ -221,21 +221,29 @@ fn work_nobody_wants_stops() {
     l.unasked = 100 * MS;
     let c = Copies::with_limits(dir.0.clone(), l);
     let long = || Slow::new(video(PLACE, 5_000_000), 20 * MS);
+    // The whole work takes 10 s at least.
+    let soon = |what: &str, done: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !done() {
+            assert!(t.elapsed() < Duration::from_secs(5), "{what}");
+            std::thread::sleep(5 * MS);
+        }
+    };
     for _ in 0..2 {
         assert_eq!(
             c.ask(KEY, long(), SystemTime::now()).unwrap().err(),
             Some(Wait)
         );
-        std::thread::sleep(500 * MS);
-        assert_eq!(count(&dir.0), 0);
-        std::thread::sleep(500 * MS);
-        assert!(c.0.state().jobs.is_empty());
+        soon("the work goes on unasked", &|| {
+            c.0.state().jobs.is_empty() && count(&dir.0) == 0
+        });
     }
     let shared = c.0.clone();
     let _ = c.ask(KEY, long(), SystemTime::now());
     drop(c);
-    std::thread::sleep(500 * MS);
-    assert_eq!((count(&dir.0), Arc::strong_count(&shared)), (0, 1));
+    soon("the work goes on without the service", &|| {
+        Arc::strong_count(&shared) == 1 && count(&dir.0) == 0
+    });
 }
 
 /// What opening a large video costs: `ANDRUNA_MEASURE_COPY` is its size in

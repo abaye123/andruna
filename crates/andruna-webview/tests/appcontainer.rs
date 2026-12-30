@@ -224,7 +224,7 @@ const RED_PAGE: &str =
 fn a_contained_view_is_adopted_into_another_process_window() {
     let pkg = Pkg::install("adopt");
     let parent = parent_window();
-    let (p, rx) = start(&pkg, &[Capability::Runtime], "adopt", RED_PAGE, 3000);
+    let (p, rx) = start(&pkg, &[Capability::Runtime], "adopt", RED_PAGE, 10_000);
     let mut lines = Vec::new();
     let child: isize = pump_until(|| {
         let l = rx.try_recv().ok()?;
@@ -252,23 +252,30 @@ fn a_contained_view_is_adopted_into_another_process_window() {
         let _ = GetWindowRect(HWND(child as *mut _), &mut cr);
         assert_eq!(GetParent(HWND(child as *mut _)).unwrap(), parent);
     }
-    // The title comes with the document; its first frame may follow.
-    let settle = Instant::now() + Duration::from_millis(1000);
-    pump_until(|| (Instant::now() > settle).then_some(()));
-    let img = capture::window(
-        Hwnd(parent.0 as isize),
-        wr.right - wr.left,
-        wr.bottom - wr.top,
-    )
-    .unwrap();
-    let px = |x: i32, y: i32| {
-        let i = ((y as u32 * img.width + x as u32) * 4) as usize;
-        (img.bgra[i + 2], img.bgra[i + 1], img.bgra[i])
-    };
+    // The title comes with the document; its first frame may follow, late on
+    // a busy PC. The probe keeps the page for 10 s.
+    const RED: (u8, u8, u8) = (0xcc, 0x33, 0x33);
     let (ox, oy) = (cr.left - wr.left, cr.top - wr.top);
-    for (dx, dy) in [(5, 5), (200, 150), (390, 290)] {
-        assert_eq!(px(ox + dx, oy + dy), (0xcc, 0x33, 0x33), "at {dx},{dy}");
-    }
+    let end = Instant::now() + Duration::from_secs(8);
+    let mut seen = Vec::new();
+    let shown = pump_until(|| {
+        let img = capture::window(
+            Hwnd(parent.0 as isize),
+            wr.right - wr.left,
+            wr.bottom - wr.top,
+        )
+        .unwrap();
+        seen = [(5, 5), (200, 150), (390, 290)]
+            .map(|(dx, dy)| {
+                let (x, y) = (ox + dx, oy + dy);
+                let i = ((y as u32 * img.width + x as u32) * 4) as usize;
+                (img.bgra[i + 2], img.bgra[i + 1], img.bgra[i])
+            })
+            .to_vec();
+        let red = seen.iter().all(|c| *c == RED);
+        (red || Instant::now() > end).then_some(red)
+    });
+    assert_eq!(shown, Some(true), "the page is not shown: {seen:?}");
     assert_eq!(p.wait(Duration::from_secs(30)).unwrap(), Some(0));
 
     // The profile is the package's own.

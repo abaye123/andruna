@@ -16,7 +16,7 @@ AppContainer. Inside that process run Android's own runtime (ART) and
 framework, built from the Android Open Source Project. Everything between them
 and Windows is Andruna's own code, written in Rust.
 
-> **Status: public alpha, 0.1.0-alpha.6 (2026-12-25).** Expect
+> **Status: public alpha, 0.1.0-alpha.7 (2026-12-30).** Expect
 > problems, and please report them. See
 > [what works and what does not yet](docs/user/en/status.md).
 
@@ -24,16 +24,16 @@ and Windows is Andruna's own code, written in Rust.
 
 | File | For |
 | --- | --- |
-| [`Andruna-0.1.0-alpha.6-setup-arm64-x64.exe`](https://github.com/abaye123/andruna/releases/download/v0.1.0-alpha.6/Andruna-0.1.0-alpha.6-setup-arm64-x64.exe) (438 MiB) | Windows 11, x64 and ARM64, one installer |
+| [`Andruna-0.1.0-alpha.7-setup-arm64-x64.exe`](https://github.com/abaye123/andruna/releases/download/v0.1.0-alpha.7/Andruna-0.1.0-alpha.7-setup-arm64-x64.exe) (439 MiB) | Windows 11, x64 and ARM64, one installer |
 
-SHA-256: `65C3668E4C3A74A5CE46450F4A602F934B20D74656D79E8CEADA4CFC56E72FA5`
+SHA-256: `D5BC5FA9ED2405F9FBF58F1A2B361F088C8BF9583F7D6771585E8778C25242EF`
 
 The installer is per user and needs no administrator rights. It is signed
 with the project's own certificate, which Windows does not recognize, so
 SmartScreen may warn: compare the SHA-256 first.
 
 ```powershell
-(Get-FileHash .\Andruna-0.1.0-alpha.6-setup-arm64-x64.exe).Hash
+(Get-FileHash .\Andruna-0.1.0-alpha.7-setup-arm64-x64.exe).Hash
 ```
 
 Requirements: Windows 11 (build 22000 or later), x64 or ARM64, at least 8 GB
@@ -89,7 +89,7 @@ PC with Google; you can turn it off on the Google page
 
 **Not yet:** Google's own Play services and Play Store.
 The full list is in [status](docs/user/en/status.md) and the
-[release notes](docs/release/RELEASE_NOTES-0.1.0-alpha.6.md).
+[release notes](docs/release/RELEASE_NOTES-0.1.0-alpha.7.md).
 
 ## Goals
 
