@@ -208,6 +208,11 @@ fn bytes_per_pixel(format: i32) -> u32 {
 /// buffer is (re)made at the producer's buffer size and format (the
 /// window's size unless set, RGBA_8888, RGBX_8888 or RGB_565).
 pub fn lock(win: usize) -> Result<GuestBuffer, i32> {
+    lock_buffer(win).map(|(b, _)| b)
+}
+
+/// [`lock`], and whether the buffer is new: it has no last frame then.
+fn lock_buffer(win: usize) -> Result<(GuestBuffer, bool), i32> {
     let w = crate::native_window::lookup(win).ok_or(-ENODEV)?;
     if !w.target.is_open() {
         return Err(-EINVAL);
@@ -252,14 +257,15 @@ pub fn lock(win: usize) -> Result<GuestBuffer, i32> {
         return Err(-EINVAL);
     }
     b.locked = true;
-    Ok(GuestBuffer {
+    let buffer = GuestBuffer {
         width: b.width as i32,
         height: b.height as i32,
         stride: b.width as i32,
         format: b.format,
         bits: b.pixels.as_mut_ptr() as usize,
         reserved: [0; 6],
-    })
+    };
+    Ok((buffer, stale))
 }
 
 /// Posts window `win`'s locked CPU buffer: copies it into the swap
@@ -334,20 +340,31 @@ pub fn guest_lock(win: usize, out: usize, dirty: usize) -> i32 {
     if out == 0 {
         return -EINVAL;
     }
-    match lock(win) {
-        Ok(b) => {
+    match lock_buffer(win) {
+        Ok((b, new)) => {
             // SAFETY: the guest's ANativeWindow_Buffer (API contract).
             unsafe { (out as *mut GuestBuffer).write_unaligned(b) };
             if dirty != 0 {
                 // The whole buffer keeps its last frame: the dirty
-                // rectangle stays what was asked, inside the buffer.
+                // rectangle stays what was asked, inside the buffer. A new
+                // buffer has none, so all of it is to be drawn (as
+                // Surface::lock says when it has no buffer to copy).
                 // SAFETY: the guest's ARect (API contract).
                 let r = unsafe { (dirty as *const GuestRect).read_unaligned() };
-                let c = GuestRect {
-                    left: r.left.clamp(0, b.width),
-                    top: r.top.clamp(0, b.height),
-                    right: r.right.clamp(0, b.width),
-                    bottom: r.bottom.clamp(0, b.height),
+                let c = if new {
+                    GuestRect {
+                        left: 0,
+                        top: 0,
+                        right: b.width,
+                        bottom: b.height,
+                    }
+                } else {
+                    GuestRect {
+                        left: r.left.clamp(0, b.width),
+                        top: r.top.clamp(0, b.height),
+                        right: r.right.clamp(0, b.width),
+                        bottom: r.bottom.clamp(0, b.height),
+                    }
                 };
                 // SAFETY: as above.
                 unsafe { (dirty as *mut GuestRect).write_unaligned(c) };
@@ -434,6 +451,32 @@ mod tests {
         assert_eq!(unlock_and_post(win), Err(-ENODEV));
         lock(win).expect("a new buffer");
         unlock_and_post(win).expect("post");
+        crate::native_window::release(win);
+    }
+
+    #[test]
+    fn a_new_buffer_is_to_be_drawn_whole() {
+        let h = HarnessWindow::headless(16, 8).unwrap();
+        let win = crate::native_window::create(h) as usize;
+        let ask = |left: i32| {
+            // SAFETY: plain numbers.
+            let mut out: GuestBuffer = unsafe { std::mem::zeroed() };
+            let mut r = GuestRect {
+                left,
+                top: 2,
+                right: 40,
+                bottom: 4,
+            };
+            let at = (&raw mut out as usize, &raw mut r as usize);
+            assert_eq!(guest_lock(win, at.0, at.1), 0);
+            unlock_and_post(win).expect("post");
+            (r.left, r.top, r.right, r.bottom)
+        };
+        assert_eq!(ask(3), (0, 0, 16, 8), "nothing was drawn before");
+        assert_eq!(ask(3), (3, 2, 16, 4), "the last frame is there");
+        // Another queue on the same window starts without a frame.
+        disconnect(win);
+        assert_eq!(ask(-1), (0, 0, 16, 8));
         crate::native_window::release(win);
     }
 
