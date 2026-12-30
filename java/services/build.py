@@ -273,6 +273,8 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
               ("org.andruna.server.TouchKeyboardTest",
                ["org/andruna/server/TouchKeyboard.java", "org/andruna/server/ProcessRun.java",
                 "org/andruna/server/ProcessKey.java"], None),
+              ("org.andruna.server.ActivityOrderTest", ["org/andruna/server/ActivityOrder.java"],
+               None),
               ("org.andruna.server.InputFocusTest",
                ["org/andruna/server/InputFocus.java", "org/andruna/server/ProcessRun.java",
                 "org/andruna/server/ProcessKey.java"], None),

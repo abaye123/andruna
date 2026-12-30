@@ -1468,3 +1468,80 @@ fn states_follow_an_app_owned_window() {
 fn states_follow_a_sysd_window() {
     states_follow_the_window("sysd");
 }
+
+/// A translucent screen above a home screen that took the place of another
+/// one: that one had the task window's main surface and is gone, and the
+/// home screen has a surface above it. The translucent screen has the focus,
+/// so it has to be seen.
+fn translucent_above_a_replaced_screen(owner: &str) {
+    let Some(mut t) = setup("translucent", owner) else {
+        return;
+    };
+    let (w, _, _) = t.open(Some(HOME), "home");
+    t.wait("home", "focus true");
+    t.key(w, keycode::NUM_6);
+    t.wait("home", "focus true");
+    t.wait("home", "destroy finishing=true");
+    // The share of the picture that is the band's magenta, and of white.
+    let shares = |t: &Env| {
+        t.idle(w);
+        let shot = t.supervisor.windows().screenshot(w).expect("a picture");
+        let of = |f: fn(&[u8]) -> bool| {
+            shot.bgra.chunks_exact(4).filter(|p| f(p)).count() as f64
+                / (shot.width * shot.height) as f64
+        };
+        (
+            of(|p| p[2] > 230 && p[1] < 24 && p[0] > 230),
+            of(|p| p[..3].iter().all(|c| *c > 230)),
+        )
+    };
+    let (band, below) = shares(&t);
+    assert!(band == 0.0 && below > 0.5, "home alone: {band} {below}");
+
+    t.key(w, keycode::O);
+    t.wait("overlay", "resume");
+    t.wait("overlay", "focus true");
+    let (band, below) = shares(&t);
+    assert!(
+        band > 0.05,
+        "the screen with the focus is not seen: {band:.3} of the picture"
+    );
+    assert!(
+        below > 0.3,
+        "the home screen does not show through: {below:.3} of the picture"
+    );
+    t.key(w, keycode::BACK);
+    t.wait("overlay", "destroy finishing=true");
+    let (band, _) = shares(&t);
+    assert!(band == 0.0, "the overlay is still shown: {band:.3}");
+
+    // The same when both come back from the taskbar, in whichever order
+    // they ask for their surfaces.
+    t.key(w, keycode::O);
+    t.wait("overlay", "resume");
+    t.minimize(w);
+    t.wait_all(&[("overlay", "stop"), ("home", "stop")]);
+    t.restore(w);
+    t.wait("overlay", "resume");
+    let end = Instant::now() + STEP;
+    loop {
+        let (band, below) = shares(&t);
+        if band > 0.05 && below > 0.3 {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "after minimizing: {band:.3} of the overlay, {below:.3} of the home screen"
+        );
+    }
+}
+
+#[test]
+fn translucent_above_a_replaced_screen_in_an_app_owned_window() {
+    translucent_above_a_replaced_screen("app");
+}
+
+#[test]
+fn translucent_above_a_replaced_screen_in_a_sysd_window() {
+    translucent_above_a_replaced_screen("sysd");
+}

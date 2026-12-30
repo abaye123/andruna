@@ -153,6 +153,7 @@ public final class SystemServer {
         atm.setUriGrants(uriGrants);
         // Files and text dragged from Windows onto apps' windows (ADR 0241).
         WindowSession.setActivityWindows(atm::windowOf);
+        WindowSession.setActivityOrder(atm::orderOf);
         DragDrop drags = new DragDrop(packages, uriGrants, atm::record,
                 WindowSession::dropWindows);
         drags.start();

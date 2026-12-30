@@ -78,3 +78,16 @@ channel by id (ADR 0047, ADR 0055).
   lays out the task's other windows again with their last attributes
   and requested size, moves their surfaces and input there, and sends
   each `IWindow.resized` with its new frame and configuration.
+
+## Amendment (2026-12-30): activities in the order of their task
+The main surface is below all others, and the first window that asked got
+it when it was free. An activity that opened over one whose window had gone
+(a start screen) stayed on a surface of its own, so a translucent activity
+opened above it got the free main surface: it had the focus and the touches,
+below the picture the user saw. Now:
+- An activity's window takes the main surface only when no activity below
+  it is shown on another surface and, if it is translucent, none is below it.
+- An activity's window that is shown while one above it is on a surface of
+  its own goes below that one. New windows are 1024 apart in z order for it.
+
+A window does not change its surface while it is shown (quality-debt.md).

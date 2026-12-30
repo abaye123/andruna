@@ -353,6 +353,12 @@ abstract class Base extends Activity {
                 report("went home");
                 return true;
             }
+            case KeyEvent.KEYCODE_6:
+                // The other order of N: the new screen is shown, on another
+                // surface, before this one's window goes.
+                startActivity(new Intent(this, HomeActivity.class));
+                getWindow().getDecorView().postDelayed(this::finish, 1_000);
+                return true;
             case KeyEvent.KEYCODE_9: {
                 // Up to the parent the manifest names, as NavUtils does it.
                 Intent up = getParentActivityIntent();

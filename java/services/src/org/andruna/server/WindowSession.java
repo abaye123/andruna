@@ -188,6 +188,58 @@ public final class WindowSession extends UnsupportedIWindowSession
         sActivityWindows = windows;
     }
 
+    /** An activity's place among those of its window, by its token; null for another token. */
+    private static volatile java.util.function.Function<IBinder, ActivityOrder<IBinder>>
+            sActivityOrder = token -> null;
+
+    static void setActivityOrder(
+            java.util.function.Function<IBinder, ActivityOrder<IBinder>> order) {
+        sActivityOrder = order;
+    }
+
+    /** Whether the activity's window {@code s} may have the main surface, the lowest one. */
+    private static boolean mayTakeMain(State s) {
+        ActivityOrder<IBinder> order = s.activity != null ? sActivityOrder.apply(s.activity) : null;
+        if (order == null) {
+            return true;
+        }
+        boolean shownBelow = false;
+        synchronized (mStates) {
+            for (State o : mStates.values()) {
+                shownBelow |= o.child >= 0 && s.run.equals(o.run) && order.below.contains(o.activity);
+            }
+        }
+        return order.mayTakeMain(shownBelow);
+    }
+
+    /**
+     * The z order of a window that gets a surface of its own: above the
+     * others, but an activity's below those of the activities above it.
+     */
+    private int zFor(State s) {
+        ActivityOrder<IBinder> order = s.activity != null ? sActivityOrder.apply(s.activity) : null;
+        if (order != null && !order.above.isEmpty()) {
+            synchronized (mStates) {
+                int above = Integer.MAX_VALUE;
+                for (State o : mStates.values()) {
+                    if (o.child >= 0 && s.run.equals(o.run) && order.above.contains(o.activity)) {
+                        above = Math.min(above, o.z);
+                    }
+                }
+                if (above != Integer.MAX_VALUE) {
+                    int under = 0;
+                    for (State o : mStates.values()) {
+                        if (o.child >= 0 && s.run.equals(o.run) && o.z < above) {
+                            under = Math.max(under, o.z);
+                        }
+                    }
+                    return ActivityOrder.between(under, above);
+                }
+            }
+        }
+        return mWindows.nextZ(s.run);
+    }
+
     /**
      * The task window a new window of the caller goes to: its activity's (the
      * token of an activity's windows and dialogs), its parent window's (the
@@ -901,10 +953,13 @@ public final class WindowSession extends UnsupportedIWindowSession
         // the others (dialogs, popups) get surfaces of their own in the
         // same task window (ADR 0108). By type, as the input channels are
         // given: a dialog shown in onCreate is laid out before the
-        // activity's window and must not take its surface.
+        // activity's window and must not take its surface. Nor must an
+        // activity above one that is shown on a surface of its own: the main
+        // surface is below it (ActivityOrder).
         boolean base = s != null && s.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
         if (w != null && s != null && (s.child >= 0 || (viewVisibility == View.VISIBLE
-                && (!base || !mWindows.claimSurface(w.run, window.asBinder(), this))))) {
+                && (!base || (s.surface < 0 && !mayTakeMain(s))
+                || !mWindows.claimSurface(w.run, window.asBinder(), this))))) {
             return relayoutChild(s, w, attrs, requestedWidth, requestedHeight, viewVisibility,
                     outRelayoutResult, outSurface);
         }
@@ -1020,7 +1075,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         rel.offset(-w.left, -w.top);
         int res = 0;
         if (s.child < 0) {
-            s.z = mWindows.nextZ(s.run);
+            s.z = zFor(s);
             s.child = mWindows.requestSurface(s.run, s.z,
                     android.graphics.PixelFormat.formatHasAlpha(attrs.format), rel,
                     SURFACE_WAIT_MS);

@@ -385,8 +385,8 @@ public final class TaskWindows {
      * dialogs and popups of a task by when they were added.
      */
     public synchronized int nextZ(ProcessRun run) {
-        int z = mNextZ.getOrDefault(run, 1);
-        mNextZ.put(run, z + 1);
+        int z = mNextZ.getOrDefault(run, ActivityOrder.STEP);
+        mNextZ.put(run, z + ActivityOrder.STEP);
         return z;
     }
 

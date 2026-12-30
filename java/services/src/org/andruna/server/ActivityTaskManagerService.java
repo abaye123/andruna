@@ -1438,6 +1438,29 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 ? r.run() : null;
     }
 
+    /** The place of an activity among those of its window; null for another token. */
+    synchronized ActivityOrder<IBinder> orderOf(IBinder token) {
+        ActivityRecord r = mActivities.get(token);
+        if (r == null) {
+            return null;
+        }
+        java.util.Set<IBinder> below = new java.util.HashSet<>();
+        java.util.Set<IBinder> above = new java.util.HashSet<>();
+        boolean overAnother = false;
+        boolean passed = false;
+        for (ActivityRecord a : mTasks.stack(r.component.getPackageName(), r.pid, r.window)) {
+            if (a == r) {
+                passed = true;
+            } else if (passed) {
+                above.add(a.token);
+            } else {
+                below.add(a.token);
+                overAnother |= a.life.alive();
+            }
+        }
+        return new ActivityOrder<>(r.opaque, overAnother, below, above);
+    }
+
     private void focus(ProcessRun run) {
         // One that opens comes to the front by itself.
         if (!mWindows.opening(run.pid, run.window)

@@ -1164,6 +1164,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process's (ADR 0172). One crash inside Intel's driver during the spike was
   not explained and not seen again. (crates/andruna-vulkan/src/present.rs,
   callbacks.rs, spikes/s9-vulkan)
+- **An activity's window keeps its surface while it is shown** - an activity
+  on the main surface that becomes translucent (`Activity.setTranslucent`),
+  or below which one is relaunched, does not move: the one below it is then
+  shown above it, or not at all. Proper: the main surface is only the
+  window's background and every activity has a surface of its own.
+  (java/services WindowSession.java, ActivityOrder.java; ADR 0108)
 - **WebView z-order and placement** - a WebView is a child window of the
   task window above all composed content, outside the z order of the
   window's surfaces and their child surfaces (ADR 0120). Mitigated: the
