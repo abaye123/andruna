@@ -208,8 +208,9 @@ struct View {
 
 /// The timer of a held navigation error (see `View::held`).
 const HELD_TIMER: usize = 1;
-/// The timer of a refused navigation (see `View::refused`).
-const REFUSED_TIMER: usize = 2;
+/// The timer of a refused navigation (see `View::refused`); `permission`
+/// has those in between.
+const REFUSED_TIMER: usize = 5;
 /// How long the app's loads wait for a refused navigation's completion,
 /// should WebView2 not report it.
 const REFUSED_MS: u32 = 2000;
