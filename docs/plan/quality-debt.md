@@ -1170,6 +1170,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process's (ADR 0172). One crash inside Intel's driver during the spike was
   not explained and not seen again. (crates/andruna-vulkan/src/present.rs,
   callbacks.rs, spikes/s9-vulkan)
+- **A still window keeps the old size after a resize** - the app draws once
+  for a new size, and that can be before the surface of a dialog, or of an
+  activity on a surface of its own, has it: the window service asks sysd for
+  the size, which comes to the app's producer on another way than
+  `IWindow.resized`. The picture then stays in the old size until the app
+  draws again. Seen in 13 of 20 resizes of a task window sysd owns, never in
+  15 of one the app owns. Proper: the producer takes the size ViewRootImpl
+  gives the window's `BLASTBufferQueue` (aosp/guest/view/andruna_view.cpp
+  `Bbq_update`), so a frame never has another one. (ADR 0108)
 - **An activity's window keeps its surface while it is shown** - an activity
   on the main surface that is brought to the front
   (`FLAG_ACTIVITY_REORDER_TO_FRONT`) while a translucent one above it lets it
