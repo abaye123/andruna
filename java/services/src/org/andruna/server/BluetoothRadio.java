@@ -98,6 +98,31 @@ public final class BluetoothRadio {
         if (e.kind == BluetoothWire.EV_ADAPTER) {
             mState = e.state;
         }
+        tell(e);
+    }
+
+    /**
+     * Follows the radio from here on: sysd watches it from the first
+     * question about it, and it may have changed since this server was given
+     * its state.
+     */
+    void follow() {
+        Thread t = new Thread(() -> {
+            BluetoothWire.Info i = info();
+            if (i == null) {
+                Slog.w(TAG, "the Bluetooth radio's state is not known");
+                return;
+            }
+            BluetoothWire.Event e = new BluetoothWire.Event();
+            e.kind = BluetoothWire.EV_ADAPTER;
+            e.state = i.state;
+            tell(e);
+        }, "bluetooth-state");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void tell(BluetoothWire.Event e) {
         for (Consumer<BluetoothWire.Event> l : mListeners) {
             try {
                 l.accept(e);

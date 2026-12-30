@@ -39,8 +39,9 @@ fn main() {
         Some("adapter") => match adapter() {
             Ok(Some(a)) => {
                 println!(
-                    "adapter on={} address={} le={} classic={} central={} peripheral={} max_adv={} radio={:?}",
+                    "adapter on={} found={} address={} le={} classic={} central={} peripheral={} max_adv={} radio={:?}",
                     a.on,
+                    andruna_bluetooth::radio_found(),
                     format_address(a.address),
                     a.low_energy,
                     a.classic,

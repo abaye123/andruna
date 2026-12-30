@@ -453,6 +453,7 @@ public final class SystemServer {
             adapter.setBroadcaster(am.broadcasts()::sendTo);
             BluetoothManagerService bluetooth = new BluetoothManagerService(radio, adapter);
             bluetooth.setBroadcaster(am::sendSystemBroadcast);
+            radio.follow();
             s.put(BluetoothManagerService.NAME, bluetooth);
         }
         // The PC's sensors through sysd (ADR 0167); a PC without sensors
