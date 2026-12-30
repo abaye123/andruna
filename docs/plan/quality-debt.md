@@ -2663,6 +2663,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   and one it takes itself once. Android asks the app first. Proper: the
   decision before the request, for example with the request itself held
   back. (crates/andruna-webview/src/ui.rs, `navigation_starting`)
+- **A new window's page right after a refused one** - without multiple
+  windows a `window.open` loads in the same view at once, and WebView2
+  drops it when a navigation refused for `shouldOverrideUrlLoading` has not
+  ended yet. Proper: it waits as the app's own loads do.
+  (crates/andruna-webview/src/ui.rs, `new_window_requested`)
 - **A hung browser stays while its app runs** - WebView2's processes that an
   ended process started are left alone as long as any process of the app
   runs, also when none of them uses them. Proper: ask who holds the data
@@ -2786,6 +2791,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Google services
 
+- **Kept data of a newer version** - an app that was removed with its data
+  kept can be installed again in an older version, which may then crash on
+  data it cannot read (issue 218). Android refuses that. Proper: the store
+  remembers the version and signer of kept data and refuses, with a way to
+  delete the data. (crates/andruna-pkg store.rs)
 - **Kept data of another build** - when the user uninstalls Google's own
   services and keeps their data, microG is installed over that data, as at
   every start of sysd. Android refuses an install over kept data of another
