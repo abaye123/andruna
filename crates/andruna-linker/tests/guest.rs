@@ -444,8 +444,9 @@ fn stored_zip(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
 /// Linker namespaces (ADR 0112): the same library name in two namespaces,
 /// dependencies from the namespace's own directory, isolation from the
 /// default namespace's libraries except those shared through a link, the
-/// namespace's global group, `dlopen` in the caller's namespace and a
-/// library path inside an archive.
+/// namespace's global group, the local group of a library loaded across a
+/// namespace boundary, `dlopen` in the caller's namespace and a library
+/// path inside an archive.
 #[test]
 fn namespaces_on_bionic() {
     let Some(exe) = object(arch(), "namespace_test") else {
@@ -460,6 +461,7 @@ fn namespaces_on_bionic() {
         std::fs::copy(built.join("libnsdep.so"), d.join("libnsdep.so")).unwrap();
     }
     std::fs::copy(built.join("libnsone.so"), a.join("libnsdup.so")).unwrap();
+    std::fs::copy(built.join("libnsuser.so"), a.join("libnsuser.so")).unwrap();
     std::fs::copy(built.join("libnstwo.so"), b.join("libnsdup.so")).unwrap();
     let zip = tmp.join("app.apk");
     std::fs::write(
