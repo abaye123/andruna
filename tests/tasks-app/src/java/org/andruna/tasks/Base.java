@@ -359,6 +359,9 @@ abstract class Base extends Activity {
                 startActivity(new Intent(this, HomeActivity.class));
                 getWindow().getDecorView().postDelayed(this::finish, 1_000);
                 return true;
+            case KeyEvent.KEYCODE_7:
+                startActivity(new Intent(this, NoticeActivity.class));
+                return true;
             case KeyEvent.KEYCODE_9: {
                 // Up to the parent the manifest names, as NavUtils does it.
                 Intent up = getParentActivityIntent();

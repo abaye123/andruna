@@ -122,6 +122,11 @@ public final class WindowSession extends UnsupportedIWindowSession
         int z;
         /** Its own InputChannel's id (ADR 0108), or -1. */
         long input = -1;
+        /**
+         * The activity it belongs to, by its token: its window, a dialog of
+         * it, or a popup in one of these. Another token, or null, else.
+         */
+        IBinder owner;
         /** An activity's window: the activity, and its channel ({@link InputFocus}). */
         IBinder activity;
         long main = -1;
@@ -145,6 +150,11 @@ public final class WindowSession extends UnsupportedIWindowSession
             this.run = run;
             this.uid = uid;
             this.packageName = run != null ? run.key.packageName : null;
+        }
+
+        /** An activity's window, not a dialog or popup of one. */
+        boolean isActivity() {
+            return type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
         }
     }
 
@@ -197,16 +207,20 @@ public final class WindowSession extends UnsupportedIWindowSession
         sActivityOrder = order;
     }
 
-    /** Whether the activity's window {@code s} may have the main surface, the lowest one. */
+    /**
+     * Whether the activity's window {@code s} may have the main surface, the
+     * lowest one: a dialog of an activity below counts as one of its windows
+     * (it stays while that one is stopped).
+     */
     private static boolean mayTakeMain(State s) {
-        ActivityOrder<IBinder> order = s.activity != null ? sActivityOrder.apply(s.activity) : null;
+        ActivityOrder<IBinder> order = s.owner != null ? sActivityOrder.apply(s.owner) : null;
         if (order == null) {
             return true;
         }
         boolean shownBelow = false;
         synchronized (mStates) {
             for (State o : mStates.values()) {
-                shownBelow |= o.child >= 0 && s.run.equals(o.run) && order.below.contains(o.activity);
+                shownBelow |= o.child >= 0 && s.run.equals(o.run) && order.below.contains(o.owner);
             }
         }
         return order.mayTakeMain(shownBelow);
@@ -214,15 +228,18 @@ public final class WindowSession extends UnsupportedIWindowSession
 
     /**
      * The z order of a window that gets a surface of its own: above the
-     * others, but an activity's below those of the activities above it.
+     * others, but below those of the activities above its own, and an
+     * activity's window below its dialogs (one shown in onCreate is there
+     * first). Not under this session's locks: it asks for the activities.
      */
     private int zFor(State s) {
-        ActivityOrder<IBinder> order = s.activity != null ? sActivityOrder.apply(s.activity) : null;
-        if (order != null && !order.above.isEmpty()) {
+        ActivityOrder<IBinder> order = s.owner != null ? sActivityOrder.apply(s.owner) : null;
+        if (order != null) {
             synchronized (mStates) {
                 int above = Integer.MAX_VALUE;
                 for (State o : mStates.values()) {
-                    if (o.child >= 0 && s.run.equals(o.run) && order.above.contains(o.activity)) {
+                    if (o.child >= 0 && s.run.equals(o.run) && (order.above.contains(o.owner)
+                            || (s.isActivity() && !o.isActivity() && s.owner.equals(o.owner)))) {
                         above = Math.min(above, o.z);
                     }
                 }
@@ -413,12 +430,13 @@ public final class WindowSession extends UnsupportedIWindowSession
         final boolean modal;
         final boolean focusable;
 
-        Shown(State s, TaskWindows.Window task) {
+        /** {@code main}: it is the topmost activity's window. */
+        Shown(State s, TaskWindows.Window task, boolean main) {
             window = s.window.asBinder();
             title = s.title;
             frame = new Rect(s.frame);
             frame.offset(-task.left, -task.top);
-            main = s.child < 0;
+            this.main = main;
             modal = s.modal;
             focusable = s.attrs == null
                     || (s.attrs.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0;
@@ -437,8 +455,10 @@ public final class WindowSession extends UnsupportedIWindowSession
             }
             shown.sort(java.util.Comparator.comparingInt((State s) -> s.child >= 0 ? s.z : -1)
                     .reversed());
+            boolean main = false;
             for (State s : shown) {
-                out.add(new Shown(s, task));
+                out.add(new Shown(s, task, !main && s.isActivity()));
+                main |= s.isActivity();
             }
         }
         return out;
@@ -748,6 +768,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         s.type = attrs != null ? attrs.type : 0;
         s.title = attrs != null ? attrs.getTitle() : null;
         synchronized (mStates) {
+            State parent = attrs != null ? mStates.get(attrs.token) : null;
+            s.owner = parent != null ? parent.owner : attrs != null ? attrs.token : null;
             mStates.put(window.asBinder(), s);
         }
         secureFlag(s, window.asBinder(), attrs);
@@ -936,6 +958,9 @@ public final class WindowSession extends UnsupportedIWindowSession
             secureFlag(s, window.asBinder(), attrs);
         }
         TaskWindows.Window w = taskWindow(s);
+        if (w != null) {
+            mWindows.reportTo(w.run, this);
+        }
         if (s != null && s.run != null && viewVisibility != View.VISIBLE) {
             KEYBOARD.hidden(s.run, window.asBinder());
         }
@@ -956,12 +981,12 @@ public final class WindowSession extends UnsupportedIWindowSession
         // activity's window and must not take its surface. Nor must an
         // activity above one that is shown on a surface of its own: the main
         // surface is below it (ActivityOrder).
-        boolean base = s != null && s.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION;
+        boolean base = s != null && s.isActivity();
         if (w != null && s != null && (s.child >= 0 || (viewVisibility == View.VISIBLE
                 && (!base || (s.surface < 0 && !mayTakeMain(s))
-                || !mWindows.claimSurface(w.run, window.asBinder(), this))))) {
+                || !mWindows.claimSurface(w.run, window.asBinder()))))) {
             return relayoutChild(s, w, attrs, requestedWidth, requestedHeight, viewVisibility,
-                    outRelayoutResult, outSurface);
+                    outRelayoutResult, outSurface, true);
         }
         if (s != null && w != null) {
             s.frame = new Rect(w.left, w.top, w.left + w.width, w.top + w.height);
@@ -993,11 +1018,13 @@ public final class WindowSession extends UnsupportedIWindowSession
      * dialog, a popup): its frame as WindowManagerService computes it
      * (WindowLayout, inside the task window, a sub-window against its
      * parent's frame) and a surface of its own at that frame, above the
-     * task's earlier windows.
+     * task's earlier windows. Without {@code create} a window that has no
+     * surface (any more) stays without one: only the app's own layout asks
+     * for one, since that waits for sysd and for the activities.
      */
     private int relayoutChild(State s, TaskWindows.Window w, WindowManager.LayoutParams attrs,
             int requestedWidth, int requestedHeight, int viewVisibility,
-            WindowRelayoutResult out, SurfaceControl outSurface) {
+            WindowRelayoutResult out, SurfaceControl outSurface, boolean create) {
         // ViewRootImpl sends its attributes only when they changed (null
         // otherwise, as WindowManagerService's relayoutWindow takes them):
         // a relayout for a new size keeps the window's last ones. Taking
@@ -1007,20 +1034,22 @@ public final class WindowSession extends UnsupportedIWindowSession
             attrs = s.attrs;
         }
         if (viewVisibility != View.VISIBLE || outSurface == null || attrs == null) {
-            if (s.child >= 0) {
-                mWindows.removeSurface(s.run, s.child);
-                s.child = -1;
-                s.childFrame = null;
+            synchronized (s) {
+                if (s.child >= 0) {
+                    mWindows.removeSurface(s.run, s.child);
+                    s.child = -1;
+                    s.childFrame = null;
+                }
+                // A hidden window takes no input, as Android's dispatcher skips
+                // windows that are not visible, until it is shown and placed
+                // again. A hidden dialog otherwise kept every touch.
+                if (s.input >= 0 && s.inputFrame != null) {
+                    mWindows.hideChildInput(s.run, s.input);
+                    s.inputFrame = null;
+                    s.inputFlags = 0;
+                }
+                s.surface = -1;
             }
-            // A hidden window takes no input, as Android's dispatcher skips
-            // windows that are not visible, until it is shown and placed
-            // again. A hidden dialog otherwise kept every touch.
-            if (s.input >= 0 && s.inputFrame != null) {
-                mWindows.hideChildInput(s.run, s.input);
-                s.inputFrame = null;
-                s.inputFlags = 0;
-            }
-            s.surface = -1;
             return 0;
         }
         if (attrs != s.attrs) {
@@ -1073,23 +1102,42 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
         Rect rel = new Rect(surface);
         rel.offset(-w.left, -w.top);
-        int res = 0;
-        if (s.child < 0) {
+        if (create && s.child < 0) {
+            // Not under the window's lock: a resize that comes meanwhile
+            // takes it on the thread that brings sysd's answer.
             s.z = zFor(s);
-            s.child = mWindows.requestSurface(s.run, s.z,
+            long child = mWindows.requestSurface(s.run, s.z,
                     android.graphics.PixelFormat.formatHasAlpha(attrs.format), rel,
                     SURFACE_WAIT_MS);
-            if (s.child < 0) {
-                s.surface = -1;
-                return 0;
+            synchronized (s) {
+                if (child < 0) {
+                    s.surface = -1;
+                    return 0;
+                }
+                s.childFrame = rel;
+                s.dim = -1;
+                s.child = child;
             }
-            s.childFrame = rel;
-            s.dim = -1;
             if ((attrs.flags & (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                     | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM)) == 0) {
                 KEYBOARD.focused(s.run, s.window.asBinder());
             }
-        } else if (!rel.equals(s.childFrame)) {
+        }
+        synchronized (s) {
+            return s.child < 0 ? 0 : placeChild(s, w, attrs, frame, surface, rel, outSurface);
+        }
+    }
+
+    /**
+     * Puts the surface and the input of a window that has a surface of its
+     * own at {@code frame}: {@code surface} with its surface insets, and
+     * {@code rel} that relative to the task window. Called with {@code s}
+     * locked, so it is not hidden meanwhile.
+     */
+    private int placeChild(State s, TaskWindows.Window w, WindowManager.LayoutParams attrs,
+            Rect frame, Rect surface, Rect rel, SurfaceControl outSurface) {
+        int res = 0;
+        if (!rel.equals(s.childFrame)) {
             mWindows.layoutSurface(s.run, s.child, rel);
             s.childFrame = rel;
         }
@@ -1184,7 +1232,10 @@ public final class WindowSession extends UnsupportedIWindowSession
         }
     }
 
-    /** A shown child window's layout without the app waiting for it; what it was given. */
+    /**
+     * A shown child window's layout without the app waiting for it; what it
+     * was given, or null when it is hidden meanwhile.
+     */
     private WindowRelayoutResult layoutAgain(State s, TaskWindows.Window w,
             WindowManager.LayoutParams attrs, int width, int height) {
         WindowRelayoutResult r = new WindowRelayoutResult(
@@ -1193,11 +1244,11 @@ public final class WindowSession extends UnsupportedIWindowSession
         fill(r, w);
         SurfaceControl unused = new SurfaceControl();
         try {
-            relayoutChild(s, w, attrs, width, height, View.VISIBLE, r, unused);
+            relayoutChild(s, w, attrs, width, height, View.VISIBLE, r, unused, false);
         } finally {
             unused.release();
         }
-        return r;
+        return s.child >= 0 ? r : null;
     }
 
     /**
@@ -1209,7 +1260,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         synchronized (mStates) {
             for (State s : mStates.values()) {
                 if (w.run.equals(s.run) && s.frame != null && s.child < 0
-                        && s.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) {
+                        && s.isActivity()) {
                     s.frame = new Rect(w.left, w.top, w.left + w.width, w.top + w.height);
                 }
             }
@@ -1219,6 +1270,14 @@ public final class WindowSession extends UnsupportedIWindowSession
     @Override
     public void resized(IBinder window, TaskWindows.Window w) {
         frameActivities(w);
+        if (window != null) {
+            resizedMain(window, w);
+        }
+        relayoutChildren(w);
+    }
+
+    /** The window that draws into the main surface has it in a new size. */
+    private void resizedMain(IBinder window, TaskWindows.Window w) {
         WindowRelayoutResult r = new WindowRelayoutResult(new android.window.ClientWindowFrames(),
                 new android.util.MergedConfiguration(), new InsetsState(), null);
         fill(r, w);
@@ -1232,7 +1291,6 @@ public final class WindowSession extends UnsupportedIWindowSession
         } catch (RemoteException e) {
             Slog.w(TAG, "resize not delivered to " + w.run, e);
         }
-        relayoutChildren(w);
     }
 
     /**
@@ -1259,6 +1317,9 @@ public final class WindowSession extends UnsupportedIWindowSession
             try {
                 WindowRelayoutResult r = layoutAgain(s, w, s.attrs, s.requestedWidth,
                         s.requestedHeight);
+                if (r == null) {
+                    continue;
+                }
                 s.window.resized(r, true /* reportDraw */, false /* forceLayout */,
                         android.view.Display.DEFAULT_DISPLAY, false /* syncWithBuffers */,
                         false /* dragResizing */);

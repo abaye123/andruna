@@ -673,6 +673,34 @@ fn sensitive_views_are_for_a_screen_reader() {
     }
 }
 
+/// The screen of an activity opened above another one is no dialog, though
+/// its window has a surface of its own.
+#[test]
+fn a_second_screen_is_no_dialog() {
+    const WEB: &str = "org.andruna.webview";
+    let page =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\webview-activity\webview.apk");
+    let Some(env) = Env::new("screen-reader-second", "app", &[page], "webview: ") else {
+        return;
+    };
+    let s = &env.supervisor;
+    s.start_activity(WEB, "org.andruna.webview.OpenerActivity")
+        .expect("start");
+    let window = s.windows().window_of(WEB).expect("a task window");
+    env.wait_for(0, "click-console press ready", Duration::from_secs(180));
+    let client = Client::new();
+    let element = client.window(s.windows().native_window(window).expect("the handle"));
+    // The app's windows are told once its views are asked for.
+    client.find(&element, "X");
+    std::thread::sleep(Duration::from_secs(2));
+    let dialogs = client.children(&element).unwrap().into_iter().filter(|e| {
+        // SAFETY: a property read of a live element.
+        unsafe { e.GetCurrentPropertyValue(UIA_IsDialogPropertyId) }
+            .is_ok_and(|v| bool::try_from(&v) == Ok(true))
+    });
+    assert_eq!(dialogs.count(), 0);
+}
+
 /// A web page is read by its engine's own provider, below the window: the
 /// WebView needs no bridge.
 #[test]

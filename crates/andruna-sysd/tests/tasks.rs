@@ -1545,3 +1545,165 @@ fn translucent_above_a_replaced_screen_in_an_app_owned_window() {
 fn translucent_above_a_replaced_screen_in_a_sysd_window() {
     translucent_above_a_replaced_screen("sysd");
 }
+
+/// The picture of the test app's `NoticeActivity` and its blue dialog.
+struct Notice {
+    /// The share of the picture that is the screen's green.
+    green: f64,
+    /// Blue pixels in the middle column, and those below the lowest one.
+    blue: usize,
+    under: usize,
+    /// Blue pixels of the widest row that are missing to the whole width.
+    beside: usize,
+}
+
+impl Env {
+    fn notice(&self, w: WindowId) -> Notice {
+        self.idle(w);
+        let shot = self.supervisor.windows().screenshot(w).expect("a picture");
+        let (width, height) = (shot.width as usize, shot.height as usize);
+        let is_blue = |x: usize, y: usize| {
+            let p = &shot.bgra[(y * width + x) * 4..][..4];
+            p[0] > 230 && p[1] < 24 && p[2] < 24
+        };
+        let green = shot
+            .bgra
+            .chunks_exact(4)
+            .filter(|p| p[1] > 230 && p[0] < 24 && p[2] < 24)
+            .count();
+        let column: Vec<usize> = (0..height).filter(|y| is_blue(width / 2, *y)).collect();
+        let widest = (0..height)
+            .map(|y| (0..width).filter(|x| is_blue(*x, y)).count())
+            .max()
+            .unwrap_or(0);
+        Notice {
+            green: green as f64 / (width * height) as f64,
+            blue: column.len(),
+            under: column.last().map_or(height, |y| height - 1 - y),
+            beside: width - widest,
+        }
+    }
+
+    /// Waits until the notice's picture is as `f` wants it.
+    fn notice_is(&self, w: WindowId, what: &str, f: impl Fn(&Notice) -> bool) -> Notice {
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            let n = self.notice(w);
+            if f(&n) {
+                return n;
+            }
+            assert!(
+                Instant::now() < end,
+                "{what}: green {:.3}, blue {} high, {} below it, {} beside it",
+                n.green,
+                n.blue,
+                n.under,
+                n.beside
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// A notice above a home screen that replaced the first one: no window
+    /// has the task window's main surface.
+    fn open_notice(&mut self) -> WindowId {
+        let (w, _, _) = self.open(Some(HOME), "home");
+        self.wait("home", "focus true");
+        self.key(w, keycode::NUM_6);
+        self.wait("home", "focus true");
+        self.wait("home", "destroy finishing=true");
+        self.key(w, keycode::NUM_7);
+        self.wait("notice", "resume");
+        w
+    }
+}
+
+/// A dialog shown in onCreate is laid out before the window of its activity
+/// and is above it all the same, though that one gets a surface later.
+fn dialog_of_on_create(owner: &str) {
+    let Some(mut t) = setup("notice", owner) else {
+        return;
+    };
+    let w = t.open_notice();
+    t.notice_is(w, "the dialog and its screen", |n| {
+        n.green > 0.3 && n.blue > 50
+    });
+}
+
+#[test]
+fn dialog_of_on_create_in_an_app_owned_window() {
+    dialog_of_on_create("app");
+}
+
+#[test]
+fn dialog_of_on_create_in_a_sysd_window() {
+    dialog_of_on_create("sysd");
+}
+
+/// The dialog follows a resize of the task window when no window has its
+/// main surface.
+fn dialog_follows_a_resize(owner: &str) {
+    let Some(mut t) = setup("notice-resize", owner) else {
+        return;
+    };
+    let w = t.open_notice();
+    let before = t.notice_is(w, "the dialog", |n| n.blue > 50);
+    let size = win::client_size(t.hwnd(w));
+    let larger = andruna_compositor::geom::Size::new(size.width + 160, size.height - 240);
+    if owner == "app" {
+        let _physical = win::PhysicalPixels::enter();
+        win::set_client_size(t.hwnd(w), larger);
+    } else {
+        t.supervisor
+            .windows()
+            .compositor()
+            .expect("compositor")
+            .set_client_size(w, larger)
+            .expect("resized");
+    }
+    t.notice_is(w, "the dialog after the resize", |n| {
+        n.blue > 50 && n.under.abs_diff(before.under) < 8 && n.beside.abs_diff(before.beside) < 8
+    });
+}
+
+#[test]
+fn dialog_follows_a_resize_of_an_app_owned_window() {
+    dialog_follows_a_resize("app");
+}
+
+#[test]
+fn dialog_follows_a_resize_of_a_sysd_window() {
+    dialog_follows_a_resize("sysd");
+}
+
+/// A screen above one with an open dialog covers the dialog, also when it
+/// comes back from the taskbar and asks for a surface alone.
+fn screen_above_a_dialog(owner: &str) {
+    let Some(mut t) = setup("notice-below", owner) else {
+        return;
+    };
+    let w = t.open_notice();
+    t.notice_is(w, "the dialog", |n| n.blue > 50);
+    t.key(w, keycode::D);
+    t.wait("detail", "resume");
+    t.wait("notice", "stop");
+    let covered = |n: &Notice| n.blue == 0 && n.green == 0.0;
+    t.notice_is(w, "the screen above", covered);
+    t.minimize(w);
+    t.wait("detail", "stop");
+    t.restore(w);
+    t.wait("detail", "resume");
+    // Its window is laid out, wherever it went.
+    std::thread::sleep(Duration::from_secs(2));
+    t.notice_is(w, "the screen above, back from the taskbar", covered);
+}
+
+#[test]
+fn screen_above_a_dialog_in_an_app_owned_window() {
+    screen_above_a_dialog("app");
+}
+
+#[test]
+fn screen_above_a_dialog_in_a_sysd_window() {
+    screen_above_a_dialog("sysd");
+}

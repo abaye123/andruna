@@ -89,5 +89,15 @@ below the picture the user saw. Now:
   it is shown on another surface and, if it is translucent, none is below it.
 - An activity's window that is shown while one above it is on a surface of
   its own goes below that one. New windows are 1024 apart in z order for it.
+- Dialogs and popups count with their activity (their window token): one of
+  an activity below keeps the main surface from the activities above it, one
+  shown in `onCreate`, before its activity's window, stays above that window,
+  and one of an activity below stays below the activities above.
+- The main surface may have no window. A resize and the touch keyboard's
+  insets are reported to the task window's other windows all the same.
+- Only the app's own `relayout` creates a surface. A layout the server starts
+  (a resize) skips a window that has none: creating one waits for sysd's
+  answer and asks for the order of the activities, and the resize comes on
+  the thread that brings that answer.
 
 A window does not change its surface while it is shown (quality-debt.md).

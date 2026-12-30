@@ -24,9 +24,9 @@ import java.util.Map;
  * A process without a window line has no task window: the window service
  * keeps its windows headless. A {@code window} line for a process that has
  * one already is a change of its frame (the user resized or moved the task
- * window, or it moved to another monitor): the window that draws into the
- * surface gets {@code IWindow.resized} from the session that gave it the
- * surface ({@link Resizer}), as WindowManagerService reports a new frame.
+ * window, or it moved to another monitor): its windows get
+ * {@code IWindow.resized} from the session that laid one of them out
+ * ({@link Resizer}), as WindowManagerService reports a new frame.
  */
 public final class TaskWindows {
     private static final String TAG = "AndrunaTaskWindows";
@@ -180,6 +180,7 @@ public final class TaskWindows {
      */
     private void closed(Window w) {
         mSurfaceOwners.remove(w.run);
+        mResizers.remove(w.run);
         mNextZ.remove(w.run);
     }
 
@@ -188,42 +189,43 @@ public final class TaskWindows {
                 && a.height == b.height && a.density == b.density;
     }
 
-    /** Reports a task window's new frame to the window that draws into it. */
+    /**
+     * Reports a task window's new frame to its windows. {@code window} is the
+     * one that draws into its main surface; null while none does (all have
+     * surfaces of their own, ADR 0108).
+     */
     public interface Resizer {
         void resized(android.os.IBinder window, Window w);
     }
 
-    /** The window (IWindow binder) that draws into a task window's surface. */
-    private static final class Owner {
-        final android.os.IBinder window;
-        final Resizer resizer;
+    /** The window (IWindow binder) that draws into each task window's surface. */
+    private final Map<ProcessRun, android.os.IBinder> mSurfaceOwners = new HashMap<>();
+    /** Who lays out each task window's windows. */
+    private final Map<ProcessRun, Resizer> mResizers = new HashMap<>();
 
-        Owner(android.os.IBinder window, Resizer resizer) {
-            this.window = window;
-            this.resizer = resizer;
+    /** {@code resizer} lays out windows of {@code run}: it hears of its later frames. */
+    public synchronized void reportTo(ProcessRun run, Resizer resizer) {
+        if (get(run) != null) {
+            mResizers.put(run, resizer);
         }
     }
 
-    private final Map<ProcessRun, Owner> mSurfaceOwners = new HashMap<>();
-
     /**
      * Gives the surface of the task window of {@code run} to {@code window} if no other window has
-     * it; true when {@code window} has it. {@code resizer} reports the task
-     * window's later frames to it.
+     * it; true when {@code window} has it.
      */
-    public synchronized boolean claimSurface(ProcessRun run, android.os.IBinder window,
-            Resizer resizer) {
-        Owner owner = mSurfaceOwners.get(run);
-        if (owner != null && owner.window != window && owner.window.isBinderAlive()) {
+    public synchronized boolean claimSurface(ProcessRun run, android.os.IBinder window) {
+        android.os.IBinder owner = mSurfaceOwners.get(run);
+        if (owner != null && owner != window && owner.isBinderAlive()) {
             return false;
         }
-        mSurfaceOwners.put(run, new Owner(window, resizer));
+        mSurfaceOwners.put(run, window);
         return true;
     }
 
     /** The window was removed: its surface is free again. */
     public synchronized void releaseSurface(android.os.IBinder window) {
-        mSurfaceOwners.values().removeIf(o -> o.window == window);
+        mSurfaceOwners.values().removeIf(o -> o == window);
     }
 
     /** The insets of the task window of {@code run} changed: its windows are laid out again. */
@@ -236,12 +238,13 @@ public final class TaskWindows {
 
     /** Called with this object locked; the report is a oneway call. */
     private void resized(Window w) {
-        Owner owner = mSurfaceOwners.get(w.run);
-        if (owner == null || !owner.window.isBinderAlive()) {
+        Resizer resizer = mResizers.get(w.run);
+        if (resizer == null) {
             return;
         }
+        android.os.IBinder owner = mSurfaceOwners.get(w.run);
         try {
-            owner.resizer.resized(owner.window, w);
+            resizer.resized(owner != null && owner.isBinderAlive() ? owner : null, w);
         } catch (RuntimeException e) {
             Slog.w(TAG, "resize not reported to " + w.packageName, e);
         }
