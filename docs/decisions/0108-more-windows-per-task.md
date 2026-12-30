@@ -78,3 +78,26 @@ channel by id (ADR 0047, ADR 0055).
   lays out the task's other windows again with their last attributes
   and requested size, moves their surfaces and input there, and sends
   each `IWindow.resized` with its new frame and configuration.
+
+## Amendment (2026-12-30): activities in the order of their task
+The main surface is below all others, and the first window that asked got
+it when it was free. An activity that opened over one whose window had gone
+(a start screen) stayed on a surface of its own, so a translucent activity
+opened above it got the free main surface: it had the focus and the touches,
+below the picture the user saw. Now:
+- An activity's window takes the main surface only when no activity below
+  it is shown on another surface and, if it is translucent, none is below it.
+- An activity's window that is shown while one above it is on a surface of
+  its own goes below that one. New windows are 1024 apart in z order for it.
+- Dialogs and popups count with their activity (their window token): one of
+  an activity below keeps the main surface from the activities above it, one
+  shown in `onCreate`, before its activity's window, stays above that window,
+  and one of an activity below stays below the activities above.
+- The main surface may have no window. A resize and the touch keyboard's
+  insets are reported to the task window's other windows all the same.
+- Only the app's own `relayout` creates a surface. A layout the server starts
+  (a resize) skips a window that has none: creating one waits for sysd's
+  answer and asks for the order of the activities, and the resize comes on
+  the thread that brings that answer.
+
+A window does not change its surface while it is shown (quality-debt.md).

@@ -16,6 +16,8 @@
         <activity android:name=".LoginActivity" />
         <activity android:name=".OverlayActivity"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <activity android:name=".NoticeActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|density" />
         <activity android:name=".SlowActivity" />
         <activity android:name=".ThreadActivity" android:launchMode="singleTop" />
         <service android:name=".TickService" />
