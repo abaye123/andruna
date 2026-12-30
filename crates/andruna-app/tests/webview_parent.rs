@@ -66,7 +66,7 @@ fn a_webview_is_created_as_a_child_of_the_window_the_app_owns() {
         let _ = tx.send(o.rects);
     }));
     host.compositor()
-        .add_own_surface(host.window(), 1, Rect::new(0, 0, 120, 90), false)
+        .add_own_surface(host.window(), 2, Rect::new(0, 0, 120, 90), false)
         .unwrap();
     let end = Instant::now() + Duration::from_secs(10);
     let rects = loop {
@@ -80,6 +80,22 @@ fn a_webview_is_created_as_a_child_of_the_window_the_app_owns() {
         }
     };
     assert_eq!(rects.len(), 1, "{rects:?}");
+    let first = rects[0].0;
+    // One added later below it comes first: the order is that on screen.
+    let below = host
+        .compositor()
+        .add_own_surface(host.window(), 1, Rect::new(0, 0, 60, 30), false)
+        .unwrap();
+    let ids = loop {
+        let left = end
+            .checked_duration_since(Instant::now())
+            .expect("no occluders for the second surface");
+        let r = occluders.recv_timeout(left).expect("occluders");
+        if r.len() == 2 {
+            break r.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        }
+    };
+    assert_eq!(ids, [below.0, first]);
 
     // The view's host window: a child of the task window from its
     // creation, in this process.
@@ -106,6 +122,7 @@ fn a_webview_is_created_as_a_child_of_the_window_the_app_owns() {
                 main: true,
                 holes: Vec::new(),
                 window: 0,
+                surface: 0,
             },
             settings: Settings {
                 javascript: true,

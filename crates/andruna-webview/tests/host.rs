@@ -190,6 +190,7 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
                 main: true,
                 holes: Vec::new(),
                 window: 0,
+                surface: 0,
             },
             settings,
             language: Some("he-IL".into()),
@@ -475,6 +476,7 @@ fn a_view_loads_an_app_document_with_scripts_assets_and_an_interface() {
                 main: true,
                 holes: Vec::new(),
                 window: 0,
+                surface: 0,
             },
             settings: Settings {
                 javascript: true,

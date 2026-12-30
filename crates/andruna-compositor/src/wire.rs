@@ -72,10 +72,11 @@
 //!   the compositor to make the app's top-level window `hwnd` a child
 //!   window of the task window (a WebView's window, ADR 0116)
 //! - child adopted (0x22, compositor to app): u32 request, u8 ok
-//! - occluders (0x23, compositor to app): u8 n (at most 8), n x (i32 left,
-//!   top, right, bottom): the rectangles, in the task window's client
-//!   pixels, of the task's surfaces drawn above its main surface; an app
-//!   clips its WebView windows by them (ADR 0116); then i32 left, top,
+//! - occluders (0x23, compositor to app): u8 n (at most 8), n x (u64
+//!   surface, i32 left, top, right, bottom): the task's surfaces drawn above
+//!   its main surface, the lowest first, with their rectangles in the task
+//!   window's client pixels; an app clips its WebView windows by those above
+//!   the window they are in (ADR 0116); then i32 left, top,
 //!   right, bottom, f32 scale: the app's area in the client area (below
 //!   the title bar and above the bottom bar, ADR 0163, inside a letterbox;
 //!   all 0 before the first layout) and app pixels to client pixels, so
@@ -253,13 +254,15 @@ pub enum SurfaceMessage {
         request: u32,
         ok: bool,
     },
-    /// The task's surfaces above its main surface (ADR 0116): the first
-    /// `count` of `rects` (left, top, right, bottom in client pixels), and
+    /// The task's surfaces above its main surface (ADR 0116), the lowest
+    /// first: the first `count` of `surfaces` (their ids) and `rects` (left,
+    /// top, right, bottom in client pixels), and
     /// the app's area (left, top, right, bottom in client pixels; empty
     /// before the first layout) and its scale (app pixels to client
     /// pixels).
     Occluders {
         count: u8,
+        surfaces: [u64; MAX_OCCLUDERS],
         rects: [[i32; 4]; MAX_OCCLUDERS],
         area: [i32; 4],
         scale: f32,
@@ -572,13 +575,15 @@ fn encode_surface(w: &mut W, m: &SurfaceMessage) {
         }
         SurfaceMessage::Occluders {
             count,
+            surfaces,
             rects,
             area,
             scale,
         } => {
             let n = (count as usize).min(MAX_OCCLUDERS);
             w.u8(n as u8);
-            for r in &rects[..n] {
+            for (id, r) in surfaces[..n].iter().zip(&rects) {
+                w.u64(*id);
                 for v in r {
                     w.i32(*v);
                 }
@@ -794,8 +799,10 @@ pub fn decode(buf: &[u8]) -> Result<Message, DecodeError> {
             if n > MAX_OCCLUDERS {
                 return Err(DecodeError::TooMany);
             }
+            let mut surfaces = [0u64; MAX_OCCLUDERS];
             let mut rects = [[0i32; 4]; MAX_OCCLUDERS];
-            for rect in rects.iter_mut().take(n) {
+            for (id, rect) in surfaces.iter_mut().zip(&mut rects).take(n) {
+                *id = r.u64()?;
                 for v in rect.iter_mut() {
                     *v = r.i32()?;
                 }
@@ -807,6 +814,7 @@ pub fn decode(buf: &[u8]) -> Result<Message, DecodeError> {
             let scale = r.f32()?;
             Message::Surface(SurfaceMessage::Occluders {
                 count: n as u8,
+                surfaces,
                 rects,
                 area,
                 scale,
@@ -1059,6 +1067,7 @@ mod tests {
             }),
             Message::Surface(SurfaceMessage::Occluders {
                 count: 2,
+                surfaces: [2, 9, 0, 0, 0, 0, 0, 0],
                 rects: {
                     let mut r = [[0; 4]; MAX_OCCLUDERS];
                     r[0] = [1, 2, 3, 4];
