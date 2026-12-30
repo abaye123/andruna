@@ -473,9 +473,13 @@ fn a_broadcast_starts_an_app_that_was_closed() {
     let (window, pid) = env.open(PLAYER);
     close(&env, window);
     ends_closed(&env, PLAYER, pid);
-    let from = env.reports().len();
     env.focus(client);
-    env.wait_for(from, "client focus true", STEP);
+    // Windows may have left it the focus all along: nothing new is said then.
+    until("the client has the focus", || {
+        let said = env.reports();
+        let last = said.iter().rev().find(|r| r.starts_with("client focus "));
+        last.is_some_and(|r| r.starts_with("client focus true"))
+    });
     count(&env, client);
     until("the player is cached", || s.is_cached(PLAYER));
     let again = s.host_pid(PLAYER).expect("its process");
