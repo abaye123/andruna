@@ -28,7 +28,7 @@
 //! COM or Win32 call with arguments that live across the call.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -66,15 +66,10 @@ const WAKE_CLASS: PCWSTR = w!("Andruna.WebView.Wake");
 /// fails as it would on a device. The host's own origins ([`url::FILE_ORIGIN`],
 /// [`url::BRIDGE_ORIGIN`]) are never looked up either.
 ///
-/// `--disable-breakpad`: no crash reporter. Every browser process
-/// registers with the crash handler process over its pipe before it runs,
-/// and the browser waits for the handler to start; in a package's
-/// AppContainer, with a security product that holds file opens and process
-/// starts for a scan, the handler's start can stall, and every renderer
-/// then waits for it until the view is reported unresponsive. The handler
-/// only writes minidumps for Microsoft's reporting, which Andruna does not
-/// collect; a failed process is still reported (`processFailed`, with its
-/// exit code and module).
+/// `--disable-breakpad`: Chromium's switch for no crash reporter. WebView2
+/// starts its crash handler all the same, and every browser process
+/// registers with it as it starts; [`crate::start_wait`] is there for those
+/// that wait for it without end.
 pub(crate) const BROWSER_ARGUMENTS: &str = "--host-resolver-rules=\"MAP localhost:80 ~NOTFOUND, \
      MAP localhost:443 ~NOTFOUND, MAP appassets.androidplatform.net ~NOTFOUND, \
      MAP *.andruna.invalid ~NOTFOUND\" --disable-breakpad";
@@ -87,14 +82,30 @@ pub(crate) const BROWSER_ARGUMENTS: &str = "--host-resolver-rules=\"MAP localhos
 /// enforces it.
 fn browser_arguments(local_network: bool, proxy: Proxy) -> String {
     let hosts = host_rules(local_network);
+    let only = |port| {
+        // The first rule that fits holds. The browser looks up nothing but
+        // this PC, whose pages the app may serve itself.
+        let hosts = hosts.replacen("\" ", ONLY_THIS_PC, 1);
+        format!("{hosts} --proxy-server=http://127.0.0.1:{port} {ONLY_PROXIED}")
+    };
     match proxy {
         Proxy::Windows => hosts,
         Proxy::None => format!("{hosts} --no-proxy-server"),
         Proxy::Loopback(p) => format!("{hosts} --proxy-server=http://127.0.0.1:{p}"),
         // The discard port: a proxy that never answers, not none.
         Proxy::Unavailable => format!("{hosts} --proxy-server=http://127.0.0.1:9"),
+        Proxy::Only(p) => only(p.unwrap_or(9)),
     }
 }
+
+/// The end of the host rules with [`Proxy::Only`].
+const ONLY_THIS_PC: &str = ", MAP localhost localhost, MAP *.localhost localhost, \
+     MAP 127.0.0.1 127.0.0.1, MAP ::1 [::1], MAP * ~NOTFOUND\" ";
+
+/// WebRTC over the proxy or not at all (it has two names, of older and newer
+/// browsers), and no QUIC.
+const ONLY_PROXIED: &str = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+     --webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic";
 
 fn host_rules(local_network: bool) -> String {
     if local_network {
@@ -155,14 +166,24 @@ enum EnvState {
 
 struct View {
     hwnd: HWND,
+    /// The environment its controller is of ([`Ui::env_generation`]).
+    generation: u64,
     controller: Option<ICoreWebView2Controller>,
     webview: Option<ICoreWebView2>,
     bounds: Bounds,
     settings: Settings,
     ask_override: bool,
-    /// The next navigation was started by the app (loadUrl and the like):
-    /// not offered to `shouldOverrideUrlLoading`.
-    own_next: bool,
+    /// The browser URLs of navigations the app started (loadUrl and the
+    /// like) that have not begun yet, oldest first: not offered to
+    /// `shouldOverrideUrlLoading` ([`take_own`]).
+    own: VecDeque<String>,
+    /// WebView2's id of a navigation refused at its start to ask
+    /// `shouldOverrideUrlLoading`, until its completion. WebView2 drops a
+    /// navigation started in between without any event, and the app's
+    /// answer is usually faster.
+    refused: Option<u64>,
+    /// What the app loads meanwhile, for after that completion.
+    after_refused: Vec<(Command, Vec<u8>)>,
     /// Documents of `loadDataWithBaseURL`, by browser URL.
     docs: HashMap<String, (String, Vec<u8>)>,
     /// Script ids of JavaScript interfaces, by object name.
@@ -203,6 +224,12 @@ struct View {
 
 /// The timer of a held navigation error (see `View::held`).
 const HELD_TIMER: usize = 1;
+/// The timer of a refused navigation (see `View::refused`); `permission`
+/// has those in between.
+const REFUSED_TIMER: usize = 5;
+/// How long the app's loads wait for a refused navigation's completion,
+/// should WebView2 not report it.
+const REFUSED_MS: u32 = 2000;
 /// How long an aborted navigation's error waits for its download.
 const HELD_MS: u32 = 1000;
 
@@ -240,6 +267,7 @@ struct Ui {
     pending: HashMap<u64, auth::Pending>,
     /// Camera and microphone requests of pages, by token.
     asked: HashMap<u64, permission::Asked>,
+    captures: permission::Captures,
     /// The message ports pages hold.
     messages: messages::State,
     next_token: u64,
@@ -360,6 +388,8 @@ fn browser_exited(generation: u64) {
     with_ui(|ui| {
         if ui.env_generation == generation && ui.env_state == EnvState::Ready {
             ui.env = None;
+            // Its captures ended with it.
+            ui.captures = permission::Captures::default();
             ui.env_state = EnvState::None;
         }
     });
@@ -424,7 +454,17 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             let id =
                 with_ui(|ui| ui.views.iter().find(|(_, v)| v.hwnd == h).map(|(i, _)| *i)).flatten();
             if let Some(id) = id {
-                flush_held(id);
+                flush_held(id, false);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == REFUSED_TIMER => {
+            // SAFETY: stops this window's own timer.
+            let _ = unsafe { KillTimer(Some(h), REFUSED_TIMER) };
+            let id =
+                with_ui(|ui| ui.views.iter().find(|(_, v)| v.hwnd == h).map(|(i, _)| *i)).flatten();
+            if let Some(id) = id {
+                refused_ended(id);
             }
             LRESULT(0)
         }
@@ -435,6 +475,16 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 with_ui(|ui| ui.views.iter().find(|(_, v)| v.hwnd == h).map(|(i, _)| *i)).flatten();
             if let Some(id) = id {
                 permission::ask(id);
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == permission::SETTLE_TIMER || wp.0 == permission::AGAIN_TIMER => {
+            // SAFETY: stops this window's own timer.
+            let _ = unsafe { KillTimer(Some(h), wp.0) };
+            if wp.0 == permission::SETTLE_TIMER {
+                permission::settle();
+            } else {
+                permission::end_again();
             }
             LRESULT(0)
         }
@@ -535,6 +585,7 @@ pub(crate) fn run(shared: Arc<Shared>, started: Arc<(Mutex<bool>, Condvar)>) {
             attach_waiting: HashMap::new(),
             pending: HashMap::new(),
             asked: HashMap::new(),
+            captures: permission::Captures::default(),
             messages: messages::State::default(),
             next_token: 1,
         })
@@ -577,6 +628,7 @@ fn command(c: Command, data: Vec<u8>) {
             }
         }
         Command::Rehome => rehome(),
+        Command::InUse => permission::in_use_changed(),
         Command::Create {
             id,
             bounds,
@@ -711,6 +763,7 @@ fn ensure_environment() {
         );
         return;
     };
+    crate::start_wait::watch();
     let options = CoreWebView2EnvironmentOptions::default();
     let language = with_ui(|ui| ui.language.clone()).flatten();
     if let Some(l) = language {
@@ -829,12 +882,15 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
             id,
             View {
                 hwnd,
+                generation: 0,
                 controller: None,
                 webview: None,
                 bounds,
                 settings,
                 ask_override: false,
-                own_next: false,
+                own: VecDeque::new(),
+                refused: None,
+                after_refused: Vec::new(),
                 docs: HashMap::new(),
                 interfaces: HashMap::new(),
                 queued: Vec::new(),
@@ -1047,7 +1103,13 @@ fn placed(id: u32) {
         return;
     };
     place(hwnd, None, &bounds);
-    let env = with_ui(|ui| ui.env.clone()).flatten();
+    let env = with_ui(|ui| {
+        if let Some(v) = ui.views.get_mut(&id) {
+            v.generation = ui.env_generation;
+        }
+        ui.env.clone()
+    })
+    .flatten();
     let Some(env) = env else {
         not_created(id, "no environment".into());
         return;
@@ -1067,19 +1129,22 @@ fn placed(id: u32) {
 
 /// The part of a view's window to show, in its own coordinates: its
 /// visible part (`clip`) without the task's surfaces drawn above its
-/// window (occluders in client pixels, ADR 0116) and without the parts
+/// window (occluders in client pixels, the lowest first, ADR 0116: those
+/// after its window's own surface, or all when that is the main one, which
+/// is not among them) and without the parts
 /// views of its own window draw over (`holes`). `None`: all of it.
 pub(crate) fn window_region(
     b: &Bounds,
-    occluders: &[[i32; 4]],
+    occluders: &[(u64, [i32; 4])],
 ) -> Option<([i32; 4], Vec<[i32; 4]>)> {
     let base = b.clip.unwrap_or([0, 0, b.width, b.height]);
     let overlaps =
         |o: &[i32; 4]| o[0] < base[2] && o[2] > base[0] && o[1] < base[3] && o[3] > base[1];
     let mut holes: Vec<[i32; 4]> = if b.main {
-        occluders
+        let own = occluders.iter().position(|(id, _)| *id == b.surface);
+        occluders[own.map_or(0, |i| i + 1)..]
             .iter()
-            .map(|o| [o[0] - b.x, o[1] - b.y, o[2] - b.x, o[3] - b.y])
+            .map(|(_, o)| [o[0] - b.x, o[1] - b.y, o[2] - b.x, o[3] - b.y])
             .filter(overlaps)
             .collect()
     } else {
@@ -1125,6 +1190,7 @@ pub(crate) fn to_client(b: &Bounds, area: Option<ContentArea>, in_task_window: b
         main: b.main,
         holes: b.holes.iter().copied().map(r).collect(),
         window: b.window,
+        surface: b.surface,
     }
 }
 
@@ -1319,7 +1385,53 @@ fn interface_script(name: &str, methods: &[String]) -> String {
     )
 }
 
+/// Whether the command starts a navigation.
+fn navigates(c: &Command) -> bool {
+    matches!(
+        c,
+        Command::Load { .. }
+            | Command::Post { .. }
+            | Command::LoadData { .. }
+            | Command::Navigate { .. }
+            | Command::Back { .. }
+            | Command::Forward { .. }
+            | Command::Reload { .. }
+    )
+}
+
+/// The refused navigation ended: what the app loads instead starts now.
+fn refused_ended(id: u32) {
+    let next = with_ui(|ui| {
+        let v = ui.views.get_mut(&id)?;
+        v.refused.take()?;
+        // SAFETY: stops this view's own timer.
+        let _ = unsafe { KillTimer(Some(v.hwnd), REFUSED_TIMER) };
+        Some(std::mem::take(&mut v.after_refused))
+    })
+    .flatten()
+    .unwrap_or_default();
+    for (c, data) in next {
+        view_command(id, c, data);
+    }
+}
+
 fn view_command(id: u32, c: Command, data: Vec<u8>) {
+    if navigates(&c) {
+        let wait = with_ui(|ui| {
+            ui.views
+                .get(&id)
+                .is_some_and(|v| v.refused.is_some() && v.webview.is_some())
+        })
+        .unwrap_or(false);
+        if wait {
+            with_ui(|ui| {
+                if let Some(v) = ui.views.get_mut(&id) {
+                    v.after_refused.push((c, data));
+                }
+            });
+            return;
+        }
+    }
     let Some((hwnd, controller, wv)) = with_ui(|ui| {
         ui.views
             .get(&id)
@@ -1342,6 +1454,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                         if bounds.window == 0 {
                             // Not in a window now: it stays where it is.
                             bounds.window = was;
+                            bounds.surface = v.bounds.surface;
                         }
                         v.bounds = bounds.clone();
                         was
@@ -1373,8 +1486,8 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                 url: u, headers, ..
             } => {
                 progress::report(Progress::Requested);
-                set_own(id);
                 let target = url::to_browser(&u);
+                set_own(id, &target);
                 if headers.is_empty() {
                     if let Err(e) = wv.Navigate(&hs(&target)) {
                         navigation_failed(id, &u, &e.to_string());
@@ -1385,7 +1498,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
             }
             Command::Post { url: u, .. } => {
                 progress::report(Progress::Requested);
-                set_own(id);
+                set_own(id, &u);
                 let headers = [(
                     "Content-Type".to_string(),
                     "application/x-www-form-urlencoded".to_string(),
@@ -1396,24 +1509,25 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
             | Command::PortMessage { .. }
             | Command::PortClose { .. }) => messages::command(id, &wv, c, data),
             Command::Navigate { url: u, .. } => {
-                set_own(id);
-                let _ = wv.Navigate(&hs(&url::to_browser(&u)));
+                let target = url::to_browser(&u);
+                begin_own(id, &target, || wv.Navigate(&hs(&target)));
             }
             Command::LoadData { base_url, mime, .. } => {
                 let base =
                     base_url.filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case("about:blank"));
-                set_own(id);
                 match base {
                     None => {
                         let text = String::from_utf8_lossy(&data);
-                        if mime.starts_with("text/html") {
-                            let _ = wv.NavigateToString(&hs(&text));
-                        } else {
-                            let _ = wv.Navigate(&hs(&format!(
-                                "data:{mime};charset=utf-8,{}",
-                                percent_encode(&data)
-                            )));
-                        }
+                        begin_own(id, "", || {
+                            if mime.starts_with("text/html") {
+                                wv.NavigateToString(&hs(&text))
+                            } else {
+                                wv.Navigate(&hs(&format!(
+                                    "data:{mime};charset=utf-8,{}",
+                                    percent_encode(&data)
+                                )))
+                            }
+                        });
                     }
                     Some(b) => {
                         let target = url::to_browser(&b);
@@ -1429,7 +1543,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                                 v.docs.insert(key, (mime, data));
                             }
                         });
-                        let _ = wv.Navigate(&hs(&target));
+                        begin_own(id, &target, || wv.Navigate(&hs(&target)));
                     }
                 }
             }
@@ -1470,6 +1584,12 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                 let _ = wv.Reload();
             }
             Command::Stop { .. } => {
+                with_ui(|ui| {
+                    if let Some(v) = ui.views.get_mut(&id) {
+                        v.after_refused.clear();
+                        v.own.clear();
+                    }
+                });
                 let _ = wv.Stop();
             }
             Command::Override { ask, .. } => {
@@ -1619,6 +1739,8 @@ fn load_request(
 }
 
 fn navigation_failed(id: u32, app_url: &str, why: &str) {
+    // It never begins.
+    with_ui(|ui| ui.views.get_mut(&id).and_then(|v| v.own.pop_back()));
     progress::report(Progress::NotLoaded(0));
     emit(
         "error",
@@ -1626,12 +1748,41 @@ fn navigation_failed(id: u32, app_url: &str, why: &str) {
     );
 }
 
-fn set_own(id: u32) {
+/// The app starts a navigation to `url` (empty: a document of its own).
+fn set_own(id: u32, url: &str) {
     with_ui(|ui| {
         if let Some(v) = ui.views.get_mut(&id) {
-            v.own_next = true;
+            v.own.push_back(url.to_string());
         }
     });
+}
+
+/// Starts a navigation of the app's to `url`; one that WebView2 does not
+/// take never begins.
+fn begin_own(id: u32, url: &str, go: impl FnOnce() -> windows::core::Result<()>) {
+    set_own(id, url);
+    if let Err(e) = go() {
+        log(format_args!("a load was not taken: {e}"));
+        with_ui(|ui| ui.views.get_mut(&id).and_then(|v| v.own.pop_back()));
+    }
+}
+
+/// Whether the navigation that begins is one the app started, which it then
+/// takes off the list, with those before it that never began. (WebView2
+/// calls the app's navigations user initiated, so that tells nothing.)
+fn take_own(own: &mut VecDeque<String>, url: &str, redirect: bool) -> bool {
+    if redirect {
+        return false;
+    }
+    let same = |o: &String| o.trim_end_matches('/') == url.trim_end_matches('/');
+    match own.iter().position(same) {
+        Some(i) => {
+            own.drain(..=i);
+            true
+        }
+        // The browser writes some URLs in another way.
+        None => own.pop_front().is_some(),
+    }
 }
 
 fn percent_encode(b: &[u8]) -> String {
@@ -1680,7 +1831,13 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
         wv.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |s, a| {
                 if let (Some(s), Some(a)) = (s, a) {
+                    let mut nav_id = 0u64;
+                    let _ = a.NavigationId(&mut nav_id);
                     navigation_completed(id, &s, &a);
+                    let refused = with_ui(|ui| ui.views.get(&id).and_then(|v| v.refused));
+                    if refused.flatten() == Some(nav_id) {
+                        refused_ended(id);
+                    }
                 }
                 Ok(())
             })),
@@ -1773,7 +1930,9 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
             })),
             &mut token,
         )?;
-        let generation = with_ui(|ui| ui.env_generation).unwrap_or(0);
+        let generation = with_ui(|ui| ui.views.get(&id).map(|v| v.generation))
+            .flatten()
+            .unwrap_or(0);
         wv.add_ProcessFailed(
             &ProcessFailedEventHandler::create(Box::new(move |_, a| {
                 let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
@@ -1870,8 +2029,8 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
             v.nav_id = nav_id;
         }
     });
-    // An earlier navigation's held error is reported before this one.
-    flush_held(id);
+    // One that ended aborted just before this one was replaced by it.
+    flush_held(id, true);
     let browser_url = uri_of_nav_start(a);
     let app_url = url::to_app(&browser_url);
     let mut redirect = BOOL::default();
@@ -1890,7 +2049,7 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
     };
     let ask = with_ui(|ui| {
         let v = ui.views.get_mut(&id)?;
-        let own = std::mem::take(&mut v.own_next) && !redirect.as_bool();
+        let own = take_own(&mut v.own, &browser_url, redirect.as_bool());
         Some(
             v.ask_override
                 && !own
@@ -1907,6 +2066,13 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
         // `navigate` when the WebView should load it after all.
         // SAFETY: a setter on the event's arguments.
         let _ = unsafe { a.SetCancel(true) };
+        with_ui(|ui| {
+            if let Some(v) = ui.views.get_mut(&id) {
+                v.refused = Some(nav_id);
+                // SAFETY: a timer of this view's own window.
+                unsafe { SetTimer(Some(v.hwnd), REFUSED_TIMER, REFUSED_MS, None) };
+            }
+        });
         emit(
             "override",
             json!({"id": id, "url": app_url, "redirect": redirect.as_bool(),
@@ -1981,6 +2147,12 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
     })
     .flatten()
     .unwrap_or_default();
+    let refused = with_ui(|ui| ui.views.get(&id).and_then(|v| v.refused)).flatten();
+    if refused == Some(nav_id) {
+        // The app was asked about it and it was canceled for that: neither
+        // an error nor the end of a page.
+        return;
+    }
     if http >= 400 || ok.as_bool() {
         progress::report(Progress::Loaded(http));
     }
@@ -2019,6 +2191,8 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
         if status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED {
             // Also how a navigation that became a download ends, before
             // DownloadStarting: held until it comes or the timer ends.
+            // And how one ends that the next navigation replaces, which
+            // is no error (`flush_held`).
             let held = with_ui(|ui| {
                 let v = ui.views.get_mut(&id)?;
                 v.held = Some((app_url.clone(), status.0));
@@ -2042,8 +2216,9 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
 }
 
 /// Reports a held navigation error (no download came for it), with the
-/// page's end.
-fn flush_held(id: u32) {
+/// page's end; only the end when another navigation `replaced` it, as on
+/// Android.
+fn flush_held(id: u32, replaced: bool) {
     let held = with_ui(|ui| {
         let v = ui.views.get_mut(&id)?;
         let held = v.held.take()?;
@@ -2055,12 +2230,14 @@ fn flush_held(id: u32) {
     let Some((app_url, status)) = held else {
         return;
     };
-    progress::report(Progress::NotLoaded(status));
-    emit(
-        "error",
-        json!({"id": id, "url": app_url, "code": proto::android_error(status),
-               "description": format!("net error {status}")}),
-    );
+    if !replaced {
+        progress::report(Progress::NotLoaded(status));
+        emit(
+            "error",
+            json!({"id": id, "url": app_url, "code": proto::android_error(status),
+                   "description": format!("net error {status}")}),
+        );
+    }
     emit("pageFinished", json!({"id": id, "url": app_url}));
 }
 
@@ -2769,6 +2946,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_apps_own_loads_are_told_from_the_pages() {
+        let mut own = VecDeque::new();
+        assert!(!take_own(&mut own, "https://a/1", false));
+        // Two loads in a row are both the app's; what follows is the page's.
+        own.extend(["https://a/1".to_string(), "https://a/2".to_string()]);
+        assert!(take_own(&mut own, "https://a/1", false));
+        assert!(take_own(&mut own, "https://a/2", false));
+        assert!(!take_own(&mut own, "https://a/2", false));
+        // The first never began.
+        own.extend(["https://a/1".to_string(), "https://a".to_string()]);
+        assert!(take_own(&mut own, "https://a/", false));
+        assert!(own.is_empty());
+        // A redirect uses none up.
+        own.push_back("https://a/1".to_string());
+        assert!(!take_own(&mut own, "https://a/x", true));
+        assert!(take_own(&mut own, "https://a/1", false));
+        // A document of the app's own, and a URL written in another way.
+        own.extend([String::new(), "HTTPS://A/%7e".to_string()]);
+        assert!(take_own(&mut own, "data:text/html,x", false));
+        assert!(take_own(&mut own, "https://a/~", false));
+    }
+
+    #[test]
     fn only_the_pages_own_process_takes_the_page_with_it() {
         let effects: Vec<_> = (0..=9).map(failure_effect).collect();
         assert_eq!(effects[..3], ["gone", "gone", "unresponsive"]);
@@ -2852,7 +3052,7 @@ mod tests {
     }
 
     #[test]
-    fn the_crash_reporter_is_off() {
+    fn the_crash_reporter_is_asked_to_stay_off() {
         assert!(BROWSER_ARGUMENTS.ends_with(" --disable-breakpad"));
     }
 
@@ -2863,6 +3063,12 @@ mod tests {
         assert!(of(Proxy::None).ends_with(" --no-proxy-server"));
         assert!(of(Proxy::Loopback(4000)).ends_with(" --proxy-server=http://127.0.0.1:4000"));
         assert!(of(Proxy::Unavailable).contains(" --proxy-server="));
+        for (p, port) in [(Some(4000), 4000), (None, 9)] {
+            let a = of(Proxy::Only(p));
+            let proxy = format!(" --proxy-server=http://127.0.0.1:{port} ");
+            assert!(a.contains(&proxy) && a.contains("disable_non_proxied_udp"));
+            assert_eq!(a.matches('"').count(), 2, "{a}");
+        }
         let a = browser_arguments(false, Proxy::Windows);
         for h in [
             "10.*.*.*",
@@ -2908,15 +3114,43 @@ mod tests {
         } else {
             format!("{host}:{port}")
         };
-        !rules.split(',').any(|r| {
+        let first = rules.split(',').find_map(|r| {
             let parts: Vec<&str> = r.trim().split(' ').collect();
-            let ["MAP", pattern, "~NOTFOUND"] = parts[..] else {
+            let ["MAP", pattern, to] = parts[..] else {
                 panic!("{r}")
             };
             [host, &with_port]
                 .iter()
                 .any(|h| matches(h.as_bytes(), pattern.as_bytes()))
-        })
+                .then_some(to)
+        });
+        first != Some("~NOTFOUND")
+    }
+
+    #[test]
+    fn with_all_through_the_proxy_the_browser_looks_up_only_this_pc() {
+        for local in [false, true] {
+            let a = browser_arguments(local, Proxy::Only(Some(4000)));
+            for (h, port) in [
+                ("localhost", 8080),
+                ("a.localhost", 8080),
+                ("127.0.0.1", 4000),
+                ("::1", 8080),
+            ] {
+                assert!(looked_up(&a, h, port), "{h}");
+            }
+            for h in [
+                "site.example",
+                "192.0.2.1",
+                "192.168.1.1",
+                "2001:db8::1",
+                "tv.local",
+            ] {
+                assert!(!looked_up(&a, h, 443), "{h}");
+            }
+            // The app's own origins as ever.
+            assert!(!looked_up(&a, "localhost", 80));
+        }
     }
 
     #[test]
@@ -3021,6 +3255,7 @@ mod tests {
             main: false,
             holes: vec![[402, 0, 450, 48]],
             window: 0,
+            surface: 0,
         };
         let area = |rect, scale| Some(ContentArea { rect, scale });
         let c = to_client(&b, area([0, 48, 618, 1300], 1.0), true);
@@ -3053,6 +3288,7 @@ mod tests {
             main: true,
             holes: Vec::new(),
             window: 0,
+            surface: 0,
         };
         let c = to_client(&b, area, true);
         assert_eq!((c.x, c.y, c.width, c.height), (0, 48, 618, 1252));
@@ -3102,13 +3338,26 @@ mod tests {
             main: true,
             holes: Vec::new(),
             window: 0,
+            surface: 0,
         };
         assert_eq!(window_region(&b, &[]), None);
         // A dialog over the middle; another away from the view.
-        let occ = [[150, 100, 250, 200], [0, 0, 50, 40]];
+        let occ = [(2, [150, 100, 250, 200]), (3, [0, 0, 50, 40])];
         let (base, holes) = window_region(&b, &occ).unwrap();
         assert_eq!(base, [0, 0, 300, 200]);
         assert_eq!(holes, vec![[50, 50, 150, 150]]);
+        // A view of an activity with a surface of its own (4) is cut by what
+        // is above that one, not by itself or what is below it.
+        let all = [0, 0, 600, 400];
+        let own = |surface| Bounds {
+            surface,
+            ..b.clone()
+        };
+        let occ4 = [(7, all), (4, all), (5, [150, 100, 250, 200])];
+        let (_, holes) = window_region(&own(4), &occ4).unwrap();
+        assert_eq!(holes, vec![[50, 50, 150, 150]]);
+        assert_eq!(window_region(&own(4), &occ4[..2]), None);
+        assert_eq!(window_region(&own(1), &occ4).unwrap().1.len(), 3);
         // A view in a dialog is not cut by the task's surfaces.
         let d = Bounds {
             main: false,

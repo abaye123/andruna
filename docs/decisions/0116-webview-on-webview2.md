@@ -106,6 +106,11 @@ Measured on this machine (`crates/andruna-webview/tests/appcontainer.rs`):
   WebView in a dialog or popup is not cut (quality debt). Joining the z
   model fully needs the WebView's pixels in the composition tree, which a
   DirectComposition visual of another process cannot give.
+  **Amended 2026-12-30:** the rectangles come with their surfaces' ids, in
+  the order on screen, and a view tells the host the surface of its own
+  window; only those above it cut the view. An activity opened above
+  another one has a surface of its own (ADR 0108), which had cut the
+  activity's own page away whole.
 - **Placement (amended 2026-12-06).** A view's frame comes from
   `View.getLocationInWindow`, in the pixels of the app's window, which
   since ADR 0163 starts below the title bar. The `Occluders` message also

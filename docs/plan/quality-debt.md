@@ -432,6 +432,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: hide the symbols of statically linked libraries in the art
   stage's shared objects, then bionic's rule in the default namespace too.
   (p5-native-libs, ADR 0112)
+- **An app library's local group holds too much** - it is the whole
+  dependency tree; bionic's ends at the direct dependencies in other
+  namespaces, so what a system library needs is not searched. An app
+  library that uses a symbol without needing its library links here and
+  fails on Android; where a system library's own dependency exports a name
+  that a later library of the app exports too, the wrong one is bound.
+  Proper: bionic's `is_accessible` rule in `Linker::local_group`, for
+  relocations and `dlsym`. (`crates/andruna-linker/src/linker.rs`, ADR 0112)
 - **libandroid coverage** - absent from libandroid.so (an app that needs one
   fails to load): AInputTransferToken and AInputReceiver, ADisplayLuts,
   ANativeService, ANpuManager, and the system's own AActivityManager and
@@ -550,14 +558,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   changes (a registry or store change notification); implement KeyChain's
   user store and `platform_compat`. (ADR 0127)
 
-- **Keystore operations of a dead app** - the system server's keystore
-  service aborts an app's unfinished operation when its operation object
-  is garbage collected (after the app's process dies and Binder drops the
-  reference), so sysd's slots (32 per package) can stay taken until the
-  system server collects. Proper: the service watches each app's death
-  (linkToDeath on the caller, or sysd's process exit event) and aborts
-  that package's operations at once. (p4-keystore-java, ADR 0091)
-
 - **Connectivity** - apps follow Windows' network as it changes
   (ADR 0188), but only the network Windows uses, with the one that carries
   a VPN, is theirs: a request for another connected adapter (Wi-Fi beside
@@ -627,6 +627,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   a pin request asks the user and makes a Start menu shortcut to
   `--shortcut <id>`; share targets in the share sheet (ADR 0229); Android's
   limit per activity. (ShortcutService, ManifestShortcuts)
+- **Native services** - a service with `android:nativeService` (API 37, an
+  isolated process without the Android Runtime whose code is in a library)
+  is not run: `bindService` answers false and `startService` null, as for a
+  service that is not there. Chromium has no other way then: on API 37 its
+  renderers are native services only, although the manifest has a service
+  with a class too, so a Chromium browser (seen with version 153) shows its
+  own screens and no page. Proper: a process that loads the library and calls
+  its `ANativeService_onCreate`, with AOSP's `libs/native_activity_thread`
+  and `INativeApplicationThread`, and ANativeService in libandroid.so. Such
+  a browser needs stream socket pairs between processes too (below).
+  (NativeServices, ActivityManagerService.resolveService)
 - **Jobs** - `jobscheduler` starts an app's process for a ready job
   (`start-process <package> job`), persists jobs with `isPersisted`
   (jobs.bin in the system server's data), and decides charging and
@@ -634,7 +645,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   data volume's free space; but power and storage are looked at again
   only every 60 s while a job waits on them (no change callback),
   device idle is always unmet (jobs with it wait for their deadline), and
-  content-trigger and user-initiated jobs are not supported. Proper:
+  user-initiated jobs are not supported. Proper:
   change notifications for power and storage, Windows' idle state. The
   network constraint follows Windows' changes (ADR 0188).
   (JobSchedulerService, p3-app-sweep-headless)
@@ -959,12 +970,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   be followed by one with an editor. Proper: measure that gap in real apps and
   wait only so long after such a report.
   (`crates/andruna-compositor/src/editor_wait.rs`, ADR 0086)
-- **A covered activity's dialog keeps the keys** - the topmost focusable
-  further window of the task gets the keys, whichever activity it is of, so a
-  dialog that stays open under a new activity takes what is typed for that
-  one. Proper: further windows carry their activity, and only those of the
-  one that has the focus count. (`crates/andruna-compositor/src/compositor.rs`
-  `refocus`, `crates/andruna-compositor/src/child_input.rs` `key_target`)
 - **Keys before the first InputChannel** - keys pressed in a task window that
   has no InputChannel yet (the app is starting) are dropped. Proper: they
   wait like those between two activities. (`compositor.rs`
@@ -1047,14 +1052,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   asked, over a change by another thread in between. Not seen with an app.
   Proper: a private copy for such mappings, and the protection read under
   lx's mapping lock. (ADR 0213, `rawsys::replace`)
-- **Alarms do not wake the PC and have no quota** - an alarm starts a
-  stopped Andruna (ADR 0234), but not a sleeping PC: the setting that lets
-  the task wake it is missing. Android limits how often an app's alarms
+- **Alarms have no quota** - Android limits how often an app's alarms
   allowed while idle go off; here an app that sets one exact alarm after
   another starts Andruna each time. An alarm is delivered at the start of
-  its window. Persisted jobs do not start Andruna. Proper: the setting in
-  the manager (`WakeToRun` of the task), Android's quotas, and jobs whose
-  deadline comes. (ADR 0105, 0234)
+  its window. Persisted jobs do not start Andruna. Proper: Android's quotas,
+  and jobs whose deadline comes. (ADR 0105, 0234)
 - **Exact alarm permission without a setting** - SCHEDULE_EXACT_ALARM for
   apps targeting API 34+ counts as granted when sysd granted it at
   install; there is no "Alarms and reminders" switch. Proper: a per-app
@@ -1168,11 +1170,27 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   process's (ADR 0172). One crash inside Intel's driver during the spike was
   not explained and not seen again. (crates/andruna-vulkan/src/present.rs,
   callbacks.rs, spikes/s9-vulkan)
+- **A still window keeps the old size after a resize** - the app draws once
+  for a new size, and that can be before the surface of a dialog, or of an
+  activity on a surface of its own, has it: the window service asks sysd for
+  the size, which comes to the app's producer on another way than
+  `IWindow.resized`. The picture then stays in the old size until the app
+  draws again. Seen in 13 of 20 resizes of a task window sysd owns, never in
+  15 of one the app owns. Proper: the producer takes the size ViewRootImpl
+  gives the window's `BLASTBufferQueue` (aosp/guest/view/andruna_view.cpp
+  `Bbq_update`), so a frame never has another one. (ADR 0108)
+- **An activity's window keeps its surface while it is shown** - an activity
+  on the main surface that is brought to the front
+  (`FLAG_ACTIVITY_REORDER_TO_FRONT`) while a translucent one above it lets it
+  be seen does not move above that one. Proper: the main surface is only the
+  window's background and every activity has a surface of its own.
+  (java/services WindowSession.java, ActivityOrder.java; ADR 0108)
 - **WebView z-order and placement** - a WebView is a child window of the
   task window above all composed content, outside the z order of the
   window's surfaces and their child surfaces (ADR 0120). Mitigated: the
   compositor sends the rectangles of the task's surfaces above its main
-  surface and the host cuts them out of main-window WebViews, so a dialog,
+  surface and the host cuts those above the activity's own surface out of
+  main-window WebViews, so a dialog,
   popup or SurfaceView over a WebView shows. Left: the cut is a surface's
   whole rectangle (a dialog's transparent shadow margin shows the window
   background, not the page), at most 8 rectangles. A WebView in a dialog
@@ -1458,8 +1476,7 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `.pending-` or `.trashed-`, and empties the trash after 30 days); videos
   have no thumbnail and music no album art; the details of Matroska and WebM
   files are not read; `album_id`, `artist_id` and the collections of albums,
-  artists, genres and playlists are missing; a picture's location is given to
-  apps without `ACCESS_MEDIA_LOCATION`; an app can learn that an item id is
+  artists, genres and playlists are missing; an app can learn that an item id is
   in use, and by which app, from `checkUriPermission` for another uid and
   from the addresses in change notices; `MediaStore.setIncludePending` is not
   followed (`QUERY_ARG_MATCH_PENDING` is); each change of a folder has all
@@ -1467,6 +1484,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   the user's folders are items only after `scan_file`. Proper: each of these,
   and an incremental watch. (MediaStoreProvider, andruna-sysd
   `shared_media`)
+- **A picture without its location is a copy** (ADR 0255) - an app that may
+  not know where another app's picture or video was taken reads a copy of the
+  whole file, so a long video with a location opens as slowly as the drive
+  copies it, needs its size again on the drive, and an open through the media
+  store keeps a Binder thread of the system server until then; and it cannot open such a file to read and write at once (Android
+  leaves the bytes out as it reads). Proper: a file system of sysd's that
+  leaves them out, or reads through sysd. (andruna-sysd
+  `shared_media::redacted`)
 - **Values of system settings are checked for a few names** - Android
   validates every public `Settings.System` value; its validators are not
   in framework.jar, so `SystemSettings.valid` checks the switches, the
@@ -1762,17 +1787,25 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   animated vector; `windowSplashScreenBrandingImage` and the icon's
   adaptive mask are not drawn. Proper: render them at install with the
   icon renderer (`crates/andruna-pkg/src/theme.rs`).
-- **WebView2 crash reporter off** - the host starts WebView2 with
-  `--disable-breakpad`. In a package's AppContainer on a PC whose
-  antivirus holds file opens and process starts for a scan, the crash
-  handler's start stalled now and then; the browser and every renderer
-  wait for it, so the first page never committed and the view was
-  reported unresponsive (`processFailed`, kind 2, exit code 0x103). With
-  the reporter off, WebView2 writes no minidumps of its own processes.
-  Proper: when problem reports need WebView2 dumps, collect them from
-  sysd (a dump of the failed process when `processFailed` arrives) rather
-  than through WebView2's in-container handler.
+- **WebView2 processes that hang as they start** (ADR 0288) - in an
+  AppContainer a WebView2 process can wait without end for the crash
+  handler's pipe, and the page stays empty. The host ends that wait from
+  outside, which it recognises by the system call only. Proper: a limit on
+  the wait in WebView2; then remove the workaround.
+  (`crates/andruna-webview/src/start_wait.rs`)
+- **WebView2's crash handler runs** - the host passes `--disable-breakpad`,
+  but WebView2 starts its crash handler all the same, and it may keep
+  minidumps in the app's `app_webview` folder. Proper: a way to turn it off,
+  which WebView2 does not have; until then, find out what it keeps and
+  delete it with the app's logs.
   (`crates/andruna-webview/src/ui.rs`, `BROWSER_ARGUMENTS`)
+- **An app cannot end a page's process** (ADR 0117) -
+  `getWebViewRenderProcess()` returns null, `onRenderProcessUnresponsive`
+  gets null in its place, and `onRenderProcessResponsive` is never sent, so
+  an app can neither end a page that hangs nor learn that it goes on.
+  Proper: a `WebViewRenderProcess` whose `terminate()` ends the view's
+  renderer, and the second callback.
+  (`java/webkit/src/org/andruna/webkit/WebViewImpl.java`)
 - **Bundle targeting** (ADR 0149) - an app's countries and device groups
   are not known, so conditional modules and asset slices for them are left
   out (`crates/andruna-pkg/src/bundle.rs`).
@@ -1826,8 +1859,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   or datagram pair (`ParcelFileDescriptor.createSocketPair`), and
   descriptors sent over a passed socket (`SCM_RIGHTS`) are dropped. Only
   sysd can be the other end of a stream, and pass descriptors on it
-  (ADR 0268). Proper: bridge them over the framed channel of named sockets
-  (ADR 0272), which has half-close and handles. (crates/andruna-lx/src/hostsock.rs,
+  (ADR 0268). Chromium gives each of its child processes an end of a stream
+  pair and sends shared memory over it: the call fails, and the browser ends
+  itself about 35 s after it opened a page. Proper: bridge them over the
+  framed channel of named sockets (ADR 0272), which has half-close and
+  handles; but its sender opens the receiving process to give it a handle,
+  which an isolated process (another container and user id) may not do, so
+  those handles have to go through sysd. (crates/andruna-lx/src/hostsock.rs,
   crates/andruna-lx/src/socket/channel.rs, crates/andruna-binder-device)
 - **Kinds of descriptors between an app's processes** - over a named local
   socket (ADR 0272) internet, stream and datagram sockets, directories,
@@ -1904,12 +1942,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   per request, stages 2 and 3, and a client library check that may run in
   CI if one becomes allowed.
 
-- **A MediaPlayer released from its own MediaDataSource** - while it plays,
-  `readAt` runs on the player's thread, so a `release()` or `reset()`
-  called inside it would have that thread join itself; the join is refused
-  and the media is closed under the read. Proper fix: hand the end to the
-  player's thread when the caller is that thread. Where: `stopThreads` in
-  `aosp/guest/jni/media_player.cpp`.
 - **App ops** - notes are not kept (no usage history), and the watchers of
   active, started and noted ops are not told (those of modes are). Proper:
   Android's attributed op history and its watchers.
@@ -2163,10 +2195,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   got it with. Proper: give it when the job is scheduled, with the job as
   the owner, and end it when the job is done. (ADR 0196)
   (java/services/src/org/andruna/server/JobSchedulerService.java)
-- **Providers of a second process are not published** - an app has one
-  process here, so a provider declared for another one (`android:process`)
-  is not found by other apps. Proper: processes by name. (ADR 0196)
-  (java/services/src/org/andruna/server/Providers.java)
 - **Overlay windows stay in the app's window, and nothing follows
   Settings.System** - a `TYPE_APPLICATION_OVERLAY` window shows only inside
   its app's own task window, so a floating button is gone when that window
@@ -2242,10 +2270,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   sysd; a normal end clears the copy, a killed process does not. Proper:
   the next start clears a copy of ours that is still the clipboard's.
   (crates/andruna-sysd/src/passwords/mod.rs)
-- **Sessions of destroyed activities** - a form that neither ended nor was
-  cancelled stays in the system server's memory, with what was typed, until
-  the app's process ends. Proper: end them when the activity's record goes.
-  (AutofillManagerService.java, ActivityTaskManagerService.java)
 
 ## Contacts provider (ADR 0231)
 
@@ -2299,10 +2323,17 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   10 minutes with the app's activity paused. Proper: an event of the sheet's
   own window. (crates/andruna-sysd/src/share/win.rs `wait`)
 - **Shared files are cleaned up by time** - they stay 24 hours after a
-  choice, checked only at the next share and at sysd's start, and their
-  size has no limit but the disk's. Proper: delete them when the target is
-  done (`DataPackage.Destroyed`), with a bound on their size.
-  (crates/andruna-sysd/src/share/mod.rs)
+  choice, checked only at the next share and at sysd's start; a share that
+  needs their room deletes the oldest before that, also when its target did
+  not read them yet (one that has a file open keeps it). Proper: delete them
+  when the target is done (`DataPackage.Destroyed`). (crates/andruna-sysd/src/share/mod.rs)
+- **Slow providers hold the room of shares** - a file that is copied for a
+  share has all the bytes it may have reserved until the copy ends, as its
+  size is not known. A provider that gives nothing for 60 s ends it, but one
+  that gives a byte now and then does not, and two such files keep other
+  apps from sharing files. Proper: a bound per app, or room reserved as it is
+  written. (crates/andruna-sysd/src/share/mod.rs `room`,
+  java/services/src/org/andruna/server/WindowsShare.java)
 - **HTML and links are shared as plain text** - `EXTRA_HTML_TEXT` is not
   passed on and a text that is a link is not offered as one. Proper:
   `SetHtmlFormat` and `SetWebLink`. (java/services/src/org/andruna/server/WindowsShare.java,
@@ -2310,6 +2341,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Text to speech (ADR 0239)
 
+- **Two unit tests load Windows' voices into the test process** -
+  `windows_voices_speak` and `a_stop_cancels_windows`. A voice that crashes
+  ends the whole test program (seen once in CI, arm64, 0xc0000409, with a
+  program that had passed before). The product has them in processes of
+  their own (ADR 0287). Proper: both go through the helper, as
+  tests/speech_helper.rs does. (crates/andruna-sysd/src/speech.rs)
 - **Only TextToSpeech reaches the engine** - an app that finds the engine's
   service and binds it itself with `bindService` gets false. Proper: hand such
   a connection the same in-process engine. (SpeechPackage.java,
@@ -2318,9 +2355,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   when the synthesis is complete, so a long text starts later (about 0.7 s
   for 4000 characters). Proper: synthesize sentence by sentence.
   (crates/andruna-sysd/src/speech.rs)
-- **Windows' voices run in sysd** - a voice that crashes ends sysd, and with
-  it every app. Proper: a helper process for the synthesis.
-  (crates/andruna-sysd/src/speech.rs)
+- **A voice's process has the user's rights** (ADR 0287) - it is apart from
+  sysd, but not in a container: a voice of another maker can do what a
+  program of the user's can, as in any Windows program that speaks. Proper:
+  an AppContainer, once every kind of voice is known to load in one.
+  (crates/andruna-sysd/src/speech/helper.rs)
 - **Rates below 0.5 and above 6, pitches above 2** - they are held to Windows'
   limits instead of refused. Proper: stretch the sound beyond them.
   (crates/andruna-sysd/src/speech.rs `RATE`, `PITCH`)
@@ -2436,11 +2475,15 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   incoming connections on a Private network work only after the app's next
   start, and so does its WebView. Proper: datagram sockets made by sysd too,
   or an offer to start the app again. (crates/andruna-lx/src/inet)
-- **A page that records while its app is left** (ADR 0248) - WebView2 opens
-  the camera and the microphone of `getUserMedia` itself, so a page that
-  records goes on when the app is no longer in use. Proper: the WebView
-  host ends the page's capture when sysd says that the app is not in use.
-  (crates/andruna-webview/src/ui.rs)
+- **A page's capture ends where Android gives silence** (ADR 0248) - when
+  the app is left, the microphone of a page ends (`ended`) and a request is
+  refused; on Android it hears silence and goes on by itself when the app is
+  back, here the page must ask again. When only the camera goes (a foreground
+  service keeps the microphone), the sound of the same `getUserMedia` call
+  ends with the picture. The app's process does this at sysd's word, so
+  native code of the app could prevent it. Proper: the frames of a page's
+  capture from sysd's broker, as an app's own.
+  (crates/andruna-webview/src/ui/permission.rs)
 - **An app is not told that it hears silence** (ADR 0248) -
   `AudioRecordingConfiguration.isClientSilenced` stays false. Proper: the
   recording configurations carry the state of
@@ -2533,9 +2576,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   about the default network, also one tied to another adapter; the queries
   answer right. Proper: a broadcast per app. (java/services
   NetworkCallbacks.java, ConnectivityService.java)
-- **Own proxies are HTTP only** - no SOCKS, no script per app, and only the
-  Basic login. Proper: Digest and Negotiate in sysd; SOCKS behind the same
-  address. (crates/andruna-sysd/src/app_proxy.rs)
+- **Few kinds of own proxies** - HTTP with the Basic login and SOCKS5 with a
+  user and password; no proxy over TLS, no script per app. Proper: Digest and
+  Negotiate, and TLS to the proxy, in sysd.
+  (crates/andruna-sysd/src/app_proxy.rs, app_proxy/tunnel.rs)
 - **Windows' proxy change is told to every app** - an app with a proxy of its
   own gets Windows' in the `PROXY_CHANGE_ACTION` broadcast and its own right
   after. Proper: a broadcast per app. (java/services SystemServer.java)
@@ -2544,6 +2588,29 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`app_proxy::bridge`), which takes the first entry of a script's answer;
   when that proxy is down the download waits instead of trying the next.
   Proper: go through the list. (crates/andruna-sysd/src/app_proxy.rs `serve`)
+- **All through the proxy, but no UDP** (ADR 0289) - calls and games that need
+  it fail also with a SOCKS5 proxy that could carry it. Proper: UDP ASSOCIATE
+  in sysd, a relay socket per app socket. (crates/andruna-lx/src/inet/through.rs)
+- **The old browser with `window_owner=sysd`** - turning "all connections" on
+  ends the app's browser through its job, which that fallback setting does not
+  give; there the browser ends by itself, a moment later.
+  (crates/andruna-sysd/src/supervisor.rs `set_app_proxy`)
+- **A web page's connection that breaks can look complete** - the forwarder in
+  the app's process ends the browser's side cleanly also after a reset, so an
+  answer without a length may be cut. Proper: a reset, as sysd's side does.
+  (crates/andruna-app/src/web_way.rs `pass`)
+- **Programs an app starts have no way through the proxy** - with all
+  connections through it theirs fail. Proper: a channel to sysd for child
+  processes. (crates/andruna-lx/src/child)
+- **`getsockname` of a connection through the proxy** gives the loopback
+  address of sysd's end, as for every connection sysd makes. Proper: the
+  address of the adapter that leads to the proxy.
+  (crates/andruna-lx/src/inet/mod.rs)
+- **sysd's own reads for an app** (`assetlinks.json` for links and passkeys)
+  take Windows' proxy, and a download that runs when the user turns "all
+  connections" on goes on the old way. Proper: `app_proxy::bridge` for the
+  first, a new start of the download for the second.
+  (crates/andruna-sysd/src/passkey/fetch.rs, downloads)
 - **A process that does not read** - a test for a process that stops reading
   sysd's channel (it must not hold up other apps) needs a process of its own.
   (crates/andruna-sysd/src/apps/mod.rs `post`)
@@ -2623,6 +2690,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   and the isolated service `a.b.Service` of the main process have the same
   key, and the service is not started; Android keeps the two apart.
   (java/services Packages.java `isIsolated`)
+- **A refused page is still asked for** - WebView2 sends the request of a
+  navigation that is canceled at its start for `shouldOverrideUrlLoading`
+  (7 of 7 in a local test), so a page the app lets pass is requested twice
+  and one it takes itself once. Android asks the app first. Proper: the
+  decision before the request, for example with the request itself held
+  back. (crates/andruna-webview/src/ui.rs, `navigation_starting`)
+- **Windows' own proxy is not asked what it may reach** - an app for which
+  only a network adapter was chosen goes through the proxy of Windows
+  (`Upstream::Direct { windows_proxy }`) without a look at the target. If
+  that proxy runs on this PC, the app may reach services of this PC through
+  it. From reading the code, not tried. Proper: the check that an app's own
+  proxy has (`Target::allowed`). (crates/andruna-sysd/src/app_proxy.rs)
+- **A new window's page right after a refused one** - without multiple
+  windows a `window.open` loads in the same view at once, and WebView2
+  drops it when a navigation refused for `shouldOverrideUrlLoading` has not
+  ended yet. Proper: it waits as the app's own loads do.
+  (crates/andruna-webview/src/ui.rs, `new_window_requested`)
 - **A hung browser stays while its app runs** - WebView2's processes that an
   ended process started are left alone as long as any process of the app
   runs, also when none of them uses them. Proper: ask who holds the data
@@ -2746,6 +2830,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Google services
 
+- **Kept data of a newer version** - an app that was removed with its data
+  kept can be installed again in an older version, which may then crash on
+  data it cannot read (issue 218). Android refuses that. Proper: the store
+  remembers the version and signer of kept data and refuses, with a way to
+  delete the data. (crates/andruna-pkg store.rs)
 - **Kept data of another build** - when the user uninstalls Google's own
   services and keeps their data, microG is installed over that data, as at
   every start of sysd. Android refuses an install over kept data of another

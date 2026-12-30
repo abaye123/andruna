@@ -71,8 +71,10 @@ Neither choice is a boundary against the app, and the page says so.
 
 ## Consequences
 
-- HTTP proxies only. A SOCKS proxy or a script per app is not offered;
-  Android's proxy setting has the script alone.
+- HTTP proxies only; SOCKS5, and a switch that takes the app's own
+  connections through the proxy too, came with
+  [ADR 0289](0289-all-of-an-app-s-connections-through-its-proxy.md). A script
+  per app is not offered; Android's proxy setting has the script alone.
 - Legacy broadcasts (`CONNECTIVITY_ACTION`) go to every app for the PC's
   default network, also to an app tied to another one.
 - Connections sysd makes for apps (ADR 0148) now need the internet

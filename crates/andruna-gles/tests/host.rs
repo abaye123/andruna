@@ -463,3 +463,59 @@ fn destroying_a_context_leaves_a_drawing_thread_its_state() {
         assert_eq!(error(), 0x3000);
     }
 }
+
+/// A window's surface can be made again as soon as the one before it was
+/// destroyed, as a window's buffer queue takes the next producer once the
+/// last one disconnected: an activity's renderer gives up the task window's
+/// surface and the next activity's takes it, on one render thread. The first
+/// may have drawn with the CPU.
+#[test]
+fn a_window_takes_the_next_surface_once_the_last_is_destroyed() {
+    if !setup() {
+        return;
+    }
+    let e = display();
+    let create = f!(
+        "eglCreateWindowSurface",
+        fn(usize, usize, usize, *const i32) -> usize
+    );
+    let make_current = f!("eglMakeCurrent", fn(usize, usize, usize, usize) -> u32);
+    let destroy = f!("eglDestroySurface", fn(usize, usize) -> u32);
+    let swap = f!("eglSwapBuffers", fn(usize, usize) -> u32);
+    let c = context(&e);
+    let target = andruna_gles::harness::HarnessWindow::headless(64, 48).unwrap();
+    let win = andruna_gles::native_window::create(target) as usize;
+    // The CPU draws first (an activity without hardware acceleration): EGL
+    // has to wait for the end of its queue.
+    let disconnect = f!("andruna_window_disconnect_cpu", fn(usize));
+    andruna_gles::cpu::lock(win).unwrap();
+    andruna_gles::cpu::unlock_and_post(win).unwrap();
+    // SAFETY: EGL call with live handles, then the window's own function.
+    unsafe {
+        assert_eq!(create(e.dpy, e.cfg, win, std::ptr::null()), 0);
+        disconnect(win);
+    }
+    for frames in [0, 1, 3] {
+        for detached in [false, true] {
+            // SAFETY: EGL calls with live handles.
+            unsafe {
+                let s = create(e.dpy, e.cfg, win, std::ptr::null());
+                assert_ne!(s, 0, "{frames} frames, detached {detached}");
+                assert_eq!(make_current(e.dpy, s, s, c), 1);
+                for _ in 0..frames {
+                    clear(1.0, 0.0, 0.0);
+                    Triangle::new().draw();
+                    assert_eq!(swap(e.dpy, s), 1);
+                }
+                clear(0.0, 1.0, 0.0);
+                if detached {
+                    assert_eq!(make_current(e.dpy, 0, 0, c), 1);
+                }
+                assert_eq!(destroy(e.dpy, s), 1);
+                if !detached {
+                    assert_eq!(make_current(e.dpy, 0, 0, c), 1);
+                }
+            }
+        }
+    }
+}

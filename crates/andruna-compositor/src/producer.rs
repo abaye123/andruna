@@ -84,9 +84,9 @@ pub struct Occluders {
     pub area: [i32; 4],
     /// App pixels to client pixels.
     pub scale: f32,
-    /// The rectangles of the task's surfaces above its main surface, in
-    /// client pixels.
-    pub rects: Vec<[i32; 4]>,
+    /// The task's surfaces above its main surface, the lowest first: their
+    /// ids and their rectangles in client pixels.
+    pub rects: Vec<(u64, [i32; 4])>,
 }
 
 impl Default for Occluders {
@@ -234,6 +234,7 @@ impl Inner {
             }
             Message::Surface(SurfaceMessage::Occluders {
                 count,
+                surfaces,
                 rects,
                 area,
                 scale,
@@ -247,7 +248,7 @@ impl Inner {
                     } else {
                         1.0
                     },
-                    rects: rects[..n].to_vec(),
+                    rects: surfaces.into_iter().zip(rects).take(n).collect(),
                 };
                 if let Some(h) = st.occluder_handler.as_ref() {
                     h(st.occluders.clone());

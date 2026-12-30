@@ -36,7 +36,7 @@ use crate::input::joystick::{JoystickConfig, Stick, TouchMix};
 use crate::input::kcm::{self, Mods};
 use crate::input::keys::{self, KeyTracker, SCAN_PAUSE, system_back};
 use crate::input::pointer::{
-    PointerFrame, PointerKind, PointerSample, PointerTracker, SCROLL_DP_PER_DETENT,
+    PointerFrame, PointerKind, PointerSample, PointerTracker, SCROLL_DP_PER_DETENT, SwipeBack,
     TouchpadGestures, TouchpadUpdate,
 };
 use crate::input::{ImeEvent, InputEvent};
@@ -185,6 +185,8 @@ pub struct WindowSpec {
     pub chrome_text: ChromeText,
     /// The arrow keys as a touch joystick (ADR 0228); `None`: off.
     pub joystick: Option<JoystickConfig>,
+    /// The two-finger touchpad swipe that goes back (ADR 0290).
+    pub swipe_back: SwipeBack,
 }
 
 /// A drag the window's app starts ([`Compositor::start_drag`]).
@@ -348,6 +350,7 @@ enum Cmd {
     SetSurfaceOrientation(WindowId, SurfaceId, Option<u32>),
     SetCaptionColor(WindowId, Option<u32>),
     SetJoystick(WindowId, Option<JoystickConfig>),
+    SetSwipeBack(WindowId, SwipeBack),
     PickJoystickAnchor(WindowId),
     SetActivity(WindowId, ActivitySpec),
     SetAppProcess(WindowId, usize),
@@ -682,6 +685,11 @@ impl Compositor {
 
     pub fn set_caption_color(&self, w: WindowId, rgb: Option<u32>) -> io::Result<()> {
         self.send(Cmd::SetCaptionColor(w, rgb))
+    }
+
+    /// Sets which way a two-finger touchpad swipe goes back (ADR 0290).
+    pub fn set_swipe_back(&self, w: WindowId, s: SwipeBack) -> io::Result<()> {
+        self.send(Cmd::SetSwipeBack(w, s))
     }
 
     /// Turns the window's joystick on with `j` or off (`None`; ADR 0228).
@@ -1111,7 +1119,7 @@ struct Win {
     adopted: bool,
     /// The starting window this hidden window replaces, until it shows.
     starting: Option<Hwnd>,
-    occluders_sent: Option<(Vec<[i32; 4]>, [i32; 4], f32)>,
+    occluders_sent: Option<(Vec<Occluder>, [i32; 4], f32)>,
     /// The dim layer below the topmost surface that dims, made when one
     /// first does.
     dim: Option<crate::sys::gfx::DimVisual>,
@@ -1510,6 +1518,9 @@ fn command(c: Cmd) {
         }
         Cmd::EndDrag(w) => {
             with_window(w, end_drag);
+        }
+        Cmd::SetSwipeBack(w, b) => {
+            with_window(w, |_, win| win.gestures.set_swipe_back(b));
         }
         Cmd::SetJoystick(w, j) => {
             let h = with_window(w, |s, win| {
@@ -1910,31 +1921,50 @@ fn main_surface(w: &Win) -> Option<(SurfaceId, i32)> {
         .map(|v| (v.id, v.z))
 }
 
-/// The rectangles, in client pixels, of the window's surfaces drawn above
-/// its main surface (its lowest one): surfaces of further windows
-/// (dialogs, popups) and child surfaces on top of their parent (ADR 0120).
-/// An app's WebView windows are child windows above all composed content,
-/// so the app clips them by these (ADR 0116).
-fn occluders(w: &Win) -> Vec<[i32; 4]> {
+/// A surface above a window's main one: its id and rectangle.
+type Occluder = (u64, [i32; 4]);
+
+/// The window's surfaces drawn above its main surface (its lowest one), the
+/// lowest first, with their rectangles in client pixels: surfaces of further
+/// windows (another activity, dialogs, popups) and child surfaces on top of
+/// their parent (ADR 0120), right after it. An app's WebView windows are
+/// child windows above all composed content, so the app clips them by those
+/// above the surface of the window they are in (ADR 0116). With more than a
+/// message carries the topmost ones are kept: a surface that is not among
+/// them is below them all.
+fn occluders(w: &Win) -> Vec<Occluder> {
     let Some(main) = main_surface(w) else {
         return Vec::new();
     };
     let (ox, oy) = w.layout.map_or((0, 0), |l| (l.content.left, l.content.top));
     let scale = w.layout.map_or(1.0, |l| l.scale);
-    w.surfaces
+    let mut tops: Vec<&Surf> = w.surfaces.iter().filter(|v| v.child.is_none()).collect();
+    tops.sort_by_key(|v| v.z);
+    let mut above: Vec<&Surf> = Vec::new();
+    for t in tops {
+        if t.id != main.0 {
+            above.push(t);
+        }
+        let mut kids: Vec<(i32, &Surf)> = w
+            .surfaces
+            .iter()
+            .filter_map(|v| v.child.map(|c| (c, v)))
+            .filter(|(c, _)| c.parent == t.id && c.visible && c.sub_z >= 0)
+            .map(|(c, v)| (c.sub_z, v))
+            .collect();
+        kids.sort_by_key(|k| k.0);
+        above.extend(kids.into_iter().map(|k| k.1));
+    }
+    let skip = above.len().saturating_sub(crate::wire::MAX_OCCLUDERS);
+    above[skip..]
         .iter()
-        .filter(|v| match v.child {
-            None => v.id != main.0 && v.z > main.1,
-            Some(c) => c.visible && c.sub_z >= 0,
-        })
         .map(|v| {
             let (x, y) = v.visual.position();
             let (cw, ch) = (v.size.0 as f32 * scale, v.size.1 as f32 * scale);
             let l = ox + (x as f32 * scale) as i32;
             let t = oy + (y as f32 * scale) as i32;
-            [l, t, l + cw as i32, t + ch as i32]
+            (v.id.0, [l, t, l + cw as i32, t + ch as i32])
         })
-        .take(crate::wire::MAX_OCCLUDERS)
         .collect()
 }
 
@@ -1963,11 +1993,16 @@ fn send_occluders(w: &mut Win, force: bool) {
     if !force && w.occluders_sent.as_ref() == Some(&now) {
         return;
     }
+    let mut surfaces = [0u64; crate::wire::MAX_OCCLUDERS];
     let mut wire = [[0i32; 4]; crate::wire::MAX_OCCLUDERS];
-    wire[..now.0.len()].copy_from_slice(&now.0);
+    for (i, (id, rect)) in now.0.iter().enumerate() {
+        surfaces[i] = *id;
+        wire[i] = *rect;
+    }
     if let Some(p) = w.publisher.as_ref()
         && p.send_surface(SurfaceMessage::Occluders {
             count: now.0.len() as u8,
+            surfaces,
             rects: wire,
             area,
             scale,
@@ -2530,7 +2565,11 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 touch: PointerTracker::new(PointerKind::Touch),
                 pen: PointerTracker::new(PointerKind::Pen),
                 touchpad: touchpad_viewport(hwnd),
-                gestures: TouchpadGestures::default(),
+                gestures: {
+                    let mut g = TouchpadGestures::default();
+                    g.set_swipe_back(spec.swipe_back);
+                    g
+                },
                 touchpad_seen: None,
                 keys: KeyTracker::new(),
                 joystick: spec.joystick.clone().map(JoystickConfig::clamped),
@@ -4827,26 +4866,41 @@ enum PointerOutcome {
 /// location indicator asks for the manual location choice, the report
 /// button for the report page.
 fn press(h: Hwnd, b: Button) {
-    // Back closes the touch keyboard first, as on Android.
-    if matches!(b, Button::CaptionBack | Button::BarBack)
-        && with_keyboard(h, |p| p.keyboard().visible && p.try_hide())
-    {
+    if matches!(b, Button::CaptionBack | Button::BarBack) {
+        let shown = with_state(|s| s.wins.get(&h.0).is_some_and(|w| w.chrome.rect(b).is_some()));
+        if shown == Some(true) {
+            go_back(h);
+        }
+        return;
+    }
+    with_state(|s| {
+        let Some(w) = s.wins.remove(&h.0) else {
+            return;
+        };
+        if w.chrome.rect(b).is_some() {
+            match b {
+                // Handled above.
+                Button::CaptionBack | Button::BarBack => {}
+                Button::Location => emit(s, Event::LocationIndicator { window: w.id }),
+                Button::Report => emit(s, Event::ReportProblem { window: w.id }),
+            }
+        }
+        s.wins.insert(h.0, w);
+    });
+}
+
+/// Back, from a back button or the touchpad's swipe: closes the touch
+/// keyboard first, as on Android, else goes to the app.
+fn go_back(h: Hwnd) {
+    if with_keyboard(h, |p| p.keyboard().visible && p.try_hide()) {
         return;
     }
     with_state(|s| {
         let Some(mut w) = s.wins.remove(&h.0) else {
             return;
         };
-        if w.chrome.rect(b).is_some() {
-            match b {
-                Button::CaptionBack | Button::BarBack => {
-                    for k in system_back(clock::uptime_ns()) {
-                        deliver(s, &mut w, InputEvent::Key(k));
-                    }
-                }
-                Button::Location => emit(s, Event::LocationIndicator { window: w.id }),
-                Button::Report => emit(s, Event::ReportProblem { window: w.id }),
-            }
+        for k in system_back(clock::uptime_ns()) {
+            deliver(s, &mut w, InputEvent::Key(k));
         }
         s.wins.insert(h.0, w);
     });
@@ -4963,7 +5017,7 @@ fn touchpad_contact(m: Msg) -> Option<isize> {
 fn touchpad_tick(hwnd: Hwnd) {
     let (sx, sy) = dmanip::cursor_pos();
     let time = clock::uptime_ns();
-    let ended = with_state(|s| {
+    let (ended, back) = with_state(|s| {
         let mut w = s.wins.remove(&hwnd.0)?;
         let updates = match w.touchpad.as_ref() {
             Some(t) => {
@@ -4995,7 +5049,7 @@ fn touchpad_tick(hwnd: Hwnd) {
         // Window pixels of one detent: the content follows the fingers.
         let px_per_detent = SCROLL_DP_PER_DETENT * density as f32 / 160.0 * scale;
         let meta = w.keys.meta_state(win::locks());
-        let mut ended = false;
+        let (mut ended, mut back) = (false, false);
         for u in updates {
             ended = u == TouchpadUpdate::End;
             let mouse = &w.mouse;
@@ -5004,12 +5058,16 @@ fn touchpad_tick(hwnd: Hwnd) {
             for e in events {
                 deliver(s, &mut w, e);
             }
+            back |= w.gestures.take_back();
         }
         s.wins.insert(hwnd.0, w);
-        Some(ended)
+        Some((ended, back))
     })
     .flatten()
-    .unwrap_or(true);
+    .unwrap_or((true, false));
+    if back {
+        go_back(hwnd);
+    }
     if ended {
         win::kill_timer(hwnd, TOUCHPAD_TIMER);
     }
@@ -5082,7 +5140,7 @@ fn key_message(m: Msg) -> Option<isize> {
         let mut w = s.wins.remove(&m.hwnd.0)?;
         if down {
             let character_key =
-                keys::map_scan_code(scan).is_some_and(|(_, c)| keycode::kcm_name(c).is_some());
+                keys::map_scan_code(scan).is_some_and(|(_, c)| keycode::types_character(c));
             if character_key {
                 match ime::translated_unit(vk as u32, raw_scan) {
                     // A dead key: the next key's character is composed by

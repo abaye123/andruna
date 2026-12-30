@@ -35,7 +35,9 @@
 //! same id. A process that runs without a task window gets one with
 //! [`ToHost::Window`] (ADR 0187, stage 6). A path in other apps' shared
 //! storage is asked with [`FromHost::Storage`] and answered with
-//! [`ToHost::Stored`] (ADR 0255). A host that ends without
+//! [`ToHost::Stored`] (ADR 0255). What the process's pages may capture with
+//! ([`ToHost::InUse`], ADR 0248) is sent after [`Attach`] and at each
+//! change; until then it is nothing. A host that ends without
 //! [`FromHost::Exit`]
 //! (killed, or a fault in the host itself) is reported by sysd from its
 //! exit code.
@@ -46,7 +48,7 @@ use crate::media::{FileReply, FileRequest};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 10;
+pub const HOST_PROTOCOL_VERSION: u16 = 12;
 
 /// The folder in a package's data directory with its WebViews' profile
 /// (WebView2's user data folder).
@@ -68,6 +70,7 @@ mod kind {
     pub const STORED: u16 = 0x0108;
     pub const LOCAL_ACCESS: u16 = 0x0106;
     pub const ROUTE: u16 = 0x0107;
+    pub const IN_USE: u16 = 0x0109;
 
     pub const HELLO: u16 = 0x0181;
     pub const RUNNING: u16 = 0x0182;
@@ -78,6 +81,7 @@ mod kind {
     pub const SIGN_IN: u16 = 0x0187;
     pub const STORAGE: u16 = 0x0189;
     pub const LOCAL_NETWORK: u16 = 0x0188;
+    pub const THROUGH: u16 = 0x018A;
 }
 
 /// What the host runs for the package.
@@ -189,6 +193,9 @@ pub struct Attach {
     pub route: Route,
     /// The proxy of its WebViews.
     pub web_proxy: WebProxy,
+    /// All of its connections go through the app's own proxy
+    /// ([`FromHost::Through`], ADR 0289), for as long as it runs.
+    pub through: bool,
 }
 
 /// Which adapter of the PC a process's connections use.
@@ -280,6 +287,12 @@ pub enum ToHost {
     /// Whether the process may use the local network from now on: the
     /// answer to [`FromHost::LocalNetwork`], or the user changed it.
     LocalNetwork(LocalAccess),
+    /// Whether the app is in use, for the devices the process captures with
+    /// by itself: the camera and the microphone of its web pages.
+    InUse {
+        camera: bool,
+        microphone: bool,
+    },
 }
 
 /// What kind of crash ended the app.
@@ -409,6 +422,15 @@ pub enum FromHost {
         id: u32,
         family: i32,
         target: String,
+    },
+    /// Connect a TCP socket of Linux `family` through the app's own proxy to
+    /// `host`, a name or an address, which the proxy resolves, and `port`;
+    /// sysd answers [`ToHost::Connected`].
+    Through {
+        id: u32,
+        family: i32,
+        host: String,
+        port: u16,
     },
     /// The Google sign-in's WebView ([`Attach::google_sign_in`]) came this
     /// far.
@@ -605,6 +627,11 @@ impl ToHost {
                 });
                 w.0
             }
+            Self::InUse { camera, microphone } => {
+                let mut w = W::new(kind::IN_USE);
+                w.u8(u8::from(*camera) | u8::from(*microphone) << 1);
+                w.0
+            }
             Self::Attach(a) => {
                 let mut w = W::new(kind::ATTACH);
                 w.str(&a.package);
@@ -679,6 +706,7 @@ impl ToHost {
                 };
                 w.u8(kind);
                 w.str(through);
+                w.u8(u8::from(a.through));
                 w.0
             }
         }
@@ -715,6 +743,13 @@ impl ToHost {
                 2 => LocalAccess::ThroughSysd,
                 v => return Err(DecodeError::UnknownKind(u16::from(v))),
             }),
+            kind::IN_USE => match r.u8()? {
+                v @ 0..=3 => Self::InUse {
+                    camera: v & 1 != 0,
+                    microphone: v & 2 != 0,
+                },
+                v => return Err(DecodeError::UnknownKind(u16::from(v))),
+            },
             kind::ATTACH => {
                 let package = r.str()?;
                 let data_dir = r.str()?;
@@ -794,6 +829,7 @@ impl ToHost {
                     (2, e) => WebProxy::Through(e),
                     (v, _) => return Err(DecodeError::UnknownKind(u16::from(v))),
                 };
+                let through = r.bool()?;
                 Self::Attach(Box::new(Attach {
                     package,
                     data_dir,
@@ -813,6 +849,7 @@ impl ToHost {
                     local_network,
                     route,
                     web_proxy,
+                    through,
                 }))
             }
             k => return Err(DecodeError::UnknownKind(k)),
@@ -863,6 +900,19 @@ impl FromHost {
                 w.str(target);
                 w.0
             }
+            Self::Through {
+                id,
+                family,
+                host,
+                port,
+            } => {
+                let mut w = W::new(kind::THROUGH);
+                w.u32(*id);
+                w.u32(*family as u32);
+                w.str(host);
+                w.u16(*port);
+                w.0
+            }
             Self::Storage { id, request } => {
                 let mut w = W::new(kind::STORAGE);
                 w.u32(*id);
@@ -905,6 +955,12 @@ impl FromHost {
                 id: r.u32()?,
                 family: r.u32()? as i32,
                 target: r.str()?,
+            },
+            kind::THROUGH => Self::Through {
+                id: r.u32()?,
+                family: r.u32()? as i32,
+                host: r.str()?,
+                port: r.u16()?,
             },
             kind::STORAGE => Self::Storage {
                 id: r.u32()?,
@@ -1017,6 +1073,7 @@ mod tests {
             } else {
                 WebProxy::None
             },
+            through: boot,
         }))
     }
 
@@ -1036,6 +1093,14 @@ mod tests {
             ToHost::LocalNetwork(LocalAccess::Refused),
             ToHost::LocalNetwork(LocalAccess::Allowed),
             ToHost::LocalNetwork(LocalAccess::ThroughSysd),
+            ToHost::InUse {
+                camera: true,
+                microphone: false,
+            },
+            ToHost::InUse {
+                camera: false,
+                microphone: true,
+            },
             ToHost::Route(Route::Auto),
             ToHost::Route(Route::Adapter(5)),
             ToHost::Route(Route::Gone),
@@ -1101,6 +1166,12 @@ mod tests {
                 id: 9,
                 family: 10,
                 target: "[::ffff:127.0.0.1]:8888".into(),
+            },
+            FromHost::Through {
+                id: 10,
+                family: 2,
+                host: "site.example".into(),
+                port: 443,
             },
             FromHost::Storage {
                 id: 5,

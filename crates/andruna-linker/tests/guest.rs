@@ -101,6 +101,38 @@ fn linker_test_on_bionic() {
     );
 }
 
+/// The end of a thread unmaps nothing at address 0: on arm64 bionic would
+/// free a shadow call stack it never allocated there, and with it every
+/// mapping in the first 16 MB. Seen in the calls themselves, since lx
+/// refuses the whole range (`EINVAL`) when Windows has memory in it, and
+/// the mappings `linker_test` checks survive then.
+#[test]
+fn the_end_of_a_thread_unmaps_nothing_at_address_zero() {
+    let Some(exe) = object(arch(), "linker_test") else {
+        return;
+    };
+    let munmap = if cfg!(target_arch = "x86_64") {
+        "11"
+    } else {
+        "215"
+    };
+    let (code, out, err) = run_with(
+        &exe,
+        &[("ANDRUNA_STRACE", "1"), ("ANDRUNA_STRACE_ONLY", munmap)],
+    );
+    let calls: Vec<&str> = err
+        .lines()
+        .filter(|l| l.contains(&format!("syscall {munmap}(")))
+        .collect();
+    assert!(!calls.is_empty(), "no munmap was traced\n{err}");
+    let at_zero: Vec<&&str> = calls
+        .iter()
+        .filter(|l| l.contains(&format!("syscall {munmap}(0x0,")))
+        .collect();
+    assert!(at_zero.is_empty(), "{at_zero:#?}");
+    assert_eq!(code, 0, "stdout:\n{out}\nstderr:\n{err}");
+}
+
 #[test]
 fn cxx_exceptions_on_bionic() {
     let Some(exe) = object(arch(), "cxx_test") else {
@@ -412,8 +444,9 @@ fn stored_zip(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
 /// Linker namespaces (ADR 0112): the same library name in two namespaces,
 /// dependencies from the namespace's own directory, isolation from the
 /// default namespace's libraries except those shared through a link, the
-/// namespace's global group, `dlopen` in the caller's namespace and a
-/// library path inside an archive.
+/// namespace's global group, the local group of a library loaded across a
+/// namespace boundary, `dlopen` in the caller's namespace and a library
+/// path inside an archive.
 #[test]
 fn namespaces_on_bionic() {
     let Some(exe) = object(arch(), "namespace_test") else {
@@ -428,6 +461,7 @@ fn namespaces_on_bionic() {
         std::fs::copy(built.join("libnsdep.so"), d.join("libnsdep.so")).unwrap();
     }
     std::fs::copy(built.join("libnsone.so"), a.join("libnsdup.so")).unwrap();
+    std::fs::copy(built.join("libnsuser.so"), a.join("libnsuser.so")).unwrap();
     std::fs::copy(built.join("libnstwo.so"), b.join("libnsdup.so")).unwrap();
     let zip = tmp.join("app.apk");
     std::fs::write(

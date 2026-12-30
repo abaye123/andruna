@@ -286,6 +286,8 @@ public static class SysdWire
                     w.Str(proxy.Password);
                 }
 
+                w.U8((byte)proxy.Kind);
+                w.U8(proxy.All ? (byte)1 : (byte)0);
                 break;
             case Kind.SetAppAdapter:
                 w.Str(request.Package ?? string.Empty);
@@ -443,7 +445,8 @@ public static class SysdWire
                 (InstallerChoice)r.U8(), r.Bool(), r.U64(), r.Str())),
             Kind.DesktopShortcut => new SysdResponse.DesktopShortcut(new DesktopShortcutInfo(r.Bool(), r.Bool())),
             Kind.AppNetwork => new SysdResponse.AppNetwork(new AppNetworkInfo(
-                (ProxyMode)r.U8(), r.Str(), r.U16(), r.Str(), r.Bool(), r.Str(), r.Str(), r.Bool(), r.Bool(), r.Adapters())),
+                (ProxyMode)r.U8(), r.Str(), r.U16(), r.Str(), r.Bool(), r.Str(), r.Str(), r.Bool(), r.Bool(), r.Adapters(),
+                r.ProxyKind(out var all), all)),
             Kind.SiteLinks => new SysdResponse.SiteLinks(new SiteLinksInfo(r.Bool(), r.Bool(), r.SiteLinks())),
             Kind.AppLinks => new SysdResponse.AppLinks(new AppLinksInfo((LinkChoice)r.U8(), r.AppLinks())),
             Kind.Permissions => new SysdResponse.Permissions(r.Permissions()),
@@ -970,6 +973,20 @@ public static class SysdWire
             }
 
             return list;
+        }
+
+        /// <summary>What the app's proxy speaks and whether it takes all connections; an older sysd says neither.</summary>
+        public ProxyKind ProxyKind(out bool all)
+        {
+            if (AtEnd)
+            {
+                all = false;
+                return Sysd.ProxyKind.Http;
+            }
+
+            var kind = (ProxyKind)U8();
+            all = Bool();
+            return kind;
         }
 
         public IReadOnlyList<SiteLink> SiteLinks()

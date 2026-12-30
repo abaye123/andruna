@@ -16,6 +16,17 @@ public enum WindowSizePreset
 }
 
 /// <summary>
+/// Which way two fingers on a touchpad move to go back (ADR 0290), in the
+/// order the settings list shows them.
+/// </summary>
+public enum SwipeBack
+{
+    Off,
+    Left,
+    Right,
+}
+
+/// <summary>
 /// The window choices: a default preset, remembering, per-app presets, and
 /// whether title bars take the app's color (ADR 0166).
 /// </summary>
@@ -26,6 +37,12 @@ public sealed record WindowSizeChoices(WindowSizePreset Default, bool Remember, 
     /// style. sysd applies a change to open windows.
     /// </summary>
     public bool AppTitleBar { get; init; } = true;
+
+    /// <summary>
+    /// The two-finger touchpad swipe that goes back. sysd applies a change to
+    /// open windows.
+    /// </summary>
+    public SwipeBack SwipeBack { get; init; }
 
     public static WindowSizeChoices Defaults { get; } = new(WindowSizePreset.PhonePortrait, true, new Dictionary<string, WindowSizePreset>());
 
@@ -75,6 +92,7 @@ public sealed class WindowSizeStore(string systemDir)
         var preset = WindowSizePreset.PhonePortrait;
         var remember = true;
         var appTitleBar = true;
+        var swipeBack = SwipeBack.Off;
         var apps = new Dictionary<string, WindowSizePreset>(StringComparer.Ordinal);
         foreach (var line in text.Split('\n'))
         {
@@ -98,13 +116,22 @@ public sealed class WindowSizeStore(string systemDir)
             {
                 appTitleBar = value == "app";
             }
+            else if (key == "swipe_back" && value is "off" or "left" or "right")
+            {
+                swipeBack = value switch
+                {
+                    "left" => SwipeBack.Left,
+                    "right" => SwipeBack.Right,
+                    _ => SwipeBack.Off,
+                };
+            }
             else if (key.StartsWith("app.", StringComparison.Ordinal) && key.Length > 4 && Parse(value) is { } a)
             {
                 apps[key[4..]] = a;
             }
         }
 
-        return new WindowSizeChoices(preset, remember, apps) { AppTitleBar = appTitleBar };
+        return new WindowSizeChoices(preset, remember, apps) { AppTitleBar = appTitleBar, SwipeBack = swipeBack };
     }
 
     /// <summary>
@@ -119,6 +146,12 @@ public sealed class WindowSizeStore(string systemDir)
             ("default", "default=" + Name(choices.Default)),
             ("remember", "remember=" + (choices.Remember ? "yes" : "no")),
             ("titlebar", "titlebar=" + (choices.AppTitleBar ? "app" : "windows")),
+            ("swipe_back", "swipe_back=" + choices.SwipeBack switch
+            {
+                SwipeBack.Left => "left",
+                SwipeBack.Right => "right",
+                _ => "off",
+            }),
         };
         var apps = choices.Apps.OrderBy(a => a.Key, StringComparer.Ordinal)
             .Select(a => "app." + a.Key + "=" + Name(a.Value))

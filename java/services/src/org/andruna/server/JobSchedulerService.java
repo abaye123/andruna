@@ -11,7 +11,9 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ParceledListSlice;
 import android.content.pm.ServiceInfo;
+import android.database.IContentObserver;
 import android.net.Network;
+import android.net.Uri;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -44,6 +46,9 @@ import java.util.Objects;
  * <li>charging and battery not low from sysd's power line (ADR 0139), by
  * {@link JobConstraints}; storage not low from the free space of the
  * data volume;</li>
+ * <li>a job with trigger content URIs waits until one of them changes, is
+ * told what changed, and hands what changes while it runs to the job
+ * scheduled in its place ({@link ContentTrigger});</li>
  * <li>device idle is not known, so such a job waits (until its deadline,
  * when it has one);</li>
  * <li>minimum latency, deadlines, periodic jobs and back-off follow
@@ -85,12 +90,21 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         long deadline;
         int failures;
         Running running;
+        /** What its trigger content URIs wait for; null when it has none. */
+        final ContentTrigger<Uri> trigger;
+        /** Hears of the changes of those URIs while the job is scheduled. */
+        IContentObserver observer;
+        /** The job that was scheduled in place of this one. */
+        Job replacedBy;
 
         Job(String packageName, int uid, String namespace, JobInfo info, long now) {
             this.packageName = packageName;
             this.uid = uid;
             this.namespace = namespace;
             this.info = info;
+            trigger = info.getTriggerContentUris() == null ? null
+                    : new ContentTrigger<>(info.getTriggerContentUpdateDelay(),
+                            info.getTriggerContentMaxDelay());
             if (info.isPeriodic()) {
                 earliest = now + info.getIntervalMillis() - info.getFlexMillis();
                 deadline = now + info.getIntervalMillis();
@@ -106,6 +120,40 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         }
     }
 
+    /** The change of a job's trigger content URIs. */
+    private final class TriggerObserver extends IContentObserver.Stub {
+        private final Job mJob;
+
+        TriggerObserver(Job job) {
+            mJob = job;
+        }
+
+        @Override
+        public void onChange(boolean selfUpdate, Uri uri, int userId) {
+            onChangeEtc(selfUpdate, new Uri[] {uri}, 0, userId);
+        }
+
+        @Override
+        public void onChangeEtc(boolean selfUpdate, Uri[] uris, int flags, int userId) {
+            long now = SystemClock.elapsedRealtime();
+            synchronized (JobSchedulerService.this) {
+                // A change on its way while the job was replaced is the new one's.
+                Job j = mJob;
+                while (j.replacedBy != null) {
+                    j = j.replacedBy;
+                }
+                if (j.trigger != null) {
+                    for (Uri uri : uris) {
+                        j.trigger.changed(now, uri, uri.getAuthority());
+                    }
+                }
+            }
+            // A burst of changes is looked at once.
+            mHandler.removeCallbacks(mEvaluate);
+            mHandler.post(mEvaluate);
+        }
+    }
+
     /** A job while it runs: its binding and the callback it reports to. */
     private final class Running extends IJobCallback.Stub {
         final Job job;
@@ -116,6 +164,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         int network;
         /** Stopped because a constraint is no longer met, not by a failure. */
         boolean constraintStop;
+        /** Stops it when it runs too long; taken back when it ends. */
+        Runnable timeout;
         final List<JobWorkItem> delivered = new ArrayList<>();
 
         Running(Job job, AppServices.Binding binding) {
@@ -205,6 +255,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
     private final Control mControl;
     private final Packages mPackages;
     private final AppServices mServices;
+    private final ContentService mContent;
     private final Coverage mCoverage;
     private final Handler mHandler;
     private final List<Job> mJobs = new ArrayList<>();
@@ -220,11 +271,12 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             "android.permission.RECEIVE_BOOT_COMPLETED";
 
     public JobSchedulerService(Control control, Packages packages, AppServices services,
-            JobStore store) {
+            ContentService content, JobStore store) {
         super(Permissions.Enforcer.INSTANCE);
         mControl = control;
         mPackages = packages;
         mServices = services;
+        mContent = content;
         mStore = store;
         mCoverage = new Coverage(NAME, getClass(), IJobScheduler.Stub.class);
         HandlerThread t = new HandlerThread("andruna-jobs");
@@ -325,11 +377,34 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             j.earliest = JobStore.toElapsed(r.earliestWallMs, nowElapsed, nowWall);
             j.deadline = JobStore.toElapsed(r.deadlineWallMs, nowElapsed, nowWall);
             j.failures = r.failures;
-            mJobs.add(j);
+            addLocked(j);
             n++;
         }
         if (n > 0) {
             Slog.i(TAG, n + " persisted job(s) restored");
+        }
+    }
+
+    /** Adds {@code j}, which hears of its trigger content URIs from now on. Locked. */
+    private void addLocked(Job j) {
+        mJobs.add(j);
+        if (j.trigger == null) {
+            return;
+        }
+        j.observer = new TriggerObserver(j);
+        for (JobInfo.TriggerContentUri u : j.info.getTriggerContentUris()) {
+            mContent.registerContentObserver(u.getUri(), (u.getFlags()
+                    & JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS) != 0,
+                    j.observer, Packages.USER, android.os.Build.VERSION.SDK_INT);
+        }
+    }
+
+    /** Takes {@code j} out. Locked. */
+    private void removeLocked(Job j) {
+        mJobs.remove(j);
+        if (j.observer != null) {
+            mContent.unregisterContentObserver(j.observer);
+            j.observer = null;
         }
     }
 
@@ -412,16 +487,22 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 // enqueue adds work to the same job.
                 j = existing;
             } else {
+                long now = SystemClock.elapsedRealtime();
+                j = new Job(pkg, uid, namespace, job, now);
+                // Before the one it replaces goes: no change is missed.
+                addLocked(j);
                 if (existing != null) {
                     // Scheduling a job again replaces it; a running one is stopped.
-                    mJobs.remove(existing);
+                    if (j.trigger != null && existing.trigger != null) {
+                        j.trigger.replaces(existing.trigger, now);
+                    }
+                    existing.replacedBy = j;
+                    removeLocked(existing);
                     Running r = existing.running;
                     if (r != null) {
                         mHandler.post(() -> stop(r, JobParameters.STOP_REASON_CANCELLED_BY_APP));
                     }
                 }
-                j = new Job(pkg, uid, namespace, job, SystemClock.elapsedRealtime());
-                mJobs.add(j);
             }
             if (work != null) {
                 work.setWorkId(++mWorkIds);
@@ -475,7 +556,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         synchronized (this) {
             for (Job j : new ArrayList<>(mJobs)) {
                 if (which.test(j)) {
-                    mJobs.remove(j);
+                    removeLocked(j);
                     n++;
                     if (j.running != null) {
                         stop.add(j.running);
@@ -567,6 +648,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_BATTERY_NOT_LOW;
             case "storage":
                 return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_STORAGE_NOT_LOW;
+            case "content":
+                return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_CONTENT_TRIGGER;
             case "idle":
                 return JobScheduler.PENDING_JOB_REASON_CONSTRAINT_DEVICE_IDLE;
             case "process":
@@ -604,7 +687,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             out.add("latency");
         }
         if (now < j.deadline) {
-            addUnmetConstraints(j, out);
+            addUnmetConstraints(j, now, out);
         }
         // Ready but for its process: sysd is asked for it.
         if (out.isEmpty() && mServices.process(processOf(j)) == null) {
@@ -624,8 +707,11 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
      * constraint whose state is not known counts as unmet; a job with a
      * deadline then runs at it.
      */
-    private void addUnmetConstraints(Job j, List<String> out) {
+    private void addUnmetConstraints(Job j, long now, List<String> out) {
         JobInfo i = j.info;
+        if (j.trigger != null && now < j.trigger.due()) {
+            out.add("content");
+        }
         if (i.getRequiredNetwork() != null && networkFor(j) == null) {
             out.add("network");
         }
@@ -652,6 +738,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
 
     /** Starts the jobs that can run and plans the next look. */
     private void evaluate() {
+        // First: what is asked for from here on may not be in what this look sees.
+        mHandler.removeCallbacks(mEvaluate);
         long asked = mControl.stops().now();
         long now = SystemClock.elapsedRealtime();
         long next = Long.MAX_VALUE;
@@ -677,7 +765,9 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                     if (j.deadline != Long.MAX_VALUE) {
                         next = Math.min(next, j.deadline);
                     }
-                    if (!why.equals("network") && !why.equals("idle")) {
+                    if (why.equals("content")) {
+                        next = Math.min(next, j.trigger.due());
+                    } else if (!why.equals("network") && !why.equals("idle")) {
                         // Power and storage change without a call here.
                         next = Math.min(next, now + DEVICE_STATE_POLL_MS);
                     }
@@ -715,7 +805,6 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             t.setDaemon(true);
             t.start();
         }
-        mHandler.removeCallbacks(mEvaluate);
         if (next != Long.MAX_VALUE) {
             // As a delay: the jobs' times are elapsed realtime, the
             // Handler's uptime, and the two differ once the PC has slept.
@@ -752,7 +841,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             j.earliest = now + j.info.getIntervalMillis() - j.info.getFlexMillis();
             j.deadline = now + j.info.getIntervalMillis();
         } else if (j.work.isEmpty()) {
-            mJobs.remove(j);
+            removeLocked(j);
         }
     }
 
@@ -771,14 +860,25 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             }
             Running r = new Running(j, b);
             holder[0] = r;
-            synchronized (this) {
-                j.running = r;
-            }
-            mHandler.postDelayed(() -> {
+            r.timeout = () -> {
                 if (j.running == r) {
                     stop(r, JobParameters.STOP_REASON_TIMEOUT);
                 }
-            }, MAX_RUN_MS);
+            };
+            synchronized (this) {
+                if (mJobs.contains(j)) {
+                    j.running = r;
+                    if (j.trigger != null) {
+                        j.trigger.started();
+                    }
+                }
+            }
+            if (j.running != r) {
+                // Canceled or replaced since it was found due.
+                mServices.unbind(b);
+                return;
+            }
+            mHandler.postDelayed(r.timeout, MAX_RUN_MS);
         } catch (RemoteException e) {
             Slog.w(TAG, "cannot bind " + j.info.getService(), e);
         }
@@ -804,12 +904,21 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         Network network = n != null ? new Network(n.id) : null;
         r.network = n != null ? n.id : 0;
         r.service = IJobService.Stub.asInterface(binder);
+        Uri[] uris = null;
+        String[] authorities = null;
+        if (r.job.trigger != null) {
+            synchronized (this) {
+                List<Uri> u = r.job.trigger.toldUris();
+                List<String> a = r.job.trigger.toldAuthorities();
+                uris = u != null ? u.toArray(new Uri[0]) : null;
+                authorities = a != null ? a.toArray(new String[0]) : null;
+            }
+        }
         r.params = new JobParameters(r, r.job.namespace, r.job.info.getId(),
                 r.job.info.getExtras(), r.job.info.getTransientExtras(),
                 r.job.info.getClipData(), r.job.info.getClipGrantFlags(), deadlineExpired,
                 false /* isExpedited */, false /* isUserInitiated */,
-                null /* triggeredContentUris */, null /* triggeredContentAuthorities */,
-                network);
+                uris, authorities, network);
         Slog.i(TAG, "starting job " + r.job.info.getId() + " of " + r.job.packageName);
         try {
             r.service.startJob(r.params);
@@ -855,6 +964,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 return;
             }
             j.running = null;
+            // It would keep the service's binder until it is due.
+            mHandler.removeCallbacks(r.timeout);
             // Work delivered but not completed goes back to the queue.
             for (int i = r.delivered.size() - 1; i >= 0; i--) {
                 j.work.addFirst(r.delivered.get(i));
@@ -872,6 +983,9 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 j.earliest = now + Math.min(delay, 5 * 60 * 60 * 1000L);
             } else {
                 endLocked(j, now);
+            }
+            if (j.trigger != null && (reschedule || !j.work.isEmpty())) {
+                j.trigger.again(now);
             }
             if (j.info.isPersisted()) {
                 persistLocked();

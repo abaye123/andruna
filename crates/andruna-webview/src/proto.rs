@@ -27,9 +27,9 @@ pub struct Bounds {
     /// right, bottom]`); `None`: all of it.
     #[serde(default)]
     pub clip: Option<[i32; 4]>,
-    /// The view is in its activity's main window (not a dialog or popup),
-    /// below the task's other surfaces: it is clipped by their occluder
-    /// rectangles (ADR 0116).
+    /// The view is in its activity's main window (not a dialog or popup):
+    /// it is clipped by the rectangles of the task's surfaces above that
+    /// window's (`surface`, ADR 0116).
     #[serde(default = "yes")]
     pub main: bool,
     /// Parts of the view that views of its own window draw over (an
@@ -42,6 +42,10 @@ pub struct Bounds {
     /// 0 when no window shows it.
     #[serde(default)]
     pub window: u32,
+    /// The id of the surface of the window the view is in, as the compositor
+    /// names it; 0 when it is not known: then all of them clip it.
+    #[serde(default)]
+    pub surface: u64,
 }
 
 fn yes() -> bool {
@@ -468,6 +472,9 @@ pub enum Command {
     /// Moves every view to where views go now (the process's window opened
     /// or closes); sent by the host itself.
     Rehome,
+    /// What pages may capture with changed ([`crate::host::set_in_use`]);
+    /// sent by the host itself.
+    InUse,
 }
 
 /// Parses a command.
@@ -652,6 +659,7 @@ mod tests {
                     main: true,
                     holes: Vec::new(),
                     window: 0,
+                    surface: 0,
                 },
                 settings: Settings {
                     javascript: true,

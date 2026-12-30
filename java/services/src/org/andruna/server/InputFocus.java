@@ -10,7 +10,8 @@ import java.util.function.Consumer;
  * the topmost activity that does not finish, from when the activity can take
  * keys and its window was laid out. Until then nobody has it, and the
  * compositor keeps what the user types for the one that comes. Dialogs and
- * popups have channels of their own (ADR 0108) and are not known here.
+ * popups have channels of their own (ADR 0108), which take input while their
+ * activity is the topmost one ({@link #covered}).
  *
  * <p>sysd hears of every change as {@code input-focus <run> <channel|->},
  * where the channel is the token of the {@code input-channel} request; it
@@ -75,6 +76,12 @@ final class InputFocus<T> {
         w.top = top;
         w.ready = ready;
         tell(run, w);
+    }
+
+    /** Whether another activity than {@code activity} is the topmost of its window. */
+    synchronized boolean covered(ProcessRun run, T activity) {
+        Window<T> w = mWindows.get(run);
+        return w != null && w.top != null && !w.top.equals(activity);
     }
 
     /** The task window closed. */

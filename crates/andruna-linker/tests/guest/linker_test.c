@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 
 extern __thread int ltdep_counter;
 extern int ltdep_init_order;
@@ -31,6 +32,37 @@ static void* thread_main(void* arg) {
   CHECK(ltdep_counter == 40);
   ltdep_bump();
   return (void*)(long)(exe_tls + ltdep_counter + (long)arg);
+}
+
+static void* thread_nothing(void* arg) { return arg; }
+
+// The end of a thread unmaps only what the thread owned: mappings in the
+// first 16 MB, where ART's low 4 GB scan may put its data, stay.
+static void low_mappings_survive_a_thread(void) {
+  enum { STEP = 0x100000, PAGES = 15 };
+  int* low[PAGES + 1] = {0};
+  int mapped = 0;
+  for (int i = 1; i <= PAGES; i++) {
+    void* p = mmap((void*)((long)i * STEP), 4096, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    if (p == MAP_FAILED) continue;  // Windows uses this address.
+    low[i] = p;
+    *low[i] = i;
+    mapped++;
+  }
+  CHECK(mapped > 0);
+  pthread_t t;
+  CHECK(pthread_create(&t, NULL, thread_nothing, NULL) == 0);
+  CHECK(pthread_join(t, NULL) == 0);
+  for (int i = 1; i <= PAGES; i++) {
+    if (low[i] == NULL) continue;
+    // ENOMEM for an unmapped page, without touching it.
+    int there = mprotect(low[i], 4096, PROT_READ | PROT_WRITE) == 0;
+    CHECK(there);
+    if (!there) continue;
+    CHECK(*low[i] == i);
+    CHECK(munmap(low[i], 4096) == 0);
+  }
 }
 
 static int phdr_cb(struct dl_phdr_info* info, size_t size, void* data) {
@@ -65,6 +97,7 @@ int main(int argc, char** argv) {
   CHECK((long)r == 100 + 41 + 1);
   CHECK(exe_tls == 3);
   CHECK(ltdep_counter == 41);
+  low_mappings_survive_a_thread();
 
   void* h = dlopen("libltplugin.so", RTLD_NOW);
   CHECK(h != NULL);

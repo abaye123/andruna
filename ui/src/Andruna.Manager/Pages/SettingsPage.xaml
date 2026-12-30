@@ -134,6 +134,28 @@
                                       AutomationProperties.Name="{l:Str Key=SettingsAppTitleBarTitle}" />
                     </Grid>
                 </Border>
+                <Border Style="{StaticResource CardStyle}">
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xEFA5;" FontSize="20" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Str Key=SettingsSwipeBackTitle}" />
+                            <TextBlock Text="{l:Str Key=SettingsSwipeBackDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ComboBox Grid.Column="2" MinWidth="200" VerticalAlignment="Center"
+                                  SelectedIndex="{x:Bind Vm.SwipeBackIndex, Mode=TwoWay}"
+                                  AutomationProperties.Name="{l:Str Key=SettingsSwipeBackTitle}">
+                            <ComboBoxItem Content="{l:Str Key=SwipeBackOff}" />
+                            <ComboBoxItem Content="{l:Str Key=SwipeBackLeft}" />
+                            <ComboBoxItem Content="{l:Str Key=SwipeBackRight}" />
+                        </ComboBox>
+                    </Grid>
+                </Border>
             </StackPanel>
 
             <TextBlock Text="{l:Str Key=SettingsCameraHeader}" Style="{StaticResource SectionHeaderStyle}" />

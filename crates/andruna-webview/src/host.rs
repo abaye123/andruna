@@ -53,6 +53,9 @@ pub enum Proxy {
     Loopback(u16),
     /// There should be one and is not: nothing is reached.
     Unavailable,
+    /// As `Loopback`, and nothing goes past it, WebRTC and lookups of names
+    /// either (ADR 0289). `None`: there should be one and is not.
+    Only(Option<u16>),
 }
 
 /// The process's WebView configuration, set by andruna-app at start.
@@ -83,14 +86,41 @@ pub(crate) fn local_network() -> bool {
     LOCAL_NETWORK.get().is_none_or(|f| f())
 }
 
+/// The devices pages may capture with now (ADR 0248).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InUse {
+    pub camera: bool,
+    pub microphone: bool,
+}
+
+/// A process nobody limits (Andruna's tools and tests) may use both.
+static IN_USE: Mutex<InUse> = Mutex::new(InUse {
+    camera: true,
+    microphone: true,
+});
+
+/// The app is in use, or not any more, as sysd says it: a page's capture
+/// with a device that is not allowed now ends, and none begins.
+pub fn set_in_use(now: InUse) {
+    *IN_USE.lock().unwrap_or_else(|e| e.into_inner()) = now;
+    if let Some(h) = HOST.get() {
+        h.send(Command::InUse, Vec::new());
+    }
+}
+
+pub(crate) fn in_use() -> InUse {
+    *IN_USE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// One of the process's task windows, by its number (ADR 0270).
 #[derive(Clone, Debug, Default)]
 struct Layout {
     /// The app's area, once the compositor sent it.
     area: Option<ContentArea>,
     /// The surfaces above the window's main surface, in client pixels
-    /// (the compositor's occluders, ADR 0116).
-    occluders: Vec<[i32; 4]>,
+    /// (the compositor's occluders, ADR 0116), the lowest first, with their
+    /// ids.
+    occluders: Vec<(u64, [i32; 4])>,
 }
 
 /// The task windows views go into.
@@ -112,7 +142,7 @@ const FIRST_WINDOW: u32 = 1;
 pub(crate) struct Place {
     pub parent: Parent,
     pub area: Option<ContentArea>,
-    pub occluders: Vec<[i32; 4]>,
+    pub occluders: Vec<(u64, [i32; 4])>,
 }
 
 impl Windows {
@@ -231,10 +261,11 @@ pub struct ContentArea {
 }
 
 /// Sets where the app's area is in the window `number` (`area`: left, top,
-/// right, bottom; empty while the window is not laid out) and the rectangles
-/// of the surfaces above its main surface, and places the views again; views
-/// in the main window are clipped by them.
-pub fn set_window_layout(number: u32, area: [i32; 4], scale: f32, rects: Vec<[i32; 4]>) {
+/// right, bottom; empty while the window is not laid out) and the surfaces
+/// above its main surface, the lowest first (their ids and rectangles), and
+/// places the views again; a view in an activity's window is clipped by those
+/// above that window's surface.
+pub fn set_window_layout(number: u32, area: [i32; 4], scale: f32, rects: Vec<(u64, [i32; 4])>) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
@@ -254,7 +285,7 @@ pub fn set_window_layout(number: u32, area: [i32; 4], scale: f32, rects: Vec<[i3
 }
 
 /// [`set_window_layout`] of the process's first window.
-pub fn set_task_layout(area: [i32; 4], scale: f32, rects: Vec<[i32; 4]>) {
+pub fn set_task_layout(area: [i32; 4], scale: f32, rects: Vec<(u64, [i32; 4])>) {
     set_window_layout(FIRST_WINDOW, area, scale, rects);
 }
 
@@ -443,13 +474,13 @@ mod tests {
             1,
             Layout {
                 area: Some(area(1)),
-                occluders: vec![[1, 2, 3, 4]],
+                occluders: vec![(2, [1, 2, 3, 4])],
             },
         );
         for n in 0..2 {
             assert_eq!(hwnd(w.place(n)), Some(0x10));
             assert_eq!(w.place(n).area, Some(area(1)));
-            assert_eq!(w.place(n).occluders, [[1, 2, 3, 4]]);
+            assert_eq!(w.place(n).occluders, [(2, [1, 2, 3, 4])]);
         }
         // Two, each with its own area and surfaces.
         w.own.insert(5, 0x50);

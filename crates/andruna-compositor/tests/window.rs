@@ -1132,6 +1132,43 @@ fn texts(c: &Compositor, rx: &std::sync::mpsc::Receiver<Event>, ms: u64) -> Vec<
     all
 }
 
+/// The app's key character map types the keys of the number pad, as it does
+/// the others: their characters are not sent as text too.
+#[test]
+fn the_number_pad_types_once() {
+    let _g = desktop();
+    let (c, rx) = Compositor::start().expect("compositor");
+    let w = c
+        .create_window(WindowSpec {
+            title: "Andruna number pad test".into(),
+            client_size: Some(Size::new(400, 300)),
+            no_activate: true,
+            ..Default::default()
+        })
+        .expect("window");
+    config_of(&rx, w).expect("configuration");
+    let hwnd = win::Hwnd(c.native_window(w).unwrap().unwrap());
+    // 0 to 9 with Num Lock on, then * + - . and /.
+    let digits = [
+        0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49_u16,
+    ];
+    let pad = digits.into_iter().zip(0x60_usize..).chain([
+        (0x37, 0x6A),
+        (0x4E, 0x6B),
+        (0x4A, 0x6D),
+        (0x53, 0x6E),
+        (0xE035, 0x6F),
+    ]);
+    for (scan, vk) in pad {
+        inject::post(hwnd, 0x100, vk, inject::key_lparam(scan, true)).unwrap();
+        inject::post(hwnd, 0x101, vk, inject::key_lparam(scan, false)).unwrap();
+    }
+    // WM_CHAR without a key: text.
+    inject::post(hwnd, 0x102, 0x5E9, 1).unwrap();
+    assert_eq!(texts(&c, &rx, 1500), ["commit \u{5e9}"]);
+    c.close(w).unwrap();
+}
+
 /// A window with two activities' channels, the first in front with its
 /// editor started.
 fn two_activities(

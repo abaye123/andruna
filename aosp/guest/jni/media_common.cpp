@@ -343,7 +343,7 @@ public:
                 env->DeleteLocalRef(a);
             }
             jint n = env->CallIntMethod(ds_, readAt_, jlong(off + done), buf_, 0, chunk);
-            if (cleared(env)) return -EIO;
+            if (cleared(env) || ended) return -EIO;
             if (n <= 0) break;
             env->GetByteArrayRegion(buf_, 0, n, reinterpret_cast<jbyte*>(buf) + done);
             done += size_t(n);
@@ -621,7 +621,7 @@ int32_t extractorRun(uint64_t h, uint32_t op, int64_t arg, Source* src) {
     std::vector<uint8_t> buf;
     while (r == ANDRUNA_MEDIA_READ) {
         buf.resize(io.length);
-        int64_t n = src ? src->readAt(io.offset, buf.data(), buf.size()) : -EIO;
+        int64_t n = src && !src->ended ? src->readAt(io.offset, buf.data(), buf.size()) : -EIO;
         r = andruna_extractor_supply(h, buf.data(), n, &io);
     }
     return r;

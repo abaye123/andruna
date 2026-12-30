@@ -658,11 +658,15 @@ pub enum Call {
     /// A media store item's file (ADR 0128): `path` relative to the
     /// caller's own shared storage (`DCIM/Camera/a.jpg`), `mode` as
     /// `ParcelFileDescriptor.parseMode` takes it; a write creates the file
-    /// and its folders. [`Reply::Handle`].
+    /// and its folders. `reader` is the package the file is for: the
+    /// caller's, or the app the caller granted the item to, which reads it
+    /// without the place it was taken unless it may know it (ADR 0255).
+    /// [`Reply::Handle`].
     MediaOpen {
         caller: Caller,
         path: String,
         mode: String,
+        reader: String,
     },
     /// Deletes a media store item's file in the caller's shared storage:
     /// [`Reply::Done`] (also when there was no file).
@@ -914,8 +918,10 @@ pub enum Call {
         path: String,
     },
     /// The next file of the caller's `share` (ADR 0229): sysd creates it in
-    /// its own data and answers [`Reply::Handle`] opened for writing. The
-    /// system server copies into it what the app shares and may read.
+    /// its own data and answers [`Reply::Handle`] opened for writing, whose
+    /// size is the most bytes the file may have. The system server copies
+    /// into it what the app shares and may read; when that is more, it
+    /// abandons the share.
     /// `name` is the provider's display name (sysd makes a file name of
     /// it), `mime_type` gives a name without an extension one.
     ShareWrite {
@@ -1097,6 +1103,9 @@ pub enum ErrorCode {
     Io,
     /// `UnsupportedOperationException`.
     Unsupported,
+    /// The file is being made ready, which takes longer than a call may:
+    /// the system server asks again. sysd ends it when it gets nowhere.
+    Again,
     Other(u16),
 }
 
@@ -1109,6 +1118,7 @@ impl ErrorCode {
             Self::NoDialogHost => 4,
             Self::Io => 5,
             Self::Unsupported => 6,
+            Self::Again => 7,
             Self::Other(v) => v,
         }
     }
@@ -1121,6 +1131,7 @@ impl ErrorCode {
             4 => Self::NoDialogHost,
             5 => Self::Io,
             6 => Self::Unsupported,
+            7 => Self::Again,
             v => Self::Other(v),
         }
     }
@@ -1687,10 +1698,16 @@ impl Message {
                     w.str(uri);
                     kind::DOC_DELETE
                 }
-                Call::MediaOpen { caller, path, mode } => {
+                Call::MediaOpen {
+                    caller,
+                    path,
+                    mode,
+                    reader,
+                } => {
                     w.caller(caller);
                     w.str(path);
                     w.str(mode);
+                    w.str(reader);
                     kind::MEDIA_OPEN
                 }
                 Call::MediaDelete { caller, path } => {
@@ -2449,6 +2466,7 @@ impl Message {
                 caller: r.caller()?,
                 path: r.str()?,
                 mode: r.str()?,
+                reader: r.str()?,
             }),
             kind::MEDIA_DELETE => Message::Call(Call::MediaDelete {
                 caller: r.caller()?,
@@ -3040,6 +3058,7 @@ mod tests {
                 caller: c.clone(),
                 path: "DCIM/Camera/IMG_1.jpg".into(),
                 mode: "rw".into(),
+                reader: "com.example.gallery".into(),
             }),
             Message::Call(Call::MediaDelete {
                 caller: c.clone(),

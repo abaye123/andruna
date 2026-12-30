@@ -1397,6 +1397,8 @@ fn a_download_takes_the_app_s_own_way() {
         Answer::Redirect("http://site.invalid/last".into())
     });
     let own = Own {
+        kind: crate::app_network::Kind::Http,
+        all: false,
         host: "127.0.0.1".into(),
         port,
         login: Some(("me".into(), "s3cret".into())),
@@ -1486,12 +1488,12 @@ fn a_checked_download_arrives_or_waits() {
         let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", sent.len());
         Answer::Raw([head.into_bytes(), sent.clone()].concat())
     });
-    test_names::set("site.invalid", &[&["127.0.0.1"], &["127.0.0.1"]]);
-    let url = format!("http://site.invalid:{port}/f");
+    test_names::set("checked.invalid", &[&["127.0.0.1"], &["127.0.0.1"]]);
+    let url = format!("http://checked.invalid:{port}/f");
     let r = request(90, url, DownloadArea::Shared, "Download/f.bin");
     assert_eq!(f.downloads.start(&caller(), r), Reply::Done);
     assert_eq!(until_end(&f, 90).pop().unwrap().status, status::SUCCESS);
-    assert_eq!(test_names::left("site.invalid"), 0);
+    assert_eq!(test_names::left("checked.invalid"), 0);
     let got = std::fs::read(sdcard(&f).join("Download").join("f.bin")).unwrap();
     assert!(got == whole);
 

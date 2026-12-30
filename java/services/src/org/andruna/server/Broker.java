@@ -258,6 +258,8 @@ public final class Broker {
                 throw new UnsupportedOperationException(m);
             case BrokerCodec.E_NO_DIALOG_HOST:
                 return new NoDialogHostException(m);
+            case BrokerCodec.E_AGAIN:
+                return new WhenReady.NotReadyException(m);
             default:
                 return new IOException(m);
         }

@@ -55,7 +55,7 @@ pub use proto::{
     TakePictureDialog, TaskWindowState, UninstallDialog, WifiJoinDialog, WifiNetwork,
     WindowsLocation, choice, is_valid_activity_name, is_valid_package_name,
 };
-pub use proto::{AdapterInfo, AppNetworkState, ProxyMode};
+pub use proto::{AdapterInfo, AppNetworkState, ProxyKind, ProxyMode};
 pub use proto::{
     BackupKeys, BackupProgress, BackupRequest, BackupResponse, BackupStage, MAX_BACKUP_PASSWORD,
     MIN_BACKUP_PASSWORD,

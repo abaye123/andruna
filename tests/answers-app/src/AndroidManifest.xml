@@ -14,6 +14,13 @@
         <!-- Never runs: its jobs wait for an hour. -->
         <service android:name=".WaitingJob" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".TriggeredJob" android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- No such class: the service is in a library (API 37). -->
+        <service android:name=".NativeOnlyService" android:exported="false"
+            android:isolatedProcess="true" android:nativeService="true" />
+        <service android:name=".IsolatedService" android:exported="false"
+            android:isolatedProcess="true" />
         <provider android:name=".FirstProvider" android:exported="false"
             android:authorities="org.andruna.answers.first" android:initOrder="1" />
         <provider android:name=".SecondProvider" android:exported="false"

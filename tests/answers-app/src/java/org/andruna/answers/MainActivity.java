@@ -1,26 +1,38 @@
 package org.andruna.answers;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.job.JobInfo;
 import android.app.job.JobScheduler;
 import android.content.ComponentName;
+import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.content.pm.VersionedPackage;
 import android.net.ConnectivityManager;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
+import android.os.Binder;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.Parcel;
 import android.os.Process;
 import android.os.StatFs;
 import android.os.UserManager;
 import android.os.storage.StorageManager;
 import android.system.OsConstants;
 import android.util.Log;
+import android.view.Display;
+import android.window.InputTransferToken;
 
 import java.io.File;
 import java.io.IOException;
 import java.io.RandomAccessFile;
+import java.lang.reflect.InvocationTargetException;
 import java.net.InetSocketAddress;
 import java.util.Arrays;
 import java.util.List;
@@ -61,7 +73,37 @@ public class MainActivity extends Activity {
         jobs();
         network();
         user();
-        Log.w(TAG, "answers-app: done");
+        display();
+        ask("a provider not created yet", () -> SecondProvider.first);
+        ask("bind a native service", () -> binds("NativeOnlyService"));
+        ask("start a native service", () -> startService(service("NativeOnlyService")));
+        ask("bind an isolated service", () -> binds("IsolatedService"));
+        // An app may not; the system, which may, once got an exception that
+        // the call is unsupported.
+        ask("turn the freezer off", () -> {
+            Object am = ActivityManager.class.getMethod("getService").invoke(null);
+            try {
+                return am.getClass().getMethod("enableAppFreezer", boolean.class)
+                        .invoke(am, false);
+            } catch (InvocationTargetException e) {
+                return e.getCause().getClass().getSimpleName();
+            }
+        });
+        // The last ones, as they take a while.
+        ask("schedule a triggered job", () -> TriggeredJob.schedule(this));
+        Handler later = new Handler(Looper.getMainLooper());
+        later.postDelayed(() -> {
+            ask("runs without a change", () -> TriggeredJob.runs);
+            getContentResolver().notifyChange(
+                    Uri.withAppendedPath(TriggeredJob.ITEMS, "7"), null);
+        }, 3000);
+        later.postDelayed(() -> {
+            ask("runs after a change", () -> TriggeredJob.runs);
+            ask("told", () -> TriggeredJob.told);
+            getSystemService(JobScheduler.class).cancelAll();
+            input();
+            Log.w(TAG, "answers-app: done");
+        }, 8000);
     }
 
     void storage() {
@@ -188,6 +230,55 @@ public class MainActivity extends Activity {
         });
         ask("2.4 GHz", () -> wifi.is24GHzBandSupported()
                 == getPackageManager().hasSystemFeature(PackageManager.FEATURE_WIFI));
+    }
+
+    private Intent service(String name) {
+        return new Intent().setClassName(this, getPackageName() + "." + name);
+    }
+
+    private boolean binds(String name) {
+        ServiceConnection c = new ServiceConnection() {
+            @Override
+            public void onServiceConnected(ComponentName service, IBinder binder) {
+            }
+
+            @Override
+            public void onServiceDisconnected(ComponentName service) {
+            }
+        };
+        boolean bound = bindService(service(name), c, BIND_AUTO_CREATE);
+        unbindService(c);
+        return bound;
+    }
+
+    void display() {
+        Display display = getWindowManager().getDefaultDisplay();
+        ask("suggested frame rates", () -> {
+            float normal = display.getSuggestedFrameRate(Display.FRAME_RATE_CATEGORY_NORMAL);
+            float high = display.getSuggestedFrameRate(Display.FRAME_RATE_CATEGORY_HIGH);
+            return normal + " " + high;
+        });
+        // What a view's scrolling asks (ViewRootImpl, RecyclerView).
+        ask("frame rates of velocities", () -> ((List<?>) Display.class
+                .getMethod("getFrameRateVelocityMapping").invoke(display)).size());
+    }
+
+    void input() {
+        ask("input transfer token", () -> {
+            Binder token = new Binder();
+            Parcel p = Parcel.obtain();
+            p.writeStrongBinder(token);
+            p.setDataPosition(0);
+            InputTransferToken t = InputTransferToken.CREATOR.createFromParcel(p);
+            p.setDataPosition(0);
+            t.writeToParcel(p, 0);
+            p.setDataPosition(0);
+            boolean same = p.readStrongBinder() == token;
+            p.setDataPosition(0);
+            same &= t.equals(InputTransferToken.CREATOR.createFromParcel(p));
+            p.recycle();
+            return same;
+        });
     }
 
     void user() {

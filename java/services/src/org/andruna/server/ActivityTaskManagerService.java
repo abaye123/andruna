@@ -1438,6 +1438,29 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 ? r.run() : null;
     }
 
+    /** The place of an activity among those of its window; null for another token. */
+    synchronized ActivityOrder<IBinder> orderOf(IBinder token) {
+        ActivityRecord r = mActivities.get(token);
+        if (r == null) {
+            return null;
+        }
+        java.util.Set<IBinder> below = new java.util.HashSet<>();
+        java.util.Set<IBinder> above = new java.util.HashSet<>();
+        boolean overAnother = false;
+        boolean passed = false;
+        for (ActivityRecord a : mTasks.stack(r.component.getPackageName(), r.pid, r.window)) {
+            if (a == r) {
+                passed = true;
+            } else if (passed) {
+                above.add(a.token);
+            } else {
+                below.add(a.token);
+                overAnother |= a.life.alive();
+            }
+        }
+        return new ActivityOrder<>(overAnother, below, above);
+    }
+
     private void focus(ProcessRun run) {
         // One that opens comes to the front by itself.
         if (!mWindows.opening(run.pid, run.window)
@@ -2124,6 +2147,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             };
         }
         WindowSession.INPUT_FOCUS.top(run, top != null ? top.token : null, ready);
+        WindowSession.placeInputs(run);
     }
 
     /** {@link #reconcile} for every window with activities of {@code packageName}. */
@@ -3259,6 +3283,9 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 mActivities.remove(r.token);
                 mUriGrants.end(r.token);
             }
+            if (!gone.isEmpty()) {
+                formsGone();
+            }
             for (ActivityRecord r : gone) {
                 if (r.resultTo != null) {
                     addResult(r.resultTo, r.resultWho, r.requestCode, Activity.RESULT_CANCELED,
@@ -3420,11 +3447,20 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         }
     }
 
+    /** Activities are no more: what was typed in their forms goes too. */
+    private void formsGone() {
+        AutofillManagerService autofill = mAutofill;
+        if (autofill != null) {
+            autofill.activityGone();
+        }
+    }
+
     /** {@code r} is no more; with the lock held. */
     private void forget(ActivityRecord r) {
         r.life.destroyed();
         mActivities.remove(r.token);
         mTasks.remove(r);
+        formsGone();
         // Only now: a stopped activity, and one whose instance was released,
         // keeps its addresses.
         mUriGrants.end(r.token);

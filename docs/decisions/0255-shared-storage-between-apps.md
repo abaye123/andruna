@@ -57,6 +57,24 @@ store and through their paths.
   Downloads stay closed, and the file picker is the way to give one of them.
   Whether that should change is a question for the maintainer.
 
+- **Where a picture was taken** (2026-12-25) is, as on Android, only for its
+  owner, for `ACCESS_MEDIA_LOCATION` and for all files access. Every other
+  app, also one the owner granted the item to, reads a picture or video
+  without the GPS fields of its EXIF, XMP and MP4 metadata, by address and by
+  path: a copy that sysd makes. That of a file of up to 32 MB is made within
+  the open and gone with its last handle. A larger file is looked at and
+  copied beside the calls, at most four at a time: the open is answered
+  "again" (`EAGAIN`, `ErrorCode::Again`) until it is ready, and the system
+  server or the app's process asks again, so it takes as long as the drive
+  needs. The work fails when the drive gives nothing for 30 s and stops when
+  nobody asks for 30 s; the copy stays for 5 s to 2 minutes, by what it
+  cost, for the next open. A file whose metadata cannot be read, or is more
+  than is looked at, does not open for such an app. What an app may read is
+  decided when it opens the file, as Android's MediaProvider takes the ranges
+  it leaves out at the open: a handle to a file that was empty or said no
+  place then also reads what is written to it later. `MediaStore.setRequireOriginal` throws
+  `UnsupportedOperationException` for it.
+
 ## Alternatives
 - One `/sdcard/DCIM` with everybody's files merged, as Android has it: two
   apps' files of one name collide, and each access of an app to its own files

@@ -10,7 +10,8 @@
 //! - Symbols of a relocation in object X are looked up in X itself when it
 //!   is `DT_SYMBOLIC`, then the global group (the executable's tree and
 //!   `RTLD_GLOBAL` libraries, in load order), then X's local group (the
-//!   tree of the `dlopen` that loaded it, breadth first), then the host
+//!   tree of the `dlopen` that loaded it, breadth first; a library loaded
+//!   for one of another namespace is the root of its own), then the host
 //!   table. Definitions are matched by name and symbol version.
 //! - Objects are relocated dependencies first; `IRELATIVE` runs after the
 //!   rest of the object's relocations. Binding is eager (`-z now`), as on
@@ -957,6 +958,7 @@ impl Linker {
         while let Some(id) = queue.pop_front() {
             let needed = self.obj(id).needed.clone();
             let dns = self.obj(id).ns;
+            let group_root = self.obj(id).group_root;
             let mut deps = Vec::with_capacity(needed.len());
             for n in needed.iter().filter(|n| *n != crate::host::HOST_LIBRARY) {
                 let found = self
@@ -972,7 +974,10 @@ impl Linker {
                             let room = room.as_mut().filter(|_| ext.recursive);
                             let d = self.map_object(n, file, room)?;
                             let o = self.obj_mut(d);
-                            o.group_root = root;
+                            // A library of another namespace starts a local
+                            // group of its own, as in bionic: a system
+                            // library never binds to an application's.
+                            o.group_root = if tns == dns { group_root } else { d };
                             o.ns = tns;
                             queue.push_back(d);
                             d
@@ -984,7 +989,6 @@ impl Linker {
             }
             self.obj_mut(id).deps = deps;
         }
-        self.obj_mut(root).group_root = root;
         if is_main || flags & rtld::GLOBAL != 0 {
             self.make_global(root, ns, !is_main);
         }

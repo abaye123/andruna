@@ -57,7 +57,7 @@ pub use links::{AppLink, LinkApp, LinkState, SiteLink, SiteState};
 pub use location::{
     LocationUses, MAX_ACCURACY_M, ManualLocation, ROUGH_ACCURACY_M, WindowsLocation,
 };
-pub use network::{AdapterInfo, AppNetworkState, ProxyMode};
+pub use network::{AdapterInfo, AppNetworkState, ProxyKind, ProxyMode};
 pub use passwords::{PasswordApp, PasswordOwner, PasswordsRequest, PasswordsResponse, SavedSignIn};
 pub use permissions::{PermissionSetting, PermissionState};
 pub use running::{RunState, RunningApp};
@@ -567,6 +567,9 @@ pub enum Request {
         port: u16,
         user: String,
         password: Option<crate::account::Secret>,
+        /// Its kind, and whether all connections of the app go through it
+        /// (ADR 0289); `None`: not said, what was chosen before stays.
+        kind: Option<(ProxyKind, bool)>,
     },
     /// Sets the package's adapter; an empty `id` is Windows' choice.
     SetAppAdapter {
@@ -1532,6 +1535,7 @@ impl Request {
                 port,
                 user,
                 password,
+                kind: speaks,
             } => {
                 let mut w = Writer::new(kind::SET_APP_PROXY, id);
                 w.str(package);
@@ -1542,6 +1546,10 @@ impl Request {
                 w.u8(u8::from(password.is_some()));
                 if let Some(p) = password {
                     w.str(&String::from_utf8_lossy(p.expose()));
+                }
+                if let Some((speaks, all)) = speaks {
+                    w.u8(speaks.to_u8());
+                    w.u8(u8::from(*all));
                 }
                 w
             }
@@ -1727,18 +1735,26 @@ impl Request {
             },
             kind::CHECK_SITE_LINKS => Self::CheckSiteLinks { package: r.str()? },
             kind::GET_APP_NETWORK => Self::GetAppNetwork { package: r.str()? },
-            kind::SET_APP_PROXY => Self::SetAppProxy {
-                package: r.str()?,
-                mode: ProxyMode::from_u8(r.u8()?),
-                host: r.str()?,
-                port: r.u16()?,
-                user: r.str()?,
-                password: if r.bool()? {
+            kind::SET_APP_PROXY => {
+                let package = r.str()?;
+                let mode = ProxyMode::from_u8(r.u8()?);
+                let (host, port, user) = (r.str()?, r.u16()?, r.str()?);
+                let password = if r.bool()? {
                     Some(r.str()?.as_str().into())
                 } else {
                     None
-                },
-            },
+                };
+                let kind = ProxyKind::read_last(&mut r)?;
+                Self::SetAppProxy {
+                    package,
+                    mode,
+                    host,
+                    port,
+                    user,
+                    password,
+                    kind,
+                }
+            }
             kind::SET_APP_ADAPTER => Self::SetAppAdapter {
                 package: r.str()?,
                 id: r.str()?,

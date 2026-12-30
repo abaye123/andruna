@@ -208,6 +208,7 @@ fn downloads_and_http_authentication_go_to_the_app() {
                 main: true,
                 holes: Vec::new(),
                 window: 0,
+                surface: 0,
             },
             settings: Settings {
                 javascript: true,

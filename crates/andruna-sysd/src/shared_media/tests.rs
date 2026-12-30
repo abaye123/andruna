@@ -13,6 +13,8 @@ pub(super) const ALL: u32 = READ_MEDIA | access::OTHER | access::WRITE;
 #[derive(Default)]
 pub(super) struct Says {
     pub access: HashMap<String, u32>,
+    /// Those that may know where pictures were taken.
+    pub locations: HashSet<String>,
     /// The signer of each installed app.
     pub installed: HashMap<String, String>,
     pub answer: bool,
@@ -86,6 +88,9 @@ impl Host for FakeHost {
     }
     fn access(&self, package: &str) -> u32 {
         self.says().access.get(package).copied().unwrap_or(0)
+    }
+    fn sees_locations(&self, package: &str) -> bool {
+        self.says().locations.contains(package)
     }
     fn first_use(&self, _: &str) {}
     fn own(&self, package: &str, path: &str) -> Result<Place, DocError> {
@@ -166,7 +171,7 @@ impl World {
     fn read(&self, package: &str, path: &str) -> Result<Vec<u8>, i32> {
         let (mut f, _) = self
             .media
-            .open_mode(package, path, "r")
+            .open_mode(package, package, path, "r")
             .map_err(|e| errno(&e))?;
         let mut b = Vec::new();
         f.read_to_end(&mut b).unwrap();
@@ -176,7 +181,7 @@ impl World {
     fn write(&self, package: &str, path: &str) -> Result<(), i32> {
         let (mut f, _) = self
             .media
-            .open_mode(package, path, "w")
+            .open_mode(package, package, path, "w")
             .map_err(|e| errno(&e))?;
         f.write_all(b"new").unwrap();
         Ok(())
@@ -594,7 +599,7 @@ fn a_yes_ends_with_the_process_that_asked() {
         w.media
             .ask("org.view", MediaAction::Write, &[p.to_string()])
     };
-    let writes = || w.media.open_mode("org.view", p, "rw").is_ok();
+    let writes = || w.media.open_mode("org.view", "org.view", p, "rw").is_ok();
     w.host.says().access.insert("org.view".into(), READ_MEDIA);
     w.host.says().answer = true;
     // Its request, which another app kept, when it does not run: not asked.
@@ -666,7 +671,7 @@ fn errors_do_not_tell_of_hidden_files() {
         .open(&real)
         .unwrap();
     for mode in ["r", "rw", "wt"] {
-        let r = w.media.open_mode("org.view", hidden, mode);
+        let r = w.media.open_mode("org.view", "org.view", hidden, mode);
         assert!(matches!(r, Err(DocError::NotFound)), "{mode}: {r:?}");
     }
     let r = w.media.delete("org.view", hidden);
@@ -686,10 +691,116 @@ fn a_file_is_shortened_and_appended_to() {
         ..How::default()
     };
     let p = "Andruna/Camera/Pictures/a.jpg";
-    let (mut f, n) = w.media.open("org.view", p, how).unwrap();
+    let (mut f, n) = w.media.open("org.view", "org.view", p, how).unwrap();
     assert_eq!(n, 0);
     f.write_all(b"new").unwrap();
     drop(f);
     let real = w.host.path("Pictures", "Camera/a.jpg");
     assert_eq!(fs::read(real).unwrap(), b"new");
+}
+
+/// Where a picture was taken stays with its owner and with who may know it,
+/// however it is opened.
+#[test]
+fn a_location_is_only_for_who_may_know_it() {
+    let w = World::new("location");
+    w.allow("org.view", READ_MEDIA | access::WRITE);
+    let place = b"31.7767N";
+    let picture = |place: &[u8]| {
+        // An XMP packet with a GPS property.
+        let xmp = [
+            &b"http://ns.adobe.com/xap/1.0/\0<x exif:GPSLatitude='"[..],
+            place,
+            b"'/>",
+        ]
+        .concat();
+        let n = (xmp.len() as u16 + 2).to_be_bytes();
+        [&[0xFF, 0xD8, 0xFF, 0xE1][..], &n, &xmp, &[0xFF, 0xD9]].concat()
+    };
+    let whole = picture(place);
+    let without = picture(b"        ");
+    let path = "Andruna/Camera/Pictures/a.jpg";
+    let file = w.host.path("Pictures", "Camera/a.jpg");
+    w.put("Pictures", "Camera/a.jpg", &whole);
+    let modified = fs::metadata(&file).unwrap().modified().unwrap();
+    let copies = || {
+        fs::read_dir(w.host.root.join("system").join("media-copies"))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    };
+
+    let (mut a, n) = w
+        .media
+        .open_mode("org.view", "org.view", path, "r")
+        .unwrap();
+    let (mut b, _) = w
+        .media
+        .open_mode("org.view", "org.view", path, "r")
+        .unwrap();
+    assert_eq!(n, whole.len() as u64);
+    let md = a.metadata().unwrap();
+    assert_eq!((md.len(), md.modified().unwrap()), (n, modified));
+    for f in [&mut a, &mut b] {
+        let mut got = Vec::new();
+        f.read_to_end(&mut got).unwrap();
+        assert!(got == without, "{}", got.escape_ascii());
+        // Nothing but to read: another reader's copy, or this one's.
+        assert!(f.write_all(b"x").is_err());
+    }
+    drop((a, b));
+    assert_eq!(copies(), 0, "a copy is gone with its handle");
+    // By path, as an app's process opens it.
+    let got = Mutex::new(Vec::new());
+    let r = FileRequest::Open {
+        path: path.into(),
+        read: true,
+        write: false,
+        append: false,
+        create: false,
+        new: false,
+        truncate: false,
+    };
+    let r = w.media.file("org.view", r, |mut f| {
+        f.read_to_end(&mut got.lock().unwrap())?;
+        Ok(7)
+    });
+    assert_eq!(r, FileReply::Handle(7));
+    assert!(*got.lock().unwrap() == without);
+    // It reaches the file itself only to write, and nothing changed there.
+    assert!(
+        w.media
+            .open_mode("org.view", "org.view", path, "rw")
+            .is_err()
+    );
+    assert!(
+        w.media
+            .open_mode("org.view", "org.view", path, "wa")
+            .is_ok()
+    );
+    assert_eq!(fs::read(&file).unwrap(), whole);
+
+    // The owner, and who may know it. A grant gives no more than the one who
+    // reads may know.
+    w.allow("org.cam", READ_MEDIA);
+    assert_eq!(w.read("org.cam", path).unwrap(), whole);
+    let mine = || (File::open(&file).unwrap(), whole.len() as u64);
+    let read = |(mut f, _): (File, u64)| {
+        let mut got = Vec::new();
+        f.read_to_end(&mut got).unwrap();
+        got
+    };
+    let granted = || {
+        let tree = w.media.open_mode("org.cam", "org.view", path, "r");
+        let own = w.media.for_reader("org.view", "r", mine());
+        [read(tree.unwrap()), read(own.unwrap())]
+    };
+    assert_eq!(granted(), [without.clone(), without]);
+    w.host.says().locations.insert("org.view".into());
+    assert_eq!(w.read("org.view", path).unwrap(), whole);
+    assert_eq!(granted(), [whole.clone(), whole.clone()]);
+    assert!(
+        w.media
+            .open_mode("org.view", "org.view", path, "rw")
+            .is_ok()
+    );
 }

@@ -379,6 +379,8 @@ public final class BrokerCodec {
     public static final int E_NO_DIALOG_HOST = 4;
     public static final int E_IO = 5;
     public static final int E_UNSUPPORTED = 6;
+    /** The file is being made ready: ask again ({@link WhenReady}). */
+    public static final int E_AGAIN = 7;
 
     private BrokerCodec() {}
 
@@ -773,7 +775,9 @@ public final class BrokerCodec {
                     w.caller(m.caller).str(m.uri);
             case DOC_PICK -> w.caller(m.caller).u8(m.action).strs(m.mimeTypes).bool(m.flag)
                     .str(m.name).str(m.uri);
-            case DOC_OPEN, MEDIA_OPEN -> w.caller(m.caller).str(m.uri).str(m.mode);
+            case DOC_OPEN -> w.caller(m.caller).str(m.uri).str(m.mode);
+            // The package it is for in `name`.
+            case MEDIA_OPEN -> w.caller(m.caller).str(m.uri).str(m.mode).str(m.name);
             case DOC_CREATE -> w.caller(m.caller).str(m.uri).str(m.mimeType).str(m.name);
             case DOC_PERSIST, URI_HANDOFF -> w.caller(m.caller).str(m.uri).bool(m.flag);
             case URI_HANDLER -> w.str(m.name);
@@ -1125,10 +1129,16 @@ public final class BrokerCodec {
                 m.name = r.str();
                 m.uri = r.str();
             }
-            case DOC_OPEN, MEDIA_OPEN -> {
+            case DOC_OPEN -> {
                 m.caller = r.caller();
                 m.uri = r.str();
                 m.mode = r.str();
+            }
+            case MEDIA_OPEN -> {
+                m.caller = r.caller();
+                m.uri = r.str();
+                m.mode = r.str();
+                m.name = r.str();
             }
             case DOC_CREATE -> {
                 m.caller = r.caller();

@@ -8,6 +8,12 @@ shadow call stacks, and nothing in the guest is built with
 -fsanitize=shadow-call-stack, so under ANDRUNA on arm64 the set-up is
 skipped and x18 is left alone.
 
+A thread's end must not free it either: the guard region's address stays
+null, and munmap(nullptr, SCS_GUARD_REGION_SIZE) removes every mapping in
+the first 16 MB of the address space (Linux allows that range too). ART
+places its low 4 GB mappings from a random start on arm64, so its class
+data could be there.
+
 diff --git a/libc/bionic/pthread_create.cpp b/libc/bionic/pthread_create.cpp
 --- a/libc/bionic/pthread_create.cpp
 +++ b/libc/bionic/pthread_create.cpp
@@ -20,3 +26,15 @@ diff --git a/libc/bionic/pthread_create.cpp b/libc/bionic/pthread_create.cpp
    // Allocate the shadow call stack and its guard region.
    char* scs_guard_region = reinterpret_cast<char*>(
        mmap(nullptr, SCS_GUARD_REGION_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0));
+diff --git a/libc/bionic/pthread_exit.cpp b/libc/bionic/pthread_exit.cpp
+--- a/libc/bionic/pthread_exit.cpp
++++ b/libc/bionic/pthread_exit.cpp
+@@ -117,7 +117,7 @@
+     __rt_sigprocmask(SIG_BLOCK, &set, nullptr, sizeof(sigset64_t));
+   }
+ 
+-#if defined(__aarch64__) || defined(__riscv)
++#if (defined(__aarch64__) && !defined(ANDRUNA)) || defined(__riscv)
+   // Free the shadow call stack and guard pages.
+   munmap(thread->shadow_call_stack_guard_region, SCS_GUARD_REGION_SIZE);
+ #endif

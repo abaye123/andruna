@@ -105,8 +105,9 @@ pub fn split_surface_id(id: u64) -> (u32, u64) {
 }
 
 /// Version of the window channel protocol. 2: the report button's names in
-/// [`ChromeText`] (ADR 0261). 3: [`ToApp::SetIcon`] (ADR 0270).
-pub const WINDOW_PROTOCOL_VERSION: u16 = 3;
+/// [`ChromeText`] (ADR 0261). 3: [`ToApp::SetIcon`] (ADR 0270). 4:
+/// [`Settings::swipe_back`] (ADR 0290).
+pub const WINDOW_PROTOCOL_VERSION: u16 = 4;
 
 /// Largest icon (`.ico` file bytes) in [`Spec::icon`] and [`ToApp::SetIcon`].
 pub const MAX_ICON_BYTES: usize = 512 * 1024;
@@ -311,6 +312,38 @@ pub struct StartingWindow {
 pub struct Settings {
     /// The title bar takes the app's color (ADR 0166, `titlebar=`).
     pub app_title_bar: bool,
+    /// The two-finger touchpad swipe that goes back (ADR 0290,
+    /// `swipe_back=`).
+    pub swipe_back: SwipeBack,
+}
+
+/// Which way two fingers on a touchpad move to go back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum SwipeBack {
+    #[default]
+    Off = 0,
+    Left = 1,
+    Right = 2,
+}
+
+impl Settings {
+    fn write(&self, w: &mut W) {
+        w.bool(self.app_title_bar);
+        w.u8(self.swipe_back as u8);
+    }
+
+    fn read(r: &mut R<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            app_title_bar: r.bool()?,
+            swipe_back: match r.u8()? {
+                0 => SwipeBack::Off,
+                1 => SwipeBack::Left,
+                2 => SwipeBack::Right,
+                t => return Err(DecodeError::UnknownKind(u16::from(t))),
+            },
+        })
+    }
 }
 
 /// The arrow keys as a touch joystick (ADR 0228), when on.
@@ -1158,7 +1191,7 @@ impl ToApp {
                 w.str(&t.report);
                 w.str(&t.report_tip);
                 w.bool(t.rtl);
-                w.bool(s.settings.app_title_bar);
+                s.settings.write(&mut w);
                 w.0
             }
             Self::SetTitle(t) => {
@@ -1184,7 +1217,7 @@ impl ToApp {
             }
             Self::Settings(s) => {
                 let mut w = W::new(kind::SETTINGS);
-                w.bool(s.app_title_bar);
+                s.write(&mut w);
                 w.0
             }
             Self::LocationUsed(u) => {
@@ -1400,9 +1433,7 @@ impl ToApp {
                     report_tip: r.str()?,
                     rtl: r.bool()?,
                 };
-                let settings = Settings {
-                    app_title_bar: r.bool()?,
-                };
+                let settings = Settings::read(&mut r)?;
                 Self::Spec(Box::new(Spec {
                     title,
                     activity,
@@ -1429,9 +1460,7 @@ impl ToApp {
                 r.take(n)?.to_vec()
             }),
             kind::SET_CAPTION_COLOR => Self::SetCaptionColor(r.opt(R::u32)?),
-            kind::SETTINGS => Self::Settings(Settings {
-                app_title_bar: r.bool()?,
-            }),
+            kind::SETTINGS => Self::Settings(Settings::read(&mut r)?),
             kind::LOCATION_USED => Self::LocationUsed(match r.u8()? {
                 1 => LocationUse::Position { hold_ms: r.u32()? },
                 2 => LocationUse::Status,

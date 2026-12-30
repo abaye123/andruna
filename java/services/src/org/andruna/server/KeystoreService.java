@@ -28,6 +28,7 @@ import org.andruna.server.gen.UnsupportedIKeystoreService;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /**
  * {@code android.system.keystore2.IKeystoreService/default}: the Android
@@ -54,6 +55,7 @@ public final class KeystoreService extends UnsupportedIKeystoreService {
     private static final int HARDWARE_TYPE_UNAVAILABLE = -68;
 
     private final Control mControl;
+    private final OpenOperations<BrokerCodec.Caller> mOpen = new OpenOperations<>();
     private final Coverage mCoverage;
     private final Level mLevel = new Level();
 
@@ -94,6 +96,29 @@ public final class KeystoreService extends UnsupportedIKeystoreService {
         } catch (SecurityException e) {
             throw new ServiceSpecificException(ResponseCode.PERMISSION_DENIED, e.getMessage());
         }
+    }
+
+    /** Ends the operations that an app's process left unfinished. */
+    void processDied(int pid) {
+        Map<Long, BrokerCodec.Caller> ops = mOpen.died(pid);
+        if (ops.isEmpty()) {
+            return;
+        }
+        // Not on the thread that ends the process: sysd is asked.
+        Thread t = new Thread(() -> {
+            ops.forEach((op, app) -> {
+                KeystoreWire.Request r = request(KeystoreWire.ABORT);
+                r.op = op;
+                try {
+                    ask(r, app);
+                } catch (RuntimeException e) {
+                    // sysd ended it already, for another one or on an error.
+                    Slog.w(TAG, "abort of operation " + op + ": " + e.getMessage());
+                }
+            });
+        }, "andruna-keystore-ended");
+        t.setDaemon(true);
+        t.start();
     }
 
     /** Sends {@code r} for the calling app; its answer, or the error thrown. */
@@ -484,6 +509,12 @@ public final class KeystoreService extends UnsupportedIKeystoreService {
 
         Operation(long op) {
             mOp = op;
+            mOpen.begun(mCaller.pid, op, mCaller);
+        }
+
+        private synchronized void done() {
+            mDone = true;
+            mOpen.ended(mCaller.pid, mOp);
         }
 
         @Override
@@ -540,18 +571,14 @@ public final class KeystoreService extends UnsupportedIKeystoreService {
             KeystoreWire.Request r = op(KeystoreWire.FINISH);
             r.input = input;
             r.signature = signature;
-            synchronized (this) {
-                mDone = true;
-            }
+            done();
             return expect(ask(r, mCaller), KeystoreWire.DATA).data;
         }
 
         @Override
         public void abort() {
             KeystoreWire.Request r = op(KeystoreWire.ABORT);
-            synchronized (this) {
-                mDone = true;
-            }
+            done();
             ask(r, mCaller);
         }
 
@@ -560,9 +587,7 @@ public final class KeystoreService extends UnsupportedIKeystoreService {
             try {
                 return ask(r, mCaller);
             } catch (ServiceSpecificException e) {
-                synchronized (this) {
-                    mDone = true;
-                }
+                done();
                 throw e;
             }
         }
@@ -574,7 +599,7 @@ public final class KeystoreService extends UnsupportedIKeystoreService {
                 boolean open;
                 synchronized (this) {
                     open = !mDone;
-                    mDone = true;
+                    done();
                 }
                 if (open) {
                     // The app dropped it without finishing (its proxy was

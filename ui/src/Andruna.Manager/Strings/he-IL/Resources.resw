@@ -378,6 +378,21 @@
   <data name="SettingsAppTitleBarDescription" xml:space="preserve">
     <value>שורת הכותרת של חלון כל אפליקציה מקבלת את צבע האפליקציה. כשהאפשרות כבויה: סגנון &#x2066;Windows&#x2069;. חלונות פתוחים משתנים מיד</value>
   </data>
+  <data name="SettingsSwipeBackTitle" xml:space="preserve">
+    <value>חזרה בהחלקה עם שתי אצבעות</value>
+  </data>
+  <data name="SettingsSwipeBackDescription" xml:space="preserve">
+    <value>במשטח המגע, במקום לחצן החזרה. כשהאפשרות פעילה, החלקה לכיוון הזה לא גוללת את האפליקציה לצדדים. חלונות פתוחים משתנים מיד</value>
+  </data>
+  <data name="SwipeBackOff" xml:space="preserve">
+    <value>כבוי</value>
+  </data>
+  <data name="SwipeBackLeft" xml:space="preserve">
+    <value>החלקה שמאלה</value>
+  </data>
+  <data name="SwipeBackRight" xml:space="preserve">
+    <value>החלקה ימינה</value>
+  </data>
   <data name="SettingsAlarmsHeader" xml:space="preserve">
     <value>שעון מעורר</value>
   </data>
@@ -2038,7 +2053,7 @@
     <value>שרת פרוקסי</value>
   </data>
   <data name="AppProxyDescription" xml:space="preserve">
-    <value>האפליקציה ודפי האינטרנט שבתוכה מונחים להשתמש בו. חלקים באפליקציה שמתחברים בעצמם, למשל בחלק מהמשחקים והשיחות, יכולים לעקוף אותו. בדפי אינטרנט השינוי חל בהפעלה הבאה של האפליקציה.</value>
+    <value>האפליקציה ודפי האינטרנט שבתוכה מונחים להשתמש בו. חלקים באפליקציה שמתחברים בעצמם, למשל בחלק מהמשחקים והשיחות, יכולים לעקוף אותו, אלא אם כל החיבורים עוברים דרך פרוקסי משלה. בדפי אינטרנט השינוי חל בהפעלה הבאה של האפליקציה.</value>
   </data>
   <data name="AppProxyWindows" xml:space="preserve">
     <value>כמו ב-&#x2066;Windows&#x2069;</value>
@@ -2049,8 +2064,17 @@
   <data name="AppProxyOwn" xml:space="preserve">
     <value>פרוקסי משלה</value>
   </data>
+  <data name="AppProxyKind" xml:space="preserve">
+    <value>סוג הפרוקסי</value>
+  </data>
+  <data name="AppProxyAll" xml:space="preserve">
+    <value>כל החיבורים דרך הפרוקסי</value>
+  </data>
+  <data name="AppProxyAllDescription" xml:space="preserve">
+    <value>גם החיבורים שהאפליקציה פותחת בעצמה. מה שפרוקסי לא יכול להעביר נחסם: שיחות רבות וחלק מהמשחקים לא יעבדו, ואף אחד מבחוץ לא יוכל להתחבר לאפליקציה. למכשירים ברשת הביתית האפליקציה עדיין מתחברת ישירות, אם הרשיתם לה. האפליקציה לא הופכת בכך לאנונימית, ואפליקציה שנבנתה כדי לעקוף את הפרוקסי יכולה לעשות זאת. כששומרים שינוי כאן, האפליקציה נסגרת.</value>
+  </data>
   <data name="AppProxyHost" xml:space="preserve">
-    <value>כתובת של פרוקסי &#x2066;HTTP&#x2069;</value>
+    <value>כתובת הפרוקסי</value>
   </data>
   <data name="AppProxyPort" xml:space="preserve">
     <value>יציאה (פורט)</value>
@@ -2080,7 +2104,7 @@
     <value>הפרוקסי נשמר</value>
   </data>
   <data name="AppProxyPasswordAgain" xml:space="preserve">
-    <value>הסיסמה הוסרה, כי הכתובת, היציאה או שם המשתמש השתנו. אם הפרוקסי דורש סיסמה, צריך להזין אותה שוב.</value>
+    <value>הסיסמה הוסרה, כי הסוג, הכתובת, היציאה או שם המשתמש השתנו. אם הפרוקסי דורש סיסמה, צריך להזין אותה שוב.</value>
   </data>
   <data name="AppNetworkFailedTitle" xml:space="preserve">
     <value>הרשת לא שונתה</value>

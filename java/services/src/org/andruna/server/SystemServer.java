@@ -142,7 +142,8 @@ public final class SystemServer {
         s.put(DisplayManagerService.NAME, new DisplayManagerService(control));
         s.put(InputMethodManagerService.NAME, new InputMethodManagerService());
         s.put(InputManagerService.NAME, new InputManagerService());
-        s.put(KeystoreService.NAME, new KeystoreService(control));
+        KeystoreService keystore = new KeystoreService(control);
+        s.put(KeystoreService.NAME, keystore);
         // Which app was granted which content address (ADR 0196); the
         // persisted grants are kept across runs in the system server's data.
         UriGrants uriGrants = new UriGrants(control, packages, new java.io.File(
@@ -152,6 +153,7 @@ public final class SystemServer {
         atm.setUriGrants(uriGrants);
         // Files and text dragged from Windows onto apps' windows (ADR 0241).
         WindowSession.setActivityWindows(atm::windowOf);
+        WindowSession.setActivityOrder(atm::orderOf);
         DragDrop drags = new DragDrop(packages, uriGrants, atm::record,
                 WindowSession::dropWindows);
         drags.start();
@@ -365,7 +367,7 @@ public final class SystemServer {
         });
         // Persisted jobs are kept across runs in the system server's data.
         JobSchedulerService jobs = new JobSchedulerService(control, packages, appServices,
-                new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),
+                content, new JobStore(new java.io.File(android.os.Environment.getDataSystemDirectory(),
                         "jobs.bin")));
         jobs.setProcessStarter((key, asked) -> am.startProcess(key, "job",
                 Broadcasts.START_TIMEOUT_MS, asked) != null);
@@ -452,6 +454,7 @@ public final class SystemServer {
             adapter.setBroadcaster(am.broadcasts()::sendTo);
             BluetoothManagerService bluetooth = new BluetoothManagerService(radio, adapter);
             bluetooth.setBroadcaster(am::sendSystemBroadcast);
+            radio.follow();
             s.put(BluetoothManagerService.NAME, bluetooth);
         }
         // The PC's sensors through sysd (ADR 0167); a PC without sensors
@@ -471,6 +474,7 @@ public final class SystemServer {
         am.setProcessDeaths(pid -> {
             sensors.processDied(pid);
             audio.processDied(pid);
+            keystore.processDied(pid);
             if (nfc != null) {
                 nfc.processDied(pid);
             }

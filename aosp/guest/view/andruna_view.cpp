@@ -853,6 +853,7 @@ jint Surface_getHeight(JNIEnv*, jclass, jlong ptr) {
 
 using LockFn = int (*)(ANativeWindow*, ANativeWindow_Buffer*, ARect*);
 using PostFn = int (*)(ANativeWindow*);
+using DisconnectFn = void (*)(ANativeWindow*);
 // libhwui's ACanvas (android/graphics/canvas.h).
 struct ACanvas;
 using CanvasFromJavaFn = ACanvas* (*)(JNIEnv*, jobject);
@@ -863,6 +864,7 @@ using CanvasTakesFormatFn = bool (*)(int32_t);
 struct CpuDrawing {
     LockFn lock = nullptr;
     PostFn post = nullptr;
+    DisconnectFn disconnect = nullptr;
     CanvasFromJavaFn canvas = nullptr;
     CanvasSetBufferFn setBuffer = nullptr;
     CanvasClipRectFn clipRect = nullptr;
@@ -876,6 +878,8 @@ const CpuDrawing& cpuDrawing() {
             c.lock = reinterpret_cast<LockFn>(__andruna_gles_resolve("andruna_window_lock"));
             c.post = reinterpret_cast<PostFn>(
                     __andruna_gles_resolve("andruna_window_unlock_and_post"));
+            c.disconnect = reinterpret_cast<DisconnectFn>(
+                    __andruna_gles_resolve("andruna_window_disconnect_cpu"));
         }
         void* hwui = dlopen("libhwui.so", RTLD_NOW);
         if (hwui != nullptr) {
@@ -1445,6 +1449,15 @@ jlong Bbq_create(JNIEnv* env, jclass, jstring jname, jboolean) {
 }
 
 void Bbq_destroy(JNIEnv*, jclass, jlong ptr) {
+    // The CPU's connection ends with the queue, as on Android. The window
+    // stays (gWindows): the next activity's draws into the same compositor
+    // surface, and EGL gets it only when no CPU buffer holds it.
+    if (uint64_t id = bbqSurfaceId(ptr); id != 0) {
+        const CpuDrawing& d = cpuDrawing();
+        std::lock_guard<std::mutex> l(gWindowsLock);
+        auto it = gWindows.find(id);
+        if (it != gWindows.end() && d.disconnect != nullptr) d.disconnect(it->second);
+    }
     delete reinterpret_cast<Bbq*>(ptr);
 }
 

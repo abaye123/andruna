@@ -220,9 +220,15 @@ pub enum FileReply {
         more: bool,
     },
     Done,
-    /// A Linux errno.
+    /// A Linux errno; [`AGAIN`] when the file is not ready yet.
     Error(i32),
 }
+
+/// `EAGAIN`: making the file ready takes longer than an answer may, so the
+/// process asks again. sysd ends it when it gets nowhere.
+pub const AGAIN: i32 = 11;
+/// How long a process waits before it asks again.
+pub const AGAIN_AFTER: std::time::Duration = std::time::Duration::from_millis(100);
 
 #[derive(Default)]
 struct W(Vec<u8>);

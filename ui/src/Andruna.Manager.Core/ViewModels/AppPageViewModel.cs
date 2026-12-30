@@ -962,6 +962,12 @@ public sealed class AppPageViewModel : ObservableObject
 
     public bool ShowsProxyFields => ProxyIndex == 2;
 
+    /// <summary>HTTP or SOCKS5 (ADR 0289), as chosen, until it is saved.</summary>
+    public int ProxyKindIndex { get; set; }
+
+    /// <summary>Whether all connections of the app go through its proxy, as switched, until it is saved.</summary>
+    public bool ProxyAll { get; set; }
+
     /// <summary>What the user types, until it is saved.</summary>
     public string ProxyHost { get; set; } = string.Empty;
 
@@ -1034,7 +1040,7 @@ public sealed class AppPageViewModel : ObservableObject
         var had = _network?.HasPassword == true;
         var typed = ProxyPassword;
         var saved = await ChangeNetworkAsync(() => _service.Client.SetAppProxyAsync(
-            PackageName, new AppProxy(ProxyMode.Own, host, port, user, typed.Length > 0 ? typed : null)));
+            PackageName, new AppProxy(ProxyMode.Own, host, port, user, typed.Length > 0 ? typed : null, (ProxyKind)Math.Max(ProxyKindIndex, 0), ProxyAll)));
         if (saved && had && user.Length > 0 && _network?.HasPassword == false)
         {
             // The password belonged to another proxy or user.
@@ -1093,8 +1099,10 @@ public sealed class AppPageViewModel : ObservableObject
         _network = n;
         _enteringProxy = false;
         // What is typed stays while something else is changed.
-        if (n is not null && (before is null || (before.Mode, before.Host, before.Port, before.User) != (n.Mode, n.Host, n.Port, n.User)))
+        if (n is not null && (before is null || (before.Mode, before.Host, before.Port, before.User, before.Kind, before.All) != (n.Mode, n.Host, n.Port, n.User, n.Kind, n.All)))
         {
+            ProxyKindIndex = (int)n.Kind;
+            ProxyAll = n.All;
             ProxyHost = n.Host;
             ProxyPort = n.Port == 0 ? string.Empty : n.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
             ProxyUser = n.User;
@@ -1129,7 +1137,7 @@ public sealed class AppPageViewModel : ObservableObject
     {
         foreach (var name in new[]
         {
-            nameof(ShowsNetwork), nameof(CanChangeNetwork), nameof(ProxyIndex), nameof(ShowsProxyFields), nameof(ProxyHost),
+            nameof(ShowsNetwork), nameof(CanChangeNetwork), nameof(ProxyIndex), nameof(ShowsProxyFields), nameof(ProxyKindIndex), nameof(ProxyAll), nameof(ProxyHost),
             nameof(ProxyPort), nameof(ProxyUser), nameof(ProxyPassword), nameof(ProxyPasswordHint), nameof(ProxyProblemText),
             nameof(AdapterIndex), nameof(ShowsFallBack), nameof(FallsBack), nameof(AdapterProblemText),
         })

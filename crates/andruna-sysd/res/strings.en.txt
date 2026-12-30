@@ -40,6 +40,8 @@ download_failed = Download unsuccessful
 # Windows' share sheet, among the apps that take what an app shares
 # (ADR 0229).
 share_with_windows = Share with Windows...
+share_too_large = The files are too large to share with Windows: up to 2 GB at a time.
+share_no_room = There is not enough free space on the disk to share these files.
 chooser_camera = Camera
 chooser_files = Files
 chooser_passkey = Passkey

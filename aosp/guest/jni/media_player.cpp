@@ -133,6 +133,8 @@ struct Media {
     int32_t width = 0, height = 0;
 };
 
+struct Run;
+
 struct Player : Media {
     ~Player() {
         ScopedAttach a("MediaPlayer end");
@@ -140,7 +142,7 @@ struct Player : Media {
     }
 
     jobject weakRef = nullptr;  // global: the WeakReference<MediaPlayer>
-    // Held by reset and release, which join the player's threads.
+    // Held by reset and release, which join the player's thread.
     std::mutex control;
     std::mutex mu;
     bool released = false;  // nothing is prepared any more
@@ -187,6 +189,19 @@ struct Player : Media {
     int64_t wallBase = 0;
     pthread_t thread{};
     bool threadRunning = false;
+    Run* run = nullptr;  // what `thread` works with
+};
+
+// One life of the player's thread, from a prepare to the reset or release
+// that ends it. An app may call those inside its MediaDataSource's readAt,
+// which is on this very thread: nothing can wait for the thread then, so the
+// player is the app's again at once, and what the read still uses is closed
+// by the thread when the read is back.
+struct Run {
+    andruna::Held<Player> player;  // may be the last to hold it
+    bool over = false;  // ended from inside a read; the player's no more
+    Media media;        // with `over`: what the thread closes
+    std::shared_ptr<Source> src;
 };
 
 andruna::Held<Player> playerOf(JNIEnv* env, jobject thiz) {
@@ -327,13 +342,15 @@ int openMedia(Source* src, Media* m) {
     return 0;
 }
 
-// Feeds the decoders from the extractor (the lock released for reads).
-bool feed(Player* p, std::unique_lock<std::mutex>& g) {
+// Feeds the decoders from the extractor (the lock released for reads). After
+// each read the player may be another's (Run::over).
+bool feed(Run* run, Player* p, std::unique_lock<std::mutex>& g) {
     bool progress = false;
     for (int k = 0; k < 8 && !p->quit && !p->seekPending; ++k) {
         g.unlock();
         int32_t r = extractorRun(p->ex, ANDRUNA_EXTRACTOR_PEEK, 0, p->src.get());
         g.lock();
+        if (run->over) return false;
         andruna_media_sample s{};
         s.size = sizeof(s);
         if (r != 0 || andruna_extractor_sample(p->ex, &s) != 0) {
@@ -359,6 +376,7 @@ bool feed(Player* p, std::unique_lock<std::mutex>& g) {
         g.unlock();
         extractorRun(p->ex, ANDRUNA_EXTRACTOR_ADVANCE, 0, p->src.get());
         g.lock();
+        if (run->over) return false;
         progress = true;
     }
     return progress;
@@ -510,10 +528,11 @@ bool drainVideo(JNIEnv* env, Player* p) {
     }
 }
 
-void doSeek(Player* p, std::unique_lock<std::mutex>& g, int64_t us) {
+void doSeek(Run* run, Player* p, std::unique_lock<std::mutex>& g, int64_t us) {
     g.unlock();
     extractorRun(p->ex, ANDRUNA_EXTRACTOR_SEEK, us, p->src.get());
     g.lock();
+    if (run->over) return;
     for (Track* t : {&p->audio, &p->video}) {
         if (t->codec) andruna_codec_flush(t->codec);
         t->inEnd = t->outEnd = false;
@@ -584,18 +603,15 @@ void tellPrepared(JNIEnv* env, Player* p) {
     post(env, p, MEDIA_PREPARED, 0, 0);
 }
 
-void* playMain(void* arg) {
-    Player* p = static_cast<Player*>(arg);
-    ScopedAttach attach("MediaPlayer");
-    JNIEnv* env = attach.env();
-    if (!env) return nullptr;
+void playLoop(JNIEnv* env, Run* run, Player* p) {
     std::unique_lock<std::mutex> g(p->mu);
-    while (!p->quit) {
+    while (!run->over && !p->quit) {
         if (p->seekPending) {
             p->seekPending = false;
             bool quiet = p->seekQuiet;
             p->dropBeforeUs = p->seekMode == kSeekClosest ? p->seekUs : -1;
-            doSeek(p, g, p->seekUs);
+            doSeek(run, p, g, p->seekUs);
+            if (run->over) return;
             if (!quiet) {
                 g.unlock();
                 post(env, p, MEDIA_SEEK_COMPLETE, 0, 0);
@@ -616,7 +632,8 @@ void* playMain(void* arg) {
             p->cv.wait(g);
             continue;
         }
-        bool progress = feed(p, g);
+        bool progress = feed(run, p, g);
+        if (run->over) return;
         progress |= drainAudio(p, g);
         progress |= drainVideo(env, p);
         if (p->playing && finished(p)) {
@@ -650,10 +667,36 @@ void* playMain(void* arg) {
         }
         if (!progress) p->cv.wait_for(g, std::chrono::milliseconds(4));
     }
+}
+
+void* playMain(void* arg) {
+    ScopedAttach attach("MediaPlayer");
+    const std::unique_ptr<Run> run(static_cast<Run*>(arg));
+    if (attach.env()) playLoop(attach.env(), run.get(), run->player);
+    closeAll(&run->media);
     return nullptr;
 }
 
+// Whether the caller is the player's own thread, inside a read.
+bool onPlayerThread(Player* p) {
+    std::lock_guard<std::mutex> g(p->mu);
+    return p->threadRunning && pthread_equal(p->thread, pthread_self());
+}
+
+// For the thread that ends the player. False when there is nothing left to
+// do: the caller is the player's own thread, for which another one that ends
+// the player waits already.
+bool takeControl(Player* p, std::unique_lock<std::mutex>& control) {
+    if (!onPlayerThread(p)) {
+        control.lock();
+        return true;
+    }
+    return control.try_lock();
+}
+
+// Under `control`.
 void stopThreads(Player* p) {
+    const bool own = onPlayerThread(p);
     {
         std::lock_guard<std::mutex> g(p->mu);
         p->quit = true;
@@ -662,11 +705,22 @@ void stopThreads(Player* p) {
         p->cv.notify_all();
     }
     if (p->out) andruna_audio_stop_now(p->out);
-    if (p->threadRunning) {
+    if (own) {
+        // Its read goes on when the app's readAt returns.
+        std::lock_guard<std::mutex> g(p->mu);
+        p->run->media = *p;
+        p->run->src = p->src;
+        p->src->ended = true;
+        p->run->over = true;
+        static_cast<Media&>(*p) = Media{};
+        pthread_detach(p->thread);
+        p->threadRunning = false;
+    } else if (p->threadRunning) {
         pthread_join(p->thread, nullptr);
         p->threadRunning = false;
     }
     std::lock_guard<std::mutex> g(p->mu);
+    p->run = nullptr;
     closeAll(p);
     p->pcm.clear();
     p->held = false;
@@ -678,7 +732,8 @@ void stopThreads(Player* p) {
 // the player was reset or released meanwhile. An asynchronous prepare reports
 // a failure too. The events are posted under the lock: what a reset finds
 // posted it takes back (MediaPlayer.reset), and nothing comes after it.
-int prepareFrom(JNIEnv* env, Player* p, Source* src, uint32_t round, bool async) {
+int prepareFrom(JNIEnv* env, const andruna::Held<Player>& p, Source* src, uint32_t round,
+                bool async) {
     Media m;
     int r = openMedia(src, &m);
     std::lock_guard<std::mutex> g(p->mu);
@@ -692,7 +747,10 @@ int prepareFrom(JNIEnv* env, Player* p, Source* src, uint32_t round, bool async)
         settle(p);
         p->frame.resize(size_t(std::max(p->width, 16)) * size_t(std::max(p->height, 16)) * 3 / 2);
         p->preroll = p->video.codec != 0;
-        if (pthread_create(&p->thread, nullptr, playMain, p) == 0) {
+        auto run = std::make_unique<Run>();
+        run->player = p;
+        if (pthread_create(&p->thread, nullptr, playMain, run.get()) == 0) {
+            p->run = run.release();  // the thread's
             p->threadRunning = true;
             p->prepared = true;
             tellPrepared(env, p);
@@ -742,11 +800,12 @@ void setup(JNIEnv* env, jobject thiz, jobject weakThis, jobject, jint) {
 void release(JNIEnv* env, jobject thiz) {
     const auto p = andruna::takeHeld<Player>(env, thiz, gNativeContext);
     if (!p) return;
-    std::lock_guard<std::mutex> control(p->control);
     {
         std::lock_guard<std::mutex> g(p->mu);
         p->released = true;
     }
+    std::unique_lock<std::mutex> control(p->control, std::defer_lock);
+    if (!takeControl(p, control)) return;
     stopThreads(p);
     std::lock_guard<std::mutex> g(p->mu);
     p->prepared = p->playing = false;
@@ -758,7 +817,8 @@ void release(JNIEnv* env, jobject thiz) {
 void reset(JNIEnv* env, jobject thiz) {
     const auto p = playerOf(env, thiz);
     if (!p) return;
-    std::lock_guard<std::mutex> control(p->control);
+    std::unique_lock<std::mutex> control(p->control, std::defer_lock);
+    if (!takeControl(p, control)) return;
     stopThreads(p);
     std::lock_guard<std::mutex> g(p->mu);
     p->src.reset();

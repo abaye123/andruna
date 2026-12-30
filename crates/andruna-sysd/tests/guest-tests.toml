@@ -32,12 +32,14 @@ b = [
     "app_installs_old",
     "app_processes",
     "bluetooth_classic",
+    "bluetooth_late",
     "camera2_app",
     "credentials_app",
     "download_app",
     "exit_records",
     "hello_app",
     "keystore_app",
+    "left_open_app",
     "live_locales",
     "media_metadata_app",
     "package_reset",
@@ -91,6 +93,7 @@ d = [
 ]
 e = [
     "app_network",
+    "app_network_web",
     "appcontainer",
     "class_natives",
     "contacts_app",

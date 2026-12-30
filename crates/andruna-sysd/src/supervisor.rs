@@ -65,6 +65,9 @@ pub const STARTUP_WAIT: Duration = Duration::from_secs(60);
 
 /// How long a stopped app may take to end before it is killed.
 pub const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// How long the end of an app's browser is waited for.
+const BROWSER_END: Duration = Duration::from_secs(5);
 /// How long an app may take after the user closed its window: its
 /// activities are destroyed in 2 s at most (the system server's limit).
 /// After this it is killed.
@@ -227,6 +230,11 @@ pub struct Supervisor {
     /// ([`Supervisor::set_package_jobs`]); `None`: the window owner setting
     /// decides ([`WindowManager::package_jobs`]).
     package_jobs: Mutex<Option<bool>>,
+    /// The jobs of each package's processes, for as long as something runs
+    /// in them: a browser may outlive the process that started it.
+    jobs: Mutex<HashMap<String, Vec<std::sync::Weak<crate::hardening::job::PackageJob>>>>,
+    /// Held while an app's proxy is chosen ([`Self::set_app_proxy`]).
+    choosing_proxy: Mutex<()>,
     /// The cameras of app processes ([`Supervisor::set_cameras`]).
     cameras: Mutex<Arc<dyn andruna_media::camera_remote::Opener>>,
     /// The card readers of the NFC service (ADR 0230;
@@ -396,6 +404,7 @@ impl Supervisor {
     ) -> io::Result<Self> {
         crate::winrt::keep();
         let layout_root = layout.root.clone();
+        let sysd = crate::speech::helper::sysd(&config.exe);
         let dialogs = Arc::new(Dialogs::default());
         let documents = Arc::new(Documents::new(
             layout.root.join("documents"),
@@ -478,9 +487,11 @@ impl Supervisor {
             startup: Startup::default(),
             location: Arc::new(crate::location::LocationService::windows(&layout_root)),
             contacts: Arc::new(crate::contacts::ContactsService::windows()),
-            speech: Arc::new(crate::speech::SpeechService::windows()),
+            speech: Arc::new(crate::speech::SpeechService::windows(&sysd)),
             defaults: crate::chooser::Defaults::new(&layout_root.join("system")),
             package_jobs: Mutex::new(None),
+            jobs: Mutex::default(),
+            choosing_proxy: Mutex::default(),
             cameras: Mutex::new(Arc::new(andruna_media::camera_remote::MediaFoundation)),
             nfc_readers: Mutex::new(andruna_nfc::system_readers()),
             bluetooth: Mutex::new(None),
@@ -2986,7 +2997,7 @@ impl Supervisor {
     pub fn share(self: &Arc<Self>) -> &Arc<crate::share::Share> {
         self.share.get_or_init(|| {
             let windows = self.windows.clone();
-            let me = Arc::downgrade(self);
+            let (me, teller) = (Arc::downgrade(self), Arc::downgrade(self));
             Arc::new(crate::share::Share::new(
                 self.layout.root.join("system").join("share"),
                 Box::new(crate::share::WindowsSheet),
@@ -3008,6 +3019,16 @@ impl Supervisor {
                             })
                             .unwrap_or_else(|| package.to_string())
                     }),
+                    refused: Box::new(move |package, why| {
+                        let key = match why {
+                            crate::share::Refused::TooLarge => "share_too_large",
+                            crate::share::Refused::NoRoom => "share_no_room",
+                        };
+                        if let Some(s) = teller.upgrade() {
+                            s.settings_notice(package, key);
+                        }
+                    }),
+                    free: crate::sys::disk_free,
                 },
             ))
         })
@@ -3234,7 +3255,7 @@ impl Supervisor {
         // Held to the end: the start is finished under it.
         let processes = self.processes();
         match processes.host_of_run(run) {
-            Some(h) => h.in_use.set(uses),
+            Some(h) => h.set_uses(uses),
             // Its start is not finished here: kept until it is.
             None => self.early_uses.said(run, uses),
         }
@@ -4466,6 +4487,51 @@ impl Supervisor {
         self.network().with_all(crate::network::adapters_of)
     }
 
+    /// Sets `package`'s proxy as the user chose. The app's processes end
+    /// when that changes whether all connections go through it (ADR 0289):
+    /// nothing that was open before, no web page and no program the app
+    /// started goes on past the proxy.
+    pub fn set_app_proxy(
+        self: &Arc<Self>,
+        package: &str,
+        chosen: &crate::app_network::Chosen<'_>,
+    ) -> io::Result<()> {
+        let n = self.app_networks();
+        let other_way = {
+            let _one = self
+                .choosing_proxy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let before = n.through(package);
+            n.set_proxy(package, chosen)?;
+            n.through(package) != before
+        };
+        self.app_network_changed(package);
+        if other_way {
+            // The browser too, at once: it would go on the old way, and the
+            // app's next process would share it.
+            let jobs = self.jobs_of(package);
+            let _ = self.stop_for(package, StopCause::Stopped);
+            for job in jobs {
+                if let Err(e) = job.end_whole(BROWSER_END) {
+                    warn!("browser_not_ended", package = package, error = e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The jobs in which something of `package` runs, a browser that outlived
+    /// its process included.
+    pub fn jobs_of(&self, package: &str) -> Vec<Arc<crate::hardening::job::PackageJob>> {
+        let j = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        j.get(package)
+            .into_iter()
+            .flatten()
+            .filter_map(std::sync::Weak::upgrade)
+            .collect()
+    }
+
     /// The user changed `package`'s proxy or adapter: tells its process and
     /// the system server.
     pub fn app_network_changed(self: &Arc<Self>, package: &str) {
@@ -4572,6 +4638,7 @@ impl Supervisor {
                     local_proxies: Vec::new(),
                     route: crate::app_network::Route::Gone,
                     web_proxy: andruna_ipc::host::WebProxy::Windows,
+                    through: true,
                 },
             }),
             way: Arc::new(move || way.0.upgrade().ok_or(111)?.app_way(&way.1)),
@@ -5077,6 +5144,16 @@ impl Supervisor {
                 });
             }
         };
+        if let Some(job) = h.package_job() {
+            let mut j = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            j.retain(|_, l| {
+                l.retain(|w| w.strong_count() > 0);
+                !l.is_empty()
+            });
+            j.entry(pkg.name.clone())
+                .or_default()
+                .push(Arc::downgrade(job));
+        }
         if !background {
             sys::allow_foreground(h.pid);
         }
@@ -5104,7 +5181,7 @@ impl Supervisor {
         let mut processes = self.processes();
         // Under the lock: a later line finds the process.
         if let Some(u) = self.early_uses.end(&h.key, pid) {
-            h.in_use.set(u);
+            h.set_uses(u);
         }
         let added = processes.add(h.clone(), background);
         drop(processes);
@@ -5300,7 +5377,7 @@ impl Supervisor {
             }
             let processes = self.processes();
             for h in processes.all() {
-                h.in_use.set(Default::default());
+                h.set_uses(Default::default());
             }
             self.early_uses.unsay();
         }
@@ -5669,6 +5746,13 @@ impl crate::shared_media::Host for MediaHost {
             .upgrade()
             .and_then(|s| s.store.runtime(package))
             .map_or(0, |i| crate::permissions::shared_access(&i))
+    }
+
+    fn sees_locations(&self, package: &str) -> bool {
+        self.0
+            .upgrade()
+            .and_then(|s| s.store.runtime(package))
+            .is_some_and(|i| crate::permissions::sees_locations(&i))
     }
 
     fn first_use(&self, package: &str) {

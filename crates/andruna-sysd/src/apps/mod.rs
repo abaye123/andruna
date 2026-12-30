@@ -242,9 +242,9 @@ pub struct HostProcess {
     outbox: Mutex<Outbox>,
 }
 
-/// What a process has to hear of the network, the newest only. A process
-/// that does not read its channel keeps one thread waiting, never the one
-/// that tells it (which holds locks all apps need).
+/// What a process has to hear, the newest only. A process that does not
+/// read its channel keeps one thread waiting, never the one that tells it
+/// (which holds locks all apps need).
 #[derive(Debug, Default)]
 struct Outbox {
     /// It has its assignment; nothing goes ahead of that.
@@ -252,6 +252,8 @@ struct Outbox {
     sending: bool,
     local: Option<host::LocalAccess>,
     network: Option<crate::app_network::Told>,
+    /// [`HostProcess::in_use`] changed.
+    uses: bool,
 }
 
 fn ms(d: Duration) -> f64 {
@@ -320,10 +322,17 @@ impl HostProcess {
         self.post(|o| o.network = Some(t));
     }
 
+    /// What the process may use from now on (ADR 0248). It is told for its
+    /// web pages, which capture without sysd. Never waits.
+    pub fn set_uses(self: &Arc<Self>, uses: in_use::Uses) {
+        self.in_use.set(uses);
+        self.post(|o| o.uses = true);
+    }
+
     fn post(self: &Arc<Self>, put: impl FnOnce(&mut Outbox)) {
         let mut o = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
         put(&mut o);
-        if !o.attached || o.sending || (o.local.is_none() && o.network.is_none()) {
+        if !o.attached || o.sending || (o.local.is_none() && o.network.is_none() && !o.uses) {
             return;
         }
         o.sending = true;
@@ -340,16 +349,27 @@ impl HostProcess {
 
     fn deliver(&self) {
         loop {
-            let (local, network) = {
+            let (local, network, uses) = {
                 let mut o = self.outbox.lock().unwrap_or_else(|e| e.into_inner());
-                let next = (o.local.take(), o.network.take());
-                if next.0.is_none() && next.1.is_none() {
+                let next = (
+                    o.local.take(),
+                    o.network.take(),
+                    std::mem::take(&mut o.uses),
+                );
+                if next.0.is_none() && next.1.is_none() && !next.2 {
                     o.sending = false;
                     return;
                 }
                 next
             };
             // An error is the process's end.
+            if uses {
+                let now = self.in_use.get();
+                let _ = self.send(&ToHost::InUse {
+                    camera: now.camera,
+                    microphone: now.microphone,
+                });
+            }
             if let Some(a) = local {
                 let _ = self.send(&ToHost::LocalNetwork(a));
             }
@@ -712,6 +732,21 @@ impl NetworkHooks {
         }
         crate::proxy::connect_for(h.pid, family, target, near, (n.windows)(), n.index()?)
     }
+
+    /// Connects process `h` through the app's own proxy (ADR 0289).
+    fn through(
+        hooks: Option<&Self>,
+        h: &HostProcess,
+        family: i32,
+        host: &str,
+        port: u16,
+    ) -> Result<Vec<u8>, i32> {
+        if !h.internet {
+            return Err(1); // EPERM
+        }
+        let n = hooks.ok_or(101)?; // ENETUNREACH
+        crate::app_proxy::open_through(h.pid, family, (n.way)()?, host, port)
+    }
 }
 
 /// The framework part of a start: Binder, the system root, the mounts.
@@ -831,6 +866,7 @@ fn attach_for(
         local_network: false,
         route: host::Route::Auto,
         web_proxy: host::WebProxy::Windows,
+        through: false,
     }
 }
 
@@ -1376,6 +1412,7 @@ fn spawn_channel(
                                 a.local_proxies = t.local_proxies;
                                 a.route = t.route;
                                 a.web_proxy = t.web_proxy;
+                                a.through = t.through;
                             }
                             if let Err(e) = h.send(&ToHost::Attach(Box::new(a))) {
                                 warn!("host_attach_failed", package = h.key.package, error = e);
@@ -1384,6 +1421,7 @@ fn spawn_channel(
                             let now = network.as_ref().map(|n| (n.told)());
                             h.post(|o| {
                                 o.attached = true;
+                                o.uses = true;
                                 o.network = now.filter(|n| Some(n) != told.as_ref());
                             });
                         }
@@ -1461,6 +1499,39 @@ fn spawn_channel(
                             h.asking_local.store(false, Ordering::SeqCst);
                             h.send_local_network(host::LocalAccess::Refused);
                         }
+                        continue;
+                    }
+                    FromHost::Through {
+                        id,
+                        family,
+                        host,
+                        port,
+                    } => {
+                        drop(p);
+                        let network = network.clone();
+                        let (me, answered) = (h.clone(), h.clone());
+                        connect_apart(
+                            &h.connecting,
+                            |work| {
+                                thread::Builder::new()
+                                    .name("app-proxy-through".into())
+                                    .spawn(work)
+                                    .map(drop)
+                            },
+                            move || {
+                                NetworkHooks::through(network.as_ref(), &me, family, &host, port)
+                                    .inspect_err(|e| {
+                                        info!(
+                                            "app_proxy_failed",
+                                            package = me.key.package,
+                                            errno = e
+                                        )
+                                    })
+                            },
+                            move |result| {
+                                let _ = answered.send(&ToHost::Connected { id, result });
+                            },
+                        );
                         continue;
                     }
                     FromHost::Connect { id, family, target } => {

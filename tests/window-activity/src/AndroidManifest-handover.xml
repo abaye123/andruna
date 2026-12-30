@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- HandoverActivity: a window drawn on the CPU, then two drawn by HWUI, one
+     after the other in one task window. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.andruna.window.handover">
+    <application android:label="Handover" android:hasCode="true"
+        android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
+        <activity android:name="org.andruna.window.HandoverActivity" android:exported="true"
+            android:hardwareAccelerated="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name="org.andruna.window.HandoverActivity$Next" />
+    </application>
+</manifest>

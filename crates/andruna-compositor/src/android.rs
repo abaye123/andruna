@@ -244,6 +244,14 @@ pub mod keycode {
     pub const RO: i32 = 217;
     pub const REFRESH: i32 = 285;
 
+    /// Whether an app types the key's character itself, from its key
+    /// character map: the keys of a generated layout overlay, and those of
+    /// the number pad, which Android's base map (`Generic.kcm`) has.
+    pub fn types_character(code: i32) -> bool {
+        kcm_name(code).is_some()
+            || (matches!(code, NUMPAD_0..=NUMPAD_EQUALS) && code != NUMPAD_ENTER)
+    }
+
     /// The key's name as used in key character map files
     /// (`KeyEvent.keyCodeToString` without the `KEYCODE_` prefix), for the
     /// keys a generated layout overlay can contain.

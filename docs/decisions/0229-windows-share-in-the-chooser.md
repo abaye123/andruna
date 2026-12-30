@@ -52,6 +52,17 @@ it.
   at once. After a choice they stay, because a target may read them late
   (a mail being written): 24 hours, checked at the next share, or until
   sysd starts again.
+- **Bounded copies** (2026-12-25). The files of one share have at most 2 GB
+  and those of all shares 4 GB, and 1 GB stays free on the drive. How large
+  a file is is known when it is written, so the oldest shares go once a new
+  one is there and all together are more, or before it when the drive has no
+  room at all. The newest stays. Files that a target has open are not
+  deleted: they count against new shares, and go at the first share after
+  they are closed. So while shares are written, or their files are in use,
+  there can be up to twice the 4 GB. A share that has more than it may is
+  not shared in part: it is abandoned, and a text over the app's window says
+  why. The app hears of no choice. A provider that gives nothing of a file
+  for 60 s ends the share.
 
 ## Consequences
 - Shares reach Windows' mail, chat and nearby sharing without an Android

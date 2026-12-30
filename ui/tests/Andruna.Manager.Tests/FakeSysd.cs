@@ -458,6 +458,8 @@ internal static class TestWire
                     Str(a.Name);
                 }
 
+                body.Add((byte)net.Kind);
+                body.Add(net.All ? (byte)1 : (byte)0);
                 break;
             case SysdResponse.SiteLinks { Value: var sites }:
                 kind = SysdWire.Kind.SiteLinks;
@@ -979,7 +981,7 @@ internal static class TestWire
             SysdWire.Kind.GetAppNetwork => new SysdRequest(kind, Str()),
             SysdWire.Kind.SetAppProxy => new SysdRequest(kind, Str())
             {
-                Proxy = new((ProxyMode)payload[at++], Str(), (ushort)(payload[at++] | (payload[at++] << 8)), Str(), payload[at++] == 1 ? Str() : null),
+                Proxy = new((ProxyMode)payload[at++], Str(), (ushort)(payload[at++] | (payload[at++] << 8)), Str(), payload[at++] == 1 ? Str() : null, (ProxyKind)payload[at++], payload[at++] == 1),
             },
             SysdWire.Kind.SetAppAdapter => new SysdRequest(kind, Str()) { Adapter = Str(), Allowed = payload[at++] == 1 },
             SysdWire.Kind.GetSiteLinks or SysdWire.Kind.CheckSiteLinks => new SysdRequest(kind, Str()),

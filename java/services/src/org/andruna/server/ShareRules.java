@@ -1,5 +1,8 @@
 package org.andruna.server;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -66,6 +69,38 @@ final class ShareRules {
             }
         }
         return "";
+    }
+
+    /** Waits until the source of a copy has something to read, or ends. */
+    interface Source {
+        /** False when it gave nothing for too long. */
+        boolean ready() throws IOException;
+    }
+
+    /**
+     * Copies {@code in}, which may never end, to {@code out}: false when it
+     * has more than {@code most} bytes, which are written then. A source that
+     * gives nothing ends it: sysd keeps room for the file until then.
+     */
+    static boolean copy(InputStream in, Source source, OutputStream out, long most)
+            throws IOException {
+        byte[] b = new byte[64 * 1024];
+        long left = most;
+        int n;
+        while (true) {
+            if (!source.ready()) {
+                throw new IOException("the provider of a shared file gives nothing");
+            }
+            n = in.read(b);
+            if (n < 0) {
+                return true;
+            }
+            out.write(b, 0, (int) Math.min(n, left));
+            if (n > left) {
+                return false;
+            }
+            left -= n;
+        }
     }
 
     /** The display name of one shared file: the provider's, else the address's last part. */

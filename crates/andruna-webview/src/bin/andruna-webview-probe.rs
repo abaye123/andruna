@@ -22,11 +22,20 @@
 //! with 0, or with 1 when the view could not be created. A page's camera
 //! and microphone requests are granted (the tests use fake devices), or
 //! answered as the page's last console message `ANSWER <what>` says: `all`,
-//! `audio`, `none`, or `late` (granted only once it was canceled).
+//! `audio`, `none`, or `late` (granted only once it was canceled). `USES
+//! <all|camera|microphone|none>` says what an app may use of the two from
+//! then on, as sysd does, and `USES_SOON` says it half a second later.
+//! `https://frame.invalid/` is the page itself again, for a frame of
+//! another origin.
+//!
+//! `andruna-webview-probe start-wait <browser>` loads nothing: it starts
+//! stand-ins for browser processes that hang ([`stand_in`]), for
+//! `tests/start_wait.rs`.
 
 use std::io::Write;
 use std::time::{Duration, Instant};
 
+use andruna_webview::host::{InUse, set_in_use};
 use andruna_webview::proto::{Bounds, Command, Settings};
 use andruna_webview::{Config, Host, Parent, configure, set_task_layout};
 use windows::Win32::Foundation::HWND;
@@ -130,8 +139,130 @@ mod own_window {
     }
 }
 
+/// Stand-ins for browser processes that hang as they start (ADR 0288):
+/// copies of this program whose first thread waits without end, for a busy
+/// pipe or for something else.
+mod stand_in {
+    use std::path::Path;
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::Foundation::{ERROR_PIPE_BUSY, GENERIC_READ, GENERIC_WRITE, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_NONE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+    };
+    use windows::Win32::System::Pipes::{
+        CreateNamedPipeW, NMPWAIT_WAIT_FOREVER, PIPE_TYPE_BYTE, WaitNamedPipeW,
+    };
+    use windows::core::{HSTRING, Owned};
+
+    const PIPE: &str = r"\\.\pipe\LOCAL\andruna-stand-in";
+
+    fn open() -> windows::core::Result<Owned<HANDLE>> {
+        // SAFETY: a NUL-terminated name; the new handle is owned at once.
+        unsafe {
+            CreateFileW(
+                &HSTRING::from(PIPE),
+                (GENERIC_READ | GENERIC_WRITE).0,
+                FILE_SHARE_NONE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAGS_AND_ATTRIBUTES(0),
+                None,
+            )
+            .map(|h| Owned::new(h))
+        }
+    }
+
+    /// A stand-in's only thread: `pipe` waits for the busy pipe, `read` for
+    /// input that does not come.
+    pub fn child(what: &str) {
+        if what == "read" {
+            let _ = std::io::stdin().read_line(&mut String::new());
+        } else {
+            let busy = open().is_err_and(|e| e.code() == ERROR_PIPE_BUSY.to_hresult());
+            assert!(busy, "the pipe is not busy");
+            // SAFETY: a NUL-terminated name.
+            let _ = unsafe { WaitNamedPipeW(&HSTRING::from(PIPE), NMPWAIT_WAIT_FOREVER) };
+        }
+    }
+
+    fn start(exe: &Path, what: &str) -> Child {
+        Command::new(exe)
+            .args(["stand-in", what])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("a stand-in")
+    }
+
+    /// Starts them and prints which ended within 8 s (`<name> freed` or
+    /// `<name> waits`). `browser` is a copy with the browser's file name.
+    pub fn run(browser: &Path) {
+        // SAFETY: a NUL-terminated name; the handle is owned at once.
+        let pipe = unsafe {
+            let h = CreateNamedPipeW(
+                &HSTRING::from(PIPE),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE,
+                1,
+                0,
+                0,
+                0,
+                None,
+            );
+            assert!(!h.is_invalid(), "no pipe");
+            Owned::new(h)
+        };
+        let taken = open().expect("the free pipe");
+        let own = std::env::current_exe().expect("this program");
+        let before = start(browser, "pipe");
+        andruna_webview::start_wait::watch();
+        let mut all = [
+            ("before", before),
+            ("stuck", start(browser, "pipe")),
+            ("stuck too", start(browser, "pipe")),
+            ("reading", start(browser, "read")),
+            ("other file", start(&own, "pipe")),
+        ];
+        let end = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        for (name, c) in &mut all {
+            let ended = c.try_wait().expect("its state");
+            println!(
+                "{name} {}",
+                match ended {
+                    None => "waits",
+                    Some(s) if s.success() => "freed",
+                    Some(_) => "failed",
+                }
+            );
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        drop((taken, pipe));
+        println!("done");
+    }
+}
+
+/// Where the page of `html:` is again.
+const FRAME: &str = "https://frame.invalid/";
+
+fn uses(what: &str) {
+    set_in_use(InUse {
+        camera: matches!(what, "all" | "camera"),
+        microphone: matches!(what, "all" | "microphone"),
+    });
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        Some("stand-in") => return stand_in::child(&args[2]),
+        Some("start-wait") => return stand_in::run(std::path::Path::new(&args[2])),
+        _ => {}
+    }
     if args.len() < 4 {
         eprintln!("usage: andruna-webview-probe <user data> <adopt|top|child> <url> [linger ms]");
         std::process::exit(2);
@@ -175,6 +306,7 @@ fn main() {
                 main: true,
                 holes: Vec::new(),
                 window: 0,
+                surface: 0,
             },
             settings: Settings {
                 javascript: true,
@@ -184,7 +316,11 @@ fn main() {
         },
         Vec::new(),
     );
-    match args[3].strip_prefix("html:") {
+    let page = args[3].strip_prefix("html:");
+    if page.is_some_and(|p| p.contains(FRAME)) {
+        host.send(Command::Intercept { id: 1, on: true }, Vec::new());
+    }
+    match page {
         Some(page) => host.send(
             Command::LoadData {
                 id: 1,
@@ -228,6 +364,27 @@ fn main() {
                     .and_then(|m| m.strip_prefix("ANSWER "))
                 {
                     *answers.borrow_mut() = w.to_string();
+                }
+                let said = |p| e["message"].as_str().and_then(|m| m.strip_prefix(p));
+                if let Some(w) = said("USES ") {
+                    uses(w);
+                } else if let Some(w) = said("USES_SOON ").map(str::to_string) {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(500));
+                        uses(&w);
+                    });
+                }
+            }
+            Some("resource") => {
+                let mine = e["url"] == FRAME;
+                let answer = serde_json::json!({
+                    "op": "resource", "token": e["token"], "status": 200,
+                    "mime": "text/html", "pass": !mine,
+                });
+                let data = page.filter(|_| mine).unwrap_or_default();
+                match serde_json::from_value(answer) {
+                    Ok(c) => host.send(c, data.as_bytes().to_vec()),
+                    Err(e) => println!("exit: {e}"),
                 }
             }
             Some("permission") if what != "late" => grant(&e["token"], &what),

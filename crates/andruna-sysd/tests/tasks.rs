@@ -1468,3 +1468,295 @@ fn states_follow_an_app_owned_window() {
 fn states_follow_a_sysd_window() {
     states_follow_the_window("sysd");
 }
+
+/// A translucent screen above a home screen that took the place of another
+/// one: that one had the task window's main surface and is gone, and the
+/// home screen has a surface above it. The translucent screen has the focus,
+/// so it has to be seen.
+fn translucent_above_a_replaced_screen(owner: &str) {
+    let Some(mut t) = setup("translucent", owner) else {
+        return;
+    };
+    let (w, _, _) = t.open(Some(HOME), "home");
+    t.wait("home", "focus true");
+    t.key(w, keycode::NUM_6);
+    t.wait("home", "focus true");
+    t.wait("home", "destroy finishing=true");
+    // The share of the picture that is the band's magenta, and of white.
+    let shares = |t: &Env| {
+        t.idle(w);
+        let shot = t.supervisor.windows().screenshot(w).expect("a picture");
+        let of = |f: fn(&[u8]) -> bool| {
+            shot.bgra.chunks_exact(4).filter(|p| f(p)).count() as f64
+                / (shot.width * shot.height) as f64
+        };
+        (
+            of(|p| p[2] > 230 && p[1] < 24 && p[0] > 230),
+            of(|p| p[..3].iter().all(|c| *c > 230)),
+        )
+    };
+    let (band, below) = shares(&t);
+    assert!(band == 0.0 && below > 0.5, "home alone: {band} {below}");
+
+    t.key(w, keycode::O);
+    t.wait("overlay", "resume");
+    t.wait("overlay", "focus true");
+    let (band, below) = shares(&t);
+    assert!(
+        band > 0.05,
+        "the screen with the focus is not seen: {band:.3} of the picture"
+    );
+    assert!(
+        below > 0.3,
+        "the home screen does not show through: {below:.3} of the picture"
+    );
+    t.key(w, keycode::BACK);
+    t.wait("overlay", "destroy finishing=true");
+    let (band, _) = shares(&t);
+    assert!(band == 0.0, "the overlay is still shown: {band:.3}");
+
+    // The same when both come back from the taskbar, in whichever order
+    // they ask for their surfaces.
+    t.key(w, keycode::O);
+    t.wait("overlay", "resume");
+    t.minimize(w);
+    t.wait_all(&[("overlay", "stop"), ("home", "stop")]);
+    t.restore(w);
+    t.wait("overlay", "resume");
+    let end = Instant::now() + STEP;
+    loop {
+        let (band, below) = shares(&t);
+        if band > 0.05 && below > 0.3 {
+            break;
+        }
+        assert!(
+            Instant::now() < end,
+            "after minimizing: {band:.3} of the overlay, {below:.3} of the home screen"
+        );
+    }
+}
+
+#[test]
+fn translucent_above_a_replaced_screen_in_an_app_owned_window() {
+    translucent_above_a_replaced_screen("app");
+}
+
+#[test]
+fn translucent_above_a_replaced_screen_in_a_sysd_window() {
+    translucent_above_a_replaced_screen("sysd");
+}
+
+/// The picture of the test app's `NoticeActivity` and its blue dialog.
+struct Notice {
+    /// The share of the picture that is the screen's green.
+    green: f64,
+    /// Blue pixels in the middle column, and those below the lowest one.
+    blue: usize,
+    under: usize,
+    /// Blue pixels of the widest row that are missing to the whole width.
+    beside: usize,
+}
+
+impl Env {
+    fn notice(&self, w: WindowId) -> Notice {
+        self.idle(w);
+        let shot = self.supervisor.windows().screenshot(w).expect("a picture");
+        let (width, height) = (shot.width as usize, shot.height as usize);
+        let is_blue = |x: usize, y: usize| {
+            let p = &shot.bgra[(y * width + x) * 4..][..4];
+            p[0] > 230 && p[1] < 24 && p[2] < 24
+        };
+        let green = shot
+            .bgra
+            .chunks_exact(4)
+            .filter(|p| p[1] > 230 && p[0] < 24 && p[2] < 24)
+            .count();
+        let column: Vec<usize> = (0..height).filter(|y| is_blue(width / 2, *y)).collect();
+        let widest = (0..height)
+            .map(|y| (0..width).filter(|x| is_blue(*x, y)).count())
+            .max()
+            .unwrap_or(0);
+        Notice {
+            green: green as f64 / (width * height) as f64,
+            blue: column.len(),
+            under: column.last().map_or(height, |y| height - 1 - y),
+            beside: width - widest,
+        }
+    }
+
+    /// Makes the window wider and lower, as a user's resize would.
+    fn resize(&self, w: WindowId, owner: &str) {
+        let size = win::client_size(self.hwnd(w));
+        let other = andruna_compositor::geom::Size::new(size.width + 160, size.height - 240);
+        if owner == "app" {
+            let _physical = win::PhysicalPixels::enter();
+            win::set_client_size(self.hwnd(w), other);
+        } else {
+            self.supervisor
+                .windows()
+                .compositor()
+                .expect("compositor")
+                .set_client_size(w, other)
+                .expect("resized");
+        }
+    }
+
+    /// Waits until the notice's picture is as `f` wants it.
+    fn notice_is(&self, w: WindowId, what: &str, f: impl Fn(&Notice) -> bool) -> Notice {
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            let n = self.notice(w);
+            if f(&n) {
+                return n;
+            }
+            assert!(
+                Instant::now() < end,
+                "{what}: green {:.3}, blue {} high, {} below it, {} beside it",
+                n.green,
+                n.blue,
+                n.under,
+                n.beside
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// A notice above a home screen that replaced the first one: no window
+    /// has the task window's main surface.
+    fn open_notice(&mut self) -> WindowId {
+        let (w, _, _) = self.open(Some(HOME), "home");
+        self.wait("home", "focus true");
+        self.key(w, keycode::NUM_6);
+        self.wait("home", "focus true");
+        self.wait("home", "destroy finishing=true");
+        self.key(w, keycode::NUM_7);
+        self.wait("notice", "resume");
+        w
+    }
+}
+
+/// A dialog shown in onCreate is laid out before the window of its activity
+/// and is above it all the same, though that one gets a surface later.
+fn dialog_of_on_create(owner: &str) {
+    let Some(mut t) = setup("notice", owner) else {
+        return;
+    };
+    let w = t.open_notice();
+    t.notice_is(w, "the dialog and its screen", |n| {
+        n.green > 0.3 && n.blue > 50
+    });
+}
+
+#[test]
+fn dialog_of_on_create_in_an_app_owned_window() {
+    dialog_of_on_create("app");
+}
+
+#[test]
+fn dialog_of_on_create_in_a_sysd_window() {
+    dialog_of_on_create("sysd");
+}
+
+/// The dialog follows a resize of the task window when no window has its
+/// main surface.
+fn dialog_follows_a_resize(owner: &str) {
+    let Some(mut t) = setup("notice-resize", owner) else {
+        return;
+    };
+    let w = t.open_notice();
+    let before = t.notice_is(w, "the dialog", |n| n.blue > 50);
+    t.resize(w, owner);
+    // In sysd's window its picture can keep the old width: the app may draw
+    // before its surface has the new size (docs/plan/quality-debt.md, "A
+    // still window keeps the old size after a resize").
+    let wide = |n: &Notice| owner == "sysd" || n.beside.abs_diff(before.beside) < 8;
+    t.notice_is(w, "the dialog after the resize", |n| {
+        n.blue > 50 && n.under.abs_diff(before.under) < 8 && wide(n)
+    });
+}
+
+#[test]
+fn dialog_follows_a_resize_of_an_app_owned_window() {
+    dialog_follows_a_resize("app");
+}
+
+#[test]
+fn dialog_follows_a_resize_of_a_sysd_window() {
+    dialog_follows_a_resize("sysd");
+}
+
+/// A screen above one with an open dialog covers the dialog, also when it
+/// comes back from the taskbar and asks for a surface alone.
+fn screen_above_a_dialog(owner: &str) {
+    let Some(mut t) = setup("notice-below", owner) else {
+        return;
+    };
+    let w = t.open_notice();
+    t.notice_is(w, "the dialog", |n| n.blue > 50);
+    t.key(w, keycode::D);
+    t.wait("detail", "resume");
+    t.wait("notice", "stop");
+    let covered = |n: &Notice| n.blue == 0 && n.green == 0.0;
+    t.notice_is(w, "the screen above", covered);
+    t.minimize(w);
+    t.wait("detail", "stop");
+    t.restore(w);
+    t.wait("detail", "resume");
+    // Its window is laid out, wherever it went.
+    std::thread::sleep(Duration::from_secs(2));
+    t.notice_is(w, "the screen above, back from the taskbar", covered);
+    // The keys are for the screen that is seen; the dialog's again when it
+    // is seen.
+    t.key(w, keycode::BACK);
+    t.wait("notice", "resume");
+    t.notice_is(w, "the dialog again", |n| n.green > 0.3 && n.blue > 50);
+    t.key(w, keycode::BACK);
+    t.notice_is(w, "without the dialog", |n| n.green > 0.3 && n.blue == 0);
+}
+
+/// A dialog that a covered screen shows late stays below the screen above,
+/// which came back from the taskbar alone, and leaves it the keys.
+fn late_dialog_of_a_covered_screen(owner: &str) {
+    let Some(mut t) = setup("late-dialog", owner) else {
+        return;
+    };
+    let (w, _, _) = t.open(Some(HOME), "home");
+    t.wait("home", "focus true");
+    t.key(w, keycode::NUM_6);
+    t.wait("home", "focus true");
+    t.wait("home", "destroy finishing=true");
+    t.key(w, keycode::NUM_0);
+    t.key(w, keycode::D);
+    t.wait("detail", "resume");
+    t.wait("home", "stop");
+    t.minimize(w);
+    t.wait("detail", "stop");
+    t.restore(w);
+    t.wait("detail", "resume");
+    t.wait("home", "late dialog");
+    std::thread::sleep(Duration::from_secs(2));
+    t.notice_is(w, "the screen above", |n| n.blue == 0);
+    t.key(w, keycode::BACK);
+    t.wait("detail", "destroy finishing=true");
+    t.notice_is(w, "the late dialog", |n| n.blue > 50);
+}
+
+#[test]
+fn late_dialog_of_a_covered_screen_in_an_app_owned_window() {
+    late_dialog_of_a_covered_screen("app");
+}
+
+#[test]
+fn late_dialog_of_a_covered_screen_in_a_sysd_window() {
+    late_dialog_of_a_covered_screen("sysd");
+}
+
+#[test]
+fn screen_above_a_dialog_in_an_app_owned_window() {
+    screen_above_a_dialog("app");
+}
+
+#[test]
+fn screen_above_a_dialog_in_a_sysd_window() {
+    screen_above_a_dialog("sysd");
+}

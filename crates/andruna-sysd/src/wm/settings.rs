@@ -59,6 +59,7 @@ use std::path::{Path, PathBuf};
 
 use andruna_compositor::config::{Placement, SizePreset};
 use andruna_compositor::input::joystick::JoystickConfig;
+use andruna_compositor::input::pointer::SwipeBack;
 use andruna_ipc::is_valid_package_name;
 use andruna_ipc::window::MAX_FURTHER_WINDOWS;
 
@@ -105,6 +106,8 @@ pub struct WindowSizeChoices {
     /// The title bar takes the app's color (ADR 0166); else the Windows
     /// style.
     pub app_title_bar: bool,
+    /// The two-finger touchpad swipe that goes back (ADR 0290).
+    pub swipe_back: SwipeBack,
     /// Per-package presets.
     pub apps: HashMap<String, SizePreset>,
     /// Who owns task windows (ADR 0172).
@@ -125,6 +128,7 @@ impl Default for WindowSizeChoices {
             default: SizePreset::PhonePortrait,
             remember: true,
             app_title_bar: true,
+            swipe_back: SwipeBack::Off,
             apps: HashMap::new(),
             window_owner: WindowOwner::App,
             joysticks: HashMap::new(),
@@ -158,6 +162,12 @@ impl WindowSizeChoices {
                 "titlebar" => match v {
                     "app" => c.app_title_bar = true,
                     "windows" => c.app_title_bar = false,
+                    _ => {}
+                },
+                "swipe_back" => match v {
+                    "off" => c.swipe_back = SwipeBack::Off,
+                    "left" => c.swipe_back = SwipeBack::Left,
+                    "right" => c.swipe_back = SwipeBack::Right,
                     _ => {}
                 },
                 "window_owner" => {
@@ -594,6 +604,17 @@ mod tests {
         assert_eq!(c.preset_for("org.example.notes"), SizePreset::Large);
         assert_eq!(c.apps.len(), 2);
         assert!(!c.app_title_bar);
+        assert_eq!(c.swipe_back, SwipeBack::Left);
+    }
+
+    #[test]
+    fn the_touchpad_swipe_is_off_by_default() {
+        let read = |t: &str| WindowSizeChoices::parse(t).swipe_back;
+        assert_eq!(read(""), SwipeBack::Off);
+        assert_eq!(read("swipe_back=left\n"), SwipeBack::Left);
+        assert_eq!(read("swipe_back=right\n"), SwipeBack::Right);
+        assert_eq!(read("swipe_back=right\nswipe_back=off\n"), SwipeBack::Off);
+        assert_eq!(read("swipe_back=up\n"), SwipeBack::Off);
     }
 
     #[test]
