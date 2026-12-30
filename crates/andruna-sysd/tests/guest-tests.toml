@@ -91,6 +91,7 @@ d = [
 ]
 e = [
     "app_network",
+    "app_network_web",
     "appcontainer",
     "class_natives",
     "contacts_app",

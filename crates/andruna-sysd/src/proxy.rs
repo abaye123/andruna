@@ -705,6 +705,16 @@ pub mod win {
         unsafe { ws::setsockopt(raw(s), ws::SOL_SOCKET, ws::SO_LINGER, Some(value)) };
     }
 
+    /// Ends a read or write of `s` that another thread waits in; shutting the
+    /// socket down does not wake it.
+    pub fn cancel_waits(s: &std::net::TcpStream) {
+        use std::os::windows::io::AsRawSocket;
+        let h = windows::Win32::Foundation::HANDLE(s.as_raw_socket() as *mut _);
+        // SAFETY: a live socket, which is a file handle; no operation is
+        // named, so no memory is read.
+        let _ = unsafe { windows::Win32::System::IO::CancelIoEx(h, None) };
+    }
+
     /// Connects to `target` through the adapter `index`; never through
     /// another one.
     pub fn connect(target: SocketAddr, index: Option<u32>) -> Result<std::net::TcpStream, i32> {

@@ -295,14 +295,14 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
         AppNetworkAsync(SysdRequest.GetAppNetwork(package), ct);
 
     public Task<SysdResult<AppNetworkInfo>> SetAppProxyAsync(string package, AppProxy proxy, CancellationToken ct = default) =>
-        AppNetworkAsync(SysdRequest.SetAppProxy(package, proxy), ct);
+        AppNetworkAsync(SysdRequest.SetAppProxy(package, proxy), ct, AppEndTimeout);
 
     public Task<SysdResult<AppNetworkInfo>> SetAppAdapterAsync(string package, string id, bool fallBack, CancellationToken ct = default) =>
         AppNetworkAsync(SysdRequest.SetAppAdapter(package, id, fallBack), ct);
 
-    private async Task<SysdResult<AppNetworkInfo>> AppNetworkAsync(SysdRequest request, CancellationToken ct)
+    private async Task<SysdResult<AppNetworkInfo>> AppNetworkAsync(SysdRequest request, CancellationToken ct, TimeSpan? timeout = null)
     {
-        var r = await RequestAsync(request, ct).ConfigureAwait(false);
+        var r = await RequestAsync(request, ct, timeout).ConfigureAwait(false);
         return r.Value is SysdResponse.AppNetwork s ? SysdResult<AppNetworkInfo>.Ok(s.Value) : Unexpected<AppNetworkInfo>(r);
     }
 
@@ -473,6 +473,9 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
             _ => Unexpected<PasswordAnswer>(r),
         };
     }
+
+    /// <summary>For a change that ends the app's processes before it is answered.</summary>
+    public static readonly TimeSpan AppEndTimeout = TimeSpan.FromSeconds(30);
 
     /// <summary>How long the user may take with Windows Hello's dialog.</summary>
     public static readonly TimeSpan VerificationTimeout = TimeSpan.FromMinutes(10);

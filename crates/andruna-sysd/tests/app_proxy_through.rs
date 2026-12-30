@@ -535,7 +535,10 @@ fn what_no_proxy_carries_is_refused_and_said_once() {
     let router = "10.255.255.1:53".parse().unwrap();
     assert_eq!(f.send(b"x", Some(&router)), Err(ENETUNREACH));
     assert_eq!(Fd::new(AF_INET, RAW).err(), Some(EPERM));
-    assert_eq!(*REFUSED.lock().unwrap(), [Refused::Datagram]);
+    // Other tests of this process may have been refused something else.
+    let said = REFUSED.lock().unwrap().clone();
+    let datagrams = said.iter().filter(|r| **r == Refused::Datagram);
+    assert_eq!(datagrams.count(), 1, "{said:?}");
     assert!(asked.lock().unwrap().is_empty());
 
     // The app's own loopback is as ever, past the proxy.

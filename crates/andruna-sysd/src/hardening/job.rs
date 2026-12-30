@@ -252,7 +252,9 @@ impl PackageJob {
         Ok(others)
     }
 
-    fn end_whole(&self, limit: Duration) -> io::Result<()> {
+    /// Ends every process in the job at once, WebView2's too; an error when
+    /// one is left after `limit`.
+    pub fn end_whole(&self, limit: Duration) -> io::Result<()> {
         let start = Instant::now();
         loop {
             win::terminate_job(self.0.as_handle())?;

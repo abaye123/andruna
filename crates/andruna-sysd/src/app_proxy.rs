@@ -624,32 +624,73 @@ impl Head {
 fn relay(app: TcpStream, up: TcpStream) -> io::Result<()> {
     app.set_read_timeout(None)?;
     let (app2, up2) = (app.try_clone()?, up.try_clone()?);
+    let state = Arc::new(Passing::default());
+    let s2 = state.clone();
+    // Nothing is sent: its end closes the channel.
+    let (alive, ended) = std::sync::mpsc::channel::<()>();
     let back = std::thread::Builder::new()
         .name("app-proxy-back".into())
-        .spawn(move || pass(&up2, &app2))?;
-    pass(&app, &up);
+        .spawn(move || {
+            let _alive = alive;
+            pass(&up2, &app2, &s2)
+        })?;
+    pass(&app, &up, &state);
+    // The app ended its half, or closed its socket, which looks the same: a
+    // server that then neither sends nor closes is not waited for.
+    let mut seen = state.moved.load(Ordering::Relaxed);
+    while ended.recv_timeout(HALF_CLOSED) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+        let now = state.moved.load(Ordering::Relaxed);
+        if now == seen {
+            state.break_off(&app, &up);
+        }
+        seen = now;
+    }
     let _ = back.join();
     Ok(())
 }
 
-fn pass(mut from: &TcpStream, mut to: &TcpStream) {
+/// How long a connection whose app side ended may be silent.
+#[cfg(not(test))]
+const HALF_CLOSED: Duration = Duration::from_secs(300);
+#[cfg(test)]
+const HALF_CLOSED: Duration = Duration::from_millis(400);
+
+/// What the two directions of a connection know of each other.
+#[derive(Default)]
+struct Passing {
+    broken: std::sync::atomic::AtomicBool,
+    /// Counts what was passed on.
+    moved: AtomicUsize,
+}
+
+impl Passing {
+    /// Broken on one side: both ends go, and neither for one that came to
+    /// its end. The flag first, then no further read, then the end of one
+    /// that waits.
+    fn break_off(&self, a: &TcpStream, b: &TcpStream) {
+        self.broken.store(true, Ordering::SeqCst);
+        for s in [a, b] {
+            win::reset_on_close(s);
+            let _ = s.shutdown(Shutdown::Read);
+            win::cancel_waits(s);
+        }
+    }
+}
+
+fn pass(mut from: &TcpStream, mut to: &TcpStream, state: &Passing) {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         match from.read(&mut buf) {
             Ok(0) => {
-                let _ = to.shutdown(Shutdown::Write);
-                return;
-            }
-            Ok(n) if to.write_all(&buf[..n]).is_ok() => {}
-            // Broken on one side: both ends go, and neither for one that
-            // came to its end.
-            _ => {
-                for s in [from, to] {
-                    win::reset_on_close(s);
-                    let _ = s.shutdown(Shutdown::Read);
+                if !state.broken.load(Ordering::SeqCst) {
+                    let _ = to.shutdown(Shutdown::Write);
                 }
                 return;
             }
+            Ok(n) if to.write_all(&buf[..n]).is_ok() => {
+                state.moved.fetch_add(1, Ordering::Relaxed);
+            }
+            _ => return state.break_off(from, to),
         }
     }
 }
@@ -951,6 +992,42 @@ mod tests {
         assert_eq!(open_to(&w, "site.invalid"), Some(ETIMEDOUT));
         assert!(t.elapsed() < Duration::from_secs(10));
         assert_eq!(w.open.load(Ordering::SeqCst), 0);
+    }
+
+    /// A server that says nothing after the app closed its socket keeps
+    /// nothing; one that is slow to answer a half-closed one is waited for.
+    #[test]
+    fn a_connection_the_app_left_ends() {
+        for (sends, clean) in [(0, false), (5, true)] {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let up = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let (mut server, _) = l.accept().unwrap();
+            let mut app = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let (sysd, _) = l.accept().unwrap();
+            let t = std::thread::spawn(move || relay(sysd, up).unwrap());
+            app.write_all(b"ask").unwrap();
+            app.shutdown(Shutdown::Write).unwrap();
+            let mut got = Vec::new();
+            server.read_to_end(&mut got).unwrap();
+            assert_eq!(got, b"ask");
+            for _ in 0..sends {
+                std::thread::sleep(HALF_CLOSED / 2);
+                server.write_all(b"x").unwrap();
+            }
+            if clean {
+                drop(server);
+                got.clear();
+                app.read_to_end(&mut got).unwrap();
+                assert_eq!(got, b"xxxxx");
+            } else {
+                assert!(app.read(&mut [0; 8]).is_err(), "no clean end");
+            }
+            // Its threads and sockets are gone too, long before Windows' own
+            // limit for such a connection (2 minutes).
+            let since = Instant::now();
+            t.join().unwrap();
+            assert!(since.elapsed() < Duration::from_secs(5));
+        }
     }
 
     /// Windows' resolver is not asked for a host the proxy looks up.

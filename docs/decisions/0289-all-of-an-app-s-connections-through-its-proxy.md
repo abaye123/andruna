@@ -23,7 +23,8 @@ without a filter that needs an administrator.
 - **A switch, "all connections through the proxy"**, off by default, is part
   of the app's own proxy. It holds for a process's whole life: when it
   changes, the app is closed, so no connection, page or program from before
-  goes on the old way.
+  goes on the old way. The browser of its pages ends at once, without the
+  time it has otherwise to save.
 - **TCP**: lx has sysd open the connection (`CONNECT`, or SOCKS5's) and puts
   it behind the app's descriptor. The app is connected once the proxy says
   so; until then the connection is in progress, and a refusal is the errno

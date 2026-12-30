@@ -2554,6 +2554,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **All through the proxy, but no UDP** (ADR 0289) - calls and games that need
   it fail also with a SOCKS5 proxy that could carry it. Proper: UDP ASSOCIATE
   in sysd, a relay socket per app socket. (crates/andruna-lx/src/inet/through.rs)
+- **The old browser with `window_owner=sysd`** - turning "all connections" on
+  ends the app's browser through its job, which that fallback setting does not
+  give; there the browser ends by itself, a moment later.
+  (crates/andruna-sysd/src/supervisor.rs `set_app_proxy`)
+- **A web page's connection that breaks can look complete** - the forwarder in
+  the app's process ends the browser's side cleanly also after a reset, so an
+  answer without a length may be cut. Proper: a reset, as sysd's side does.
+  (crates/andruna-app/src/web_way.rs `pass`)
 - **Programs an app starts have no way through the proxy** - with all
   connections through it theirs fail. Proper: a channel to sysd for child
   processes. (crates/andruna-lx/src/child)
