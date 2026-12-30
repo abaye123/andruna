@@ -127,6 +127,7 @@ mod kind {
     pub const BEGIN_INSTALL: u16 = 0x0060;
     pub const WAIT_INSTALL: u16 = 0x0061;
     pub const CANCEL_INSTALL: u16 = 0x0062;
+    pub const BEGIN_INSTALL_DELETING_DATA: u16 = 0x0063;
     // 0x0070..=0x007F (responses 0x8070..=0x807F): the installer of record
     // the user set (ADR 0174).
     pub const GET_INSTALLER_SOURCE: u16 = 0x0070;
@@ -251,6 +252,12 @@ pub struct PackageDetails {
     /// The URI schemes of links in a browser that can open the app (ADR
     /// 0199), sorted; never `http` or `https`.
     pub link_schemes: Vec<String>,
+    /// The version code and name of the data the user kept of the package,
+    /// which is not installed, when it is newer than this version; 0 and
+    /// empty otherwise. The install then takes
+    /// [`Request::BeginInstallDeletingData`].
+    pub newer_data_version_code: u64,
+    pub newer_data_version_name: String,
 }
 
 /// How the ahead-of-time compilation step of an install ended.
@@ -493,6 +500,14 @@ pub enum Request {
     /// [`Request::InstallPackage`] does, in the background; answered at
     /// once with [`Response::InstallBegun`] (see proto/install.rs).
     BeginInstall { paths: Vec<String> },
+    /// [`Request::BeginInstall`] of an app whose kept data is of the newer
+    /// version `data_version_code`
+    /// ([`PackageDetails::newer_data_version_code`]), which the user agreed
+    /// to delete. Data of another version is not deleted.
+    BeginInstallDeletingData {
+        paths: Vec<String>,
+        data_version_code: u64,
+    },
     /// From the process that began `install`: its progress once there is
     /// a report after `after` (a sequence number; 0 for the first), or the
     /// current one after `timeout_ms` (at most [`MAX_WAIT_MS`]). Answered
@@ -899,6 +914,9 @@ pub enum ErrorCode {
     /// The update targets an API level below 23, the installed package a
     /// later one: it would get its permissions without asking.
     PermissionDowngrade,
+    /// The data the user kept when the package was removed is of a newer
+    /// version (see [`Request::BeginInstallDeletingData`]).
+    KeptDataNewer,
     /// No manager took the dialog in time (none runs, or it cannot be
     /// started).
     NoDialogHost,
@@ -977,6 +995,7 @@ impl ErrorCode {
             Self::MissingSplits => 25,
             Self::DuplicatePermission => 26,
             Self::PermissionDowngrade => 27,
+            Self::KeptDataNewer => 28,
             Self::NoDialogHost => 48,
             Self::UnknownDialog => 49,
             Self::InvalidChoice => 50,
@@ -1029,6 +1048,7 @@ impl ErrorCode {
             25 => Self::MissingSplits,
             26 => Self::DuplicatePermission,
             27 => Self::PermissionDowngrade,
+            28 => Self::KeptDataNewer,
             48 => Self::NoDialogHost,
             49 => Self::UnknownDialog,
             50 => Self::InvalidChoice,
@@ -1458,6 +1478,15 @@ impl Request {
                 w.strs(paths);
                 w
             }
+            Self::BeginInstallDeletingData {
+                paths,
+                data_version_code,
+            } => {
+                let mut w = Writer::new(kind::BEGIN_INSTALL_DELETING_DATA, id);
+                w.strs(paths);
+                w.u64(*data_version_code);
+                w
+            }
             Self::WaitInstall {
                 install,
                 after,
@@ -1707,6 +1736,10 @@ impl Request {
                 timeout_ms: r.u32()?,
             },
             kind::BEGIN_INSTALL => Self::BeginInstall { paths: r.strs()? },
+            kind::BEGIN_INSTALL_DELETING_DATA => Self::BeginInstallDeletingData {
+                paths: r.strs()?,
+                data_version_code: r.u64()?,
+            },
             kind::WAIT_INSTALL => Self::WaitInstall {
                 install: r.u64()?,
                 after: r.u32()?,
@@ -1882,6 +1915,8 @@ impl Response {
                 w.u64(d.installed_version_code);
                 w.str(&d.icon_png);
                 w.strs(&d.link_schemes);
+                w.u64(d.newer_data_version_code);
+                w.str(&d.newer_data_version_name);
                 w
             }
             Self::Installed(o) => {
@@ -2122,6 +2157,8 @@ impl Response {
                 installed_version_code: r.u64()?,
                 icon_png: r.str()?,
                 link_schemes: r.strs()?,
+                newer_data_version_code: r.u64()?,
+                newer_data_version_name: r.str()?,
             }),
             kind::INSTALLED => Self::Installed(InstallOutcome {
                 package: r.str()?,

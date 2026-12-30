@@ -64,6 +64,7 @@ public static class ServiceMessages
         SysdErrorCode.MissingBase => strings.Get("SysdErrorMissingBase"),
         SysdErrorCode.MissingSplits => strings.Get("SysdErrorMissingSplits"),
         SysdErrorCode.DuplicatePermission => strings.Get("SysdErrorDuplicatePermission"),
+        SysdErrorCode.KeptDataNewer => strings.Get("SysdErrorKeptDataNewer"),
         SysdErrorCode.PermissionDowngrade => strings.Get("SysdErrorPermissionDowngrade"),
         SysdErrorCode.NotPermitted => strings.Get("SysdErrorNotPermitted"),
         SysdErrorCode.SystemPackage => strings.Get("SysdErrorSystemPackage"),

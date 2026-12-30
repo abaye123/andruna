@@ -125,9 +125,13 @@ public sealed record InstallRequestPrompt(
             strings.Get(lines.Count > 0 ? "InstallRequestPermissions" : "InstallRequestNoPermissions"),
             lines,
             strings.Get("InstallRequestNew"),
-            strings.Get(update ? "InstallRequestUpdateNote" : "InstallRequestNote"),
+            i.HasNewerData
+                ? InstallViewModel.NewerData(strings, i.VersionName, i.VersionCode, i.NewerDataVersionName, i.NewerDataVersionCode)
+                : strings.Get(update ? "InstallRequestUpdateNote" : "InstallRequestNote"),
             [
-                new(strings.Get(update ? "InstallRequestUpdate" : "InstallRequestInstall"), DialogChoice.Install),
+                i.HasNewerData
+                    ? new(strings.Get("InstallActionDeleteData"), DialogChoice.InstallDeletingData)
+                    : new(strings.Get(update ? "InstallRequestUpdate" : "InstallRequestInstall"), DialogChoice.Install),
                 new(strings.Get("InstallRequestCancel"), DialogChoice.Dismissed),
             ],
             false);

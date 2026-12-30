@@ -384,6 +384,10 @@ fn log_start_request(
 /// The run a task window belongs to: of `key`, whose process is not there
 /// yet without a `pid`.
 impl Supervisor {
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
     /// A supervisor that starts `host_exe` with the ART root next to it
     /// (`art\`), packages from the [`RecordStore`] of `layout`.
     pub fn new(host_exe: PathBuf, layout: Layout, activity: Arc<Activity>) -> io::Result<Self> {

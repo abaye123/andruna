@@ -768,6 +768,95 @@ fn follow(c: &mut Client, id: u64) -> (Vec<InstallProgress>, Response) {
     }
 }
 
+/// Issue 218, as the manager does it: the details say what data was kept,
+/// the plain install is refused, and the other one deletes the data.
+#[test]
+fn an_older_version_is_installed_over_kept_data_only_without_it() {
+    let f = Fixture::new("kept-newer");
+    let key = TestKey::generate(KeyKind::P256, "sysd kept");
+    let package = "org.example.keptdata";
+    let apk = |v: u32| {
+        let mut s = ApkSpec::new(package);
+        s.version_code = v;
+        f.apk(&format!("v{v}.apk"), &s, &key)
+    };
+    let mut c = f.client();
+    let begin = |c: &mut Client, r: Request| match c.request(&r).unwrap() {
+        Response::InstallBegun { install } => follow(c, install).1,
+        r => panic!("{r:?}"),
+    };
+    let r = begin(
+        &mut c,
+        Request::BeginInstall {
+            paths: vec![apk(5)],
+        },
+    );
+    assert!(matches!(r, Response::Installed(_)), "{r:?}");
+    let data = f.root.join("data").join(package);
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("notes.db"), b"5").unwrap();
+    let r = c
+        .request(&Request::UninstallPackage {
+            package: package.into(),
+            keep_data: true,
+        })
+        .unwrap();
+    assert_eq!(r, Response::Uninstalled);
+
+    let old = apk(4);
+    let paths = vec![old.clone()];
+    match c
+        .request(&Request::InspectPackage {
+            paths: paths.clone(),
+            locale: "en".into(),
+        })
+        .unwrap()
+    {
+        Response::PackageDetails(d) => {
+            assert_eq!(
+                (d.installed_version_code, d.newer_data_version_code),
+                (0, 5)
+            );
+        }
+        r => panic!("{r:?}"),
+    }
+    let refused = |r: Response| {
+        assert!(
+            matches!(
+                r,
+                Response::Error {
+                    code: ErrorCode::KeptDataNewer,
+                    ..
+                }
+            ),
+            "{r:?}"
+        );
+        assert!(data.join("notes.db").is_file());
+    };
+    refused(begin(
+        &mut c,
+        Request::BeginInstall {
+            paths: paths.clone(),
+        },
+    ));
+    refused(
+        c.request(&Request::InstallPackage {
+            paths: paths.clone(),
+        })
+        .unwrap(),
+    );
+    let deleting = |v| Request::BeginInstallDeletingData {
+        paths: paths.clone(),
+        data_version_code: v,
+    };
+    refused(begin(&mut c, deleting(4)));
+    match begin(&mut c, deleting(5)) {
+        Response::Installed(o) => assert_eq!((o.version_code, o.updated), (4, false)),
+        r => panic!("{r:?}"),
+    }
+    assert!(!data.join("notes.db").exists());
+}
+
 #[test]
 fn begin_install_reports_progress_in_order_and_ends_installed() {
     let f = Fixture::new("progress");

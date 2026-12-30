@@ -212,6 +212,8 @@ internal static class TestWire
                 U64(d.InstalledVersionCode);
                 Str(d.IconPngPath);
                 Strs(d.Links);
+                U64(d.NewerDataVersionCode);
+                Str(d.NewerDataVersionName);
                 break;
             case SysdResponse.Installed { Value: var o }:
                 kind = SysdWire.Kind.Installed;
@@ -658,6 +660,9 @@ internal static class TestWire
                     Str(s);
                 }
             }
+
+            b.AddRange(BitConverter.GetBytes(i.NewerDataVersionCode));
+            Str(i.NewerDataVersionName);
         }
 
         ushort type;
@@ -960,6 +965,7 @@ internal static class TestWire
             SysdWire.Kind.StartActivity => new SysdRequest(kind, Str()) { Activity = Str() },
             SysdWire.Kind.InspectPackage => new SysdRequest(kind) { Paths = Strs(), Locale = Str() },
             SysdWire.Kind.InstallPackage or SysdWire.Kind.BeginInstall => new SysdRequest(kind) { Paths = Strs() },
+            SysdWire.Kind.BeginInstallDeletingData => new SysdRequest(kind) { Paths = Strs(), DataVersionCode = U64() },
             SysdWire.Kind.WaitInstall => new SysdRequest(kind) { InstallId = U64(), Sequence = U32(), TimeoutMs = U32() },
             SysdWire.Kind.CancelInstall => new SysdRequest(kind) { InstallId = U64() },
             SysdWire.Kind.CheckBackup => new SysdRequest(kind, Str()),

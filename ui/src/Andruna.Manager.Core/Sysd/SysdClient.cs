@@ -33,6 +33,13 @@ public interface ISysdClient
     Task<SysdResult<ulong>> BeginInstallAsync(IReadOnlyList<string> paths, CancellationToken ct = default);
 
     /// <summary>
+    /// <see cref="BeginInstallAsync"/> for an app whose kept data is of the newer version
+    /// <paramref name="dataVersionCode"/> (<see cref="PackageDetails.NewerDataVersionCode"/>), which the user
+    /// agreed to delete (BeginInstallDeletingData, 0x0063).
+    /// </summary>
+    Task<SysdResult<ulong>> BeginInstallDeletingDataAsync(IReadOnlyList<string> paths, ulong dataVersionCode, CancellationToken ct = default);
+
+    /// <summary>
     /// The install's progress once there is a report after <paramref name="after"/>,
     /// or its result (WaitInstall, 0x0061): <see cref="SysdResponse.Progress"/>,
     /// <see cref="SysdResponse.Installed"/>, or a service error.
@@ -247,6 +254,12 @@ public sealed class SysdClient : ISysdClient, IDialogClient, IGoogleAccountClien
     public async Task<SysdResult<ulong>> BeginInstallAsync(IReadOnlyList<string> paths, CancellationToken ct = default)
     {
         var r = await RequestAsync(SysdRequest.BeginInstall(paths), ct).ConfigureAwait(false);
+        return r.Value is SysdResponse.InstallBegun b ? SysdResult<ulong>.Ok(b.Install) : Unexpected<ulong>(r);
+    }
+
+    public async Task<SysdResult<ulong>> BeginInstallDeletingDataAsync(IReadOnlyList<string> paths, ulong dataVersionCode, CancellationToken ct = default)
+    {
+        var r = await RequestAsync(SysdRequest.BeginInstallDeletingData(paths, dataVersionCode), ct).ConfigureAwait(false);
         return r.Value is SysdResponse.InstallBegun b ? SysdResult<ulong>.Ok(b.Install) : Unexpected<ulong>(r);
     }
 

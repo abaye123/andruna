@@ -34,6 +34,7 @@ public class ProductGoldenTests
         { "request.clear_package_data", SysdRequest.ClearPackageData("com.example.app", false) },
         { "request.clear_package_cache", SysdRequest.ClearPackageData("com.example.app", true) },
         { "request.begin_install", SysdRequest.BeginInstall([@"C:\x\app.apk", @"C:\x\split.apk"]) },
+        { "request.begin_install_deleting_data", SysdRequest.BeginInstallDeletingData([@"C:\x\app.apk"], 9) },
         { "request.wait_install", SysdRequest.WaitInstall(0x0102030405060708, 7, 500) },
         { "request.cancel_install", SysdRequest.CancelInstall(0x0102030405060708) },
         { "request.get_installer_source", SysdRequest.GetInstallerSource("com.example.app") },
@@ -66,7 +67,7 @@ public class ProductGoldenTests
             "response.package_details", new SysdResponse.Details(new PackageDetails(
                 "com.example.app", 0x1_0000_0007, "1.0", "דוגמה", 21, 34, string.Concat(Enumerable.Repeat("ab", 32)), 3,
                 ["android.permission.INTERNET"], ["arm64-v8a", "x86_64"], "x86_64", 0, @"C:\a\icon.png",
-                ["com.example.app", "fb123"]))
+                ["com.example.app", "fb123"], 9, "1.9"))
         },
         { "response.installed", new SysdResponse.Installed(new InstallOutcome("com.example.app", 7, "1.0", false, CompileStatus.Unavailable, "andruna-app.exe not found", 1)) },
         { "response.uninstalled", new SysdResponse.Uninstalled() },

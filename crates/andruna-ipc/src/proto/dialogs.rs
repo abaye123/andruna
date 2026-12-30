@@ -115,6 +115,9 @@ pub mod choice {
 
     /// Install (ADR 0211): "Install". Closing it is "Cancel".
     pub const INSTALL: u16 = 1;
+    /// Install, with [`InstallDialog::newer_data_version_code`] and only
+    /// then: delete the kept data and install.
+    pub const INSTALL_DELETING_DATA: u16 = 2;
     /// Uninstall (ADR 0211): "Uninstall". Closing it is "Cancel".
     pub const UNINSTALL: u16 = 1;
 
@@ -366,6 +369,12 @@ pub struct InstallDialog {
     /// Of those, the ones the installed version does not request (an
     /// update only).
     pub new_permissions: Vec<String>,
+    /// The version code and name of the data the user kept of the package,
+    /// when it is newer than this version (0 and empty otherwise). The
+    /// answers are then [`choice::INSTALL_DELETING_DATA`] and
+    /// [`choice::DISMISSED`]. Never in an [`InstallSetDialog`].
+    pub newer_data_version_code: u64,
+    pub newer_data_version_name: String,
 }
 
 impl InstallDialog {
@@ -589,6 +598,11 @@ impl DialogBody {
                 c,
                 choice::DISMISSED | choice::PASSWORD_SAVE | choice::PASSWORD_NEVER
             ),
+            // Data that goes is told by its own answer, so one that did not
+            // show it cannot give it.
+            Self::Install(d) if d.newer_data_version_code != 0 => {
+                matches!(c, choice::DISMISSED | choice::INSTALL_DELETING_DATA)
+            }
             Self::Install(_) | Self::InstallSet(_) => {
                 matches!(c, choice::DISMISSED | choice::INSTALL)
             }
@@ -634,11 +648,13 @@ fn write_install(w: &mut Writer, d: &InstallDialog) {
     w.u64(d.installed_version_code);
     w.strs(&d.permissions);
     w.strs(&d.new_permissions);
+    w.u64(d.newer_data_version_code);
+    w.str(&d.newer_data_version_name);
 }
 
-/// The least bytes [`write_install`] writes: seven empty strings and lists
-/// and two numbers.
-const INSTALL_MIN: usize = 7 * 4 + 2 * 8;
+/// The least bytes [`write_install`] writes: six empty strings, two empty
+/// lists and three numbers.
+const INSTALL_MIN: usize = 6 * 2 + 2 * 4 + 3 * 8;
 
 fn read_install(r: &mut Reader<'_>) -> Result<InstallDialog, DecodeError> {
     Ok(InstallDialog {
@@ -651,6 +667,8 @@ fn read_install(r: &mut Reader<'_>) -> Result<InstallDialog, DecodeError> {
         installed_version_code: r.u64()?,
         permissions: r.strs()?,
         new_permissions: r.strs()?,
+        newer_data_version_code: r.u64()?,
+        newer_data_version_name: r.str()?,
     })
 }
 
@@ -1198,6 +1216,8 @@ mod tests {
                 "android.permission.CAMERA".into(),
             ],
             new_permissions: vec!["android.permission.CAMERA".into()],
+            newer_data_version_code: 0,
+            newer_data_version_name: String::new(),
         });
         let uninstall = DialogBody::Uninstall(UninstallDialog {
             package: "org.example.app".into(),

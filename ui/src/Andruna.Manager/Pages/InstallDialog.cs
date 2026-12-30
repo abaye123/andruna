@@ -66,6 +66,8 @@ internal static class InstallDialog
                     InstallStage.Confirm or InstallStage.Installing => vm.ActionText,
                     _ => string.Empty,
                 };
+                // Enter deletes nothing.
+                dialog.DefaultButton = vm.DeletesData && vm.Stage == InstallStage.Confirm ? ContentDialogButton.Close : ContentDialogButton.Primary;
                 dialog.IsPrimaryButtonEnabled = vm.CanInstall || vm.Stage == InstallStage.Done;
                 dialog.CloseButtonText = vm.Stage == InstallStage.Installing && !vm.CanCancel
                     ? string.Empty
@@ -195,6 +197,7 @@ internal static class InstallDialog
         private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         private readonly InfoBar _problem = new() { IsClosable = false, Severity = InfoBarSeverity.Error };
         private readonly InfoBar _google = new() { IsClosable = false, Severity = InfoBarSeverity.Warning, Title = Loc.Get("GoogleOwnTitle") };
+        private readonly InfoBar _newerData = new() { IsClosable = false, Severity = InfoBarSeverity.Warning, Title = Loc.Get("InstallNewerDataTitle") };
         private readonly Button _openGoogle = new() { Content = Loc.Get("GoogleOwnButton") };
         private readonly TextBlock _signer = new() { Style = Style("CaptionTextBlockStyle"), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
         private readonly TextBlock _permissionsHeader = new() { Text = Loc.Get("InstallPermissionsHeader"), Style = Style("BodyStrongTextBlockStyle"), Margin = new Thickness(0, 8, 0, 0) };
@@ -251,6 +254,7 @@ internal static class InstallDialog
             top.Children.Add(_installing);
             top.Children.Add(_done);
             top.Children.Add(_problem);
+            top.Children.Add(_newerData);
             top.Children.Add(_google);
             top.Children.Add(_signer);
             top.Children.Add(_permissionsHeader);
@@ -332,8 +336,10 @@ internal static class InstallDialog
             _google.Message = _vm.GoogleHint ?? string.Empty;
             _openGoogle.IsEnabled = !installing;
             // The hint takes lines of its own, not those of the permission list.
-            Root.MaxHeight = _vm.HasGoogleHint ? 600 : 480;
             var details = _vm.HasDetails && _vm.Stage is InstallStage.Confirm or InstallStage.Installing;
+            _newerData.IsOpen = _vm.DeletesData && _vm.Stage == InstallStage.Confirm;
+            _newerData.Message = _vm.NewerDataText;
+            Root.MaxHeight = _vm.HasGoogleHint || _newerData.IsOpen ? 600 : 480;
             _signer.Text = _vm.SignerText;
             _signer.Visibility = Show(details && _vm.SignerText.Length > 0);
             _permissionsHeader.Visibility = Show(details);

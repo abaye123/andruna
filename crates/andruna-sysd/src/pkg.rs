@@ -40,6 +40,7 @@ pub fn error_code(c: Code) -> ErrorCode {
         Code::IncompatibleAbi => ErrorCode::IncompatibleAbi,
         Code::Downgrade => ErrorCode::Downgrade,
         Code::DuplicatePermission => ErrorCode::DuplicatePermission,
+        Code::KeptDataNewer => ErrorCode::KeptDataNewer,
         Code::PermissionDowngrade => ErrorCode::PermissionDowngrade,
         Code::NotInstalled => ErrorCode::NotInstalled,
         Code::Io | Code::Database | Code::CompileFailed | Code::Desktop => ErrorCode::InstallFailed,
@@ -150,6 +151,8 @@ pub fn inspect(store: &Store, raw: &[String], loc: &str) -> Response {
                     .map(|p| p.display().to_string())
                     .unwrap_or_default(),
                 link_schemes: crate::links::link_schemes(&i.links),
+                newer_data_version_code: i.newer_data.as_ref().map_or(0, |k| k.version_code),
+                newer_data_version_name: i.newer_data.map(|k| k.version_name).unwrap_or_default(),
             })
         }
         Err(e) => {
@@ -169,24 +172,29 @@ pub fn install(ctx: &Context, raw: &[String]) -> Response {
         Err(r) => return *r,
     };
     let running = |p: &str| ctx.supervisor.is_running(p);
-    let resp = install_observed(&ctx.store, &paths, &running, &NoObserver);
+    let part = InstallPart::full(&paths);
+    let resp = install_observed(&ctx.store, &part, &running, &NoObserver);
     if let Response::Installed(o) = &resp {
         ctx.supervisor.package_installed(&o.package);
     }
     resp
 }
 
-/// Installs `paths`, reporting to `observer` (which may cancel), and
+/// Installs `part`, reporting to `observer` (which may cancel), and
 /// gives the answer of `InstallPackage`.
 pub fn install_observed(
     store: &Store,
-    paths: &[PathBuf],
+    part: &InstallPart,
     running: &dyn Fn(&str) -> bool,
     observer: &dyn InstallObserver,
 ) -> Response {
-    info!("install_started", apks = paths.len());
-    match store.install_observed(paths, running, observer) {
-        Ok(r) => Response::Installed(installed(&r)),
+    info!("install_started", apks = part.paths.len());
+    let parts = std::slice::from_ref(part);
+    match store.install_parts_observed(parts, running, None, observer) {
+        Ok(all) => match &all[..] {
+            [r] => Response::Installed(installed(r)),
+            _ => Response::error(ErrorCode::Internal, "not one package was installed"),
+        },
         Err(e) => refused(e),
     }
 }
@@ -198,9 +206,10 @@ pub fn install_parts(
     parts: &[InstallPart],
     running: &dyn Fn(&str) -> bool,
     installer: &str,
+    observer: &dyn InstallObserver,
 ) -> Result<Vec<InstallOutcome>, Box<Response>> {
     info!("install_started", packages = parts.len());
-    match store.install_parts(parts, running, Some(installer)) {
+    match store.install_parts_observed(parts, running, Some(installer), observer) {
         Ok(all) => Ok(all.iter().map(installed).collect()),
         Err(e) => Err(Box::new(refused(e))),
     }
@@ -425,14 +434,7 @@ pub fn uninstall_with(
             // a reinstall can still decrypt what the app encrypted), and
             // so do its window size choices (ADR 0109).
             if !keep_data {
-                if let Err(e) = supervisor.windows().forget_settings(package) {
-                    warn!(
-                        "window_settings_not_forgotten",
-                        package = package,
-                        error = e
-                    );
-                }
-                forget_missing(&layout, package);
+                forget_window_and_missing(supervisor, &layout, package);
                 let ks = supervisor.keystore().clone();
                 let p = package.to_string();
                 let _ = std::thread::Builder::new()
@@ -451,6 +453,30 @@ pub fn uninstall_with(
             refuse(e)
         }
     }
+}
+
+/// What an uninstall that kept the data of `package` left elsewhere goes with
+/// that data, when the user has it deleted for an older version. Done when
+/// it returns: the new app may make keys of its own at once.
+pub fn forget_kept_data(supervisor: &crate::supervisor::Supervisor, package: &str) {
+    info!("kept_data_deleted", package = package);
+    forget_window_and_missing(supervisor, supervisor.layout(), package);
+    supervisor.keystore().forget_package(package);
+}
+
+fn forget_window_and_missing(
+    supervisor: &crate::supervisor::Supervisor,
+    layout: &crate::Layout,
+    package: &str,
+) {
+    if let Err(e) = supervisor.windows().forget_settings(package) {
+        warn!(
+            "window_settings_not_forgotten",
+            package = package,
+            error = e
+        );
+    }
+    forget_missing(layout, package);
 }
 
 /// How long uninstalling or clearing an app's data waits for its process to

@@ -57,6 +57,7 @@ use andruna_ipc::{
     UninstallDialog, choice,
 };
 use andruna_pkg::permissions::REQUEST_INSTALL_PACKAGES;
+use andruna_pkg::progress::InstallObserver;
 use andruna_pkg::store::{self, Store};
 
 use crate::dialogs::{Dialogs, RequestError};
@@ -119,6 +120,9 @@ pub trait Host: Send + Sync {
     fn running(&self, package: &str) -> bool;
     /// `package` was installed or updated: tell the system server.
     fn installed(&self, package: &str);
+    /// The kept data of `package` was deleted for an install that is about
+    /// to happen: what belongs to it elsewhere goes too.
+    fn data_deleted(&self, package: &str);
     /// Uninstalls `package` as the manager does.
     fn uninstall(&self, package: &str) -> Response;
     /// Opens the file at the guest path `path` for reading when it is in
@@ -136,6 +140,15 @@ pub struct AppInstalls {
     committing: Mutex<HashSet<(String, u32)>>,
     /// [`MAX_BYTES`]; less in tests.
     max_bytes: u64,
+}
+
+/// Tells the host of deleted data.
+struct Observer<'a>(&'a dyn Host);
+
+impl InstallObserver for Observer<'_> {
+    fn data_deleted(&self, package: &str) {
+        self.0.data_deleted(package);
+    }
 }
 
 /// The sessions of one commit, until it ends.
@@ -168,7 +181,7 @@ pub fn legacy_status(code: ErrorCode) -> i32 {
         ErrorCode::MissingSplits => MISSING_SPLIT,
         ErrorCode::SdkTooNew => OLDER_SDK,
         ErrorCode::IncompatibleAbi => NO_MATCHING_ABIS,
-        ErrorCode::Downgrade => VERSION_DOWNGRADE,
+        ErrorCode::Downgrade | ErrorCode::KeptDataNewer => VERSION_DOWNGRADE,
         ErrorCode::PermissionDowngrade => PERMISSION_MODEL_DOWNGRADE,
         ErrorCode::DuplicatePermission => DUPLICATE_PERMISSION,
         ErrorCode::Cancelled => ABORTED,
@@ -635,6 +648,7 @@ impl AppInstalls {
                 package: Some(p.package.clone()).filter(|p| !p.is_empty()),
                 inherit: p.inherit,
                 remove: p.remove.clone(),
+                delete_data_of: None,
             });
         }
         self.may_install(caller)?;
@@ -658,13 +672,30 @@ impl AppInstalls {
             [one] => one.package.clone(),
             _ => String::new(),
         };
+        // One question cannot say of which of several apps the data goes.
+        if let [_, _, ..] = &apps[..]
+            && let Some(a) = apps.iter().find(|a| a.newer_data_version_code != 0)
+        {
+            return Err(result(
+                status::VERSION_DOWNGRADE,
+                &a.package,
+                format!(
+                    "version {} is older than the kept data, which is of {}",
+                    a.version_code, a.newer_data_version_code
+                ),
+            ));
+        }
+        let data_of = apps[0].newer_data_version_code;
         let names: Vec<String> = apps.iter().map(|a| a.package.clone()).collect();
         let body = match <[InstallDialog; 1]>::try_from(apps) {
             Ok([one]) => DialogBody::Install(one),
             Err(apps) => DialogBody::InstallSet(InstallSetDialog { apps }),
         };
         match self.dialogs.request(&caller.package, body, DIALOG_TIMEOUT) {
-            Ok(o) if o.choice == choice::INSTALL => {}
+            Ok(o) if o.choice == choice::INSTALL && data_of == 0 => {}
+            Ok(o) if o.choice == choice::INSTALL_DELETING_DATA && data_of != 0 => {
+                wanted[0].delete_data_of = Some(data_of);
+            }
             Ok(_) => {
                 return Err(result(
                     status::ABORTED,
@@ -717,7 +748,13 @@ impl AppInstalls {
             }
             self.host.running(p)
         };
-        let done = crate::pkg::install_parts(&self.store, &wanted, &running, &caller.package);
+        let done = crate::pkg::install_parts(
+            &self.store,
+            &wanted,
+            &running,
+            &caller.package,
+            &Observer(&*self.host),
+        );
         drop(held);
         match done {
             Ok(all) => {
@@ -834,6 +871,11 @@ impl AppInstalls {
             installed_version_code: installed.as_ref().map_or(0, |o| o.version_code),
             permissions,
             new_permissions,
+            newer_data_version_code: inspected.newer_data.as_ref().map_or(0, |k| k.version_code),
+            newer_data_version_name: inspected
+                .newer_data
+                .map(|k| k.version_name)
+                .unwrap_or_default(),
         })
     }
 
@@ -1047,6 +1089,12 @@ impl Host for SupervisorHost {
     fn installed(&self, package: &str) {
         if let Some(s) = self.supervisor.upgrade() {
             s.package_installed(package);
+        }
+    }
+
+    fn data_deleted(&self, package: &str) {
+        if let Some(s) = self.supervisor.upgrade() {
+            crate::pkg::forget_kept_data(&s, package);
         }
     }
 

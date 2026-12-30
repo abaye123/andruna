@@ -14,12 +14,12 @@
 //! [`KEEP_ENDED`].
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use andruna_ipc::{ErrorCode, InstallProgress, InstallStage, Response, proto::MAX_WAIT_MS};
 use andruna_pkg::progress::{CancelFlag, InstallObserver, Progress, Step};
+use andruna_pkg::store::InstallPart;
 
 use crate::activity::Activity;
 use crate::{info, warn};
@@ -50,7 +50,7 @@ pub struct Work {
     pub store: Arc<andruna_pkg::store::Store>,
     pub supervisor: Arc<crate::supervisor::Supervisor>,
     pub activity: Arc<Activity>,
-    pub paths: Vec<PathBuf>,
+    pub part: InstallPart,
 }
 
 fn stage(s: Step) -> InstallStage {
@@ -70,6 +70,7 @@ struct Observer<'a> {
     installs: &'a Installs,
     id: u64,
     cancel: Arc<CancelFlag>,
+    supervisor: &'a crate::supervisor::Supervisor,
 }
 
 impl InstallObserver for Observer<'_> {
@@ -87,6 +88,10 @@ impl InstallObserver for Observer<'_> {
 
     fn cancelled(&self) -> bool {
         self.cancel.is_set()
+    }
+
+    fn data_deleted(&self, package: &str) {
+        crate::pkg::forget_kept_data(self.supervisor, package);
     }
 }
 
@@ -159,10 +164,11 @@ impl Installs {
                     installs: &installs,
                     id,
                     cancel,
+                    supervisor: &work.supervisor,
                 };
                 let running = |p: &str| work.supervisor.is_running(p);
                 let resp =
-                    crate::pkg::install_observed(&work.store, &work.paths, &running, &observer);
+                    crate::pkg::install_observed(&work.store, &work.part, &running, &observer);
                 // Before the client hears of it: it may start the app.
                 if let Response::Installed(o) = &resp {
                     work.supervisor.package_installed(&o.package);

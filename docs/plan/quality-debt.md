@@ -2696,12 +2696,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   and one it takes itself once. Android asks the app first. Proper: the
   decision before the request, for example with the request itself held
   back. (crates/andruna-webview/src/ui.rs, `navigation_starting`)
-- **Windows' own proxy is not asked what it may reach** - an app for which
-  only a network adapter was chosen goes through the proxy of Windows
-  (`Upstream::Direct { windows_proxy }`) without a look at the target. If
-  that proxy runs on this PC, the app may reach services of this PC through
-  it. From reading the code, not tried. Proper: the check that an app's own
-  proxy has (`Target::allowed`). (crates/andruna-sysd/src/app_proxy.rs)
+- **A proxy of Windows on this PC is not asked what it may reach** - an app
+  without network choices of its own talks to such a proxy itself, over a
+  connection that sysd makes and does not read (ADR 0148). A proxy that
+  connects to `localhost` leads the app to services of this PC, and to the
+  home network without the permission of ADR 0247. From reading the code,
+  not tried; an app with a chosen adapter is checked. Proper: sysd reads
+  these requests too, as for an app's own proxy (`pass_on`), after measuring
+  what that costs. (crates/andruna-sysd/src/proxy.rs, `connect_for`)
 - **A new window's page right after a refused one** - without multiple
   windows a `window.open` loads in the same view at once, and WebView2
   drops it when a navigation refused for `shouldOverrideUrlLoading` has not
@@ -2830,11 +2832,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Google services
 
-- **Kept data of a newer version** - an app that was removed with its data
-  kept can be installed again in an older version, which may then crash on
-  data it cannot read (issue 218). Android refuses that. Proper: the store
-  remembers the version and signer of kept data and refuses, with a way to
-  delete the data. (crates/andruna-pkg store.rs)
+- **Kept data of a newer version, several apps** - an app that installs
+  several apps in one session is refused when one of them is older than its
+  kept data (ADR 0292); for one app the user is asked. Proper: the question
+  names the apps whose data goes. (crates/andruna-sysd app_installs.rs)
 - **Kept data of another build** - when the user uninstalls Google's own
   services and keeps their data, microG is installed over that data, as at
   every start of sysd. Android refuses an install over kept data of another

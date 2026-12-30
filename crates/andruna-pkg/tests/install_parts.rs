@@ -70,6 +70,7 @@ impl Env {
             package: Some(APP.into()),
             inherit: true,
             remove: remove.iter().map(|s| s.to_string()).collect(),
+            delete_data_of: None,
         }
     }
 

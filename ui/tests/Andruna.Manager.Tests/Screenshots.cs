@@ -64,6 +64,9 @@ public class Screenshots
 
         // An app that asks for 40 permissions: only the list in the install dialog scrolls.
         var bigApk = Path.Combine(work, "travel.apk");
+        // An older version than the data the user kept (ADR 0292).
+        var olderApk = Path.Combine(work, "older.apk");
+        File.WriteAllBytes(olderApk, [0x50, 0x4B, 5, 6, .. new byte[18]]);
         File.WriteAllBytes(bigApk, [0x50, 0x4B, 5, 6, .. new byte[18]]);
         var travelIcon = WriteIcon(Path.Combine(icons, "travel.png"), 0x283593);
         var manyPermissions = Permissions.Known.Keys.Select(k => "android.permission." + k)
@@ -149,6 +152,10 @@ public class Screenshots
                 "3f9a1c0e5b7d2a4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5", 3,
                 ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.POST_NOTIFICATIONS", "android.permission.ACCESS_NETWORK_STATE", "org.example.transit.permission.C2D_MESSAGE"],
                 [], string.Empty, 0, transitIcon, ["org.example.transit"])), id),
+            SysdWire.Kind.InspectPackage when req.Paths is [var p] && p == olderApk => TestWire.Encode(new SysdResponse.Details(new PackageDetails(
+                "org.example.transit", 412, "5.0.3", req.Locale?.StartsWith("he", StringComparison.Ordinal) == true ? "תחבורה ציבורית" : "Transit", 26, 35,
+                "3f9a1c0e5b7d2a4c6e8f0a1b2c3d4e5f60718293a4b5c6d7e8f9a0b1c2d3e4f5", 3,
+                ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION"], [], string.Empty, 0, transitIcon, null, 530, "5.3.0")), id),
             SysdWire.Kind.InspectPackage when req.Paths is [var p] && p == googleApk => TestWire.Encode(new SysdResponse.Details(new PackageDetails(
                 "com.google.android.gms", 254_100_000, "25.41.00", "Google Play services", 26, 35,
                 "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83", 3,
@@ -195,6 +202,7 @@ public class Screenshots
                              ("app", ["--app", "com.example.notes"]),
                              ("install", ["--install", apk]),
                              ("install-many", ["--install", bigApk]),
+                             ("install-older", ["--install", olderApk]),
                              ("install-google", ["--install", googleApk]),
                              ("diagnostics", ["--diagnostics", "com.example.notes"]),
                              ("settings", ["--page", "settings"]),
@@ -317,6 +325,9 @@ public class Screenshots
                              ("install-request", new DialogBody.Install(
                                  "org.example.transit", language == "hebrew" ? "תחבורה" : "Transit", transitIcon, "3.2", 32, string.Empty, 0,
                                  ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.POST_NOTIFICATIONS"], [])),
+                             ("older-request", new DialogBody.Install(
+                                 "org.example.transit", language == "hebrew" ? "תחבורה" : "Transit", transitIcon, "3.2", 32, string.Empty, 0,
+                                 ["android.permission.INTERNET"], [], 40, "4.0")),
                              ("update-request", new DialogBody.Install(
                                  "org.example.transit", language == "hebrew" ? "תחבורה" : "Transit", transitIcon, "3.3", 33, "3.2", 32,
                                  ["android.permission.INTERNET", "android.permission.ACCESS_FINE_LOCATION", "android.permission.CAMERA"], ["android.permission.CAMERA"])),

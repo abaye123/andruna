@@ -972,6 +972,15 @@
   <data name="GetAppsFailDisk" xml:space="preserve">
     <value>לא ניתן היה לשמור את הקובץ בכונן.</value>
   </data>
+  <data name="InstallNewerDataTitle" xml:space="preserve">
+    <value>הנתונים ששמרתם שייכים לגרסה חדשה יותר</value>
+  </data>
+  <data name="InstallNewerDataMessage" xml:space="preserve">
+    <value>כשהסרתם את האפליקציה שמרתם את הנתונים שלה, והם של גרסה &#x2068;{0}&#x2069;. הגרסה שאתם מתקינים, &#x2068;{1}&#x2069;, ישנה יותר, ועלולה לקרוס עם הנתונים האלה. כדי להתקין אותה צריך למחוק את הנתונים השמורים: החשבונות, ההגדרות והקבצים של האפליקציה. אי אפשר לבטל את המחיקה. כדי לשמור על הנתונים, בטלו והתקינו את גרסה &#x2068;{0}&#x2069; או גרסה חדשה יותר.</value>
+  </data>
+  <data name="InstallActionDeleteData" xml:space="preserve">
+    <value>מחיקת הנתונים והתקנה</value>
+  </data>
   <data name="InstallNotExpected" xml:space="preserve">
     <value>הקובץ שהורד אינו חתום בידי מפתחי האפליקציה. &#x2066;Andruna&#x2069; לא התקינה אותו.</value>
   </data>
@@ -1523,6 +1532,9 @@
   </data>
   <data name="SysdErrorDuplicatePermission" xml:space="preserve">
     <value>אפליקציה אחרת במחשב, של מפתח אחר, כבר מגדירה הרשאה שהאפליקציה הזו מגדירה. הסירו קודם את האפליקציה האחרת, או הורידו את שתיהן מאותו מקור.</value>
+  </data>
+  <data name="SysdErrorKeptDataNewer" xml:space="preserve">
+    <value>הנתונים ששמרתם כשהסרתם את האפליקציה הם של גרסה חדשה יותר מזו. פתחו שוב את הקובץ כדי למחוק את הנתונים ולהתקין, או התקינו גרסה חדשה יותר.</value>
   </data>
   <data name="SysdErrorPermissionDowngrade" xml:space="preserve">
     <value>הגרסה הזו נבנתה עבור גרסת אנדרואיד שלא שאלה על הרשאות, ולכן הייתה מקבלת את כולן בלי לשאול אתכם. כדי להשתמש בה בכל זאת, הסירו קודם את האפליקציה; הנתונים שלה יימחקו.</value>

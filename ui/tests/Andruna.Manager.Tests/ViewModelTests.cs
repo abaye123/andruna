@@ -171,6 +171,9 @@ public class ServiceConnectionTests
         public Task<SysdResult<ulong>> BeginInstallAsync(IReadOnlyList<string> paths, CancellationToken ct = default) =>
             (current() ?? Nothing).BeginInstallAsync(paths, ct);
 
+        public Task<SysdResult<ulong>> BeginInstallDeletingDataAsync(IReadOnlyList<string> paths, ulong dataVersionCode, CancellationToken ct = default) =>
+            (current() ?? Nothing).BeginInstallDeletingDataAsync(paths, dataVersionCode, ct);
+
         public Task<SysdResult<SysdResponse>> WaitInstallAsync(ulong install, uint after, uint timeoutMs, CancellationToken ct = default) =>
             (current() ?? Nothing).WaitInstallAsync(install, after, timeoutMs, ct);
 
