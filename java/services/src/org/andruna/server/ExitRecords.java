@@ -242,6 +242,20 @@ public final class ExitRecords {
         }
     }
 
+    /**
+     * The user opened the app of {@code pid} before it was ended because
+     * nobody needed it: it goes on, and its end will have another reason.
+     */
+    void spared(int pid) {
+        synchronized (this) {
+            Proc p = running(pid);
+            if (p != null && p.kill != null && (p.kill.reason == REASON_OTHER
+                    || p.kill.subReason == SUBREASON_REMOVE_TASK)) {
+                p.kill = null;
+            }
+        }
+    }
+
     private Proc running(int pid) {
         for (Proc p : mProcs.values()) {
             if (p.pid == pid && p.ended == 0) {

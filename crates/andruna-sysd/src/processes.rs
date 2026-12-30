@@ -420,6 +420,14 @@ impl<H: Hosted> Processes<H> {
         self.host(&run.key).filter(|h| h.pid() == run.pid)
     }
 
+    /// The process of `run` when it may be ended: not because nobody needs
+    /// it (`unused`) once a start took it for its window
+    /// ([`Self::set_background`]), which whoever says so does not know yet.
+    pub fn host_to_end(&self, run: &Run, unused: bool) -> Option<Arc<H>> {
+        self.host_of_run(run)
+            .filter(|h| !unused || self.is_background(h.pid()))
+    }
+
     /// Whether `run` is known to be over: it ended, or another run of the
     /// process took its place. What is said of it then is for nobody. Not so
     /// for one that is not known, nor while a run of the process starts:
@@ -639,6 +647,19 @@ mod tests {
         assert_eq!((left.successor, left.siblings), (None, false));
         assert!(!p.is_running("a.b"));
         assert!(!p.is_closing(1) && !p.is_background(1));
+    }
+
+    #[test]
+    fn a_process_a_start_took_is_not_ended_as_unused() {
+        let mut p = Processes::<Fake>::default();
+        p.add(host("a.b", "a.b", 1, 1), true);
+        let run = |pid| Run::new("a.b", "a.b", pid);
+        assert!(p.host_to_end(&run(1), true).is_some());
+        p.set_background(1, false);
+        assert!(p.host_to_end(&run(1), true).is_none());
+        // Low memory, or a package that changed: it ends all the same.
+        assert!(p.host_to_end(&run(1), false).is_some());
+        assert!(p.host_to_end(&run(2), false).is_none());
     }
 
     #[test]

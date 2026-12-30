@@ -393,6 +393,12 @@
   <data name="SwipeBackRight" xml:space="preserve">
     <value>Swipe right</value>
   </data>
+  <data name="SettingsCloseEndsAppTitle" xml:space="preserve">
+    <value>Closing a window with X ends the app</value>
+  </data>
+  <data name="SettingsCloseEndsAppDescription" xml:space="preserve">
+    <value>When the app's last window is closed. Off: the app is kept for up to ten minutes, so that it opens faster. An app that still plays, navigates, downloads or does other work goes on, and Andruna shows it with a Stop button. Alarms and messages can still start the app</value>
+  </data>
   <data name="SettingsAlarmsHeader" xml:space="preserve">
     <value>Alarms</value>
   </data>

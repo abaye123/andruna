@@ -341,7 +341,82 @@ public final class ProcessRankingTest {
         same(r.update(m, 2), List.of(), "told once");
     }
 
+    /** The processes of an app the user closed end once nobody needs them (ADR 0291). */
+    private static void closed() {
+        ProcessRanking r = new ProcessRanking();
+        Map<Integer, ProcessRanking.Facts> m = new HashMap<>();
+        same(r.update(m, 0), List.of(), "no process");
+        // Its window still closes; 2 plays, 3 works, 4 is bound to by 2,
+        // 5 is its app's cached one and 6 is another app's.
+        m.put(1, facts(f -> {
+            f.app = 1;
+            f.closed = true;
+            f.window = true;
+            f.activities = ProcessRanking.LAST_ACTIVITY;
+        }));
+        m.put(2, facts(f -> {
+            f.app = 2;
+            f.closed = true;
+            f.foregroundService = true;
+        }));
+        m.put(3, facts(f -> {
+            f.app = 3;
+            f.closed = true;
+            f.working = true;
+        }));
+        m.put(4, facts(f -> {
+            f.app = 2;
+            f.main = false;
+            f.closed = true;
+            f.clients.add(new ProcessRanking.Client(2, false));
+        }));
+        m.put(5, facts(f -> {
+            f.app = 1;
+            f.main = false;
+            f.closed = true;
+        }));
+        m.put(6, facts(f -> f.app = 6));
+        same(r.update(m, 1), List.of("5 CLOSED"), "only the one nobody needs");
+        m.remove(5);
+        m.put(1, facts(f -> {
+            f.app = 1;
+            f.closed = true;
+        }));
+        same(r.update(m, 2), List.of("1 CLOSED"), "its activities are gone");
+        same(r.update(m, 3), List.of(), "told once");
+        m.remove(1);
+        m.put(3, facts(f -> {
+            f.app = 3;
+            f.closed = true;
+        }));
+        same(r.update(m, 4), List.of("3 CLOSED"), "it did its work");
+        // Opened again before it ended, and closed again.
+        m.put(3, facts(f -> {
+            f.app = 3;
+            f.window = true;
+            f.activities = ProcessRanking.TOP;
+        }));
+        same(r.update(m, 5), List.of(), "opened again");
+        m.put(3, facts(f -> {
+            f.app = 3;
+            f.closed = true;
+        }));
+        same(r.update(m, 6), List.of("3 CLOSED"), "closed again");
+        m.remove(3);
+        m.put(2, facts(f -> {
+            f.app = 2;
+            f.closed = true;
+        }));
+        same(new java.util.TreeSet<>(r.update(m, 7).stream().map(String::valueOf).toList()),
+                List.of("2 CLOSED", "4 CLOSED"), "the player stopped");
+        m.remove(2);
+        m.remove(4);
+        same(r.update(m, 8), List.of(), "the other app is kept");
+        same(r.update(m, 1 + ProcessRanking.MAX_CACHED_MS), List.of("6 TOO_OLD"), "as before");
+    }
+
     public static void main(String[] args) {
+        closed();
         over();
         states();
         limits();

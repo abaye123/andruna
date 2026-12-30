@@ -46,7 +46,9 @@
 //! window-state <run> <focused|visible|minimized>
 //!                                                     how Windows shows the task window (ADR 0187)
 //! window-input <run>                                  the background driver gives the task window input
-//! close-request <run>                                 the user closed the task window (ADR 0187)
+//! close-request <run> <keep|end>                      the user closed the task window (ADR 0187);
+//!                                                     `end`: an app without another one ends once
+//!                                                     nobody needs it (ADR 0291)
 //! start-activity <package> <activity|-> user <asked>  the user opened the running package (its start
 //!                                                     screen, or that activity; ADR 0187), after
 //!                                                     the stop number `asked`
@@ -1383,10 +1385,14 @@ pub fn package_links_line(package: &str, links: &crate::site_links::Verified) ->
 pub const BACKGROUND_REASONS: [&str; 4] = ["broadcast", "service", "job", "provider"];
 
 /// Why the system server may end a process (`kill-process`): nobody needs
-/// it and it is one too many or was not used for long, the PC is short of
-/// memory, or its package was enabled or disabled, in whole or in part,
+/// it and it is one too many or was not used for long, the user closed its
+/// app and wants closed apps ended (ADR 0291), the PC is short of memory, or its package was enabled or disabled, in whole or in part,
 /// without `DONT_KILL_APP`.
-pub const KILL_REASONS: [&str; 3] = ["idle", "memory", "package-changed"];
+pub const KILL_REASONS: [&str; 4] = ["idle", "closed", "memory", "package-changed"];
+
+/// Those of [`KILL_REASONS`] that say nobody needs the process: not true any
+/// more of one that sysd gave a window meanwhile.
+pub const UNUSED_REASONS: [&str; 2] = ["idle", "closed"];
 
 /// The control line announcing a launch. A background launch (a process
 /// for a broadcast, a service, a job or a content provider) has no activity
@@ -1533,9 +1539,11 @@ pub fn task_windows_line(package: &str, several: bool) -> String {
     format!("task-windows {package} {how}\n")
 }
 
-/// The control line saying the user closed the task window `run`.
-pub fn close_request_line(run: &WindowRun) -> String {
-    format!("close-request {}\n", run.words())
+/// The control line saying the user closed the task window `run`; `ends`:
+/// closed apps end (ADR 0291).
+pub fn close_request_line(run: &WindowRun, ends: bool) -> String {
+    let then = if ends { "end" } else { "keep" };
+    format!("close-request {} {then}\n", run.words())
 }
 
 /// The control line saying the user opened `package` while it runs: its
@@ -1739,18 +1747,14 @@ pub enum ProcessRequest {
     },
     Kill {
         run: Run,
+        /// Nobody needs it ([`UNUSED_REASONS`]).
+        unused: bool,
     },
     /// Nobody needs the process now (`cached`), or somebody does.
-    State {
-        run: Run,
-        cached: bool,
-    },
+    State { run: Run, cached: bool },
     /// What the process may use now of the camera, the microphone and the
     /// location (ADR 0248).
-    Uses {
-        run: Run,
-        uses: Uses,
-    },
+    Uses { run: Run, uses: Uses },
     /// The launch `seq` was refused (`failed`). `attached`: its process
     /// serves the system server already and goes on; else it has nothing to
     /// do.
@@ -2452,7 +2456,10 @@ impl SystemServer {
                     pid = run.pid,
                     reason = reason
                 );
-                self.process_request(ProcessRequest::Kill { run });
+                self.process_request(ProcessRequest::Kill {
+                    unused: UNUSED_REASONS.contains(&reason.as_str()),
+                    run,
+                });
                 return;
             }
             Reply::ProcessState { run, cached, state } => {
@@ -2744,9 +2751,10 @@ impl SystemServer {
     }
 
     /// The user closed the task window of `run`: its activities are to be
-    /// destroyed; answered with `task-empty`.
-    pub fn close_request(&self, run: &WindowRun) -> io::Result<()> {
-        self.send(&close_request_line(run))
+    /// destroyed; answered with `task-empty`. `ends`: when it was the app's
+    /// last one, the app ends once nobody needs it (ADR 0291).
+    pub fn close_request(&self, run: &WindowRun, ends: bool) -> io::Result<()> {
+        self.send(&close_request_line(run, ends))
     }
 
     /// The user opened `package`, which runs: its start screen, or
@@ -3648,6 +3656,7 @@ mod tests {
         );
         assert!(parse_reply("@andruna kill-process a.b a.b 7 package-changed").is_some());
         assert!(parse_reply("@andruna kill-process a.b a.b 7 memory").is_some());
+        assert!(parse_reply("@andruna kill-process a.b a.b 7 closed").is_some());
         assert_eq!(
             parse_reply(
                 "@andruna while-in-use org.example.app org.example.app 7 camera,microphone"
@@ -4016,8 +4025,12 @@ mod tests {
             "window-state com.example.app com.example.app 0 minimized\n"
         );
         assert_eq!(
-            close_request_line(&win("com.example.app", 42)),
-            "close-request com.example.app com.example.app 42\n"
+            close_request_line(&win("com.example.app", 42), false),
+            "close-request com.example.app com.example.app 42 keep\n"
+        );
+        assert_eq!(
+            close_request_line(&win("com.example.app", 42), true),
+            "close-request com.example.app com.example.app 42 end\n"
         );
         assert_eq!(
             window_closed_line(&win("com.example.app", 42)),
