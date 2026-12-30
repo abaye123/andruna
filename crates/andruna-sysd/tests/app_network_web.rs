@@ -53,8 +53,7 @@ fn the_browser_of_a_page_ends_when_all_goes_through_the_proxy() {
         WEB,
         &Chosen {
             mode: ProxyMode::Own,
-            kind: ProxyKind::Http,
-            all: true,
+            kind: Some((ProxyKind::Http, true)),
             host: "127.0.0.1",
             port,
             user: "me",

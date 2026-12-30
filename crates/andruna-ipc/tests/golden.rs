@@ -774,8 +774,7 @@ fn golden_network_payloads() {
         port: 3128,
         user: "me".into(),
         password: password.map(Into::into),
-        kind,
-        all: kind == ProxyKind::Socks5,
+        kind: Some((kind, kind == ProxyKind::Socks5)),
     };
     let requests = [
         (
@@ -863,11 +862,17 @@ fn golden_network_payloads() {
         expected.push_str(&format!("{name} {id} {}\n", hex(&resp.encode(id))));
         assert_eq!(Response::decode(&resp.encode(id)), Ok((id, resp)));
     }
-    // From before there was a kind: an HTTP proxy.
+    // From before there was a kind: nothing is said of it, and what sysd
+    // answers is an HTTP proxy.
     let (_, id, now) = &requests[1];
     let mut before = now.encode(*id);
     before.truncate(before.len() - 2);
-    assert_eq!(Request::decode(&before), Ok((*id, now.clone())));
+    let (_, old) = Request::decode(&before).unwrap();
+    assert!(
+        matches!(&old, Request::SetAppProxy { kind: None, .. }),
+        "{old:?}"
+    );
+    assert_eq!(old.encode(*id), before);
     let now = Response::AppNetwork(state(ProxyMode::Own));
     let mut before = now.encode(60);
     before.truncate(before.len() - 2);

@@ -19,7 +19,8 @@ without a filter that needs an administrator.
 - **SOCKS5 is a second kind of proxy** (RFC 1928, a user and password by
   RFC 1929), at the same `127.83.0.1:3128`: for the app it is an HTTP proxy
   still, and sysd translates. The proxy gets names, never Windows' resolver.
-  A choice saved without a kind is an HTTP proxy.
+  A choice saved without a kind is an HTTP proxy; a manager that does not
+  send the kind and the switch leaves both as they were.
 - **A switch, "all connections through the proxy"**, off by default, is part
   of the app's own proxy. It holds for a process's whole life: when it
   changes, the app is closed, so no connection, page or program from before
@@ -44,7 +45,17 @@ without a filter that needs an administrator.
   ever, the home network by ADR 0247's permission, except ports 53 and 853,
   as a router's name server is a way out. An address that is not known to be
   at home goes to the proxy. Android's HTTP classes give home addresses to
-  the proxy, as on Android.
+  the proxy, as on Android, which gets them with that permission only.
+- **Where the proxy may be asked to lead.** With the switch off too, and with
+  either kind, sysd reads every request for the proxy: it refuses this PC
+  (its addresses, `localhost`, its own name), 198.18.0.0/15, and without the
+  home network permission home addresses and `.local` names. Else a proxy on
+  this PC would be a way around ADR 0247. So a connection to an HTTP proxy
+  carries one plain request, and only `http://` addresses and `CONNECT` are
+  passed on. No use is known that this breaks: a proxy for debugging is asked
+  for the server, not for itself. What ends is an app's own login by NTLM for
+  plain requests, which needs a kept connection. A public name that leads to a private
+  address is resolved by the proxy, which alone can refuse it.
 - **WebView** gets the proxy, no name resolution but this PC's, no QUIC, and
   WebRTC over proxied connections only.
 - **Programs the app starts** cannot ask sysd: their connections beyond the
@@ -68,6 +79,9 @@ It is no boundary against the app and gives no anonymity; the page says so.
 ## Consequences
 
 - Many calls and some games do not work with the switch on.
+- Many HTTP proxies allow `CONNECT` to port 443 only. With the switch on, what
+  an app connects to other ports, plain HTTP over its own sockets included,
+  then fails. SOCKS5 proxies usually have no such rule.
 - `getsockname` gives a loopback address; an app that reads an answer to a
   lookup as the host's real address gets one that means nothing elsewhere.
 - Rejected: SOCKS5 UDP ASSOCIATE (few proxies have it; HTTP has none), and

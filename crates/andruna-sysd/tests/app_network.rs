@@ -189,8 +189,7 @@ fn an_app_has_the_proxy_and_the_adapter_the_user_chose() {
             package,
             &Chosen {
                 mode: ProxyMode::Own,
-                kind: ProxyKind::Http,
-                all: false,
+                kind: Some((ProxyKind::Http, false)),
                 host: "127.0.0.1",
                 port,
                 user: "me",
@@ -311,8 +310,7 @@ fn an_app_has_the_proxy_and_the_adapter_the_user_chose() {
     n.set_adapter(APP, None, false).unwrap();
     let mut c = Chosen {
         mode: ProxyMode::Own,
-        kind: ProxyKind::Http,
-        all: true,
+        kind: Some((ProxyKind::Http, true)),
         host: "127.0.0.1",
         port,
         user: "me",
@@ -320,7 +318,7 @@ fn an_app_has_the_proxy_and_the_adapter_the_user_chose() {
     };
     for all in [true, false] {
         let pid = sup.host_pid(APP).unwrap();
-        c.all = all;
+        c.kind = Some((ProxyKind::Http, all));
         sup.set_app_proxy(APP, &c).unwrap();
         sup.wait_exit(APP, pid, Duration::from_secs(15));
         heads.lock().unwrap().clear();

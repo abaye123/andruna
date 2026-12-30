@@ -192,8 +192,9 @@ pub enum Password {
 #[derive(Clone)]
 pub struct Chosen<'a> {
     pub mode: ProxyMode,
-    pub kind: ProxyKind,
-    pub all: bool,
+    /// Its kind and whether all connections go through it; `None`: as chosen
+    /// before, from a manager that does not know of them.
+    pub kind: Option<(ProxyKind, bool)>,
     pub host: &'a str,
     pub port: u16,
     pub user: &'a str,
@@ -205,8 +206,7 @@ impl Chosen<'_> {
     pub fn plain(mode: ProxyMode) -> Self {
         Chosen {
             mode,
-            kind: ProxyKind::Http,
-            all: false,
+            kind: None,
             host: "",
             port: 0,
             user: "",
@@ -334,7 +334,6 @@ impl AppNetworks {
         let &Chosen {
             mode,
             kind,
-            all,
             host,
             port,
             user,
@@ -350,10 +349,14 @@ impl AppNetworks {
                     if !valid_host(host) || port == 0 {
                         return Err(bad("the proxy needs a host and a port"));
                     }
-                    let kind = match kind {
-                        ProxyKind::Http => Kind::Http,
-                        ProxyKind::Socks5 => Kind::Socks5,
-                        ProxyKind::Other(_) => return Err(bad("not a kind of proxy")),
+                    let (kind, all) = match (kind, &k.proxy) {
+                        (Some((ProxyKind::Http, all)), _) => (Kind::Http, all),
+                        (Some((ProxyKind::Socks5, all)), _) => (Kind::Socks5, all),
+                        (Some((ProxyKind::Other(_), _)), _) => {
+                            return Err(bad("not a kind of proxy"));
+                        }
+                        (None, KeptProxy::Own { kind, all, .. }) => (*kind, *all),
+                        (None, _) => (Kind::Http, false),
                     };
                     let socks = kind == Kind::Socks5;
                     let clean = |s: &str| clean(s) && (!socks || s.len() <= MAX_SOCKS_CREDENTIAL);
@@ -668,7 +671,6 @@ pub fn handle(ctx: &Context, req: Request, peer_pid: Option<u32>) -> Response {
             user,
             password,
             kind,
-            all,
             ..
         } => {
             let password = match password {
@@ -678,7 +680,6 @@ pub fn handle(ctx: &Context, req: Request, peer_pid: Option<u32>) -> Response {
             let chosen = Chosen {
                 mode,
                 kind,
-                all,
                 host: &host,
                 port,
                 user: &user,
@@ -745,8 +746,7 @@ mod tests {
     fn proxy<'a>(host: &'a str, user: &'a str, password: Password) -> Chosen<'a> {
         Chosen {
             mode: ProxyMode::Own,
-            kind: ProxyKind::Http,
-            all: false,
+            kind: Some((ProxyKind::Http, false)),
             host,
             port: 3128,
             user,
@@ -811,7 +811,7 @@ mod tests {
         n.set_proxy("c.d", &Chosen::plain(NONE)).unwrap();
         assert!(!n.through("c.d"));
         let mut c = proxy("proxy.example", "a:b", Password::Set("s3cret".into()));
-        c.kind = ProxyKind::Socks5;
+        c.kind = Some((ProxyKind::Socks5, false));
         n.set_proxy("a.b", &c).unwrap();
         let again = AppNetworks::new(d.0.clone());
         let Proxy::Own(o) = again.proxy("a.b") else {
@@ -822,7 +822,7 @@ mod tests {
         let s = again.describe("a.b", &[]);
         assert_eq!((s.kind, s.all), (ProxyKind::Socks5, false));
         // The switch keeps the password and is kept.
-        (c.all, c.password) = (true, Password::Keep);
+        (c.kind, c.password) = (Some((ProxyKind::Socks5, true)), Password::Keep);
         again.set_proxy("a.b", &c).unwrap();
         let n = AppNetworks::new(d.0.clone());
         let Proxy::Own(o) = n.proxy("a.b") else {
@@ -830,6 +830,27 @@ mod tests {
         };
         assert!(o.all && o.login.is_some_and(|l| l.1 == "s3cret"));
         assert!(n.through("a.b") && n.describe("a.b", &[]).all && !n.through("e.f"));
+        // A manager that does not know of them leaves both as they are, with
+        // the password; for an app without a proxy it means what it did.
+        c.kind = None;
+        n.set_proxy("a.b", &c).unwrap();
+        let kept = |n: &AppNetworks, p: &str| match n.proxy(p) {
+            Proxy::Own(o) => (o.kind, o.all, o.login.map(|l| l.1)),
+            p => panic!("{p:?}"),
+        };
+        let was = (Kind::Socks5, true, Some("s3cret".to_string()));
+        assert_eq!(kept(&n, "a.b"), was);
+        (c.host, c.user) = ("other.example", "me");
+        n.set_proxy("a.b", &c).unwrap();
+        let there = (Kind::Socks5, true, Some(String::new()));
+        assert_eq!(kept(&n, "a.b"), there);
+        n.set_proxy("e.f", &c).unwrap();
+        assert_eq!(kept(&n, "e.f"), (Kind::Http, false, Some(String::new())));
+        // What cannot be read does not open by this.
+        std::fs::write(d.0.join("g.h.json"), "{").unwrap();
+        let n = AppNetworks::new(d.0.clone());
+        n.set_proxy("g.h", &c).unwrap();
+        assert!(n.through("g.h"));
     }
 
     #[test]
@@ -852,7 +873,7 @@ mod tests {
         // The same address, asked another way, is another proxy.
         own(&n, "a.b", "me", Password::Set("s3cret".into())).unwrap();
         let mut socks = proxy("proxy.example", "me", Password::Keep);
-        socks.kind = ProxyKind::Socks5;
+        socks.kind = Some((ProxyKind::Socks5, false));
         n.set_proxy("a.b", &socks).unwrap();
         assert_eq!(login(&n).as_deref(), Some(""));
         // Another app's file does not decrypt.
@@ -912,7 +933,7 @@ mod tests {
             (ProxyKind::Socks5, long.as_str()),
         ] {
             let mut c = proxy("a", user, Password::Keep);
-            c.kind = kind;
+            c.kind = Some((kind, false));
             assert!(n.set_proxy("c.d", &c).is_err(), "{kind:?}");
         }
         assert_eq!(n.proxy("c.d"), Proxy::Windows);

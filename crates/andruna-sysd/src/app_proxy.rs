@@ -6,7 +6,9 @@
 //! end of it. What is behind it is the user's choice at that moment:
 //!
 //! - [`Upstream::Proxy`]: sysd connects to the user's proxy. With a login it
-//!   puts `Proxy-Authorization` into the request; the app never has it. When
+//!   puts `Proxy-Authorization` into the request; the app never has it. Every
+//!   request is looked at: none leads to this PC, nor to the local network
+//!   without the permission, as far as the host it names says. When
 //!   that is a SOCKS5 proxy, sysd is the HTTP proxy the app talks to and has
 //!   the other one connect ([`tunnel`]), by the host's name (ADR 0289).
 //! - [`Upstream::Direct`]: sysd is the proxy (`CONNECT`, and `http` requests
@@ -343,53 +345,22 @@ fn serve(
     way: &Way,
     bridged: bool,
 ) -> io::Result<()> {
-    let mut socks = None;
-    let auth = match (&way.upstream, upstream) {
-        (Upstream::Proxy(p), Some(up)) if p.kind == Kind::Socks5 => {
-            socks = Some((p, up));
-            None
-        }
-        (Upstream::Proxy(p), Some(up)) => match &p.login {
-            // Nothing to add: what the app says goes on as it is.
-            None => return relay(app, up),
-            Some((u, pw)) => Some((
-                up,
-                format!("Basic {}", base64(format!("{u}:{pw}").as_bytes())),
-            )),
-        },
-        _ => None,
-    };
     let Some((head, rest)) = read_head(&mut app)? else {
         return Ok(());
     };
     let Some(mut head) = Head::parse(&head) else {
         return refuse(&mut app, "400 Bad Request");
     };
-    if let Some((mut up, auth)) = auth {
-        if head.method == "TRACE" {
-            // It would send the login back to the app.
-            return refuse(&mut app, "405 Method Not Allowed");
-        }
-        head.close_after();
-        head.set("Proxy-Authorization", Some(&auth));
-        up.write_all(&head.bytes())?;
-        up.write_all(&rest)?;
-        return relay(app, up);
+    if let Upstream::Proxy(own) = &way.upstream {
+        let up = upstream.ok_or(io::ErrorKind::NotConnected)?;
+        return match own.kind {
+            Kind::Socks5 => through(app, up, own, way, (head, rest), bridged),
+            Kind::Http => pass_on(app, up, own, way, (head, rest), bridged),
+        };
     }
     let Some((host, port, path)) = head.target() else {
         return refuse(&mut app, "400 Bad Request");
     };
-    if let Some((own, up)) = socks {
-        return through(
-            app,
-            up,
-            own,
-            way,
-            (head, rest),
-            (&host, port, path),
-            bridged,
-        );
-    }
     // Windows' proxy, for an app that only chose its adapter.
     let shown = if host.contains(':') {
         format!("[{host}]")
@@ -436,6 +407,31 @@ fn serve(
     relay(app, up)
 }
 
+/// Where the request `head` leads and its path, when the app may be led
+/// there; `None` when it was refused.
+fn led(
+    app: &mut TcpStream,
+    way: &Way,
+    head: &Head,
+    bridged: bool,
+) -> io::Result<Option<(tunnel::Target, Option<String>)>> {
+    let read = head
+        .target()
+        .and_then(|(host, port, path)| Some((tunnel::Target::new(&host, port)?, path)));
+    let Some((target, path)) = read else {
+        refuse(app, "400 Bad Request")?;
+        return Ok(None);
+    };
+    if target.allowed(way.local_network) {
+        return Ok(Some((target, path)));
+    }
+    info!("app_proxy_refused", reason = "not-allowed");
+    if !bridged {
+        refuse(app, "502 Bad Gateway")?;
+    }
+    Ok(None)
+}
+
 /// Answers the request `head` through the SOCKS5 proxy `own` at `up`.
 fn through(
     mut app: TcpStream,
@@ -443,18 +439,12 @@ fn through(
     own: &Own,
     way: &Way,
     (mut head, rest): (Head, Vec<u8>),
-    (host, port, path): (&str, u16, Option<String>),
     bridged: bool,
 ) -> io::Result<()> {
-    let Some(target) = tunnel::Target::new(host, port) else {
-        return refuse(&mut app, "400 Bad Request");
+    let Some((target, path)) = led(&mut app, way, &head, bridged)? else {
+        return Ok(());
     };
-    let opened = if target.allowed(way.local_network) {
-        tunnel::open(&up, own, &target)
-    } else {
-        Err(tunnel::Refusal::Refused(ECONNREFUSED))
-    };
-    if let Err(e) = opened {
+    if let Err(e) = tunnel::open(&up, own, &target) {
         info!("app_proxy_refused", reason = e.word());
         if bridged {
             return Ok(());
@@ -474,6 +464,124 @@ fn through(
     relay(app, up)
 }
 
+/// Passes the app's requests on to the HTTP proxy `own` at `up`, with the
+/// user's login when there is one. No request goes there unseen: a plain one
+/// ends the connection, and after a `CONNECT` or a change of protocol what
+/// the app sends goes on only once the proxy said yes.
+fn pass_on(
+    mut app: TcpStream,
+    mut up: TcpStream,
+    own: &Own,
+    way: &Way,
+    (mut head, mut rest): (Head, Vec<u8>),
+    bridged: bool,
+) -> io::Result<()> {
+    loop {
+        if led(&mut app, way, &head, bridged)?.is_none() {
+            return Ok(());
+        }
+        let login = match &own.login {
+            // It would send the login back to the app.
+            Some(_) if head.method == "TRACE" => {
+                return refuse(&mut app, "405 Method Not Allowed");
+            }
+            Some((u, p)) => Some(format!("Basic {}", base64(format!("{u}:{p}").as_bytes()))),
+            // The app may know one the user did not give.
+            None => head.get("Proxy-Authorization").map(str::to_string),
+        };
+        let tunnel = head.method == "CONNECT";
+        // Another protocol than WebSocket is only an offer, which a proxy
+        // need not pass on.
+        let other = |(n, v): &(String, String)| {
+            n.eq_ignore_ascii_case("Upgrade") && !v.eq_ignore_ascii_case("websocket")
+        };
+        if head.headers.iter().any(other) {
+            head.set("Upgrade", None);
+        }
+        let upgrade = !tunnel && head.get("Upgrade").is_some();
+        head.close_after();
+        head.set("Proxy-Authorization", login.as_deref());
+        up.write_all(&head.bytes())?;
+        if !tunnel && !upgrade {
+            up.write_all(&rest)?;
+            return relay(app, up);
+        }
+        let Some((answer, more)) = read_head_after(&mut up, Vec::new(), tunnel::ANSWER_TIME)?
+        else {
+            return Ok(());
+        };
+        let Some(status) = tunnel::status(&answer) else {
+            info!("app_proxy_refused", reason = "not-such-a-proxy");
+            if bridged {
+                return Ok(());
+            }
+            return refuse(&mut app, "502 Bad Gateway");
+        };
+        if (tunnel && (200..300).contains(&status)) || (upgrade && status == 101) {
+            app.write_all(&answer)?;
+            app.write_all(&more)?;
+            up.write_all(&rest)?;
+            return relay(app, up);
+        }
+        // Refused, for example until the app gives a login: its next request
+        // on this connection is looked at like the first.
+        let Some(left) = body_left(&answer, more.len()).filter(|_| tunnel) else {
+            return last_answer(app, up, answer, &more);
+        };
+        app.write_all(&answer)?;
+        app.write_all(&more)?;
+        up.set_read_timeout(Some(HEAD_TIME))?;
+        if io::copy(&mut (&up).take(left), &mut app)? != left {
+            return Ok(());
+        }
+        let Some((next, after)) = read_head_after(&mut app, rest, HEAD_TIME)? else {
+            return Ok(());
+        };
+        let Some(next) = Head::parse(&next) else {
+            return refuse(&mut app, "400 Bad Request");
+        };
+        (head, rest) = (next, after);
+    }
+}
+
+/// How much of the body of `answer` is still to come when `got` of it is
+/// here; `None` when only the end of the connection ends it.
+fn body_left(answer: &[u8], got: usize) -> Option<u64> {
+    let text = std::str::from_utf8(answer).ok()?;
+    let named = |name: &str| {
+        text.split("\r\n")
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(n, _)| n.trim().eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.trim())
+            .collect::<Vec<_>>()
+    };
+    let closes = |name| named(name).iter().any(|v| v.eq_ignore_ascii_case("close"));
+    if !named("Transfer-Encoding").is_empty() || closes("Connection") || closes("Proxy-Connection")
+    {
+        return None;
+    }
+    match named("Content-Length")[..] {
+        [n] => n.parse::<u64>().ok()?.checked_sub(got as u64),
+        _ => None,
+    }
+}
+
+/// Gives the app an answer after which nothing it says is passed on.
+fn last_answer(
+    mut app: TcpStream,
+    up: TcpStream,
+    mut answer: Vec<u8>,
+    more: &[u8],
+) -> io::Result<()> {
+    answer.truncate(answer.len() - 2);
+    answer.extend_from_slice(b"Connection: close\r\n\r\n");
+    app.write_all(&answer)?;
+    app.write_all(more)?;
+    up.shutdown(Shutdown::Write)?;
+    up.set_read_timeout(Some(HEAD_TIME))?;
+    io::copy(&mut &up, &mut app).map(drop)
+}
+
 fn refuse(app: &mut TcpStream, status: &str) -> io::Result<()> {
     app.write_all(
         format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
@@ -483,8 +591,16 @@ fn refuse(app: &mut TcpStream, status: &str) -> io::Result<()> {
 /// The request's head up to its empty line, and what came after it; `None`
 /// when the app closed without one.
 fn read_head(s: &mut TcpStream) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
-    let end = Instant::now() + HEAD_TIME;
-    let mut got = Vec::new();
+    read_head_after(s, Vec::new(), HEAD_TIME)
+}
+
+/// [`read_head`], when `got` of it was read before, within `time`.
+fn read_head_after(
+    s: &mut TcpStream,
+    mut got: Vec<u8>,
+    time: Duration,
+) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
+    let end = Instant::now() + time;
     let mut buf = [0u8; 8192];
     loop {
         if let Some(i) = got.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -1049,8 +1165,15 @@ mod tests {
         let (own, heads) = proxy("");
         let b = bridge(way(Upstream::Proxy(own))).unwrap();
         let s = TcpStream::connect(b.at).unwrap();
-        assert_eq!(talk(s, "GET / HTTP/1.1\r\n\r\nx"), "x");
-        assert_eq!(heads.recv().unwrap(), "GET / HTTP/1.1\r\n\r\n");
+        assert_eq!(talk(s, "GET http://a.example/ HTTP/1.1\r\n\r\nx"), "x");
+        assert_eq!(
+            heads.recv().unwrap(),
+            "GET http://a.example/ HTTP/1.1\r\nConnection: close\r\n\r\n"
+        );
+        // Where it may not lead it ends, without an answer a site could give.
+        let s = TcpStream::connect(b.at).unwrap();
+        assert_eq!(talk(s, "GET http://127.0.0.1/ HTTP/1.1\r\n\r\n"), "");
+        assert!(heads.try_recv().is_err());
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let SocketAddr::V4(here) = l.local_addr().unwrap() else {
             panic!()
@@ -1067,13 +1190,190 @@ mod tests {
         assert!(TcpStream::connect_timeout(&at.into(), Duration::from_millis(300)).is_err());
     }
 
+    /// The user gave no login: the app's own goes on, and nothing else.
     #[test]
-    fn a_proxy_without_a_login_gets_the_bytes_as_they_are() {
+    fn a_proxy_without_a_login_gets_the_app_s_own() {
         let (own, heads) = proxy("");
-        let info = open(std::process::id(), AF_INET, way(Upstream::Proxy(own))).unwrap();
-        let odd = "GET  odd\r\nX : y\r\n\r\n";
-        assert_eq!(talk(stream(&info), &format!("{odd}more")), "more");
-        assert_eq!(heads.recv().unwrap(), odd);
+        let get = |request: &str| {
+            let w = way(Upstream::Proxy(own.clone()));
+            talk(
+                stream(&open(std::process::id(), AF_INET, w).unwrap()),
+                request,
+            )
+        };
+        let request = "POST http://a.example/ HTTP/1.1\r\nProxy-Authorization: Basic app\r\n\
+                       Connection: keep-alive\r\nUpgrade: h2c\r\n\r\nmore";
+        assert_eq!(get(request), "more");
+        assert_eq!(
+            heads.recv().unwrap(),
+            "POST http://a.example/ HTTP/1.1\r\nConnection: close\r\n\
+             Proxy-Authorization: Basic app\r\n\r\n"
+        );
+        assert!(get("GET  odd\r\nX : y\r\n\r\n").starts_with("HTTP/1.1 400 "));
+        assert!(heads.try_recv().is_err());
+    }
+
+    /// A proxy on this PC would lead an app to this PC and the home network,
+    /// also one without a login and with the switch off.
+    #[test]
+    fn an_http_proxy_is_not_asked_for_this_pc_or_the_home_network() {
+        let (plain, heads) = proxy("HTTP/1.1 200 OK\r\n\r\n");
+        let mut with_login = plain.clone();
+        with_login.login = Some(("me".into(), "s3cret".into()));
+        let mut all = plain.clone();
+        all.all = true;
+        let pc = std::env::var("COMPUTERNAME").unwrap();
+        let ask = |own: &Own, local_network: bool, request: &str| {
+            let mut w = way(Upstream::Proxy(own.clone()));
+            w.local_network = local_network;
+            talk(
+                stream(&open(std::process::id(), AF_INET, w).unwrap()),
+                request,
+            )
+        };
+        for own in [&plain, &with_login, &all] {
+            for host in [
+                "127.0.0.1",
+                "localhost",
+                "[::1]",
+                "[::ffff:127.0.0.1]",
+                "127.1",
+                "10.255.255.1",
+                "tv.local",
+                "198.18.0.7",
+                &pc,
+            ] {
+                for request in [
+                    format!("CONNECT {host}:80 HTTP/1.1\r\n\r\n"),
+                    format!("GET http://{host}/ HTTP/1.1\r\nHost: a.example\r\n\r\n"),
+                ] {
+                    let a = ask(own, false, &request);
+                    assert!(
+                        a.starts_with("HTTP/1.1 502 ") || a.starts_with("HTTP/1.1 400 "),
+                        "{request}: {a}"
+                    );
+                }
+            }
+            assert!(heads.try_recv().is_err());
+            // The home network with its permission, and this PC not even so.
+            let home = "CONNECT 10.255.255.1:80 HTTP/1.1\r\n\r\n";
+            assert!(ask(own, true, home).starts_with("HTTP/1.1 200 "));
+            assert!(heads.recv().unwrap().starts_with("CONNECT 10.255.255.1:80"));
+            let here = "CONNECT 127.0.0.1:80 HTTP/1.1\r\n\r\n";
+            assert!(ask(own, true, here).starts_with("HTTP/1.1 502 "));
+            assert!(heads.try_recv().is_err());
+        }
+    }
+
+    /// A proxy that keeps its connections, as real ones do: tells of every
+    /// request it got on them, and answers a host by its name.
+    fn keeping_proxy() -> (Own, mpsc::Receiver<String>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let (mut s, tx) = (s.unwrap(), tx.clone());
+                std::thread::spawn(move || -> io::Result<()> {
+                    let mut rest = Vec::new();
+                    while let Some((head, after)) = read_head_after(&mut s, rest, HEAD_TIME)? {
+                        rest = after;
+                        let head = String::from_utf8(head).unwrap();
+                        tx.send(head.lines().next().unwrap().to_string()).unwrap();
+                        let known = head.contains("Basic app");
+                        s.write_all(match &head {
+                            h if h.contains("chunked.example") => {
+                                b"HTTP/1.1 403 No\r\nTransfer-Encoding: chunked\r\n\r\n\
+                                  2\r\nno\r\n0\r\n\r\n"
+                            }
+                            h if h.contains("upgrade.example") => {
+                                b"HTTP/1.1 101 Switching\r\nUpgrade: websocket\r\n\r\n"
+                            }
+                            h if h.starts_with("CONNECT") && !known => {
+                                b"HTTP/1.1 407 Who\r\nContent-Length: 4\r\n\r\nwho?".as_slice()
+                            }
+                            h if h.starts_with("CONNECT") => b"HTTP/1.1 200 Yes\r\n\r\n",
+                            _ => b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                        })?;
+                        if (known && head.starts_with("CONNECT"))
+                            || head.contains("upgrade.example")
+                        {
+                            s.write_all(&rest)?;
+                            io::copy(&mut s.try_clone()?, &mut s)?;
+                            return s.shutdown(Shutdown::Write);
+                        }
+                        if head.contains("Connection: close") {
+                            // What came after it is read, not answered.
+                            s.shutdown(Shutdown::Write)?;
+                            return io::copy(&mut s, &mut io::sink()).map(drop);
+                        }
+                    }
+                    Ok(())
+                });
+            }
+        });
+        let own = Own {
+            kind: Kind::Http,
+            all: false,
+            host: "127.0.0.1".into(),
+            port,
+            login: None,
+        };
+        (own, rx)
+    }
+
+    #[test]
+    fn no_later_request_on_a_kept_connection_goes_unseen() {
+        let (own, asked) = keeping_proxy();
+        let ask = |request: &str| {
+            let w = way(Upstream::Proxy(own.clone()));
+            let a = talk(
+                stream(&open(std::process::id(), AF_INET, w).unwrap()),
+                request,
+            );
+            (a, asked.try_iter().collect::<Vec<_>>())
+        };
+        const HERE: &str =
+            "CONNECT 127.0.0.1:80 HTTP/1.1\r\nProxy-Authorization: Basic app\r\n\r\n";
+        const WHO: &str = "HTTP/1.1 407 Who\r\nContent-Length: 4\r\n\r\nwho?";
+        // After a plain request, and after one that offers another protocol.
+        for more in ["", "Connection: keep-alive\r\n", "Upgrade: h2c\r\n"] {
+            let first = format!("GET http://a.example/ HTTP/1.1\r\n{more}\r\n");
+            let (a, asked) = ask(&format!("{first}{HERE}"));
+            assert_eq!(
+                a, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                "{more}"
+            );
+            assert_eq!(asked, ["GET http://a.example/ HTTP/1.1"], "{more}");
+        }
+        // After a change of protocol that did not happen.
+        let upgrade = "Connection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+        let (a, asked) = ask(&format!(
+            "GET http://a.example/ HTTP/1.1\r\n{upgrade}{HERE}"
+        ));
+        assert!(a.ends_with("Connection: close\r\n\r\nok"), "{a}");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        // One that did: a tunnel.
+        let (a, _) = ask(&format!(
+            "GET http://upgrade.example/ HTTP/1.1\r\n{upgrade}hi"
+        ));
+        assert_eq!(a, "HTTP/1.1 101 Switching\r\nUpgrade: websocket\r\n\r\nhi");
+        // After a refused tunnel: the next one is looked at, and goes on
+        // when it may, as an app that then gives a login needs.
+        let first = "CONNECT a.example:443 HTTP/1.1\r\n\r\n";
+        let (a, asked) = ask(&format!("{first}{HERE}"));
+        assert!(a.starts_with(&format!("{WHO}HTTP/1.1 502 ")), "{a}");
+        assert_eq!(asked, ["CONNECT a.example:443 HTTP/1.1"]);
+        let second = HERE.replace("127.0.0.1:80", "a.example:443");
+        let (a, asked) = ask(&format!("{first}{second}hi"));
+        assert_eq!(a, format!("{WHO}HTTP/1.1 200 Yes\r\n\r\nhi"));
+        assert_eq!(asked.len(), 2);
+        // One whose answer has no length known here is the last.
+        let (a, asked) = ask(&format!(
+            "CONNECT chunked.example:443 HTTP/1.1\r\n\r\n{HERE}"
+        ));
+        assert!(a.contains("Connection: close\r\n\r\n2\r\nno"), "{a}");
+        assert_eq!(asked.len(), 1, "{asked:?}");
     }
 
     #[test]

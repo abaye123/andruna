@@ -87,11 +87,12 @@ impl ProxyKind {
         }
     }
 
-    /// The kind and whether all connections go through the proxy.
-    pub(super) fn read_last(r: &mut Reader<'_>) -> Result<(Self, bool), DecodeError> {
+    /// The kind and whether all connections go through the proxy; `None`
+    /// from one that does not know of them.
+    pub(super) fn read_last(r: &mut Reader<'_>) -> Result<Option<(Self, bool)>, DecodeError> {
         Ok(match r.end() {
-            Ok(()) => (Self::Http, false),
-            Err(_) => (Self::from_u8(r.u8()?), r.bool()?),
+            Ok(()) => None,
+            Err(_) => Some((Self::from_u8(r.u8()?), r.bool()?)),
         })
     }
 }
@@ -171,6 +172,6 @@ pub(super) fn read(r: &mut Reader<'_>) -> Result<AppNetworkState, DecodeError> {
                 .collect::<Result<_, DecodeError>>()?
         },
     };
-    (s.kind, s.all) = ProxyKind::read_last(r)?;
+    (s.kind, s.all) = ProxyKind::read_last(r)?.unwrap_or_default();
     Ok(s)
 }

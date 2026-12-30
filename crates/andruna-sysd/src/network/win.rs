@@ -168,6 +168,43 @@ fn adapters() -> io::Result<Vec<Adapter>> {
     Err(io::Error::other("the adapter list keeps growing"))
 }
 
+/// The DNS domains of the networks this PC is on.
+pub fn suffixes() -> Vec<String> {
+    let mut l: Vec<String> = adapters()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|a| a.domain)
+        .collect();
+    l.retain(|d| !d.is_empty());
+    l
+}
+
+/// This PC's names. They change only with a restart of Windows.
+pub fn own_names() -> Vec<String> {
+    use windows::Win32::System::SystemInformation::{
+        ComputerNameDnsFullyQualified, ComputerNameDnsHostname, ComputerNameNetBIOS,
+        GetComputerNameExW,
+    };
+    use windows::core::PWSTR;
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let name = |kind| {
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        // SAFETY: `buf` is writable for `len` characters, and `len` is a
+        // valid in and out pointer.
+        unsafe { GetComputerNameExW(kind, Some(PWSTR(buf.as_mut_ptr())), &mut len) }.ok()?;
+        Some(String::from_utf16_lossy(&buf[..len as usize]))
+    };
+    let kinds = [
+        ComputerNameDnsHostname,
+        ComputerNameDnsFullyQualified,
+        ComputerNameNetBIOS,
+    ];
+    NAMES
+        .get_or_init(|| kinds.into_iter().filter_map(name).collect())
+        .clone()
+}
+
 /// Copies the adapter list out of the buffer it points into.
 ///
 /// # Safety

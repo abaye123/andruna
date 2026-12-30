@@ -567,9 +567,9 @@ pub enum Request {
         port: u16,
         user: String,
         password: Option<crate::account::Secret>,
-        kind: ProxyKind,
-        /// All connections of the app go through it (ADR 0289).
-        all: bool,
+        /// Its kind, and whether all connections of the app go through it
+        /// (ADR 0289); `None`: not said, what was chosen before stays.
+        kind: Option<(ProxyKind, bool)>,
     },
     /// Sets the package's adapter; an empty `id` is Windows' choice.
     SetAppAdapter {
@@ -1536,7 +1536,6 @@ impl Request {
                 user,
                 password,
                 kind: speaks,
-                all,
             } => {
                 let mut w = Writer::new(kind::SET_APP_PROXY, id);
                 w.str(package);
@@ -1548,8 +1547,10 @@ impl Request {
                 if let Some(p) = password {
                     w.str(&String::from_utf8_lossy(p.expose()));
                 }
-                w.u8(speaks.to_u8());
-                w.u8(u8::from(*all));
+                if let Some((speaks, all)) = speaks {
+                    w.u8(speaks.to_u8());
+                    w.u8(u8::from(*all));
+                }
                 w
             }
             Self::SetAppAdapter {
@@ -1743,7 +1744,7 @@ impl Request {
                 } else {
                     None
                 };
-                let (kind, all) = ProxyKind::read_last(&mut r)?;
+                let kind = ProxyKind::read_last(&mut r)?;
                 Self::SetAppProxy {
                     package,
                     mode,
@@ -1752,7 +1753,6 @@ impl Request {
                     user,
                     password,
                     kind,
-                    all,
                 }
             }
             kind::SET_APP_ADAPTER => Self::SetAppAdapter {

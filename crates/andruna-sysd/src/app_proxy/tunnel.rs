@@ -11,13 +11,14 @@ use std::time::{Duration, Instant};
 
 use super::{ECONNREFUSED, EHOSTUNREACH, ENETUNREACH, ETIMEDOUT};
 use crate::app_network::{Kind, Own};
+use crate::network::win;
 
 /// How long a proxy may take for all of its answers. It waits for the server
 /// itself, which Linux gives about two minutes.
 #[cfg(not(test))]
-const ANSWER_TIME: Duration = Duration::from_secs(60);
+pub(super) const ANSWER_TIME: Duration = Duration::from_secs(60);
 #[cfg(test)]
-const ANSWER_TIME: Duration = Duration::from_millis(1500);
+pub(super) const ANSWER_TIME: Duration = Duration::from_millis(1500);
 
 /// The longest head of an answer to `CONNECT`.
 const MAX_ANSWER: usize = 16 * 1024;
@@ -61,6 +62,8 @@ impl Target {
     /// Whether an app may be led there: never to this PC, and to the local
     /// network only with its permission. Where a name leads only the proxy
     /// knows; the names that mean this PC or the local network are known.
+    /// Nor to an address made up for a name in the app's process (ADR 0289),
+    /// which is nobody's.
     pub fn allowed(&self, local_network: bool) -> bool {
         let under = |n: &str, top: &str| {
             n.strip_suffix(top)
@@ -68,9 +71,14 @@ impl Target {
         };
         match &self.host {
             Host::Ip(ip) => {
-                super::reachable(&SocketAddr::new(*ip, self.port), local_network, false)
+                !made_up(ip)
+                    && super::reachable(&SocketAddr::new(*ip, self.port), local_network, false)
             }
-            Host::Name(n) => !under(n, "localhost") && (local_network || !under(n, "local")),
+            Host::Name(n) => {
+                !under(n, "localhost")
+                    && (local_network || !under(n, "local"))
+                    && !names_pc(n, &win::own_names(), win::suffixes)
+            }
         }
     }
 
@@ -81,6 +89,24 @@ impl Target {
             Host::Name(n) => format!("{n}:{}", self.port),
         }
     }
+}
+
+/// 198.18.0.0/15, for tests of networks: no host on the internet has one.
+fn made_up(ip: &IpAddr) -> bool {
+    matches!(ip.to_canonical(), IpAddr::V4(a) if a.octets()[0] == 198 && a.octets()[1] & 0xfe == 18)
+}
+
+/// Whether `name` is one of this PC's `own`, by itself or in a domain of the
+/// networks it is on.
+fn names_pc(name: &str, own: &[String], domains: impl Fn() -> Vec<String>) -> bool {
+    own.iter().filter(|o| !o.is_empty()).any(|o| {
+        let domain = match name.split_at_checked(o.len()) {
+            Some((n, rest)) if n.eq_ignore_ascii_case(o) => rest,
+            _ => return false,
+        };
+        let known = |d| d == "local" || domains().iter().any(|x| x.eq_ignore_ascii_case(d));
+        domain.is_empty() || domain.strip_prefix('.').is_some_and(known)
+    })
 }
 
 /// Why there is no tunnel. Says nothing of where it should have led.
@@ -294,6 +320,17 @@ fn socks5(
     a.hear(&mut [0u8; 257][..rest + 2])
 }
 
+/// The status of an HTTP answer.
+pub(super) fn status(head: &[u8]) -> Option<u16> {
+    std::str::from_utf8(head)
+        .ok()
+        .and_then(|h| h.split("\r\n").next())
+        .and_then(|l| l.strip_prefix("HTTP/1.1 ").or(l.strip_prefix("HTTP/1.0 ")))
+        .map(|l| l.split(' ').next().unwrap_or(""))
+        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+}
+
 fn connect(
     a: &mut Asked<'_>,
     login: Option<&(String, String)>,
@@ -308,14 +345,7 @@ fn connect(
     m.push_str("\r\n");
     a.say(m.as_bytes())?;
     let head = a.head()?;
-    let status = std::str::from_utf8(&head)
-        .ok()
-        .and_then(|h| h.split("\r\n").next())
-        .and_then(|l| l.strip_prefix("HTTP/1.1 ").or(l.strip_prefix("HTTP/1.0 ")))
-        .map(|l| l.split(' ').next().unwrap_or(""))
-        .filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or(Refusal::NotAProxy)?;
+    let status = status(&head).ok_or(Refusal::NotAProxy)?;
     match status {
         200..=299 => Ok(()),
         407 => Err(Refusal::Login),
@@ -589,6 +619,11 @@ mod tests {
             ("::1", false, false),
             ("0.0.0.0", false, false),
             ("224.0.0.1", false, false),
+            ("198.18.0.1", false, false),
+            ("198.19.255.254", false, false),
+            ("::ffff:198.18.0.1", false, false),
+            ("198.17.0.1", true, true),
+            ("198.20.0.1", true, true),
         ] {
             let t = Target::new(host, 80).unwrap();
             assert_eq!(
@@ -597,5 +632,29 @@ mod tests {
                 "{host}"
             );
         }
+    }
+
+    #[test]
+    fn this_pc_s_own_name_is_this_pc() {
+        let pc = std::env::var("COMPUTERNAME").unwrap();
+        for name in [pc.clone(), format!("{pc}."), format!("{pc}.local")] {
+            let t = Target::new(&name, 80).unwrap();
+            assert!(!t.allowed(true) && !t.allowed(false), "{name}");
+        }
+        let own = ["desk".to_string(), "desk.corp.example".to_string()];
+        let domains = || vec!["lan".to_string()];
+        for (name, is) in [
+            ("desk", true),
+            ("desk.local", true),
+            ("desk.lan", true),
+            ("desk.corp.example", true),
+            ("desk.example", false),
+            ("desktop", false),
+            ("a.desk", false),
+            ("desk.lan.example", false),
+        ] {
+            assert_eq!(names_pc(name, &own, domains), is, "{name}");
+        }
+        assert!(!names_pc("a.example", &[String::new()], domains));
     }
 }

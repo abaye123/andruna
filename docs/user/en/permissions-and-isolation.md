@@ -43,7 +43,9 @@ install dialog and on the app's page.
   it by, as on a phone. The proxy can be an HTTP or a SOCKS5 proxy. With **All
   connections through the proxy** the connections the app opens by itself go
   there too, and what a proxy cannot carry is refused: many calls and some
-  games stop working, and nobody outside can connect to the app. Devices on
+  games stop working, and nobody outside can connect to the app. Many HTTP
+  proxies carry only secure connections (port 443), so others the app opens
+  can fail; a SOCKS5 proxy usually does not have this limit. Devices on
   your home network are still reached directly, if you allowed that. When you
   change this, the app is closed. It does not make you anonymous: the app
   still knows what it knows about you, an app built to get around the proxy
