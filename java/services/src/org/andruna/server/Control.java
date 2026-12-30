@@ -1785,6 +1785,7 @@ public final class Control {
                 case "window":
                 case "input-channel":
                 case "surface":
+                case "surface-laid-out":
                 case "child-input":
                     // The task windows of the window service (ADR 0085,
                     // ADR 0108).

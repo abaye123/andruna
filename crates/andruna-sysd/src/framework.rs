@@ -40,6 +40,7 @@
 //!                                                     of the window it covers from the bottom (ADR 0271)
 //! input-channel <token> <handle|->                    the answer to an input-channel request
 //! surface <token> <surface|->                         the answer to a surface request (ADR 0108)
+//! surface-laid-out <run> <surface> <width> <height>   a `surface-layout` is done: frames have this size from now on
 //! child-input <token> <id> <handle> | <token> -       the answer to a child-input request (ADR 0108)
 //! task-display <run> <width> <height> <dpi> <Hz>      the monitor of the task window
 //! task-config <run> <changes> <configuration...>      its window's configuration (ADR 0088)
@@ -1493,6 +1494,14 @@ pub fn window_line(run: &WindowRun, w: &WindowInfo) -> String {
         w.width,
         w.height,
         w.density
+    )
+}
+
+/// The control line saying that a further window's surface has a new size.
+pub fn surface_laid_out_line(run: &WindowRun, surface: u64, (width, height): (i32, i32)) -> String {
+    format!(
+        "surface-laid-out {} {surface} {width} {height}\n",
+        run.words()
     )
 }
 
@@ -3064,6 +3073,16 @@ impl SystemServer {
         self.send(&crate::proxy::line(s))
     }
 
+    /// Says that a `surface-layout` is done.
+    pub fn surface_laid_out(
+        &self,
+        run: &WindowRun,
+        surface: u64,
+        (width, height): (i32, i32),
+    ) -> io::Result<()> {
+        self.send(&surface_laid_out_line(run, surface, (width, height)))
+    }
+
     /// Answers a surface request (ADR 0108).
     pub fn surface_reply(&self, token: u64, surface: Option<u64>) -> io::Result<()> {
         self.send(&surface_line(token, surface))
@@ -4004,6 +4023,10 @@ mod tests {
             height: 1000,
             density: 240,
         };
+        assert_eq!(
+            surface_laid_out_line(&win("com.example.app", 42), 7, (40, 30)),
+            "surface-laid-out com.example.app com.example.app 42 7 40 30\n"
+        );
         assert_eq!(
             window_line(&win("com.example.app", 42), &w),
             "window com.example.app com.example.app 42 5 0 0 1600 1000 240\n"

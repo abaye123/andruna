@@ -347,6 +347,7 @@ enum Cmd {
         reply: Sender<io::Result<()>>,
     },
     ResizeSurface(WindowId, SurfaceId, u32, u32),
+    Flush(Sender<()>),
     SetSurfaceOrientation(WindowId, SurfaceId, Option<u32>),
     SetCaptionColor(WindowId, Option<u32>),
     SetJoystick(WindowId, Option<JoystickConfig>),
@@ -649,6 +650,12 @@ impl Compositor {
         height: u32,
     ) -> io::Result<()> {
         self.send(Cmd::ResizeSurface(w, s, width, height))
+    }
+
+    /// Waits until what was asked for before is done, and its messages to
+    /// producers are sent.
+    pub fn flush(&self) -> io::Result<()> {
+        self.call(Cmd::Flush)
     }
 
     /// How an in-process producer stores its buffers: `Some(height)` for
@@ -1393,6 +1400,9 @@ fn command(c: Cmd) {
             let r = with_window(window, |_, win| offer_surface(win, surface, process))
                 .unwrap_or_else(|| Err(io::Error::other("no such window")));
             let _ = reply.send(r);
+        }
+        Cmd::Flush(done) => {
+            let _ = done.send(());
         }
         Cmd::ResizeSurface(w, sid, width, height) => {
             with_window(w, |_, win| {

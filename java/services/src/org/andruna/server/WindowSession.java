@@ -110,6 +110,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         volatile long child = -1;
         /** That surface's frame relative to the task window. */
         Rect childFrame;
+        /** Its surface gets another size: frames until then may have the old one. */
+        boolean sizing;
         /** The dim behind it sysd was told (per mille), or -1. */
         int dim = -1;
         /**
@@ -1046,7 +1048,7 @@ public final class WindowSession extends UnsupportedIWindowSession
             return;
         }
         if (s.child >= 0) {
-            resizedChild(s, now);
+            resizedChild(s, now, false);
         } else {
             frameActivities(now);
             resizedMain(s.window.asBinder(), now);
@@ -1152,6 +1154,7 @@ public final class WindowSession extends UnsupportedIWindowSession
                     return 0;
                 }
                 s.childFrame = rel;
+                s.sizing = false;
                 s.dim = -1;
                 s.child = child;
             }
@@ -1175,6 +1178,8 @@ public final class WindowSession extends UnsupportedIWindowSession
             Rect frame, Rect surface, Rect rel, SurfaceControl outSurface) {
         int res = 0;
         if (!rel.equals(s.childFrame)) {
+            s.sizing |= rel.width() != s.childFrame.width()
+                    || rel.height() != s.childFrame.height();
             mWindows.layoutSurface(s.run, s.child, rel);
             s.childFrame = rel;
         }
@@ -1385,18 +1390,48 @@ public final class WindowSession extends UnsupportedIWindowSession
         // Parents first: a sub-window is laid out against its parent's frame.
         children.sort(java.util.Comparator.comparingInt(s -> s.z));
         for (State s : children) {
-            resizedChild(s, w);
+            resizedChild(s, w, false);
         }
     }
 
-    private void resizedChild(State s, TaskWindows.Window w) {
+    /**
+     * The app draws once for a new size, which can be before its surface has
+     * it: it draws again, or what is still (a dialog, a page) stays in the
+     * old size.
+     */
+    @Override
+    public void laidOut(TaskWindows.Window w, long id, int width, int height) {
+        State of = null;
+        synchronized (mStates) {
+            for (State s : mStates.values()) {
+                if (w.run.equals(s.run) && s.child == id) {
+                    of = s;
+                }
+            }
+        }
+        if (of == null) {
+            return;
+        }
+        synchronized (of) {
+            // Else a later size is on its way.
+            if (!of.sizing || of.childFrame == null || of.childFrame.width() != width
+                    || of.childFrame.height() != height) {
+                return;
+            }
+            of.sizing = false;
+        }
+        resizedChild(of, w, true);
+    }
+
+    /** {@code force}: it lays out and draws though its frame is the same. */
+    private void resizedChild(State s, TaskWindows.Window w, boolean force) {
         try {
             WindowRelayoutResult r = layoutAgain(s, w, s.attrs, s.requestedWidth,
                     s.requestedHeight);
             if (r == null) {
                 return;
             }
-            s.window.resized(r, true /* reportDraw */, false /* forceLayout */,
+            s.window.resized(r, true /* reportDraw */, force,
                     android.view.Display.DEFAULT_DISPLAY, false /* syncWithBuffers */,
                     false /* dragResizing */);
             Slog.i(TAG, "resized child window " + s.title + " frame " + s.frame);

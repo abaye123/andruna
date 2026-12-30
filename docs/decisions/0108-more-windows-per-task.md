@@ -103,6 +103,11 @@ below the picture the user saw. Now:
   answer and asks for the order of the activities, and the resize comes on
   the thread that brings that answer. A window that got its surface looks
   whether the frame or the keyboard changed meanwhile, and is laid out again.
+- An app draws once for a new size, which could be before its surface had
+  it: a still dialog, or an activity on a surface of its own, then kept the
+  old size. sysd answers `surface-layout` with `surface-laid-out`, and the
+  window service has the window draw again. The two still come to the app
+  on different ways, so it is rare now, not impossible (quality-debt.md).
 - A dialog or popup takes touches and keys only while its activity is the
   topmost one of the task window. It can stay open, and its surface shown,
   under another activity.

@@ -18,6 +18,7 @@ import java.util.Map;
  * window-closed &lt;run&gt;
  * input-channel &lt;token&gt; &lt;fd|-&gt;
  * surface &lt;token&gt; &lt;id|-&gt;
+ * surface-laid-out &lt;run&gt; &lt;id&gt; &lt;width&gt; &lt;height&gt;
  * child-input &lt;token&gt; &lt;id&gt; &lt;fd&gt; | &lt;token&gt; -
  * </pre>
  *
@@ -129,6 +130,21 @@ public final class TaskWindows {
                     notifyAll();
                     return true;
                 }
+                case "surface-laid-out": {
+                    if (w.length != 7) {
+                        return false;
+                    }
+                    ProcessRun run = ProcessRun.parse(w, 1);
+                    long id = Long.parseLong(w[4]);
+                    int width = Integer.parseInt(w[5]);
+                    int height = Integer.parseInt(w[6]);
+                    Window win = get(run);
+                    Resizer resizer = mResizers.get(run);
+                    if (win != null && resizer != null) {
+                        resizer.laidOut(win, id, width, height);
+                    }
+                    return true;
+                }
                 case "child-input": {
                     if (w.length != 3 && w.length != 4) {
                         return false;
@@ -196,6 +212,9 @@ public final class TaskWindows {
      */
     public interface Resizer {
         void resized(android.os.IBinder window, Window w);
+
+        /** The surface {@code id} of another window has the size {@link #layoutSurface} gave. */
+        void laidOut(Window w, long id, int width, int height);
     }
 
     /** The window (IWindow binder) that draws into each task window's surface. */

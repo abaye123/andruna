@@ -189,6 +189,8 @@ pub struct Supervisor {
     task_titles: Latest<WindowRun, (Option<String>, Option<Vec<u8>>)>,
     /// Which activity's window has the focus, on its way to the window.
     input_focus: Latest<WindowRun, Option<u64>>,
+    /// The frame of each further window's surface.
+    surface_layouts: Latest<(WindowRun, u64), andruna_compositor::geom::Rect>,
     touch_mode: Latest<(), bool>,
     /// The PC is short of memory.
     low_memory: AtomicBool,
@@ -471,6 +473,7 @@ impl Supervisor {
             cached: Mutex::new(HashSet::new()),
             task_titles: Latest::default(),
             input_focus: Latest::default(),
+            surface_layouts: Latest::default(),
             touch_mode: Latest::default(),
             low_memory: AtomicBool::new(false),
             cacerts: std::sync::OnceLock::new(),
@@ -1807,6 +1810,9 @@ impl Supervisor {
         if let framework::Request::InputFocus { run, channel } = &r {
             self.input_focus.put(run.clone(), *channel);
         }
+        if let framework::Request::SurfaceLayout { run, surface, rect } = &r {
+            self.surface_layouts.put((run.clone(), *surface), *rect);
+        }
         if let framework::Request::TouchMode { on } = &r {
             self.touch_mode.put((), *on);
         }
@@ -1852,20 +1858,25 @@ impl Supervisor {
                             let _ = s.surface_reply(token, id.and_then(|id| run.surface_id(id)));
                         }
                     }
-                    framework::Request::SurfaceLayout { run, surface, rect } => {
-                        if let Some(w) = sup.windows.window_of_run(&run)
-                            && let Err(e) = sup.windows.layout_child_surface(
-                                w,
-                                andruna_compositor::compositor::SurfaceId(surface),
-                                rect,
-                            )
-                        {
-                            warn!(
-                                "surface_layout_failed",
-                                package = run.key.package,
-                                error = e
-                            );
-                        }
+                    framework::Request::SurfaceLayout { run, surface, .. } => {
+                        let id = andruna_compositor::compositor::SurfaceId(surface);
+                        sup.surface_layouts.apply(&(run.clone(), surface), |rect| {
+                            let Some(w) = sup.windows.window_of_run(&run) else {
+                                return;
+                            };
+                            if let Err(e) = sup.windows.layout_child_surface(w, id, rect) {
+                                warn!(
+                                    "surface_layout_failed",
+                                    package = run.key.package,
+                                    error = e
+                                );
+                            } else if let (Some(s), Some(id)) =
+                                (sup.system_server(), run.surface_id(surface))
+                            {
+                                let size = (rect.width(), rect.height());
+                                let _ = s.surface_laid_out(&run, id, size);
+                            }
+                        });
                     }
                     framework::Request::SurfaceDim {
                         run,

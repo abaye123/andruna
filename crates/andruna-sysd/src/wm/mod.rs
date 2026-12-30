@@ -1487,7 +1487,9 @@ impl WindowManager {
             sid,
             rect.width().max(1) as u32,
             rect.height().max(1) as u32,
-        )
+        )?;
+        // The app hears of the size before it is asked to draw in it.
+        c.flush()
     }
 
     /// Sets the dim behind a surface added with
