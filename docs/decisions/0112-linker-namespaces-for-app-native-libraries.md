@@ -32,6 +32,14 @@ libraries in the APK, and the class loader's path names
   group is the executable and the parent's `RTLD_GLOBAL` libraries, as in
   bionic, so an app library binds its own dependencies first. The default
   namespace keeps its behavior.
+- **Local groups end at a namespace boundary (amended 2026-12-30).** A
+  library loaded for a library of another namespace is the root of its own
+  local group, as in bionic. Before, it joined the group of the `dlopen`
+  that loaded it, so a system library the app's library was the first to
+  need could bind to the app's symbols: libz.so bound `deflateInit2_` and
+  `deflateReset` to the zlib an app's library exports, while the rest of
+  libz.so stayed its own, and the two disagree on the layout of the
+  deflate state.
 - **Archive paths.** A path `zip!/entry` maps the entry from the archive,
   as bionic does: stored and page aligned (andruna-pkg already refuses
   other APKs with `extractNativeLibs="false"`), file-backed through lx.

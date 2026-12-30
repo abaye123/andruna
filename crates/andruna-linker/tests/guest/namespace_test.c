@@ -2,7 +2,7 @@
 // Linker namespaces as libnativeloader uses them (tests/guest.rs prepares
 // the directories): namespace_test <dirA> <dirB> <archive> <ltdep path>
 //
-//   dirA     libnsdup.so (libnsone.so) and libnsdep.so
+//   dirA     libnsdup.so (libnsone.so), libnsdep.so and libnsuser.so
 //   dirB     libnsdup.so (libnstwo.so) and libnsdep.so
 //   archive  a zip with lib/libnsdup.so (libnsone.so) and lib/libnsdep.so,
 //            stored and page aligned
@@ -112,6 +112,17 @@ int main(int argc, char** argv) {
   CHECK(android_link_namespaces(a, NULL, "libltdep.so"));
   CHECK(open_in(a, "libltdep.so") == self);
   CHECK(open_in(a, ltdep) == self);
+  // A library loaded across a namespace boundary has a local group of its
+  // own: libnspub.so binds ns_dep_value to its own definition, not to the
+  // one of libnsdep.so, which precedes it in the group of the application's
+  // library that loads it. That library binds to libnsdep.so.
+  CHECK(android_link_namespaces(a, NULL, "libnspub.so"));
+  void* hu = open_in(a, "libnsuser.so");
+  CHECK(hu != NULL);
+  if (hu) {
+    CHECK(call(hu, "ns_user_dep") == 77);
+    CHECK(call(hu, "ns_user_pub") == 55);
+  }
   // An empty list is refused.
   CHECK(!android_link_namespaces(a, NULL, ""));
 

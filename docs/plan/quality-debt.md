@@ -432,6 +432,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   Proper: hide the symbols of statically linked libraries in the art
   stage's shared objects, then bionic's rule in the default namespace too.
   (p5-native-libs, ADR 0112)
+- **An app library's local group holds too much** - it is the whole
+  dependency tree; bionic's ends at the direct dependencies in other
+  namespaces, so what a system library needs is not searched. An app
+  library that uses a symbol without needing its library links here and
+  fails on Android; where a system library's own dependency exports a name
+  that a later library of the app exports too, the wrong one is bound.
+  Proper: bionic's `is_accessible` rule in `Linker::local_group`, for
+  relocations and `dlsym`. (`crates/andruna-linker/src/linker.rs`, ADR 0112)
 - **libandroid coverage** - absent from libandroid.so (an app that needs one
   fails to load): AInputTransferToken and AInputReceiver, ADisplayLuts,
   ANativeService, ANpuManager, and the system's own AActivityManager and
