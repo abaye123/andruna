@@ -159,16 +159,25 @@ fn ask(s: &SpeechService, package: &str, r: Request) -> Response {
 }
 
 fn speak_with(s: &SpeechService, package: &str, voice: &str, text: &str) -> SeqPacket {
-    let r = ask(
-        s,
-        package,
-        Request::Speak {
-            voice: voice.into(),
-            text: text.into(),
-            rate: 200,
-            pitch: 100,
-        },
-    );
+    let t = Instant::now();
+    let r = loop {
+        let r = ask(
+            s,
+            package,
+            Request::Speak {
+                voice: voice.into(),
+                text: text.into(),
+                rate: 200,
+                pitch: 100,
+            },
+        );
+        // An utterance gives its place back just after its last frame, which
+        // the test may have read already.
+        if r != Response::Busy || t.elapsed() > Duration::from_secs(5) {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
     let Response::Speaking { handle } = r else {
         panic!("not speaking: {r:?}");
     };
