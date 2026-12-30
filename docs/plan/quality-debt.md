@@ -630,10 +630,14 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 - **Native services** - a service with `android:nativeService` (API 37, an
   isolated process without the Android Runtime whose code is in a library)
   is not run: `bindService` answers false and `startService` null, as for a
-  service that is not there, so that an app takes its other way (browsers
-  have a service with a class beside it). Proper: a process that loads the
-  library and calls its `ANativeService_onCreate`, with ANativeService in
-  libandroid.so. (NativeServices, ActivityManagerService.resolveService)
+  service that is not there. Chromium has no other way then: on API 37 its
+  renderers are native services only, although the manifest has a service
+  with a class too, so a Chromium browser (seen with version 153) shows its
+  own screens and no page. Proper: a process that loads the library and calls
+  its `ANativeService_onCreate`, with AOSP's `libs/native_activity_thread`
+  and `INativeApplicationThread`, and ANativeService in libandroid.so. Such
+  a browser needs stream socket pairs between processes too (below).
+  (NativeServices, ActivityManagerService.resolveService)
 - **Jobs** - `jobscheduler` starts an app's process for a ready job
   (`start-process <package> job`), persists jobs with `isPersisted`
   (jobs.bin in the system server's data), and decides charging and
@@ -1846,8 +1850,13 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   or datagram pair (`ParcelFileDescriptor.createSocketPair`), and
   descriptors sent over a passed socket (`SCM_RIGHTS`) are dropped. Only
   sysd can be the other end of a stream, and pass descriptors on it
-  (ADR 0268). Proper: bridge them over the framed channel of named sockets
-  (ADR 0272), which has half-close and handles. (crates/andruna-lx/src/hostsock.rs,
+  (ADR 0268). Chromium gives each of its child processes an end of a stream
+  pair and sends shared memory over it: the call fails, and the browser ends
+  itself about 35 s after it opened a page. Proper: bridge them over the
+  framed channel of named sockets (ADR 0272), which has half-close and
+  handles; but its sender opens the receiving process to give it a handle,
+  which an isolated process (another container and user id) may not do, so
+  those handles have to go through sysd. (crates/andruna-lx/src/hostsock.rs,
   crates/andruna-lx/src/socket/channel.rs, crates/andruna-binder-device)
 - **Kinds of descriptors between an app's processes** - over a named local
   socket (ADR 0272) internet, stream and datagram sockets, directories,
