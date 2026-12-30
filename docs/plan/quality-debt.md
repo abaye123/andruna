@@ -2338,6 +2338,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
 
 ## Text to speech (ADR 0239)
 
+- **Two unit tests load Windows' voices into the test process** -
+  `windows_voices_speak` and `a_stop_cancels_windows`. A voice that crashes
+  ends the whole test program (seen once in CI, arm64, 0xc0000409, with a
+  program that had passed before). The product has them in processes of
+  their own (ADR 0287). Proper: both go through the helper, as
+  tests/speech_helper.rs does. (crates/andruna-sysd/src/speech.rs)
 - **Only TextToSpeech reaches the engine** - an app that finds the engine's
   service and binds it itself with `bindService` gets false. Proper: hand such
   a connection the same in-process engine. (SpeechPackage.java,
