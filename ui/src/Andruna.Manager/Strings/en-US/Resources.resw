@@ -393,6 +393,12 @@
   <data name="SwipeBackRight" xml:space="preserve">
     <value>Swipe right</value>
   </data>
+  <data name="SettingsCloseEndsAppTitle" xml:space="preserve">
+    <value>Closing a window with X ends the app</value>
+  </data>
+  <data name="SettingsCloseEndsAppDescription" xml:space="preserve">
+    <value>When the app's last window is closed. Off: the app is kept for up to ten minutes, so that it opens faster. An app that still plays, navigates, downloads or does other work goes on, and Andruna shows it with a Stop button. Alarms and messages can still start the app</value>
+  </data>
   <data name="SettingsAlarmsHeader" xml:space="preserve">
     <value>Alarms</value>
   </data>
@@ -972,6 +978,15 @@
   <data name="GetAppsFailDisk" xml:space="preserve">
     <value>The file could not be saved to the drive.</value>
   </data>
+  <data name="InstallNewerDataTitle" xml:space="preserve">
+    <value>The data you kept is of a newer version</value>
+  </data>
+  <data name="InstallNewerDataMessage" xml:space="preserve">
+    <value>When you removed this app you kept its data, which is of version &#x2068;{0}&#x2069;. The version you are installing, &#x2068;{1}&#x2069;, is older and may crash on that data. To install it, the kept data has to be deleted: the sign-ins, settings and files of the app. This cannot be undone. To keep the data, cancel and install version &#x2068;{0}&#x2069; or a newer one.</value>
+  </data>
+  <data name="InstallActionDeleteData" xml:space="preserve">
+    <value>Delete the data and install</value>
+  </data>
   <data name="InstallNotExpected" xml:space="preserve">
     <value>The downloaded file is not signed by the developers of the app. Andruna did not install it.</value>
   </data>
@@ -1523,6 +1538,9 @@
   </data>
   <data name="SysdErrorDuplicatePermission" xml:space="preserve">
     <value>Another app on this PC already uses a permission this app defines, and it is signed by a different developer. Uninstall the other app first, or get both from the same source.</value>
+  </data>
+  <data name="SysdErrorKeptDataNewer" xml:space="preserve">
+    <value>The data you kept when you removed this app is of a newer version than this one. Open the file again to delete the data and install, or install a newer version.</value>
   </data>
   <data name="SysdErrorPermissionDowngrade" xml:space="preserve">
     <value>This version was made for an Android that did not ask about permissions, so it would get all of them without asking you. To use it anyway, uninstall the app first; its data is deleted.</value>

@@ -441,7 +441,7 @@ window of it; there is no `<task>` (stage 9, ADR 0270).
 | `task-to-back <package> <task>` | to sysd | Minimize the task window | 1 |
 | `task-empty <package> <task> <pid>` | to sysd | No activity left: close the window, keep the process. Once per process | 1 |
 | `window-state <package> <task> <focused\|visible\|minimized>` | to the system server | From Windows, on change | 2 |
-| `close-request <package> <task>` | to the system server | The user closed the window | 2 |
+| `close-request <run> <keep\|end>` | to the system server | The user closed the window | 2 |
 | `start-activity <package> <activity\|-> <origin> <asked>` | to the system server | A user start of a package that runs, after the stop number `asked` | 3 |
 | `notification-click <package> <id> <tag>` | to the system server | Send its content intent | 3 |
 | `focus <package> <task>` | to sysd | Bring the window forward | 3 |

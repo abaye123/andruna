@@ -193,7 +193,7 @@ fn install_as_client(
             store: store.clone(),
             supervisor: supervisor.clone(),
             activity: Arc::new(Activity::new(Duration::from_secs(3600))),
-            paths: paths.to_vec(),
+            part: andruna_pkg::store::InstallPart::full(paths),
         },
     );
     let Response::InstallBegun { install } = begun else {

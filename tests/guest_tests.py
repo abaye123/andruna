@@ -227,7 +227,8 @@ def keep_files(options, since, to):
     tmp = tmp_dir(options)
     for d, _, files in os.walk(tmp):
         for f in files:
-            if f != "sysd.log" and not f.endswith(".png"):
+            # With what was rotated out of the log: sysd.<n>.log.
+            if not re.fullmatch(r"sysd(\.\d+)?\.log|.*\.png", f):
                 continue
             src = os.path.join(d, f)
             try:

@@ -71,6 +71,7 @@ stays open.
 | InjectTouch | 0x0030 | `str` package, `u8` action (0 down, 1 move, 2 up), `i32` x, `i32` y (the app's window pixels); test instances only | Injected (0x8030) |
 | DumpViews | 0x0031 | `str` package; test instances only | Views (0x8031): `bytes` the view hierarchy (ViewDebug DUMP, UTF-8) |
 | BeginInstall | 0x0060 | `strs` APK paths | InstallBegun (0x8060): `u64` install handle. The install of InstallPackage, run in the background |
+| BeginInstallDeletingData | 0x0063 | `strs` APK paths, `u64` version code of the kept data | InstallBegun (0x8060). BeginInstall for an app whose kept data is of a newer version (PackageDetails), which the user agreed to delete (ADR 0292) |
 | WaitInstall | 0x0061 | `u64` install, `u32` after (sequence number, 0 for none), `u32` timeout ms | InstallProgress (0x8061): `u32` seq, `u8` stage (0 waiting, 1 copying, 2 verifying, 3 native libraries, 4 compiling, 5 registering, 6 finished), `u64` done, `u64` total (0: no fraction), `bool` cancellable; when it has ended, Installed (0x8007) or the error InstallPackage gives (23 Cancelled after a cancel) |
 | CancelInstall | 0x0062 | `u64` install | InstallCancelNoted (0x8062): `bool` cancelling (false: it registers the package or has ended) |
 | GetInstallerSource | 0x0070 | `str` package | InstallerSource (0x8070): `u8` choice (0 the curated list decides, 1 on, 2 off), `bool` the curated list names the package with its signing certificate, `u64` version code, `str` signing certificate SHA-256 digests, comma-separated (ADR 0174) |
@@ -103,7 +104,9 @@ such as `he-IL` or `en`; empty means sysd's UI language.
   `str` label, `u32` min SDK, `u32` target SDK, `str` signer SHA-256 (hex),
   `u8` signature scheme (1, 2, 3, 31), `strs` permissions, `strs` native
   ABIs, `str` selected ABI, `u64` installed version code (0 if none), `str`
-  icon PNG path, `strs` URI schemes of links that can open the app (ADR 0199).
+  icon PNG path, `strs` URI schemes of links that can open the app (ADR 0199),
+  `u64` version code and `str` version name of kept data that is of a newer
+  version (0 and empty if none, ADR 0292).
 - Installed: `str` package, `u64` version code, `str` version name, `bool`
   updated, `u8` compile status (0 compiled, 1 no code, 2 compiler
   unavailable, 3 compile failed; the package is installed in all cases),
@@ -119,7 +122,8 @@ Error codes: 1 UnsupportedVersion, 2 Malformed, 3 UnknownRequest,
 12 InvalidSignature, 13 SignerMismatch, 14 IncompatibleAbi, 15 SdkTooNew,
 16 Downgrade, 17 InvalidSplits, 18 InstallFailed, 19 EncryptedBundle,
 20 MixedPackages, 21 MixedSigners, 22 MissingBase, 23 Cancelled,
-24 UnknownInstall, 25 MissingSplits, 26 DuplicatePermission, 32 NotPermitted, 33 SystemPackage,
+24 UnknownInstall, 25 MissingSplits, 26 DuplicatePermission,
+27 PermissionDowngrade, 28 KeptDataNewer, 32 NotPermitted, 33 SystemPackage,
 34 BackupNotAllowed, 35 WrongPassword, 36 BackupDamaged, 37 NotABackup,
 38 BackupOfOtherApp, 39 BackupOfOtherSigner, 40 BackupOfNewerVersion,
 41 BackupNewerFormat, 42 NoSpace, 43 BackupFile, 44 AppDataInUse,

@@ -36,6 +36,35 @@ pub struct Context {
 }
 
 impl Context {
+    /// `BeginInstall`, or `BeginInstallDeletingData` with the version the
+    /// user agreed to delete the kept data of.
+    fn begin_install(
+        &self,
+        peer_pid: Option<u32>,
+        paths: &[String],
+        delete_data_of: Option<u64>,
+    ) -> Response {
+        // Only a known process can follow its install.
+        let Some(owner) = peer_pid else {
+            return Response::error(ErrorCode::NotPermitted, "the caller's process is not known");
+        };
+        match pkg::paths(paths) {
+            Ok(paths) => self.installs.begin(
+                owner,
+                crate::installs::Work {
+                    store: self.store.clone(),
+                    supervisor: self.supervisor.clone(),
+                    activity: self.activity.clone(),
+                    part: andruna_pkg::store::InstallPart {
+                        delete_data_of,
+                        ..andruna_pkg::store::InstallPart::full(&paths)
+                    },
+                },
+            ),
+            Err(r) => *r,
+        }
+    }
+
     /// Answers one request from an unknown process.
     pub fn handle(&self, req: Request) -> Response {
         self.handle_from(req, None)
@@ -416,27 +445,11 @@ impl Context {
                     Duration::from_millis(u64::from(timeout_ms.min(proto::MAX_WAIT_MS))),
                 ),
             },
-            Request::BeginInstall { paths } => {
-                // Only a known process can follow its install.
-                let Some(owner) = peer_pid else {
-                    return Response::error(
-                        ErrorCode::NotPermitted,
-                        "the caller's process is not known",
-                    );
-                };
-                match pkg::paths(&paths) {
-                    Ok(paths) => self.installs.begin(
-                        owner,
-                        crate::installs::Work {
-                            store: self.store.clone(),
-                            supervisor: self.supervisor.clone(),
-                            activity: self.activity.clone(),
-                            paths,
-                        },
-                    ),
-                    Err(r) => *r,
-                }
-            }
+            Request::BeginInstall { paths } => self.begin_install(peer_pid, &paths, None),
+            Request::BeginInstallDeletingData {
+                paths,
+                data_version_code,
+            } => self.begin_install(peer_pid, &paths, Some(data_version_code)),
             Request::WaitInstall {
                 install,
                 after,

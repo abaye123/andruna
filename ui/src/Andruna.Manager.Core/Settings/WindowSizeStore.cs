@@ -44,6 +44,12 @@ public sealed record WindowSizeChoices(WindowSizePreset Default, bool Remember, 
     /// </summary>
     public SwipeBack SwipeBack { get; init; }
 
+    /// <summary>
+    /// Closing an app's last window ends the app (ADR 0291) instead of
+    /// keeping it for a while. sysd reads it at each close.
+    /// </summary>
+    public bool CloseEndsApp { get; init; }
+
     public static WindowSizeChoices Defaults { get; } = new(WindowSizePreset.PhonePortrait, true, new Dictionary<string, WindowSizePreset>());
 
     /// <summary>The preset chosen for one app, or null when it uses the default.</summary>
@@ -93,6 +99,7 @@ public sealed class WindowSizeStore(string systemDir)
         var remember = true;
         var appTitleBar = true;
         var swipeBack = SwipeBack.Off;
+        var closeEndsApp = false;
         var apps = new Dictionary<string, WindowSizePreset>(StringComparer.Ordinal);
         foreach (var line in text.Split('\n'))
         {
@@ -125,13 +132,17 @@ public sealed class WindowSizeStore(string systemDir)
                     _ => SwipeBack.Off,
                 };
             }
+            else if (key == "close_ends_app" && value is "yes" or "no")
+            {
+                closeEndsApp = value == "yes";
+            }
             else if (key.StartsWith("app.", StringComparison.Ordinal) && key.Length > 4 && Parse(value) is { } a)
             {
                 apps[key[4..]] = a;
             }
         }
 
-        return new WindowSizeChoices(preset, remember, apps) { AppTitleBar = appTitleBar, SwipeBack = swipeBack };
+        return new WindowSizeChoices(preset, remember, apps) { AppTitleBar = appTitleBar, SwipeBack = swipeBack, CloseEndsApp = closeEndsApp };
     }
 
     /// <summary>
@@ -152,6 +163,7 @@ public sealed class WindowSizeStore(string systemDir)
                 SwipeBack.Right => "right",
                 _ => "off",
             }),
+            ("close_ends_app", "close_ends_app=" + (choices.CloseEndsApp ? "yes" : "no")),
         };
         var apps = choices.Apps.OrderBy(a => a.Key, StringComparer.Ordinal)
             .Select(a => "app." + a.Key + "=" + Name(a.Value))

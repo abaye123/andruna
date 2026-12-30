@@ -56,6 +56,9 @@ public static class DialogChoice
     /// <summary>Install (ADR 0211): "Install" (or "Update"). "Cancel" is <see cref="Dismissed"/>.</summary>
     public const ushort Install = 1;
 
+    /// <summary>Install, when the kept data of the app is of a newer version, and only then: delete the data and install.</summary>
+    public const ushort InstallDeletingData = 2;
+
     /// <summary>Uninstall (ADR 0211): "Uninstall". "Cancel" is <see cref="Dismissed"/>.</summary>
     public const ushort Uninstall = 1;
 
@@ -296,15 +299,21 @@ public abstract record DialogBody
         string InstalledVersionName,
         ulong InstalledVersionCode,
         IReadOnlyList<string> Permissions,
-        IReadOnlyList<string> NewPermissions) : DialogBody
+        IReadOnlyList<string> NewPermissions,
+        ulong NewerDataVersionCode = 0,
+        string NewerDataVersionName = "") : DialogBody
     {
+        /// <summary>The kept data is of a newer version: the answer is <see cref="DialogChoice.InstallDeletingData"/> or none.</summary>
+        public bool HasNewerData => NewerDataVersionCode != 0;
+
         /// <summary>An installed version is replaced.</summary>
         public bool IsUpdate => InstalledVersionCode != 0 || InstalledVersionName.Length > 0;
 
         public bool Equals(Install? other) => other is not null &&
             (Package, Label, IconPngPath, VersionName, VersionCode, InstalledVersionName, InstalledVersionCode) ==
             (other.Package, other.Label, other.IconPngPath, other.VersionName, other.VersionCode, other.InstalledVersionName, other.InstalledVersionCode) &&
-            Permissions.SequenceEqual(other.Permissions) && NewPermissions.SequenceEqual(other.NewPermissions);
+            Permissions.SequenceEqual(other.Permissions) && NewPermissions.SequenceEqual(other.NewPermissions) &&
+            (NewerDataVersionCode, NewerDataVersionName) == (other.NewerDataVersionCode, other.NewerDataVersionName);
 
         public override int GetHashCode() => Package.GetHashCode(StringComparison.Ordinal);
     }

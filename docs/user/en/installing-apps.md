@@ -71,6 +71,11 @@ The dialog explains why. The reasons are:
   provides Android 17, API level 37);
 - the file is an older version than the one installed.
 
+If you removed an app and kept its data, and the file is an older version
+than that data, Andruna says so before it installs: an older version may
+crash on newer data. You can delete the kept data and install, or cancel and
+get a newer version. Deleted data does not come back.
+
 ## Removing an app
 
 - In Andruna: choose **Uninstall** in the app's menu in the library (the

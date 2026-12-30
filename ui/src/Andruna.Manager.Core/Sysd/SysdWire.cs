@@ -63,6 +63,7 @@ public static class SysdWire
 
         // 0x0060..=0x006F: installs with progress and cancel (proto/install.rs).
         public const ushort BeginInstall = 0x0060;
+        public const ushort BeginInstallDeletingData = 0x0063;
         public const ushort WaitInstall = 0x0061;
         public const ushort CancelInstall = 0x0062;
 
@@ -213,6 +214,10 @@ public static class SysdWire
                 break;
             case Kind.InstallPackage or Kind.BeginInstall:
                 w.Strs(request.Paths ?? []);
+                break;
+            case Kind.BeginInstallDeletingData:
+                w.Strs(request.Paths ?? []);
+                w.U64(request.DataVersionCode);
                 break;
             case Kind.WaitInstall:
                 w.U64(request.InstallId);
@@ -411,7 +416,9 @@ public static class SysdWire
                 SelectedAbi: r.Str(),
                 InstalledVersionCode: r.U64(),
                 IconPngPath: r.Str(),
-                LinkSchemes: r.StrList())),
+                LinkSchemes: r.StrList(),
+                NewerDataVersionCode: r.U64(),
+                NewerDataVersionName: r.Str())),
             Kind.Installed => new SysdResponse.Installed(new InstallOutcome(
                 Package: r.Str(),
                 VersionCode: r.U64(),
@@ -713,6 +720,8 @@ public static class SysdWire
             U64(i.InstalledVersionCode);
             Strs(i.Permissions);
             Strs(i.NewPermissions);
+            U64(i.NewerDataVersionCode);
+            Str(i.NewerDataVersionName);
         }
 
         public byte[] ToArray() => [.. _bytes];
@@ -1261,7 +1270,7 @@ public static class SysdWire
         }
 
         private DialogBody.Install InstallOf() =>
-            new(Str(), Str(), Str(), Str(), U64(), Str(), U64(), StrList(), StrList());
+            new(Str(), Str(), Str(), Str(), U64(), Str(), U64(), StrList(), StrList(), U64(), Str());
 
         private DialogBody.InstallSet InstallSetOf()
         {
@@ -1348,6 +1357,9 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     /// <summary>WaitInstall and CancelInstall: the install's handle.</summary>
     public ulong InstallId { get; init; }
 
+    /// <summary>BeginInstallDeletingData: the version of the kept data the user agreed to delete.</summary>
+    public ulong DataVersionCode { get; init; }
+
     /// <summary>WaitInstall: the sequence number of the last progress seen (0 for none); WaitGoogleAccount: the last state's.</summary>
     public uint Sequence { get; init; }
 
@@ -1408,6 +1420,9 @@ public sealed record SysdRequest(ushort Kind, string? Package = null)
     public static SysdRequest InstallPackage(IReadOnlyList<string> paths) => new(SysdWire.Kind.InstallPackage) { Paths = paths };
 
     public static SysdRequest BeginInstall(IReadOnlyList<string> paths) => new(SysdWire.Kind.BeginInstall) { Paths = paths };
+
+    public static SysdRequest BeginInstallDeletingData(IReadOnlyList<string> paths, ulong dataVersionCode) =>
+        new(SysdWire.Kind.BeginInstallDeletingData) { Paths = paths, DataVersionCode = dataVersionCode };
 
     public static SysdRequest WaitInstall(ulong install, uint after, uint timeoutMs) =>
         new(SysdWire.Kind.WaitInstall) { InstallId = install, Sequence = after, TimeoutMs = timeoutMs };

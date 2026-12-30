@@ -222,7 +222,9 @@ fn a_close_after_a_start_wins(t: &Test) {
             .expect("tell");
     }
     let run = Run::new(APP, APP, pid);
-    server.close_request(&WindowRun::first(run)).expect("close");
+    server
+        .close_request(&WindowRun::first(run), false)
+        .expect("close");
     t.until("event=task_empty package=org.andruna.documents ", 1);
     // The start was looked at, and after the close.
     t.until("org.andruna.documents.None: no such activity", 1);

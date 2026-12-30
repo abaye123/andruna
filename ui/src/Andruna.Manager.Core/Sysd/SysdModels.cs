@@ -232,8 +232,13 @@ public sealed record PackageDetails(
     string SelectedAbi,
     ulong InstalledVersionCode,
     string IconPngPath,
-    IReadOnlyList<string>? LinkSchemes = null)
+    IReadOnlyList<string>? LinkSchemes = null,
+    ulong NewerDataVersionCode = 0,
+    string NewerDataVersionName = "")
 {
+    /// <summary>The user kept the app's data when it was removed, and it is of a newer version than this one: it has to be deleted for the install.</summary>
+    public bool HasNewerData => NewerDataVersionCode != 0;
+
     /// <summary>The URI schemes of links in a browser that can open the app (ADR 0199).</summary>
     public IReadOnlyList<string> Links => LinkSchemes ?? [];
 
@@ -241,7 +246,8 @@ public sealed record PackageDetails(
         (Package, VersionCode, VersionName, Label, MinSdk, TargetSdk, SignerSha256, SignatureScheme, SelectedAbi, InstalledVersionCode, IconPngPath) ==
         (other.Package, other.VersionCode, other.VersionName, other.Label, other.MinSdk, other.TargetSdk, other.SignerSha256, other.SignatureScheme, other.SelectedAbi, other.InstalledVersionCode, other.IconPngPath) &&
         Permissions.SequenceEqual(other.Permissions) && NativeAbis.SequenceEqual(other.NativeAbis) &&
-        Links.SequenceEqual(other.Links);
+        Links.SequenceEqual(other.Links) &&
+        (NewerDataVersionCode, NewerDataVersionName) == (other.NewerDataVersionCode, other.NewerDataVersionName);
 
     public override int GetHashCode() => Package.GetHashCode(StringComparison.Ordinal);
 }
@@ -434,6 +440,7 @@ public enum SysdErrorCode : ushort
     MissingSplits = 25,
     DuplicatePermission = 26,
     PermissionDowngrade = 27,
+    KeptDataNewer = 28,
     NotPermitted = 32,
     SystemPackage = 33,
     BackupNotAllowed = 34,
@@ -463,7 +470,7 @@ public static class SysdErrorCodes
 
     /// <summary>True for the codes this client knows.</summary>
     public static bool IsKnown(this SysdErrorCode code) =>
-        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.PermissionDowngrade or SysdErrorCode.NotPermitted or SysdErrorCode.SystemPackage
+        code is >= SysdErrorCode.UnsupportedVersion and <= SysdErrorCode.KeptDataNewer or SysdErrorCode.NotPermitted or SysdErrorCode.SystemPackage
             or >= SysdErrorCode.BackupNotAllowed and <= SysdErrorCode.AppDataNotSettled
             or >= SysdErrorCode.NoDialogHost and <= SysdErrorCode.DialogTimedOut;
 }

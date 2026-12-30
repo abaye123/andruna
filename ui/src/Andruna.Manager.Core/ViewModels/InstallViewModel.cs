@@ -132,6 +132,8 @@ public sealed class InstallViewModel : ObservableObject
                 OnPropertyChanged(nameof(IconPath));
                 OnPropertyChanged(nameof(ActionText));
                 OnPropertyChanged(nameof(PermissionList));
+                OnPropertyChanged(nameof(DeletesData));
+                OnPropertyChanged(nameof(NewerDataText));
             }
         }
     }
@@ -153,8 +155,30 @@ public sealed class InstallViewModel : ObservableObject
 
     public string IconPath => Details?.IconPngPath ?? string.Empty;
 
-    /// <summary>"Install" or "Update".</summary>
-    public string ActionText => _strings.Get(Details is { InstalledVersionCode: > 0 } ? "InstallActionUpdate" : "InstallActionInstall");
+    /// <summary>
+    /// The user kept the app's data when it was removed, and it is of a newer
+    /// version: confirming the install deletes it, which
+    /// <see cref="NewerDataText"/> and <see cref="ActionText"/> say.
+    /// </summary>
+    public bool DeletesData => Details is { HasNewerData: true };
+
+    /// <summary>Why the kept data has to be deleted, and what to do instead; empty when it need not be.</summary>
+    public string NewerDataText => Details is { HasNewerData: true } d ? NewerData(_strings, d.VersionName, d.VersionCode, d.NewerDataVersionName, d.NewerDataVersionCode) : string.Empty;
+
+    /// <summary>The same words for an install the user starts and one an app asks for.</summary>
+    internal static string NewerData(IStrings strings, string version, ulong code, string dataVersion, ulong dataCode)
+    {
+        var invariant = System.Globalization.CultureInfo.InvariantCulture;
+        // Two versions of one name are told apart by their codes.
+        var names = version.Length > 0 && dataVersion.Length > 0 && version != dataVersion;
+        return strings.Format(
+            "InstallNewerDataMessage",
+            Ltr(names ? dataVersion : dataCode.ToString(invariant)),
+            Ltr(names ? version : code.ToString(invariant)));
+    }
+
+    /// <summary>"Install", "Update" or "Delete the data and install".</summary>
+    public string ActionText => _strings.Get(DeletesData ? "InstallActionDeleteData" : Details is { InstalledVersionCode: > 0 } ? "InstallActionUpdate" : "InstallActionInstall");
 
     public IReadOnlyList<PermissionItem> PermissionList => Details is { } d ? Permissions.Describe(d.Permissions, _strings, d.Package) : [];
 
@@ -383,7 +407,9 @@ public sealed class InstallViewModel : ObservableObject
 
         Stage = InstallStage.Installing;
         var client = _service.Client;
-        var begun = await client.BeginInstallAsync(FilePaths);
+        var begun = Details is { HasNewerData: true } d
+            ? await client.BeginInstallDeletingDataAsync(FilePaths, d.NewerDataVersionCode)
+            : await client.BeginInstallAsync(FilePaths);
         if (begun.IsUnsupported)
         {
             // An older sysd: one call, no steps, no cancel.

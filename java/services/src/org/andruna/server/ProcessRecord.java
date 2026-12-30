@@ -30,6 +30,11 @@ public final class ProcessRecord implements ProcessTable.Process {
     boolean stopped;
     /** It has a task window, if only a minimized one. */
     volatile boolean window;
+    /**
+     * The user closed the last window of its app and wants closed apps ended
+     * (ADR 0291): it ends once nobody needs it.
+     */
+    volatile boolean closed;
     /** How many receivers run in it. Guarded by the activity manager's process map. */
     int receivers;
     /** The activity manager heard of its end, from sysd or by its binder's death. */

@@ -14,7 +14,8 @@
 //! - [`Upstream::Direct`]: sysd is the proxy (`CONNECT`, and `http` requests
 //!   with an absolute address) and connects through the chosen adapter, and
 //!   through Windows' proxy unless the user wants none. It reaches nothing on
-//!   this PC, and the local network only for an app that may (ADR 0247).
+//!   this PC, and the local network only for an app that may (ADR 0247);
+//!   Windows' proxy is not asked for them either.
 //!
 //! sysd's own downloads for the app take the same way ([`bridge`]).
 
@@ -145,7 +146,7 @@ pub fn open_through(
         return Err(ECONNREFUSED);
     };
     let target = tunnel::Target::new(host, port).ok_or(EHOSTUNREACH)?;
-    if !target.allowed(way.local_network) {
+    if !target.allowed(way.local_network, false) {
         return Err(ECONNREFUSED);
     }
     let up = connect(&own.host, own.port, way.route, |_| true)?;
@@ -348,7 +349,7 @@ fn serve(
     let Some((head, rest)) = read_head(&mut app)? else {
         return Ok(());
     };
-    let Some(mut head) = Head::parse(&head) else {
+    let Some(head) = Head::parse(&head) else {
         return refuse(&mut app, "400 Bad Request");
     };
     if let Upstream::Proxy(own) = &way.upstream {
@@ -358,6 +359,19 @@ fn serve(
             Kind::Http => pass_on(app, up, own, way, (head, rest), bridged),
         };
     }
+    let windows_proxy = |url: &str| crate::proxy::first_proxy(&crate::proxy::resolve(url));
+    straight(app, way, (head, rest), bridged, windows_proxy)
+}
+
+/// Answers the request `head` with a connection of sysd's own, or through
+/// the proxy that Windows has for its address (`windows_proxy`).
+fn straight(
+    mut app: TcpStream,
+    way: &Way,
+    (mut head, rest): (Head, Vec<u8>),
+    bridged: bool,
+    windows_proxy: impl Fn(&str) -> Option<(String, u16)>,
+) -> io::Result<()> {
     let Some((host, port, path)) = head.target() else {
         return refuse(&mut app, "400 Bad Request");
     };
@@ -371,9 +385,7 @@ fn serve(
     let via = match way.upstream {
         Upstream::Direct {
             windows_proxy: true,
-        } => crate::proxy::first_proxy(&crate::proxy::resolve(&format!(
-            "{scheme}://{shown}:{port}/"
-        ))),
+        } => windows_proxy(&format!("{scheme}://{shown}:{port}/")),
         _ => None,
     };
     let connected = match &via {
@@ -392,12 +404,21 @@ fn serve(
             return refuse(&mut app, "502 Bad Gateway");
         }
     };
-    match (&via, path) {
-        // That proxy gets what the app says as it is, its own answer to a
-        // question for a login included.
-        (Some(_), _) => up.write_all(&head.bytes())?,
-        (None, None) => app.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?,
-        (None, Some(path)) => {
+    // That proxy may run on this PC, and reach what the app may not: every
+    // request is looked at. A login it asks for is the app's to give.
+    if let Some((host, port)) = via {
+        let proxy = Own {
+            kind: Kind::Http,
+            all: false,
+            host,
+            port,
+            login: None,
+        };
+        return pass_on(app, up, &proxy, way, (head, rest), bridged);
+    }
+    match path {
+        None => app.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?,
+        Some(path) => {
             head.close_after();
             head.target = path;
             up.write_all(&head.bytes())?;
@@ -422,7 +443,7 @@ fn led(
         refuse(app, "400 Bad Request")?;
         return Ok(None);
     };
-    if target.allowed(way.local_network) {
+    if target.allowed(way.local_network, way.this_pc) {
         return Ok(Some((target, path)));
     }
     info!("app_proxy_refused", reason = "not-allowed");
@@ -947,6 +968,93 @@ mod tests {
         let s = stream(&open(pid, AF_INET, way(Upstream::Proxy(own))).unwrap());
         assert!(talk(s, "hello\r\n\r\n").starts_with("HTTP/1.1 400 "));
         assert!(heads.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn windows_proxy_is_not_asked_for_this_pc_or_the_home_network() {
+        let (own, heads) = proxy("HTTP/1.1 200 OK\r\n\r\n");
+        let ask = |target: &str, local_network: bool, this_pc: bool, bridged: bool| {
+            let mut w = way(Upstream::Direct {
+                windows_proxy: true,
+            });
+            (w.local_network, w.this_pc) = (local_network, this_pc);
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let app = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let end = l.accept().unwrap().0;
+            let at = (own.host.clone(), own.port);
+            let request = format!("CONNECT {target} HTTP/1.1\r\nHost: x\r\n\r\n");
+            let head = Head::parse(request.as_bytes()).unwrap();
+            let t = std::thread::spawn(move || {
+                straight(end, &w, (head, Vec::new()), bridged, |_| Some(at.clone()))
+            });
+            let answer = talk(app, "");
+            t.join().unwrap().unwrap();
+            answer
+        };
+        let passed = "HTTP/1.1 200 OK\r\n\r\n";
+        for (target, local_network, this_pc) in [
+            ("site.example:443", false, false),
+            ("192.168.77.1:80", true, false),
+            ("printer.local:80", true, false),
+            // A download's way, which leads to this PC as before.
+            ("127.0.0.1:80", false, true),
+            ("localhost:80", false, true),
+        ] {
+            assert_eq!(
+                ask(target, local_network, this_pc, false),
+                passed,
+                "{target}"
+            );
+            assert!(
+                heads
+                    .recv()
+                    .unwrap()
+                    .starts_with(&format!("CONNECT {target} "))
+            );
+        }
+        let pc = format!("{}:80", std::env::var("COMPUTERNAME").unwrap());
+        for (target, local_network, this_pc) in [
+            ("127.0.0.1:80", true, false),
+            ("[::1]:80", true, false),
+            ("localhost:80", true, false),
+            (pc.as_str(), true, false),
+            ("192.168.77.1:80", false, false),
+            ("printer.local:80", false, false),
+            ("192.168.77.1:80", false, true),
+        ] {
+            let answer = ask(target, local_network, this_pc, false);
+            assert!(answer.starts_with("HTTP/1.1 502 "), "{target}: {answer}");
+            assert_eq!(ask(target, local_network, this_pc, true), "", "{target}");
+        }
+        assert!(heads.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn a_later_request_to_windows_proxy_is_looked_at_too() {
+        let (own, asked) = keeping_proxy();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut app = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let end = l.accept().unwrap().0;
+        std::thread::spawn(move || {
+            let (head, rest) = read_head(&mut end.try_clone().unwrap()).unwrap().unwrap();
+            let head = Head::parse(&head).unwrap();
+            let w = way(Upstream::Direct {
+                windows_proxy: true,
+            });
+            let _ = straight(end, &w, (head, rest), false, |_| {
+                Some((own.host.clone(), own.port))
+            });
+        });
+        app.write_all(
+            b"GET http://a.example/ HTTP/1.1\r\nHost: a.example\r\n\r\n\
+              GET http://localhost/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .unwrap();
+        let first = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(first.starts_with("GET http://a.example/ "), "{first}");
+        if let Ok(next) = asked.recv_timeout(Duration::from_millis(500)) {
+            panic!("the proxy was asked for {next}");
+        }
     }
 
     /// A SOCKS5 proxy with a login: tells where it was asked to connect, and

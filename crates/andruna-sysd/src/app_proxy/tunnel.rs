@@ -59,12 +59,13 @@ impl Target {
         })
     }
 
-    /// Whether an app may be led there: never to this PC, and to the local
-    /// network only with its permission. Where a name leads only the proxy
+    /// Whether an app may be led there: to this PC only along a way that
+    /// leads there (`this_pc`), and to the local network only with its
+    /// permission. Where a name leads only the proxy
     /// knows; the names that mean this PC or the local network are known.
     /// Nor to an address made up for a name in the app's process (ADR 0289),
     /// which is nobody's.
-    pub fn allowed(&self, local_network: bool) -> bool {
+    pub fn allowed(&self, local_network: bool, this_pc: bool) -> bool {
         let under = |n: &str, top: &str| {
             n.strip_suffix(top)
                 .is_some_and(|r| r.is_empty() || r.ends_with('.'))
@@ -72,12 +73,13 @@ impl Target {
         match &self.host {
             Host::Ip(ip) => {
                 !made_up(ip)
-                    && super::reachable(&SocketAddr::new(*ip, self.port), local_network, false)
+                    && super::reachable(&SocketAddr::new(*ip, self.port), local_network, this_pc)
             }
             Host::Name(n) => {
-                !under(n, "localhost")
-                    && (local_network || !under(n, "local"))
-                    && !names_pc(n, &win::own_names(), win::suffixes)
+                if under(n, "localhost") || names_pc(n, &win::own_names(), win::suffixes) {
+                    return this_pc;
+                }
+                local_network || !under(n, "local")
             }
         }
     }
@@ -627,7 +629,7 @@ mod tests {
         ] {
             let t = Target::new(host, 80).unwrap();
             assert_eq!(
-                (t.allowed(false), t.allowed(true)),
+                (t.allowed(false, false), t.allowed(true, false)),
                 (without, with),
                 "{host}"
             );
@@ -639,7 +641,10 @@ mod tests {
         let pc = std::env::var("COMPUTERNAME").unwrap();
         for name in [pc.clone(), format!("{pc}."), format!("{pc}.local")] {
             let t = Target::new(&name, 80).unwrap();
-            assert!(!t.allowed(true) && !t.allowed(false), "{name}");
+            assert!(
+                !t.allowed(true, false) && !t.allowed(false, false),
+                "{name}"
+            );
         }
         let own = ["desk".to_string(), "desk.corp.example".to_string()];
         let domains = || vec!["lan".to_string()];

@@ -64,6 +64,20 @@ public sealed class InstallRequestTests
     }
 
     [Fact]
+    public void NewerKeptData_IsNamed_AndGoesOnlyByItsOwnAnswer()
+    {
+        var p = InstallRequestPrompt.For(Dialog(Install() with { NewerDataVersionCode = 30, NewerDataVersionName = "3.0" }), Strings);
+        Assert.Equal("InstallNewerDataMessage:\u20663.0\u2069|\u20662.1\u2069", p.Note);
+        Assert.Equal(
+            [new PromptButton("InstallRequestCancel", DialogChoice.Dismissed), new PromptButton("InstallActionDeleteData", DialogChoice.InstallDeletingData)],
+            p.Buttons);
+
+        // Versions of one name are told apart by their codes.
+        var same = InstallRequestPrompt.For(Dialog(Install() with { NewerDataVersionCode = 30, NewerDataVersionName = "2.1" }), Strings);
+        Assert.Equal("InstallNewerDataMessage:\u206630\u2069|\u206621\u2069", same.Note);
+    }
+
+    [Fact]
     public void SeveralApps_AreEachNamed_WithTheirVersionsAndPermissions()
     {
         var extra = Install() with { Package = "org.example.b", Label = "Extra", VersionName = "1", Permissions = [] };

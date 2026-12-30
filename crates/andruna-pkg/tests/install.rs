@@ -832,21 +832,27 @@ fn data_that_is_aside_comes_back_before_an_install_looks_at_it() {
 
     // Then an update, and an uninstall that keeps the data, find it.
     hooks.can.store(true, Ordering::SeqCst);
-    env.store.install(&[v2]).unwrap();
+    env.store.install(std::slice::from_ref(&v2)).unwrap();
     assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
     put_aside();
     env.store.uninstall(package, true).unwrap();
     assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
 
+    // An older version is refused when what comes back is of a newer one.
+    put_aside();
+    let e = env.store.install(std::slice::from_ref(&v1)).unwrap_err();
+    assert_eq!(e.code, Code::KeptDataNewer);
+    assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
+
     // Kept data, and an install anew that fails.
     put_aside();
     hooks.fail.store(true, Ordering::SeqCst);
-    env.store.install(std::slice::from_ref(&v1)).unwrap_err();
+    env.store.install(std::slice::from_ref(&v2)).unwrap_err();
     assert_eq!(std::fs::read(&mine).unwrap(), b"mine");
     hooks.fail.store(false, Ordering::SeqCst);
 
     // An uninstall leaves none of it.
-    env.store.install(&[v1]).unwrap();
+    env.store.install(&[v2]).unwrap();
     put_aside();
     env.store.uninstall(package, false).unwrap();
     assert!(!data.join("aside").exists() && !data.join(package).exists());
@@ -1614,6 +1620,136 @@ fn held_data_of_an_uninstalled_app_goes_before_the_next_install() {
     drop(open);
     drop(Store::open(StoreConfig::new(env.dir.join("root"))).unwrap());
     assert!(!data.exists() && !marker.exists());
+}
+
+#[test]
+fn a_version_older_than_the_kept_data_needs_it_deleted() {
+    use andruna_pkg::progress::{InstallObserver, NoObserver};
+    use andruna_pkg::store::InstallPart;
+    let env = Env::new("kept-newer");
+    let p = "org.example.kept";
+    let apk = |v: u32| {
+        let mut s = ApkSpec::new(p);
+        s.version_code = v;
+        env.apk(&format!("v{v}.apk"), &s, key())
+    };
+    let data = env.store.data_dir(p);
+    let file = data.join("notes.db");
+    let write = |t: &str| {
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(&file, t).unwrap();
+    };
+    let install = |v: u32, delete_data_of: Option<u64>, o: &dyn InstallObserver| {
+        let part = InstallPart {
+            delete_data_of,
+            ..InstallPart::full(&[apk(v)])
+        };
+        env.store
+            .install_parts_observed(&[part], &|_| false, None, o)
+            .map(|r| r[0].record.version_code)
+            .map_err(|e| e.code)
+    };
+    let newer = |v: u32| {
+        let i = env.store.inspect(&[apk(v)], "en").unwrap();
+        i.newer_data.map(|k| k.version_code)
+    };
+    install(5, None, &NoObserver).unwrap();
+    write("5");
+    // Installed: an older version is an ordinary downgrade.
+    assert_eq!(newer(4), None);
+    assert_eq!(install(4, Some(5), &NoObserver), Err(Code::Downgrade));
+    env.store.uninstall(p, true).unwrap();
+
+    // Refused, also after a restart and when another version's data was
+    // agreed on, and nothing is lost.
+    let again = Store::open(StoreConfig::new(env.dir.join("root"))).unwrap();
+    assert_eq!(
+        again.newer_data(p, 4).unwrap().map(|k| k.version_code),
+        Some(5)
+    );
+    drop(again);
+    assert_eq!((newer(4), newer(5), newer(6)), (Some(5), None, None));
+    assert_eq!(install(4, None, &NoObserver), Err(Code::KeptDataNewer));
+    assert_eq!(install(4, Some(6), &NoObserver), Err(Code::KeptDataNewer));
+    assert_eq!(std::fs::read(&file).unwrap(), b"5");
+
+    // Agreed, but the install fails or is cancelled before its end.
+    struct Cancels;
+    impl InstallObserver for Cancels {
+        fn cancelled(&self) -> bool {
+            true
+        }
+        fn data_deleted(&self, _: &str) {
+            panic!("the data of a cancelled install is deleted");
+        }
+    }
+    assert_eq!(install(4, Some(5), &Cancels), Err(Code::Cancelled));
+    let broken = InstallPart {
+        delete_data_of: Some(5),
+        ..InstallPart::full(&[env.write("broken.apk", b"no apk")])
+    };
+    env.store
+        .install_parts(&[broken], &|_| false, None)
+        .unwrap_err();
+    assert_eq!(std::fs::read(&file).unwrap(), b"5");
+
+    // The same and a newer version find the data; so it is of the newer
+    // one then.
+    assert_eq!(install(5, None, &NoObserver), Ok(5));
+    env.store.uninstall(p, true).unwrap();
+    assert_eq!(install(7, None, &NoObserver), Ok(7));
+    assert_eq!(std::fs::read(&file).unwrap(), b"5");
+    env.store.uninstall(p, true).unwrap();
+    assert_eq!(newer(6), Some(7));
+
+    // A note that cannot be read is not one that is not there.
+    let note = data.with_file_name(format!(".kept-{p}"));
+    let text = std::fs::read(&note).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    std::fs::create_dir(&note).unwrap();
+    assert_eq!(install(4, None, &NoObserver), Err(Code::Io));
+    std::fs::remove_dir(&note).unwrap();
+    std::fs::write(&note, text).unwrap();
+
+    // A file another program holds: an error, and never the new app's.
+    // What belongs to the data went, and what is written to it meanwhile
+    // stays, and is still known to be of the newer version.
+    #[derive(Default)]
+    struct Told(std::sync::Mutex<Vec<String>>);
+    impl InstallObserver for Told {
+        fn data_deleted(&self, package: &str) {
+            self.0.lock().unwrap().push(package.into());
+        }
+    }
+    let told = Told::default();
+    let held = hold_without_delete_sharing(&file);
+    assert_eq!(install(4, Some(7), &told), Err(Code::Io));
+    assert_eq!(*told.0.lock().unwrap(), [p]);
+    assert!(env.store.get(p).is_none());
+    drop(held);
+    write("written since");
+    assert_eq!(install(4, None, &NoObserver), Err(Code::KeptDataNewer));
+    assert_eq!(std::fs::read(&file).unwrap(), b"written since");
+    assert_eq!(install(4, Some(7), &NoObserver), Ok(4));
+    assert!(!file.exists() && !note.exists());
+
+    // Nothing is said of data that is gone, and an older Andruna said
+    // nothing of what it kept.
+    write("4");
+    env.store.uninstall(p, false).unwrap();
+    assert_eq!(newer(3), None);
+    assert_eq!(install(3, None, &NoObserver), Ok(3));
+    write("3");
+    env.store.uninstall(p, true).unwrap();
+    std::fs::remove_file(data.with_file_name(format!(".kept-{p}"))).unwrap();
+    assert_eq!(install(2, None, &NoObserver), Ok(2));
+    assert_eq!(std::fs::read(&file).unwrap(), b"3");
+
+    // Andruna's own packages are put there whatever was kept.
+    env.store.uninstall(p, true).unwrap();
+    assert_eq!(newer(1), Some(2));
+    env.store.install_system(&[apk(1)], &|_| false).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), b"3");
 }
 
 /// Holds a directory as a terminal does whose current directory it is.

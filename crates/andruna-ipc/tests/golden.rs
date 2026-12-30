@@ -157,6 +157,14 @@ fn pkg_requests() -> Vec<(&'static str, u32, Request)> {
             },
         ),
         (
+            "request.begin_install_deleting_data",
+            17,
+            Request::BeginInstallDeletingData {
+                paths: vec!["C:\\x\\app.apk".into()],
+                data_version_code: 9,
+            },
+        ),
+        (
             "request.wait_install",
             18,
             Request::WaitInstall {
@@ -225,6 +233,8 @@ fn pkg_responses() -> Vec<(&'static str, u32, Response)> {
                 installed_version_code: 0,
                 icon_png: "C:\\a\\icon.png".into(),
                 link_schemes: vec!["com.example.app".into(), "fb123".into()],
+                newer_data_version_code: 9,
+                newer_data_version_name: "1.9".into(),
             }),
         ),
         (

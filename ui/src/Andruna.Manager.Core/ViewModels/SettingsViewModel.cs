@@ -269,6 +269,25 @@ public sealed class SettingsViewModel : ObservableObject
     }
 
     /// <summary>
+    /// Closing an app's last window with X ends the app (ADR 0291). Off by
+    /// default; applies from the next window closed.
+    /// </summary>
+    public bool CloseEndsApp
+    {
+        get => _windowChoices.CloseEndsApp;
+        set
+        {
+            if (value == _windowChoices.CloseEndsApp)
+            {
+                return;
+            }
+
+            UpdateWindows(_windowChoices with { CloseEndsApp = value });
+            OnPropertyChanged();
+        }
+    }
+
+    /// <summary>
     /// Camera: an app that takes a photo may get an image file the user chooses
     /// instead (ADR 0175). Off by default; sysd reads it at the next camera use.
     /// </summary>
@@ -421,7 +440,7 @@ public sealed class SettingsViewModel : ObservableObject
     private void UpdateWindows(WindowSizeChoices next)
     {
         // Per-app choices made on app pages since this page opened are kept.
-        _windowChoices = _windows.Load() with { Default = next.Default, Remember = next.Remember, AppTitleBar = next.AppTitleBar, SwipeBack = next.SwipeBack };
+        _windowChoices = _windows.Load() with { Default = next.Default, Remember = next.Remember, AppTitleBar = next.AppTitleBar, SwipeBack = next.SwipeBack, CloseEndsApp = next.CloseEndsApp };
         try
         {
             _windows.Save(_windowChoices);

@@ -393,6 +393,29 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                             "android.permission.CAMERA".into(),
                         ],
                         new_permissions: vec!["android.permission.CAMERA".into()],
+                        ..InstallDialog::default()
+                    }),
+                }),
+            },
+        ),
+        (
+            "response.dialogs_install_newer_data",
+            44,
+            Response::Dialogs {
+                cancelled: vec![],
+                dialog: Some(Dialog {
+                    id: 18,
+                    package: "org.example.store".into(),
+                    label: "Store".into(),
+                    icon_png: String::new(),
+                    body: DialogBody::Install(InstallDialog {
+                        package: "org.example.notes".into(),
+                        label: "Notes".into(),
+                        version_name: "2.1".into(),
+                        version_code: 21,
+                        newer_data_version_code: 30,
+                        newer_data_version_name: "3.0".into(),
+                        ..InstallDialog::default()
                     }),
                 }),
             },
@@ -419,6 +442,7 @@ fn responses() -> Vec<(&'static str, u32, Response)> {
                                 installed_version_code: 20,
                                 permissions: vec!["android.permission.CAMERA".into()],
                                 new_permissions: vec!["android.permission.CAMERA".into()],
+                                ..InstallDialog::default()
                             },
                             InstallDialog {
                                 package: "org.example.extra".into(),

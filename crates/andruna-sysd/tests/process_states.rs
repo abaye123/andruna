@@ -6,7 +6,9 @@
 //!   reports of its importance, of `onTrimMemory` and of `onTaskRemoved`,
 //!   and a service declared `stopWithTask`;
 //! - `org.andruna.procclient`: stays open and sends the player events;
-//! - other test apps with a window, as processes to keep.
+//! - other test apps with a window, as processes to keep;
+//! - `org.andruna.documents`, which has several windows, for what ends when
+//!   the user wants closed apps ended (ADR 0291).
 //!
 //! Needs what crates/andruna-sysd/tests/headless.rs needs; skipped without
 //! it unless `ANDRUNA_REQUIRE_GUEST=1` / `ANDRUNA_REQUIRE_FRAMEWORK=1`.
@@ -252,6 +254,237 @@ fn processes_are_kept_and_ended(owner: &str) {
     assert_eq!(s.host_pid(CLIENT), Some(client_pid), "a visible app ended");
     let crash = log.iter().find(|l| l.contains("event=app_crashed"));
     assert!(crash.is_none(), "{crash:?}");
+}
+
+/// The user's choice that closing an app's last window ends the app, as the
+/// manager writes it.
+fn close_ends_app(env: &Env, yes: bool) {
+    let file = env.layout.root.join(r"system\window-settings.txt");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let rest: String = text
+        .lines()
+        .filter(|l| !l.starts_with("close_ends_app="))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let yes = if yes { "yes" } else { "no" };
+    std::fs::write(&file, format!("{rest}close_ends_app={yes}\n")).unwrap();
+}
+
+/// `package`'s process `pid` ends because the user closed its app.
+fn ends_closed(env: &Env, package: &str, pid: u32) {
+    let exit = env.supervisor.wait_exit(package, pid, STEP);
+    assert!(exit.is_some(), "{package} goes on after its window closed");
+    let killed = format!("event=kill_process package={package} pid={pid} reason=closed");
+    assert!(
+        env.log_lines().iter().any(|l| l.contains(&killed)),
+        "{package} ended for another reason"
+    );
+}
+
+/// `package`'s process `pid` is there now and stays.
+fn stays(env: &Env, package: &str, pid: u32) {
+    std::thread::sleep(Duration::from_secs(3));
+    let now = env.supervisor.host_pid(package);
+    assert_eq!(now, Some(pid), "{package} ended");
+}
+
+#[test]
+fn closing_ends_the_app_when_chosen_app_owned() {
+    closing_ends_the_app_when_chosen("app");
+}
+
+#[test]
+fn closing_ends_the_app_when_chosen_sysd_owned() {
+    closing_ends_the_app_when_chosen("sysd");
+}
+
+/// ADR 0291: a closed app is kept, or ends when the user chose that, after
+/// its activity was destroyed and not while its foreground service runs.
+fn closing_ends_the_app_when_chosen(owner: &str) {
+    let apks = [apk(r"process-app\process-player.apk")];
+    let Some(env) = Env::new("close-ends-app", owner, &apks, "proc: ") else {
+        return;
+    };
+    let s = env.supervisor.clone();
+
+    // Off, as it is at first: it is kept.
+    let (window, pid) = env.open(PLAYER);
+    close(&env, window);
+    until("the closed player is cached", || s.is_cached(PLAYER));
+    stays(&env, PLAYER, pid);
+
+    // On, for a process that runs already: it ends, after its activity.
+    close_ends_app(&env, true);
+    let (window, pid) = env.open(PLAYER);
+    let from = env.log_lines().len();
+    close(&env, window);
+    ends_closed(&env, PLAYER, pid);
+    let log = env.log_lines();
+    let at = |what: &str| {
+        let i = log[from..].iter().position(|l| l.contains(what));
+        i.unwrap_or_else(|| panic!("no `{what}`"))
+    };
+    assert!(
+        at("proc: player activity destroyed") < at("event=kill_process "),
+        "it ended before its activity was destroyed"
+    );
+
+    // It plays on, and is shown so that the user can stop it.
+    let from = env.reports().len();
+    let (window, pid) = env.open(PLAYER);
+    env.focus(window);
+    env.wait_for(from, "player focus true", STEP);
+    env.key(window, keycode::P);
+    env.wait_for(from, "player plays, type 2", STEP);
+    close(&env, window);
+    env.wait_for(from, "player activity destroyed", STEP);
+    stays(&env, PLAYER, pid);
+    assert_eq!(state(&env, PLAYER), Some(RunState::Background));
+
+    // Off again: kept.
+    close_ends_app(&env, false);
+    let from = env.reports().len();
+    let (window, pid) = env.open(PLAYER);
+    env.focus(window);
+    env.wait_for(from, "player focus true", STEP);
+    env.key(window, keycode::X);
+    env.wait_for(from, "player stop ", STEP);
+    close(&env, window);
+    until("the closed player is cached", || s.is_cached(PLAYER));
+    stays(&env, PLAYER, pid);
+    let log = env.log_lines();
+    let crash = log.iter().find(|l| l.contains("event=app_crashed"));
+    assert!(crash.is_none(), "{crash:?}");
+}
+
+/// ADR 0291: only the user's close of the last window ends the app.
+#[test]
+fn only_the_close_of_the_last_window_ends_the_app() {
+    const DOCUMENTS: &str = "org.andruna.documents";
+    let apks = [apk(r"documents-app\documents.apk")];
+    let Some(env) = Env::new("close-last-window", "app", &apks, "documents: ") else {
+        return;
+    };
+    close_ends_app(&env, true);
+    let s = env.supervisor.clone();
+    let wm = s.windows();
+    let two = || {
+        let from = env.reports().len();
+        let (home, pid) = env.open(DOCUMENTS);
+        env.focus(home);
+        env.wait_for(from, "home focus true", STEP);
+        env.key(home, keycode::A);
+        env.wait_for(from, "document a resumed", STEP);
+        let all = wm.windows_of(DOCUMENTS);
+        let document = all.into_iter().find(|w| *w != home).expect("two windows");
+        wm.first_frame(document, STEP).expect("its first frame");
+        env.focus(document);
+        env.wait_for(from, "document a focus true", STEP);
+        (home, document, pid)
+    };
+
+    // One of two, then the last.
+    let (home, document, pid) = two();
+    close(&env, document);
+    stays(&env, DOCUMENTS, pid);
+    assert_eq!(state(&env, DOCUMENTS), Some(RunState::Window));
+    close(&env, home);
+    ends_closed(&env, DOCUMENTS, pid);
+
+    // One of two, and the app itself finishes the last.
+    let (home, document, pid) = two();
+    close(&env, home);
+    stays(&env, DOCUMENTS, pid);
+    let key = andruna_compositor::drive::Gesture::Key {
+        code: keycode::C,
+        modifiers: vec![],
+    };
+    // The window may be gone before the key is up.
+    let _ = wm.drive(document, &key);
+    assert!(wm.wait_closed(document, STEP), "the document is open");
+    until("the finished app is cached", || s.is_cached(DOCUMENTS));
+    stays(&env, DOCUMENTS, pid);
+}
+
+/// ADR 0291: a start that comes while the closed app ends opens it.
+#[test]
+fn an_app_opened_while_it_ends_opens() {
+    let apks = [apk(r"process-app\process-player.apk")];
+    let Some(env) = Env::new("open-while-ending", "app", &apks, "proc: ") else {
+        return;
+    };
+    close_ends_app(&env, true);
+    let s = env.supervisor.clone();
+    let (mut window, mut pid) = env.open(PLAYER);
+    let (mut same, mut other) = (0, 0);
+    for round in 0..20 {
+        let asked = || {
+            let log = env.log_lines();
+            let what = "event=task_window_close_requested";
+            log.iter().filter(|l| l.contains(what)).count()
+        };
+        let before = asked();
+        let h = s.windows().native_window(window).expect("the window");
+        win::post(Hwnd(h), 0x0010 /* WM_CLOSE */);
+        let end = Instant::now() + STEP;
+        while asked() == before {
+            assert!(Instant::now() < end, "round {round}: no close");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        // From the first moment the window closes until its process ended.
+        std::thread::sleep(Duration::from_millis(1 + 4 * (round % 10)));
+        let (w, p) = env.open(PLAYER);
+        if p == pid {
+            same += 1;
+        } else {
+            other += 1;
+        }
+        (window, pid) = (w, p);
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(s.host_pid(PLAYER), Some(pid), "round {round}: it ended");
+        assert_eq!(state(&env, PLAYER), Some(RunState::Window), "round {round}");
+    }
+    let log = env.log_lines();
+    let spared = log
+        .iter()
+        .filter(|l| l.contains("event=kill_process_ignored "));
+    println!(
+        "opened while ending: {same} in the same process, {other} in a new one, {} spared",
+        spared.count()
+    );
+    close(&env, window);
+    ends_closed(&env, PLAYER, pid);
+}
+
+/// ADR 0291: a broadcast from outside still starts an app that ended this
+/// way, as an alarm's does, and that process is kept as any other.
+#[test]
+fn a_broadcast_starts_an_app_that_was_closed() {
+    let apks = [
+        apk(r"process-app\process-client.apk"),
+        apk(r"process-app\process-player.apk"),
+    ];
+    let Some(env) = Env::new("close-then-broadcast", "app", &apks, "proc: ") else {
+        return;
+    };
+    close_ends_app(&env, true);
+    let s = env.supervisor.clone();
+    let (client, client_pid) = env.open(CLIENT);
+    let (window, pid) = env.open(PLAYER);
+    close(&env, window);
+    ends_closed(&env, PLAYER, pid);
+    env.focus(client);
+    // Windows may have left it the focus all along: nothing new is said then.
+    until("the client has the focus", || {
+        let said = env.reports();
+        let last = said.iter().rev().find(|r| r.starts_with("client focus "));
+        last.is_some_and(|r| r.starts_with("client focus true"))
+    });
+    count(&env, client);
+    until("the player is cached", || s.is_cached(PLAYER));
+    let again = s.host_pid(PLAYER).expect("its process");
+    stays(&env, PLAYER, again);
+    assert_eq!(s.host_pid(CLIENT), Some(client_pid), "another app ended");
 }
 
 /// The issue of an app that let go of another app's service after it left

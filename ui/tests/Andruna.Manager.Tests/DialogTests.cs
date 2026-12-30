@@ -112,6 +112,11 @@ public class DialogGoldenTests
                     ["android.permission.INTERNET", "android.permission.CAMERA"], ["android.permission.CAMERA"]))))
         },
         {
+            "response.dialogs_install_newer_data", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
+                18, "org.example.store", "Store", string.Empty,
+                new DialogBody.Install("org.example.notes", "Notes", string.Empty, "2.1", 21, string.Empty, 0, [], [], 30, "3.0"))))
+        },
+        {
             "response.dialogs_install_set", new SysdResponse.Dialogs(new DialogBatch([], new SysdDialog(
                 15, "org.example.store", "Store", string.Empty,
                 new DialogBody.InstallSet([

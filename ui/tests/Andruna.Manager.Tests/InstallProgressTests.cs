@@ -106,6 +106,32 @@ public class InstallProgressTests
     }
 
     [Fact]
+    public async Task NewerKeptData_IsDeleted_OnlyWithTheAnswerThatSaysSo()
+    {
+        var seen = new ConcurrentQueue<SysdRequest>();
+        await using var sysd = Scripted([], new SysdResponse.Installed(Installed), seen, req => req.Kind switch
+        {
+            SysdWire.Kind.InspectPackage => new SysdResponse.Details(Details with { NewerDataVersionCode = 9, NewerDataVersionName = "1.4" }),
+            SysdWire.Kind.BeginInstallDeletingData => new SysdResponse.InstallBegun(42),
+            _ => null,
+        });
+        var vm = Vm(sysd);
+        await vm.InspectAsync();
+
+        Assert.True(vm.DeletesData);
+        Assert.Equal("InstallActionDeleteData", vm.ActionText);
+        Assert.Equal("InstallNewerDataMessage:\u20661.4\u2069|\u20661.2\u2069", vm.NewerDataText);
+        // Nothing goes before the user confirms.
+        Assert.DoesNotContain(seen, r => r.Kind == SysdWire.Kind.BeginInstallDeletingData);
+
+        await vm.InstallAsync();
+        Assert.Equal(InstallStage.Done, vm.Stage);
+        var begun = Assert.Single(seen, r => r.Kind == SysdWire.Kind.BeginInstallDeletingData);
+        Assert.Equal(9ul, begun.DataVersionCode);
+        Assert.DoesNotContain(seen, r => r.Kind == SysdWire.Kind.BeginInstall);
+    }
+
+    [Fact]
     public async Task Cancel_StopsTheInstall_InSysd()
     {
         var cancelled = new TaskCompletionSource();

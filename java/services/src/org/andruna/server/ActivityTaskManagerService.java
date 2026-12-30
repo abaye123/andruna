@@ -384,6 +384,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private Packages mPackages;
     private EmptyProcesses mEmptyProcesses;
     private volatile RemovedTasks mRemovedTasks = (pkg, base) -> {};
+    private volatile ClosedApps mClosedApps = (pkg, closed) -> {};
 
     /** Hears that a process has no activity left and loses its window. */
     interface EmptyProcesses {
@@ -397,6 +398,15 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      */
     interface RemovedTasks {
         void taskRemoved(String packageName, Intent baseIntent);
+    }
+
+    /**
+     * Hears that the user closed the last window of {@code packageName} and
+     * wants it ended ({@code closed}, ADR 0291), or that an activity of it
+     * starts again. Called with the lock held.
+     */
+    interface ClosedApps {
+        void closed(String packageName, boolean closed);
     }
 
     public ActivityTaskManagerService(Control control) {
@@ -441,6 +451,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     /** Tells the services of a package whose task was removed (onTaskRemoved). */
     void setRemovedTasks(RemovedTasks tasks) {
         mRemovedTasks = tasks;
+    }
+
+    void setClosedApps(ClosedApps apps) {
+        mClosedApps = apps;
     }
 
     /** The root activity of {@code r}'s task, or null. Locked. */
@@ -1270,6 +1284,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         r.asked = Math.max(r.asked, s.asked);
         if (created) {
             mActivities.put(r.token, r);
+            mClosedApps.closed(r.component.getPackageName(), false);
             if (p != null) {
                 giveWindow(r, s.source, !s.unseen);
             }
@@ -3327,10 +3342,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * does not get there in 3 s. The others go on for what they run, or are
      * cached ({@link ProcessStates}). The task is removed: the package's
      * started services hear onTaskRemoved, or stop when they are declared
-     * stopWithTask.
+     * stopWithTask. With {@code ends}, an app that has no activity in another
+     * window is not kept once nobody needs it (ADR 0291).
      */
     @Override
-    public void onCloseRequest(ProcessRun run) {
+    public void onCloseRequest(ProcessRun run, boolean ends) {
         String packageName = run.key.packageName;
         Set<ActivityRecord> changed = new HashSet<>();
         List<Intent> removed = new ArrayList<>();
@@ -3358,6 +3374,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             if ((run.window != AppWindows.FIRST || mWindows.others(run.pid, run.window))
                     && mWindows.usable(run.pid, run.window)) {
                 giveUpWindow(run);
+            }
+            if (ends && mActivities.values().stream().allMatch(
+                    r -> !r.component.getPackageName().equals(packageName) || leaving(r))) {
+                Slog.i(TAG, packageName + " was closed: it ends once nobody needs it");
+                mClosedApps.closed(packageName, true);
             }
         }
         Slog.i(TAG, "the window " + run + " closes");

@@ -125,11 +125,19 @@ public sealed record InstallRequestPrompt(
             strings.Get(lines.Count > 0 ? "InstallRequestPermissions" : "InstallRequestNoPermissions"),
             lines,
             strings.Get("InstallRequestNew"),
-            strings.Get(update ? "InstallRequestUpdateNote" : "InstallRequestNote"),
-            [
-                new(strings.Get(update ? "InstallRequestUpdate" : "InstallRequestInstall"), DialogChoice.Install),
-                new(strings.Get("InstallRequestCancel"), DialogChoice.Dismissed),
-            ],
+            i.HasNewerData
+                ? InstallViewModel.NewerData(strings, i.VersionName, i.VersionCode, i.NewerDataVersionName, i.NewerDataVersionCode)
+                : strings.Get(update ? "InstallRequestUpdateNote" : "InstallRequestNote"),
+            // The first button has the focus: Enter must delete nothing.
+            i.HasNewerData
+                ? [
+                    new(strings.Get("InstallRequestCancel"), DialogChoice.Dismissed),
+                    new(strings.Get("InstallActionDeleteData"), DialogChoice.InstallDeletingData),
+                ]
+                : [
+                    new(strings.Get(update ? "InstallRequestUpdate" : "InstallRequestInstall"), DialogChoice.Install),
+                    new(strings.Get("InstallRequestCancel"), DialogChoice.Dismissed),
+                ],
             false);
     }
 

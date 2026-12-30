@@ -123,6 +123,13 @@ impl Host for TestHost {
             .unwrap()
             .push(format!("installed {package}"));
     }
+    fn data_deleted(&self, package: &str) {
+        self.seen
+            .log
+            .lock()
+            .unwrap()
+            .push(format!("data deleted {package}"));
+    }
     fn uninstall(&self, _package: &str) -> Response {
         Response::Uninstalled
     }
@@ -446,6 +453,49 @@ fn several_apps_are_asked_about_and_installed_together() {
     let many: Vec<InstallPart> = (0..9).map(part).collect();
     assert_ne!(env.commit(STORE, 10, &many).status, 1);
     assert_ne!(env.commit(STORE, 10, &[part(1), part(1)]).status, 1);
+    env.close();
+}
+
+#[test]
+fn kept_data_of_a_newer_version_goes_only_when_the_user_says_so() {
+    let env = Env::new("newer-data");
+    let app = "org.example.notes";
+    env.put(&spec(app, 5));
+    let file = env.store.data_dir(app).join("notes.db");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"5").unwrap();
+    env.store.uninstall(app, true).unwrap();
+
+    // "Install" is no answer to this question, and closing it is "Cancel".
+    env.write(STORE, 7, "base.apk", &apk(&spec(app, 4), 0));
+    let asked = env.answer(choice::DISMISSED);
+    assert_eq!(env.commit(STORE, 7, &[part(7)]).status, status::ABORTED);
+    let body = asked.join().unwrap();
+    let DialogBody::Install(d) = &body else {
+        panic!("{body:?}");
+    };
+    assert_eq!(d.newer_data_version_code, 5);
+    assert!(!body.accepts(choice::INSTALL) && body.accepts(choice::INSTALL_DELETING_DATA));
+    assert!(file.is_file() && env.version(app).is_none());
+
+    // With another app no question is asked.
+    env.write(STORE, 8, "base.apk", &apk(&spec(app, 4), 0));
+    env.write(STORE, 9, "base.apk", &apk(&spec("org.example.extra", 1), 0));
+    let r = env.commit(STORE, 10, &[part(8), part(9)]);
+    assert_eq!((r.status, &*r.package), (status::VERSION_DOWNGRADE, app));
+    assert!(file.is_file() && env.version("org.example.extra").is_none());
+
+    env.write(STORE, 11, "base.apk", &apk(&spec(app, 4), 0));
+    let asked = env.answer(choice::INSTALL_DELETING_DATA);
+    let r = env.commit(STORE, 11, &[part(11)]);
+    asked.join().unwrap();
+    assert_eq!(r.status, status::INSTALL_SUCCEEDED, "{}", r.message);
+    assert!(!file.exists());
+    assert_eq!(env.version(app), Some(4));
+    assert_eq!(
+        *env.seen.log.lock().unwrap(),
+        [format!("data deleted {app}"), format!("installed {app}")]
+    );
     env.close();
 }
 

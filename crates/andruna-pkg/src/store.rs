@@ -126,6 +126,9 @@ pub struct InstallPart {
     pub inherit: bool,
     /// Names of installed splits the new version does not have.
     pub remove: Vec<String>,
+    /// The version code of the kept data ([`Store::newer_data`]) the user
+    /// agreed to delete for this install; data of another version is not.
+    pub delete_data_of: Option<u64>,
 }
 
 impl InstallPart {
@@ -148,7 +151,16 @@ struct Prepared<'a> {
     compile: Outcome,
     warnings: Vec<String>,
     timings: Timings,
+    /// [`InstallPart::delete_data_of`].
+    delete_data_of: Option<u64>,
     _replacing: Replacing<'a>,
+}
+
+/// The version whose data the user kept when it was removed.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct KeptData {
+    pub version_code: u64,
+    pub version_name: String,
 }
 
 /// What [`Store::inspect`] reports.
@@ -159,6 +171,9 @@ pub struct Inspection {
     /// A 256 px PNG of the icon in `cache\inspect\`.
     pub icon_png: Option<PathBuf>,
     pub installed_version_code: Option<u64>,
+    /// Data of a newer version the user kept: the install is refused unless
+    /// it is deleted ([`InstallPart::delete_data_of`]).
+    pub newer_data: Option<KeptData>,
     /// The activities a browser may open with a link (ADR 0199).
     pub links: Vec<crate::links::LinkActivity>,
 }
@@ -430,6 +445,12 @@ pub const REMOVED_MARKER: &str = ".removed";
 /// is deleted.
 const REMOVED_DATA: &str = ".removed-";
 
+/// The prefix of the file next to an uninstalled package's kept data that
+/// says which version it is of ([`KeptData`]). It counts only while the
+/// package is not installed and there is data; data without it was kept by
+/// an older Andruna, and may be of any version.
+const KEPT_DATA: &str = ".kept-";
+
 /// How long the files of a directory that is removed are waited for while
 /// another program holds some of them.
 const HELD_WAIT: Duration = Duration::from_secs(3);
@@ -437,6 +458,22 @@ const HELD_WAIT: Duration = Duration::from_secs(3);
 /// The phrase of the error when another program holds a package's files
 /// open (sysd reports it as busy).
 pub const HELD_FILES: &str = "held open by another program";
+
+/// Writes `file` next to the data directories, whole or not at all.
+fn write_whole(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // One that a crash leaves goes with the trash.
+    let new = file.with_file_name(format!(".trash-{}", random_hex(8)));
+    let done = std::fs::File::create(&new)
+        .and_then(|mut f| {
+            std::io::Write::write_all(&mut f, bytes)?;
+            f.sync_all()
+        })
+        .and_then(|()| tree::rename_file(&new, file));
+    if done.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    done
+}
 
 /// The error for `what` whose files below `dir` (`held`, relative to it)
 /// another program holds, naming the programs when Windows tells.
@@ -842,12 +879,98 @@ impl Store {
             };
             // One that says nothing says nothing of these files.
             let marked: tree::Listing = serde_json::from_slice(&text).unwrap_or_default();
-            if marked.covers(&left) && !self.remove_marked_data(package, until) {
-                return false;
+            // Data that stays keeps its note of the version it is of.
+            if marked.covers(&left) {
+                if !self.remove_marked_data(package, until) {
+                    return false;
+                }
+                let _ = std::fs::remove_file(self.kept_data_file(package));
             }
         }
         let _ = std::fs::remove_file(&marker);
         true
+    }
+
+    fn kept_data_file(&self, package: &str) -> PathBuf {
+        self.data_dir(package)
+            .with_file_name(format!("{KEPT_DATA}{package}"))
+    }
+
+    /// The version of the data the user kept of `package`, which is not
+    /// installed, when it is newer than `version_code`. Android refuses to
+    /// install a version over data of a newer one.
+    pub fn newer_data(&self, package: &str, version_code: u64) -> Result<Option<KeptData>> {
+        if self.get(package).is_some() {
+            return Ok(None);
+        }
+        let file = self.kept_data_file(package);
+        let text = match std::fs::read(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            // Not known is not none.
+            Err(e) => return Err(io_err(&file)(e)),
+        };
+        // It is written whole; one that is damaged all the same says
+        // nothing, or no version could be installed ever again.
+        let kept = serde_json::from_slice::<KeptData>(&text).ok();
+        Ok(kept.filter(|k| {
+            k.version_code > version_code && !tree::Listing::of(&self.data_dir(package)).is_empty()
+        }))
+    }
+
+    /// Whether the kept data of `package` has to be deleted for its version
+    /// `version_code`, which the user agreed to for data of `agreed`; an
+    /// error without that. A system package takes any data: Andruna needs
+    /// it, whatever was kept.
+    fn goes_with_kept_data(
+        &self,
+        package: &str,
+        version_code: u64,
+        system: bool,
+        agreed: Option<u64>,
+    ) -> Result<bool> {
+        if system {
+            return Ok(false);
+        }
+        let Some(kept) = self.newer_data(package, version_code)? else {
+            return Ok(false);
+        };
+        if agreed == Some(kept.version_code) {
+            return Ok(true);
+        }
+        Err(Error::new(
+            Code::KeptDataNewer,
+            format!(
+                "version code {version_code} is older than the kept data of {package}, which is of {}",
+                kept.version_code
+            ),
+        ))
+    }
+
+    /// Deletes the data the user kept of `package`, which is not installed.
+    /// What another program holds is an error; the rest of the data is gone
+    /// then, and that goes with the next install or start.
+    fn delete_kept_data(&self, package: &str, observer: &dyn InstallObserver) -> Result<()> {
+        self.mark_data(package).map_err(|e| {
+            Error::new(
+                Code::Io,
+                format!("cannot delete the kept data of {package}: {e}"),
+            )
+        })?;
+        // Before the files: when some stay for now, a later install or start
+        // deletes them and tells nobody.
+        observer.data_deleted(package);
+        let dir = self.data_dir(package);
+        if self.finish_data_removal(package, Instant::now() + HELD_WAIT)
+            && tree::Listing::of(&dir).is_empty()
+        {
+            return Ok(());
+        }
+        Err(held_error(
+            &format!("cannot install {package}: some of its kept data remains"),
+            &dir,
+            &tree::files(&dir).unwrap_or_default(),
+        ))
     }
 
     /// Deletes the data of `package`; whether no file is left. A directory
@@ -861,19 +984,19 @@ impl Store {
     /// Writes [`REMOVED_DATA`] for `package`, whole or not at all.
     fn mark_data(&self, package: &str) -> std::io::Result<()> {
         let listing = serde_json::to_vec(&tree::Listing::of(&self.data_dir(package)))?;
-        let marker = self.removed_data_marker(package);
-        // One that a crash leaves goes with the trash.
-        let new = marker.with_file_name(format!(".trash-{}", random_hex(8)));
-        let done = std::fs::File::create(&new)
-            .and_then(|mut f| {
-                std::io::Write::write_all(&mut f, &listing)?;
-                f.sync_all()
-            })
-            .and_then(|()| tree::rename_file(&new, &marker));
-        if done.is_err() {
-            let _ = std::fs::remove_file(&new);
+        write_whole(&self.removed_data_marker(package), &listing)
+    }
+
+    /// Writes [`KEPT_DATA`] for the removed package `rec`.
+    fn note_kept_data(&self, rec: &PackageRecord) -> std::io::Result<()> {
+        if !self.data_dir(&rec.package).is_dir() {
+            return Ok(());
         }
-        done
+        let kept = serde_json::to_vec(&KeptData {
+            version_code: rec.version_code,
+            version_name: rec.version_name.clone(),
+        })?;
+        write_whole(&self.kept_data_file(&rec.package), &kept)
     }
 
     /// [`Store::finish_removals`] for one package directory: whether
@@ -1335,11 +1458,13 @@ impl Store {
             let label =
                 apk::label_for(&pres.labels, locale).unwrap_or_else(|| set.package().to_string());
             let installed_version_code = self.get(set.package()).map(|r| r.version_code);
+            let newer_data = self.newer_data(set.package(), set.base.manifest.version_code)?;
             Ok(Inspection {
                 set,
                 label,
                 icon_png,
                 installed_version_code,
+                newer_data,
                 links: pres.links,
             })
         })();
@@ -1529,7 +1654,18 @@ impl Store {
         running: &dyn Fn(&str) -> bool,
         installer: Option<&str>,
     ) -> Result<Vec<InstallReport>> {
-        self.install_with(parts, running, &NoObserver, installer, false)
+        self.install_parts_observed(parts, running, installer, &NoObserver)
+    }
+
+    /// [`Store::install_parts`] that `observer` follows.
+    pub fn install_parts_observed(
+        &self,
+        parts: &[InstallPart],
+        running: &dyn Fn(&str) -> bool,
+        installer: Option<&str>,
+        observer: &dyn InstallObserver,
+    ) -> Result<Vec<InstallReport>> {
+        self.install_with(parts, running, observer, installer, false)
     }
 
     fn install_with(
@@ -1685,6 +1821,9 @@ impl Store {
                 ));
             }
         }
+        // Asked again once nothing can change the data any more.
+        let agreed = part.delete_data_of;
+        self.goes_with_kept_data(&package, set.base.manifest.version_code, system, agreed)?;
         let mut declared = apk::declared_permissions(&set.base.path)?;
         if let Some(known) = old.as_ref().and_then(|o| o.declared.as_ref()) {
             crate::protection::keep_levels(known, &mut declared);
@@ -1850,6 +1989,7 @@ impl Store {
             compile,
             warnings,
             timings: t,
+            delete_data_of: agreed,
             _replacing: replacing,
         })
     }
@@ -1883,6 +2023,18 @@ impl Store {
         }
         for p in &ready {
             self.before_change(&p.rec.package)?;
+        }
+        // Everything else was checked and is ready: the user's data goes
+        // only for an install that is about to happen.
+        let mut delete = Vec::new();
+        for p in &ready {
+            let (r, agreed) = (&p.rec, p.delete_data_of);
+            if self.goes_with_kept_data(&r.package, r.version_code, r.system, agreed)? {
+                delete.push(&r.package);
+            }
+        }
+        for package in delete {
+            self.delete_kept_data(package, observer)?;
         }
         let app_root = self.app_root();
         let entries = ready
@@ -1928,6 +2080,7 @@ impl Store {
         let mut reports = Vec::with_capacity(ready.len());
         for ((mut p, e), rec) in ready.into_iter().zip(&journal.packages).zip(recs) {
             p.timings.mark("database");
+            let _ = std::fs::remove_file(self.kept_data_file(&rec.package));
             let mut warnings = std::mem::take(&mut p.warnings);
             let (rec, shortcuts, kept) = self.integrate_desktop(rec, e, &mut warnings);
             settled &= kept;
@@ -2252,7 +2405,7 @@ impl Store {
             // One of an uninstall that was cut off would delete the data.
             match std::fs::remove_file(&marker) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(("keep", e)),
-                _ => Ok(()),
+                _ => self.note_kept_data(&rec).map_err(|e| ("keep", e)),
             }
         } else {
             // Without it the next app of that name would get what is held.
@@ -2302,6 +2455,7 @@ impl Store {
         self.cfg.hooks.removed(&rec, keep_data);
         let _ = std::fs::remove_dir_all(&trash);
         if !keep_data && self.remove_marked_data(package, Instant::now() + HELD_WAIT) {
+            let _ = std::fs::remove_file(self.kept_data_file(package));
             let _ = std::fs::remove_file(&marker);
         }
         Ok(rec)

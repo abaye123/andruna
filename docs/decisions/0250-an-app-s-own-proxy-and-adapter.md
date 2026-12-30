@@ -54,7 +54,9 @@ another way out; Windows has no setting per program for either.
   failed connection, never a direct one.
 - **sysd is no way around other rules**: it connects only for a process that
   has the internet, to the local network only with ADR 0247's permission
-  (checked at the address reached), and never to this PC.
+  (checked at the address reached), and never to this PC. Where Windows'
+  proxy makes the connection, the host the request names is checked before
+  the proxy is asked, as for an app's own proxy (2026-12-30).
 
 ## What this does not do
 
