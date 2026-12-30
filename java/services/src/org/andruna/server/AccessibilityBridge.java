@@ -636,9 +636,9 @@ final class AccessibilityBridge {
             w.focused = s.focusable && !focused;
             focused |= w.focused;
             out.add(w);
-            // An activity's window fills the task window: it covers another
-            // one, which is only there while it can be seen through.
-            if (w.modal || w.main) {
+            // The window of an activity that fills the task window covers
+            // another one, which is only there while it can be seen through.
+            if (w.modal || (s.main && (s.modal || s.covers))) {
                 break;
             }
         }

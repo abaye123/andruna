@@ -359,6 +359,16 @@ abstract class Base extends Activity {
                 startActivity(new Intent(this, HomeActivity.class));
                 getWindow().getDecorView().postDelayed(this::finish, 1_000);
                 return true;
+            case KeyEvent.KEYCODE_0:
+                // A dialog of a screen that is covered by then.
+                new android.os.Handler(getMainLooper()).postDelayed(() -> {
+                    NoticeActivity.showDialog(this);
+                    report("late dialog");
+                }, 12_000);
+                return true;
+            case KeyEvent.KEYCODE_5:
+                startActivity(new Intent(this, FloatActivity.class));
+                return true;
             case KeyEvent.KEYCODE_7:
                 startActivity(new Intent(this, NoticeActivity.class));
                 return true;

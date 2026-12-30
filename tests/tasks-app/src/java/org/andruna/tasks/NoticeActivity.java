@@ -22,11 +22,16 @@ public final class NoticeActivity extends Base {
         super.onCreate(state);
         ((ViewGroup) findViewById(android.R.id.content)).getChildAt(0)
                 .setBackgroundColor(Color.GREEN);
-        Dialog d = new Dialog(this);
+        showDialog(this);
+    }
+
+    /** The blue dialog, for {@code screen}. */
+    static void showDialog(Base screen) {
+        Dialog d = new Dialog(screen);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
-        d.setContentView(new View(this));
+        d.setContentView(new View(screen));
         d.setOnKeyListener((x, code, e) -> code != KeyEvent.KEYCODE_BACK
-                && e.getAction() == KeyEvent.ACTION_DOWN && onKeyDown(code, e));
+                && e.getAction() == KeyEvent.ACTION_DOWN && screen.onKeyDown(code, e));
         Window w = d.getWindow();
         w.setBackgroundDrawable(new ColorDrawable(Color.BLUE));
         w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);

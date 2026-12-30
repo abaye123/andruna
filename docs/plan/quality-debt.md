@@ -970,12 +970,6 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   be followed by one with an editor. Proper: measure that gap in real apps and
   wait only so long after such a report.
   (`crates/andruna-compositor/src/editor_wait.rs`, ADR 0086)
-- **A covered activity's dialog keeps the keys** - the topmost focusable
-  further window of the task gets the keys, whichever activity it is of, so a
-  dialog that stays open under a new activity takes what is typed for that
-  one. Proper: further windows carry their activity, and only those of the
-  one that has the focus count. (`crates/andruna-compositor/src/compositor.rs`
-  `refocus`, `crates/andruna-compositor/src/child_input.rs` `key_target`)
 - **Keys before the first InputChannel** - keys pressed in a task window that
   has no InputChannel yet (the app is starting) are dropped. Proper: they
   wait like those between two activities. (`compositor.rs`
@@ -1177,9 +1171,9 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   not explained and not seen again. (crates/andruna-vulkan/src/present.rs,
   callbacks.rs, spikes/s9-vulkan)
 - **An activity's window keeps its surface while it is shown** - an activity
-  on the main surface that becomes translucent (`Activity.setTranslucent`),
-  or below which one is relaunched, does not move: the one below it is then
-  shown above it, or not at all. Proper: the main surface is only the
+  on the main surface that is brought to the front
+  (`FLAG_ACTIVITY_REORDER_TO_FRONT`) while a translucent one above it lets it
+  be seen does not move above that one. Proper: the main surface is only the
   window's background and every activity has a surface of its own.
   (java/services WindowSession.java, ActivityOrder.java; ADR 0108)
 - **WebView z-order and placement** - a WebView is a child window of the
