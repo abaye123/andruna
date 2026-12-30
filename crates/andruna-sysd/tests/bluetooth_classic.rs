@@ -20,6 +20,7 @@ use andruna_bluetooth::sdp::{Uuid, uuid32};
 use andruna_sysd::Supervisor;
 
 #[path = "../../andruna-bluetooth/tests/fake/mod.rs"]
+#[allow(dead_code)]
 mod fake;
 use fake::{Radio, Wire, echo};
 

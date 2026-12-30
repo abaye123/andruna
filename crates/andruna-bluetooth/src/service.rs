@@ -143,6 +143,15 @@ impl Service {
         }
     }
 
+    /// The adapter, whose changes from now on are told: watched first, so
+    /// that none after the answer is missed.
+    fn watched_adapter(&self) -> crate::Result<Option<crate::Adapter>> {
+        if self.classic.is_pc() {
+            self.watch_radio();
+        }
+        self.classic.adapter()
+    }
+
     /// Answers one request (its bytes) for an app of `uid`; the response's
     /// bytes. `give` passes a socket on to the system server.
     pub fn handle(self: &Arc<Self>, uid: u32, request: &[u8], give: Give) -> Vec<u8> {
@@ -330,19 +339,14 @@ impl Service {
                 };
                 Self::socket(self.sockets.listen(uid, &offer), give)
             }
-            Request::Info => match self.classic.adapter() {
-                Ok(Some(a)) => {
-                    if self.classic.is_pc() {
-                        self.watch_radio();
-                    }
-                    Response::Info {
-                        state: if a.on { wire::ON } else { wire::OFF },
-                        low_energy: a.low_energy,
-                        classic: a.classic,
-                        max_advertisement_len: a.max_advertisement_len,
-                        name: local_name(),
-                    }
-                }
+            Request::Info => match self.watched_adapter() {
+                Ok(Some(a)) => Response::Info {
+                    state: if a.on { wire::ON } else { wire::OFF },
+                    low_energy: a.low_energy,
+                    classic: a.classic,
+                    max_advertisement_len: a.max_advertisement_len,
+                    name: local_name(),
+                },
                 Ok(None) => Response::Info {
                     state: wire::ABSENT,
                     low_energy: false,
@@ -636,6 +640,17 @@ mod tests {
     }
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn the_state_is_read_each_time() {
+        let (s, _rx) = service(&Radio::turned_on_later());
+        for want in [wire::OFF, wire::ON, wire::ON] {
+            let Response::Info { state, .. } = ask(&s, Request::Info) else {
+                panic!("no state");
+            };
+            assert_eq!(state, want);
+        }
+    }
 
     #[test]
     fn discovery_tells_of_devices_and_of_its_end() {

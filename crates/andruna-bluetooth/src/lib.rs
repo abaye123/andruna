@@ -36,6 +36,10 @@ use windows::Devices::Enumeration::DeviceInformation;
 use windows::Devices::Radios::{Radio, RadioAccessStatus, RadioState};
 use windows::Foundation::IReference;
 use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
+use windows::Win32::Devices::Bluetooth::{
+    BLUETOOTH_FIND_RADIO_PARAMS, BluetoothFindFirstRadio, BluetoothFindRadioClose,
+};
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::core::{GUID, HSTRING, Interface};
 
 /// An error of Windows' Bluetooth APIs, as text.
@@ -81,11 +85,13 @@ pub fn adapter() -> Result<Option<Adapter>> {
     let Ok(a) = BluetoothAdapter::GetDefaultAsync()?.join() else {
         return Ok(None);
     };
-    let radio = a.GetRadioAsync()?.join().ok();
+    let radio = a.GetRadioAsync().and_then(|r| r.join()).ok();
+    // Windows may keep the radio itself from a program (its privacy
+    // settings), which does not mean that it is off.
     let on = radio
         .as_ref()
         .and_then(|r| r.State().ok())
-        .is_some_and(|s| s == RadioState::On);
+        .map_or_else(radio_found, |s| s == RadioState::On);
     let radio_name = radio
         .as_ref()
         .and_then(|r| r.Name().ok())
@@ -101,6 +107,24 @@ pub fn adapter() -> Result<Option<Adapter>> {
         peripheral: a.IsPeripheralRoleSupported()?,
         max_advertisement_len: a.MaxAdvertisementDataLength().unwrap_or(31),
     }))
+}
+
+/// Whether Windows' older API finds a radio, which it does while it is on.
+pub fn radio_found() -> bool {
+    let params = BLUETOOTH_FIND_RADIO_PARAMS {
+        dwSize: size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32,
+    };
+    let mut radio = HANDLE::default();
+    // SAFETY: `params` and `radio` live across the call; both handles it
+    // gives are closed once.
+    unsafe {
+        let Ok(find) = BluetoothFindFirstRadio(&params, &mut radio) else {
+            return false;
+        };
+        let _ = BluetoothFindRadioClose(find);
+        let _ = CloseHandle(radio);
+    }
+    true
 }
 
 fn radio() -> Result<Radio> {
