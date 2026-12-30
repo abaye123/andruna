@@ -118,8 +118,9 @@ struct Layout {
     /// The app's area, once the compositor sent it.
     area: Option<ContentArea>,
     /// The surfaces above the window's main surface, in client pixels
-    /// (the compositor's occluders, ADR 0116).
-    occluders: Vec<[i32; 4]>,
+    /// (the compositor's occluders, ADR 0116), the lowest first, with their
+    /// ids.
+    occluders: Vec<(u64, [i32; 4])>,
 }
 
 /// The task windows views go into.
@@ -141,7 +142,7 @@ const FIRST_WINDOW: u32 = 1;
 pub(crate) struct Place {
     pub parent: Parent,
     pub area: Option<ContentArea>,
-    pub occluders: Vec<[i32; 4]>,
+    pub occluders: Vec<(u64, [i32; 4])>,
 }
 
 impl Windows {
@@ -260,10 +261,11 @@ pub struct ContentArea {
 }
 
 /// Sets where the app's area is in the window `number` (`area`: left, top,
-/// right, bottom; empty while the window is not laid out) and the rectangles
-/// of the surfaces above its main surface, and places the views again; views
-/// in the main window are clipped by them.
-pub fn set_window_layout(number: u32, area: [i32; 4], scale: f32, rects: Vec<[i32; 4]>) {
+/// right, bottom; empty while the window is not laid out) and the surfaces
+/// above its main surface, the lowest first (their ids and rectangles), and
+/// places the views again; a view in an activity's window is clipped by those
+/// above that window's surface.
+pub fn set_window_layout(number: u32, area: [i32; 4], scale: f32, rects: Vec<(u64, [i32; 4])>) {
     let scale = if scale.is_finite() && scale > 0.0 {
         scale
     } else {
@@ -283,7 +285,7 @@ pub fn set_window_layout(number: u32, area: [i32; 4], scale: f32, rects: Vec<[i3
 }
 
 /// [`set_window_layout`] of the process's first window.
-pub fn set_task_layout(area: [i32; 4], scale: f32, rects: Vec<[i32; 4]>) {
+pub fn set_task_layout(area: [i32; 4], scale: f32, rects: Vec<(u64, [i32; 4])>) {
     set_window_layout(FIRST_WINDOW, area, scale, rects);
 }
 
@@ -472,13 +474,13 @@ mod tests {
             1,
             Layout {
                 area: Some(area(1)),
-                occluders: vec![[1, 2, 3, 4]],
+                occluders: vec![(2, [1, 2, 3, 4])],
             },
         );
         for n in 0..2 {
             assert_eq!(hwnd(w.place(n)), Some(0x10));
             assert_eq!(w.place(n).area, Some(area(1)));
-            assert_eq!(w.place(n).occluders, [[1, 2, 3, 4]]);
+            assert_eq!(w.place(n).occluders, [(2, [1, 2, 3, 4])]);
         }
         // Two, each with its own area and surfaces.
         w.own.insert(5, 0x50);

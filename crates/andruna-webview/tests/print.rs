@@ -84,6 +84,7 @@ fn a_page_becomes_a_pdf_for_the_paper() {
                 main: true,
                 holes: Vec::new(),
                 window: 0,
+                surface: 0,
             },
             settings: Settings {
                 javascript: true,

@@ -48,6 +48,7 @@ fn create(id: u32) {
                 main: true,
                 holes: Vec::new(),
                 window: 0,
+                surface: 0,
             },
             settings: Settings {
                 javascript: true,

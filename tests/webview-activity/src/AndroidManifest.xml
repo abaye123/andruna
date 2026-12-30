@@ -25,6 +25,11 @@
         <!-- A page that is one big button reporting every press on it. -->
         <activity android:name=".ClickActivity" android:exported="true"
             android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+        <!-- Screens that the page's screen is opened from. -->
+        <activity android:name=".OpenerActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+        <activity android:name=".StartScreenActivity" android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
         <!-- Downloads, HTTP authentication and certificates against the
              app's own servers on the loopback. -->
         <activity android:name=".AuthActivity" android:exported="true"
