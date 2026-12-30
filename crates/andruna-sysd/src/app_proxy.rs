@@ -388,19 +388,6 @@ fn straight(
         } => windows_proxy(&format!("{scheme}://{shown}:{port}/")),
         _ => None,
     };
-    // That proxy may run on this PC, and reach what the app may not.
-    if via.is_some() {
-        let Some(target) = tunnel::Target::new(&host, port) else {
-            return refuse(&mut app, "400 Bad Request");
-        };
-        if !target.allowed(way.local_network, way.this_pc) {
-            info!("app_proxy_refused", reason = "not-allowed");
-            if bridged {
-                return Ok(());
-            }
-            return refuse(&mut app, "502 Bad Gateway");
-        }
-    }
     let connected = match &via {
         Some((h, p)) => connect(h, *p, way.route, |_| true),
         None => connect(&host, port, way.route, |a| {
@@ -417,12 +404,21 @@ fn straight(
             return refuse(&mut app, "502 Bad Gateway");
         }
     };
-    match (&via, path) {
-        // That proxy gets what the app says as it is, its own answer to a
-        // question for a login included.
-        (Some(_), _) => up.write_all(&head.bytes())?,
-        (None, None) => app.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?,
-        (None, Some(path)) => {
+    // That proxy may run on this PC, and reach what the app may not: every
+    // request is looked at. A login it asks for is the app's to give.
+    if let Some((host, port)) = via {
+        let proxy = Own {
+            kind: Kind::Http,
+            all: false,
+            host,
+            port,
+            login: None,
+        };
+        return pass_on(app, up, &proxy, way, (head, rest), bridged);
+    }
+    match path {
+        None => app.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?,
+        Some(path) => {
             head.close_after();
             head.target = path;
             up.write_all(&head.bytes())?;
@@ -447,7 +443,7 @@ fn led(
         refuse(app, "400 Bad Request")?;
         return Ok(None);
     };
-    if target.allowed(way.local_network, false) {
+    if target.allowed(way.local_network, way.this_pc) {
         return Ok(Some((target, path)));
     }
     info!("app_proxy_refused", reason = "not-allowed");
@@ -1031,6 +1027,34 @@ mod tests {
             assert_eq!(ask(target, local_network, this_pc, true), "", "{target}");
         }
         assert!(heads.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn a_later_request_to_windows_proxy_is_looked_at_too() {
+        let (own, asked) = keeping_proxy();
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut app = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let end = l.accept().unwrap().0;
+        std::thread::spawn(move || {
+            let (head, rest) = read_head(&mut end.try_clone().unwrap()).unwrap().unwrap();
+            let head = Head::parse(&head).unwrap();
+            let w = way(Upstream::Direct {
+                windows_proxy: true,
+            });
+            let _ = straight(end, &w, (head, rest), false, |_| {
+                Some((own.host.clone(), own.port))
+            });
+        });
+        app.write_all(
+            b"GET http://a.example/ HTTP/1.1\r\nHost: a.example\r\n\r\n\
+              GET http://localhost/ HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        )
+        .unwrap();
+        let first = asked.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(first.starts_with("GET http://a.example/ "), "{first}");
+        if let Ok(next) = asked.recv_timeout(Duration::from_millis(500)) {
+            panic!("the proxy was asked for {next}");
+        }
     }
 
     /// A SOCKS5 proxy with a login: tells where it was asked to connect, and
