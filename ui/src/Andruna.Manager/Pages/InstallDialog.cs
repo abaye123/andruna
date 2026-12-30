@@ -87,7 +87,8 @@ internal static class InstallDialog
 
             // The primary button is disabled while sysd reads the file, so the
             // dialog cannot give it the first focus; once the details are shown it
-            // gets it, as it would have, and not the permission list.
+            // gets it, as it would have, and not the permission list. When the
+            // install deletes data, Cancel gets it: Enter must delete nothing.
             var focusedPrimary = false;
             vm.PropertyChanged += (_, _) =>
             {
@@ -95,7 +96,7 @@ internal static class InstallDialog
                 {
                     focusedPrimary = true;
                     dialog.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
-                        PrimaryButton(dialog)?.Focus(FocusState.Programmatic));
+                        DialogButton(dialog, vm.DeletesData ? "CloseButton" : "PrimaryButton")?.Focus(FocusState.Programmatic));
                 }
             };
             dialog.PrimaryButtonClick += async (sender, args) =>
@@ -142,12 +143,11 @@ internal static class InstallDialog
     }
 
     /// <summary>
-    /// The dialog's primary button. An open dialog's template lives in a popup
+    /// The dialog's button of that name. An open dialog's template lives in a popup
     /// of the window, so the popups are searched when the dialog has no children.
     /// </summary>
-    private static Button? PrimaryButton(ContentDialog dialog)
+    private static Button? DialogButton(ContentDialog dialog, string name)
     {
-        const string name = "PrimaryButton";
         if (FindButton(dialog, name) is { } b)
         {
             return b;
