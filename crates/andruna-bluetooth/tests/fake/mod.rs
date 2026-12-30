@@ -119,6 +119,8 @@ type Serve = Arc<dyn Fn(Arc<Wire>) + Send + Sync>;
 #[derive(Default)]
 struct State {
     on: bool,
+    /// Turned on once its state was read.
+    late: bool,
     bonded: Vec<Bonded>,
     around: Vec<Found>,
     services: HashMap<u64, Vec<(Uuid, u8, Serve)>>,
@@ -148,6 +150,13 @@ impl Radio {
     pub fn on() -> Self {
         let r = Self::default();
         r.switch(true);
+        r
+    }
+
+    /// Off, and turned on by the user as soon as somebody read that.
+    pub fn turned_on_later() -> Self {
+        let r = Self::default();
+        lock(&r.0).late = true;
         r
     }
 
@@ -245,8 +254,12 @@ impl Drop for Offered {
 
 impl Classic for Radio {
     fn adapter(&self) -> Result<Option<Adapter>> {
+        let mut s = lock(&self.0);
+        let on = s.on;
+        s.on |= std::mem::take(&mut s.late);
+        drop(s);
         Ok(Some(Adapter {
-            on: lock(&self.0).on,
+            on,
             address: 0x0200_0000_0001,
             radio_name: "Bluetooth".into(),
             low_energy: true,

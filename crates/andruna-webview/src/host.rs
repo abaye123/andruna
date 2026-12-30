@@ -53,6 +53,9 @@ pub enum Proxy {
     Loopback(u16),
     /// There should be one and is not: nothing is reached.
     Unavailable,
+    /// As `Loopback`, and nothing goes past it, WebRTC and lookups of names
+    /// either (ADR 0289). `None`: there should be one and is not.
+    Only(Option<u16>),
 }
 
 /// The process's WebView configuration, set by andruna-app at start.

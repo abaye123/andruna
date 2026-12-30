@@ -40,7 +40,15 @@ install dialog and on the app's page.
 - **Proxy and network adapter.** The app's page lets you choose both for one
   app. An app follows a proxy only where it uses Android's own web
   functions: games, calls and other connections it opens by itself can pass
-  it by, as on a phone. The adapter applies to new connections. Neither is a
+  it by, as on a phone. The proxy can be an HTTP or a SOCKS5 proxy. With **All
+  connections through the proxy** the connections the app opens by itself go
+  there too, and what a proxy cannot carry is refused: many calls and some
+  games stop working, and nobody outside can connect to the app. Devices on
+  your home network are still reached directly, if you allowed that. When you
+  change this, the app is closed. It does not make you anonymous: the app
+  still knows what it knows about you, an app built to get around the proxy
+  can, and links it opens in your browser, some push messages and checks
+  Andruna makes for it do not go through it. The adapter applies to new connections. Neither is a
   lock against an app that wants to get around it. When the adapter you chose
   is not connected, the app has no network, unless you allowed it to use
   another. A proxy password is stored encrypted for your Windows user, and

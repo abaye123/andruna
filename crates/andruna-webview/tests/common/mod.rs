@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use andruna_webview::{Config, Host, Parent, configure, jni};
+use andruna_webview::{Config, Host, Parent, Proxy, configure, jni};
 use serde_json::{Value, json};
 
 /// A request as the server got it.
@@ -112,6 +112,10 @@ pub fn call(c: Value, data: &[u8]) {
 
 impl View {
     pub fn create(name: &str) -> View {
+        Self::with_proxy(name, Proxy::Windows)
+    }
+
+    pub fn with_proxy(name: &str, proxy: Proxy) -> View {
         let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("andruna-webview-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -120,7 +124,7 @@ impl View {
             user_data: root.join("app_webview"),
             suffixes: true,
             parent: Parent::None,
-            proxy: Default::default(),
+            proxy,
         }));
         let mut v = View {
             host: Host::get(),

@@ -104,6 +104,9 @@ fn apply(s: &ChildStart) -> Result<(), String> {
     if s.handles_enabled {
         crate::handles::enable();
     }
+    if s.through {
+        crate::inet::through::require();
+    }
     if !s.sockets.is_empty() {
         crate::socket::join(&lossy(&s.sockets));
     }

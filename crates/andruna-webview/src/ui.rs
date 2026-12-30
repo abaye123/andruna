@@ -82,14 +82,30 @@ pub(crate) const BROWSER_ARGUMENTS: &str = "--host-resolver-rules=\"MAP localhos
 /// enforces it.
 fn browser_arguments(local_network: bool, proxy: Proxy) -> String {
     let hosts = host_rules(local_network);
+    let only = |port| {
+        // The first rule that fits holds. The browser looks up nothing but
+        // this PC, whose pages the app may serve itself.
+        let hosts = hosts.replacen("\" ", ONLY_THIS_PC, 1);
+        format!("{hosts} --proxy-server=http://127.0.0.1:{port} {ONLY_PROXIED}")
+    };
     match proxy {
         Proxy::Windows => hosts,
         Proxy::None => format!("{hosts} --no-proxy-server"),
         Proxy::Loopback(p) => format!("{hosts} --proxy-server=http://127.0.0.1:{p}"),
         // The discard port: a proxy that never answers, not none.
         Proxy::Unavailable => format!("{hosts} --proxy-server=http://127.0.0.1:9"),
+        Proxy::Only(p) => only(p.unwrap_or(9)),
     }
 }
+
+/// The end of the host rules with [`Proxy::Only`].
+const ONLY_THIS_PC: &str = ", MAP localhost localhost, MAP *.localhost localhost, \
+     MAP 127.0.0.1 127.0.0.1, MAP ::1 [::1], MAP * ~NOTFOUND\" ";
+
+/// WebRTC over the proxy or not at all (it has two names, of older and newer
+/// browsers), and no QUIC.
+const ONLY_PROXIED: &str = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+     --webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic";
 
 fn host_rules(local_network: bool) -> String {
     if local_network {
@@ -208,8 +224,9 @@ struct View {
 
 /// The timer of a held navigation error (see `View::held`).
 const HELD_TIMER: usize = 1;
-/// The timer of a refused navigation (see `View::refused`).
-const REFUSED_TIMER: usize = 2;
+/// The timer of a refused navigation (see `View::refused`); `permission`
+/// has those in between.
+const REFUSED_TIMER: usize = 5;
 /// How long the app's loads wait for a refused navigation's completion,
 /// should WebView2 not report it.
 const REFUSED_MS: u32 = 2000;
@@ -437,7 +454,7 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             let id =
                 with_ui(|ui| ui.views.iter().find(|(_, v)| v.hwnd == h).map(|(i, _)| *i)).flatten();
             if let Some(id) = id {
-                flush_held(id);
+                flush_held(id, false);
             }
             LRESULT(0)
         }
@@ -1488,30 +1505,24 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
             | Command::PortClose { .. }) => messages::command(id, &wv, c, data),
             Command::Navigate { url: u, .. } => {
                 let target = url::to_browser(&u);
-                set_own(id, &target);
-                let _ = wv.Navigate(&hs(&target));
+                begin_own(id, &target, || wv.Navigate(&hs(&target)));
             }
             Command::LoadData { base_url, mime, .. } => {
                 let base =
                     base_url.filter(|b| !b.is_empty() && !b.eq_ignore_ascii_case("about:blank"));
-                set_own(
-                    id,
-                    base.as_deref()
-                        .map(url::to_browser)
-                        .as_deref()
-                        .unwrap_or(""),
-                );
                 match base {
                     None => {
                         let text = String::from_utf8_lossy(&data);
-                        if mime.starts_with("text/html") {
-                            let _ = wv.NavigateToString(&hs(&text));
-                        } else {
-                            let _ = wv.Navigate(&hs(&format!(
-                                "data:{mime};charset=utf-8,{}",
-                                percent_encode(&data)
-                            )));
-                        }
+                        begin_own(id, "", || {
+                            if mime.starts_with("text/html") {
+                                wv.NavigateToString(&hs(&text))
+                            } else {
+                                wv.Navigate(&hs(&format!(
+                                    "data:{mime};charset=utf-8,{}",
+                                    percent_encode(&data)
+                                )))
+                            }
+                        });
                     }
                     Some(b) => {
                         let target = url::to_browser(&b);
@@ -1527,7 +1538,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                                 v.docs.insert(key, (mime, data));
                             }
                         });
-                        let _ = wv.Navigate(&hs(&target));
+                        begin_own(id, &target, || wv.Navigate(&hs(&target)));
                     }
                 }
             }
@@ -1571,6 +1582,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                 with_ui(|ui| {
                     if let Some(v) = ui.views.get_mut(&id) {
                         v.after_refused.clear();
+                        v.own.clear();
                     }
                 });
                 let _ = wv.Stop();
@@ -1738,6 +1750,16 @@ fn set_own(id: u32, url: &str) {
             v.own.push_back(url.to_string());
         }
     });
+}
+
+/// Starts a navigation of the app's to `url`; one that WebView2 does not
+/// take never begins.
+fn begin_own(id: u32, url: &str, go: impl FnOnce() -> windows::core::Result<()>) {
+    set_own(id, url);
+    if let Err(e) = go() {
+        log(format_args!("a load was not taken: {e}"));
+        with_ui(|ui| ui.views.get_mut(&id).and_then(|v| v.own.pop_back()));
+    }
 }
 
 /// Whether the navigation that begins is one the app started, which it then
@@ -2002,8 +2024,8 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
             v.nav_id = nav_id;
         }
     });
-    // An earlier navigation's held error is reported before this one.
-    flush_held(id);
+    // One that ended aborted just before this one was replaced by it.
+    flush_held(id, true);
     let browser_url = uri_of_nav_start(a);
     let app_url = url::to_app(&browser_url);
     let mut redirect = BOOL::default();
@@ -2164,13 +2186,10 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
         if status == COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED {
             // Also how a navigation that became a download ends, before
             // DownloadStarting: held until it comes or the timer ends.
-            // And how one ends that the app replaced with its next load,
-            // which is no error.
+            // And how one ends that the next navigation replaces, which
+            // is no error (`flush_held`).
             let held = with_ui(|ui| {
                 let v = ui.views.get_mut(&id)?;
-                if !v.own.is_empty() {
-                    return Some(());
-                }
                 v.held = Some((app_url.clone(), status.0));
                 // SAFETY: a timer of this view's own window.
                 unsafe { SetTimer(Some(v.hwnd), HELD_TIMER, HELD_MS, None) };
@@ -2192,8 +2211,9 @@ fn navigation_completed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2NavigationC
 }
 
 /// Reports a held navigation error (no download came for it), with the
-/// page's end.
-fn flush_held(id: u32) {
+/// page's end; only the end when another navigation `replaced` it, as on
+/// Android.
+fn flush_held(id: u32, replaced: bool) {
     let held = with_ui(|ui| {
         let v = ui.views.get_mut(&id)?;
         let held = v.held.take()?;
@@ -2205,12 +2225,14 @@ fn flush_held(id: u32) {
     let Some((app_url, status)) = held else {
         return;
     };
-    progress::report(Progress::NotLoaded(status));
-    emit(
-        "error",
-        json!({"id": id, "url": app_url, "code": proto::android_error(status),
-               "description": format!("net error {status}")}),
-    );
+    if !replaced {
+        progress::report(Progress::NotLoaded(status));
+        emit(
+            "error",
+            json!({"id": id, "url": app_url, "code": proto::android_error(status),
+                   "description": format!("net error {status}")}),
+        );
+    }
     emit("pageFinished", json!({"id": id, "url": app_url}));
 }
 
@@ -3036,6 +3058,12 @@ mod tests {
         assert!(of(Proxy::None).ends_with(" --no-proxy-server"));
         assert!(of(Proxy::Loopback(4000)).ends_with(" --proxy-server=http://127.0.0.1:4000"));
         assert!(of(Proxy::Unavailable).contains(" --proxy-server="));
+        for (p, port) in [(Some(4000), 4000), (None, 9)] {
+            let a = of(Proxy::Only(p));
+            let proxy = format!(" --proxy-server=http://127.0.0.1:{port} ");
+            assert!(a.contains(&proxy) && a.contains("disable_non_proxied_udp"));
+            assert_eq!(a.matches('"').count(), 2, "{a}");
+        }
         let a = browser_arguments(false, Proxy::Windows);
         for h in [
             "10.*.*.*",
@@ -3081,15 +3109,43 @@ mod tests {
         } else {
             format!("{host}:{port}")
         };
-        !rules.split(',').any(|r| {
+        let first = rules.split(',').find_map(|r| {
             let parts: Vec<&str> = r.trim().split(' ').collect();
-            let ["MAP", pattern, "~NOTFOUND"] = parts[..] else {
+            let ["MAP", pattern, to] = parts[..] else {
                 panic!("{r}")
             };
             [host, &with_port]
                 .iter()
                 .any(|h| matches(h.as_bytes(), pattern.as_bytes()))
-        })
+                .then_some(to)
+        });
+        first != Some("~NOTFOUND")
+    }
+
+    #[test]
+    fn with_all_through_the_proxy_the_browser_looks_up_only_this_pc() {
+        for local in [false, true] {
+            let a = browser_arguments(local, Proxy::Only(Some(4000)));
+            for (h, port) in [
+                ("localhost", 8080),
+                ("a.localhost", 8080),
+                ("127.0.0.1", 4000),
+                ("::1", 8080),
+            ] {
+                assert!(looked_up(&a, h, port), "{h}");
+            }
+            for h in [
+                "site.example",
+                "192.0.2.1",
+                "192.168.1.1",
+                "2001:db8::1",
+                "tv.local",
+            ] {
+                assert!(!looked_up(&a, h, 443), "{h}");
+            }
+            // The app's own origins as ever.
+            assert!(!looked_up(&a, "localhost", 80));
+        }
     }
 
     #[test]

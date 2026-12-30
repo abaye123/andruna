@@ -48,7 +48,7 @@ use crate::media::{FileReply, FileRequest};
 use crate::proto::{DecodeError, HEADER_LEN, read_frame, write_frame};
 
 /// Version of the host channel protocol.
-pub const HOST_PROTOCOL_VERSION: u16 = 11;
+pub const HOST_PROTOCOL_VERSION: u16 = 12;
 
 /// The folder in a package's data directory with its WebViews' profile
 /// (WebView2's user data folder).
@@ -81,6 +81,7 @@ mod kind {
     pub const SIGN_IN: u16 = 0x0187;
     pub const STORAGE: u16 = 0x0189;
     pub const LOCAL_NETWORK: u16 = 0x0188;
+    pub const THROUGH: u16 = 0x018A;
 }
 
 /// What the host runs for the package.
@@ -192,6 +193,9 @@ pub struct Attach {
     pub route: Route,
     /// The proxy of its WebViews.
     pub web_proxy: WebProxy,
+    /// All of its connections go through the app's own proxy
+    /// ([`FromHost::Through`], ADR 0289), for as long as it runs.
+    pub through: bool,
 }
 
 /// Which adapter of the PC a process's connections use.
@@ -418,6 +422,15 @@ pub enum FromHost {
         id: u32,
         family: i32,
         target: String,
+    },
+    /// Connect a TCP socket of Linux `family` through the app's own proxy to
+    /// `host`, a name or an address, which the proxy resolves, and `port`;
+    /// sysd answers [`ToHost::Connected`].
+    Through {
+        id: u32,
+        family: i32,
+        host: String,
+        port: u16,
     },
     /// The Google sign-in's WebView ([`Attach::google_sign_in`]) came this
     /// far.
@@ -693,6 +706,7 @@ impl ToHost {
                 };
                 w.u8(kind);
                 w.str(through);
+                w.u8(u8::from(a.through));
                 w.0
             }
         }
@@ -815,6 +829,7 @@ impl ToHost {
                     (2, e) => WebProxy::Through(e),
                     (v, _) => return Err(DecodeError::UnknownKind(u16::from(v))),
                 };
+                let through = r.bool()?;
                 Self::Attach(Box::new(Attach {
                     package,
                     data_dir,
@@ -834,6 +849,7 @@ impl ToHost {
                     local_network,
                     route,
                     web_proxy,
+                    through,
                 }))
             }
             k => return Err(DecodeError::UnknownKind(k)),
@@ -884,6 +900,19 @@ impl FromHost {
                 w.str(target);
                 w.0
             }
+            Self::Through {
+                id,
+                family,
+                host,
+                port,
+            } => {
+                let mut w = W::new(kind::THROUGH);
+                w.u32(*id);
+                w.u32(*family as u32);
+                w.str(host);
+                w.u16(*port);
+                w.0
+            }
             Self::Storage { id, request } => {
                 let mut w = W::new(kind::STORAGE);
                 w.u32(*id);
@@ -926,6 +955,12 @@ impl FromHost {
                 id: r.u32()?,
                 family: r.u32()? as i32,
                 target: r.str()?,
+            },
+            kind::THROUGH => Self::Through {
+                id: r.u32()?,
+                family: r.u32()? as i32,
+                host: r.str()?,
+                port: r.u16()?,
             },
             kind::STORAGE => Self::Storage {
                 id: r.u32()?,
@@ -1038,6 +1073,7 @@ mod tests {
             } else {
                 WebProxy::None
             },
+            through: boot,
         }))
     }
 
@@ -1130,6 +1166,12 @@ mod tests {
                 id: 9,
                 family: 10,
                 target: "[::ffff:127.0.0.1]:8888".into(),
+            },
+            FromHost::Through {
+                id: 10,
+                family: 2,
+                host: "site.example".into(),
+                port: 443,
             },
             FromHost::Storage {
                 id: 5,

@@ -61,6 +61,11 @@
 //! before the user allowed it, connections to it time out, datagrams fail
 //! with `EPERM`, and what its devices send is dropped.
 //!
+//! With all connections through the user's proxy ([`through`], ADR 0289),
+//! every connection that leaves this PC and its local network is one that
+//! sysd makes, datagrams fail with `ENETUNREACH`, and names are not looked
+//! up.
+//!
 //! # Deviations from Linux
 //!
 //! - Address reuse follows Windows for TCP: `SO_REUSEADDR` is recorded
@@ -98,6 +103,7 @@ pub mod dnsmsg;
 pub mod ifaces;
 pub mod local;
 pub mod route;
+pub mod through;
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -358,8 +364,8 @@ enum Phase {
     /// Not connected, not listening.
     #[default]
     Idle,
-    /// A TCP connection to the local network waits for the user's answer
-    /// or for sysd ([`local`]); Windows knows nothing of it.
+    /// A TCP connection waits for the user's answer ([`local`]) or for sysd
+    /// (also [`through`]); Windows knows nothing of it.
     Asking,
     /// A TCP connection in progress.
     Connecting,
@@ -399,12 +405,21 @@ struct State {
     bound_if: u32,
     /// The adapter the Windows socket is pointed at ([`route`]).
     set_if: u32,
+    /// Where a connection through the proxy leads: the Windows socket's own
+    /// peer is sysd.
+    peer: Option<SocketAddr>,
 }
 
 /// The connection sysd duplicated into this process (the
 /// `WSAPROTOCOL_INFOW` bytes), for the host process's own use.
 pub fn stream_of(info: &[u8]) -> Option<std::net::TcpStream> {
     Sock::from_protocol_info(info).ok().map(Sock::into_stream)
+}
+
+/// Closes a connection nobody waits for any more. Windows keeps a
+/// duplicated socket until the process it is for has opened it.
+pub fn discard(info: &[u8]) {
+    drop(Sock::from_protocol_info(info));
 }
 
 /// Why a connection did not start.
@@ -528,7 +543,7 @@ impl Inner {
 
     /// Replaces the Winsock socket by the connected one sysd duplicated into
     /// this process, unless the socket left the phases `from` meanwhile.
-    fn take_over(&self, info: &[u8], from: &[Phase]) -> SysResult<()> {
+    fn take_over(&self, info: &[u8], from: &[Phase], peer: Option<SocketAddr>) -> SysResult<()> {
         let new = Sock::from_protocol_info(info).map_err(errno_of)?;
         let w = watcher().ok_or(Errno(le::ENOBUFS))?;
         new.event_select(&w.event, fdev::ALL).map_err(errno_of)?;
@@ -549,6 +564,7 @@ impl Inner {
         }
         self.sock.adopt(new);
         st.phase = Phase::Connected;
+        st.peer = peer;
         st.so_error = 0;
         st.peer_closed = false;
         st.reset = false;
@@ -571,9 +587,11 @@ impl Inner {
             .map_err(Failed::Windows)
     }
 
-    /// Connects to the local network when the user or sysd has answered; the
-    /// connection is in progress until then.
+    /// Connects to the local network when the user or sysd has answered, or
+    /// through the user's proxy when sysd has; the connection is in progress
+    /// until then.
     fn connect_later(self: &Arc<Self>, target: SocketAddr) -> SysResult<()> {
+        let through = through::takes(&target);
         {
             let mut st = lock(&self.st);
             match st.phase {
@@ -593,7 +611,11 @@ impl Inner {
         let started = std::thread::Builder::new()
             .name("lx-inet-ask".into())
             .spawn(move || {
-                let r = match local::access(local::Ask::Wait) {
+                let r = match (!through)
+                    .then(|| local::access(local::Ask::Wait))
+                    .flatten()
+                {
+                    _ if through => through::connect(family, &target).map(Some),
                     Some(local::Access::Allowed) => Ok(None),
                     Some(local::Access::ThroughHost) if me.strong_count() > 0 => local::gate()
                         .ok_or(le::ETIMEDOUT)
@@ -601,8 +623,10 @@ impl Inner {
                         .map(Some),
                     _ => Err(le::ETIMEDOUT),
                 };
-                if let Some(i) = me.upgrade() {
-                    i.answered(&target, r);
+                match (me.upgrade(), r) {
+                    (Some(i), r) => i.answered(&target, through, r),
+                    (None, Ok(Some(info))) => discard(&info),
+                    (None, _) => {}
                 }
             });
         if started.is_err() {
@@ -614,9 +638,10 @@ impl Inner {
 
     /// Goes on with [`Self::connect_later`]: connects (`None`), takes sysd's
     /// socket, or fails.
-    fn answered(&self, target: &SocketAddr, r: Result<Option<Vec<u8>>, i32>) {
+    fn answered(&self, target: &SocketAddr, through: bool, r: Result<Option<Vec<u8>>, i32>) {
+        let peer = through.then_some(*target);
         let failed = match r {
-            Ok(Some(info)) => self.take_over(&info, &[Phase::Asking]).err(),
+            Ok(Some(info)) => self.take_over(&info, &[Phase::Asking], peer).err(),
             Ok(None) => {
                 let mut st = lock(&self.st);
                 if st.phase != Phase::Asking {
@@ -854,6 +879,7 @@ impl InetSocket {
             let mut st = lock(&i.st);
             match target {
                 Some(a) => {
+                    through::check_datagram(&a)?;
                     i.route(&mut st, &a)?;
                     i.sock.connect(&win_sockaddr(&a)).map_err(errno_of)?;
                     st.udp_peer = true;
@@ -893,10 +919,13 @@ impl InetSocket {
             loopback_connect(i.family, &target)
         };
         if let Some(r) = brokered {
-            return i.take_over(&r.map_err(Errno)?, &[Phase::Idle, Phase::Failed]);
+            return i.take_over(&r.map_err(Errno)?, &[Phase::Idle, Phase::Failed], None);
         }
         let mut later = false;
-        if !local::open() && local::is_local(&target) {
+        if through::takes(&target) {
+            i.connect_later(target)?;
+            later = true;
+        } else if !local::open() && local::is_local(&target) {
             match local::access(local::Ask::Start) {
                 Some(local::Access::Allowed) => {}
                 // Android drops the packets, and the attempt times out.
@@ -915,6 +944,7 @@ impl InetSocket {
                 Phase::Connected | Phase::Listening => return Err(Errno::EISCONN),
                 Phase::Idle | Phase::Failed => {}
             }
+            st.peer = None;
             if target.ip().is_loopback() {
                 // Best effort: without it a refused loopback connection
                 // takes Windows' SYN retries (seconds).
@@ -978,7 +1008,9 @@ impl InetSocket {
         let (s, from) = waitq::wait_until(waitq::deadline_in(timeout), || {
             match i.sock.accept() {
                 // Closed here: the app never sees it.
-                Ok((_, from)) if from_win(&from).is_some_and(|a| local::drops(&a)) => {
+                Ok((_, from))
+                    if from_win(&from).is_some_and(|a| local::drops(&a) || through::drops(&a)) =>
+                {
                     if file.status_flags() & O_NONBLOCK != 0 {
                         Err(Errno::EAGAIN)
                     } else {
@@ -1032,6 +1064,9 @@ impl InetSocket {
             };
             if !connected {
                 return Err(Errno::ENOTCONN);
+            }
+            if let Some(p) = &st.peer {
+                return Ok(linux_sockaddr(p));
             }
         }
         let b = i.sock.peername().map_err(errno_of)?;
@@ -1100,6 +1135,9 @@ impl InetSocket {
                 }
                 dest.or(st.udp_to)
             };
+            if let Some(a) = &peer {
+                through::check_datagram(a)?;
+            }
             // A datagram does not wait for the user's answer.
             if !local::open()
                 && peer.is_some_and(|a| local::is_local(&a))
@@ -1212,7 +1250,7 @@ impl InetSocket {
                 // What the local network may not send to the app is taken
                 // off the queue and forgotten.
                 while let Ok((_, from)) = &r
-                    && from_win(from).is_some_and(|a| local::drops(&a))
+                    && from_win(from).is_some_and(|a| local::drops(&a) || through::drops(&a))
                 {
                     if wflags & MSG_PEEK != 0 {
                         let _ = i.sock.recvfrom(&mut buf, 0);

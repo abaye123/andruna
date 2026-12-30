@@ -732,6 +732,21 @@ impl NetworkHooks {
         }
         crate::proxy::connect_for(h.pid, family, target, near, (n.windows)(), n.index()?)
     }
+
+    /// Connects process `h` through the app's own proxy (ADR 0289).
+    fn through(
+        hooks: Option<&Self>,
+        h: &HostProcess,
+        family: i32,
+        host: &str,
+        port: u16,
+    ) -> Result<Vec<u8>, i32> {
+        if !h.internet {
+            return Err(1); // EPERM
+        }
+        let n = hooks.ok_or(101)?; // ENETUNREACH
+        crate::app_proxy::open_through(h.pid, family, (n.way)()?, host, port)
+    }
 }
 
 /// The framework part of a start: Binder, the system root, the mounts.
@@ -851,6 +866,7 @@ fn attach_for(
         local_network: false,
         route: host::Route::Auto,
         web_proxy: host::WebProxy::Windows,
+        through: false,
     }
 }
 
@@ -1396,6 +1412,7 @@ fn spawn_channel(
                                 a.local_proxies = t.local_proxies;
                                 a.route = t.route;
                                 a.web_proxy = t.web_proxy;
+                                a.through = t.through;
                             }
                             if let Err(e) = h.send(&ToHost::Attach(Box::new(a))) {
                                 warn!("host_attach_failed", package = h.key.package, error = e);
@@ -1482,6 +1499,39 @@ fn spawn_channel(
                             h.asking_local.store(false, Ordering::SeqCst);
                             h.send_local_network(host::LocalAccess::Refused);
                         }
+                        continue;
+                    }
+                    FromHost::Through {
+                        id,
+                        family,
+                        host,
+                        port,
+                    } => {
+                        drop(p);
+                        let network = network.clone();
+                        let (me, answered) = (h.clone(), h.clone());
+                        connect_apart(
+                            &h.connecting,
+                            |work| {
+                                thread::Builder::new()
+                                    .name("app-proxy-through".into())
+                                    .spawn(work)
+                                    .map(drop)
+                            },
+                            move || {
+                                NetworkHooks::through(network.as_ref(), &me, family, &host, port)
+                                    .inspect_err(|e| {
+                                        info!(
+                                            "app_proxy_failed",
+                                            package = me.key.package,
+                                            errno = e
+                                        )
+                                    })
+                            },
+                            move |result| {
+                                let _ = answered.send(&ToHost::Connected { id, result });
+                            },
+                        );
                         continue;
                     }
                     FromHost::Connect { id, family, target } => {
