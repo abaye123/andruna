@@ -44,6 +44,61 @@
     <h1>Changelog</h1>
     <p class="lead prose">What changed in each version of Andruna, newest first. The current version is on the <a href="../download/">download page</a>.</p>
 <!-- changelog:start -->
+<article class="release" id="v0-1-0-alpha-7" aria-labelledby="v0-1-0-alpha-7-title">
+  <div class="release-meta">
+    <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.7">v0.1.0-alpha.7</a></p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><time datetime="2026-12-30">2026-12-30</time></p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="v0-1-0-alpha-7-title"><a href="#v0-1-0-alpha-7">Andruna <span class="ltr">0.1.0-alpha.7</span></a></h2>
+    <span class="label label-attention">Pre-release</span>
+  </div>
+  <div class="box-body release-body">
+<p>Released on 2026-12-30. Contents are from main at <code>539ac594</code>; the installer was built and signed from the same sources.</p>
+<p><strong>Coming from 0.1.0-alpha.4 or later:</strong> Andruna offers this version itself and installs it after you agree. <strong>From 0.1.0-alpha.3 or earlier:</strong> download this installer and run it once. Your apps and their data stay either way.</p>
+<p><a href="https://github.com/abaye123/andruna/blob/v0.1.0-alpha.7/docs/release/RELEASE_NOTES-0.1.0-alpha.7.he.md">הערות הגרסה בעברית</a></p>
+<h3>What's new</h3>
+<ul>
+  <li><strong>A full proxy for an app</strong>: HTTP or SOCKS5, with a switch that sends all of the app's connections through it, or nowhere (ADR <a href="https://github.com/abaye123/andruna/blob/v0.1.0-alpha.7/docs/decisions/0289-all-of-an-app-s-connections-through-its-proxy.md">0289</a>).</li>
+  <li><strong>Closing a window with X can end the app</strong>: a setting, off by default. An app that plays, navigates or downloads goes on until it is done (ADR <a href="https://github.com/abaye123/andruna/blob/v0.1.0-alpha.7/docs/decisions/0291-closing-a-window-ends-the-app.md">0291</a>).</li>
+  <li><strong>Swipe with two fingers on the touchpad to go back</strong>: a setting, off by default (ADR <a href="https://github.com/abaye123/andruna/blob/v0.1.0-alpha.7/docs/decisions/0290-two-finger-swipe-goes-back.md">0290</a>).</li>
+  <li><strong>An older version over newer data</strong>: when you kept an app's data and install an older version, Andruna says so and offers to delete the data first. Nothing is deleted without your answer (ADR <a href="https://github.com/abaye123/andruna/blob/v0.1.0-alpha.7/docs/decisions/0292-an-older-version-over-kept-data.md">0292</a>).</li>
+  <li><strong>Extra components</strong>: a page for optional packages. None are offered yet (ADR <a href="https://github.com/abaye123/andruna/blob/v0.1.0-alpha.7/docs/decisions/0286-extra-components.md">0286</a>).</li>
+</ul>
+<h3>Privacy and safety</h3>
+<ul>
+  <li><strong>Where a picture was taken</strong> is hidden from apps that may not know it, in pictures and videos of other apps.</li>
+  <li><strong>A web page's camera and microphone</strong> stop when you leave its app.</li>
+  <li><strong>An app's proxy, and Windows' proxy for an app with a chosen adapter,</strong> do not lead the app to this PC, or to the home network without your permission.</li>
+  <li><strong>The report center</strong> does not show what strangers write on GitHub, and refuses replies that ask to run a command or download a program.</li>
+  <li><strong>Files you share to Windows</strong> have a size limit, and room stays free on the drive.</li>
+</ul>
+<h3>Fixed</h3>
+<ul>
+  <li><strong>Fields that took no typing or touches</strong> when one screen of an app opened over another (#209).</li>
+  <li><strong>The number pad</strong> typed each digit twice (#191).</li>
+  <li><strong>Bluetooth turned on after Andruna started</strong> is on for apps (#203).</li>
+  <li><strong>Pages in apps</strong>: sign-in pages behind a redirect load, a page under another screen is no longer blank, and pages that stayed empty when the PC was busy load.</li>
+  <li><strong>Apps with their own compression library</strong> no longer crash through a mix-up with the system's.</li>
+  <li><strong>A voice of Windows that crashes</strong> ends one sentence, not Andruna and every app.</li>
+  <li><strong>Installing on arm64</strong> no longer fails now and then while the runtime is prepared.</li>
+  <li><strong>Apps that follow changes in photos or contacts</strong> no longer run the same job without end.</li>
+  <li><strong>Dialogs</strong> keep their place when the window is resized, and one under another screen takes no keys.</li>
+  <li>Crashes when a window closes, when a player is released while it reads, and when an app without hardware drawing opens a second screen.</li>
+</ul>
+<h3>Good to know</h3>
+<ul>
+  <li><strong>Chrome, Cromite and other Chromium browsers do not show pages yet.</strong></li>
+  <li><strong>Pango does not work yet</strong> (#149): its protection component ends it at start. We do not get around apps' protections.</li>
+  <li>Most of these fixes were tested with test apps, not with the apps in the reports. If your report is not solved, please say so in it.</li>
+  <li>With "all connections through the proxy", what an app's native code asks of Windows directly is out of reach.</li>
+  <li>A login of the NTLM kind to Windows' proxy works for <code>https</code> only, in an app with a chosen adapter.</li>
+  <li>Data that an earlier version of Andruna kept has no note of its version, so an older app is still installed over it without a question.</li>
+</ul>
+  </div>
+  </div>
+</article>
 <article class="release" id="v0-1-0-alpha-6" aria-labelledby="v0-1-0-alpha-6-title">
   <div class="release-meta">
     <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.6">v0.1.0-alpha.6</a></p>

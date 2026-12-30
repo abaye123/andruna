@@ -1,5 +1,8 @@
 # Andruna 0.1.0-alpha.7: release notes
 
+Released on 2026-12-30. Contents are from main at `539ac594`; the installer was
+built and signed from the same sources.
+
 **Coming from 0.1.0-alpha.4 or later:** Andruna offers this version itself
 and installs it after you agree. **From 0.1.0-alpha.3 or earlier:** download
 this installer and run it once. Your apps and their data stay either way.
