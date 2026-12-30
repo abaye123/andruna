@@ -2696,6 +2696,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   and one it takes itself once. Android asks the app first. Proper: the
   decision before the request, for example with the request itself held
   back. (crates/andruna-webview/src/ui.rs, `navigation_starting`)
+- **A first page that did not load once in a guest test** -
+  `a_shared_browser_outlives_the_process_that_started_it` waited 20 s for
+  the page of a second app, once in five runs (2026-12-30); the log of that
+  time was rotated away and is kept from now on. Proper: find the cause when
+  it is seen again. (crates/andruna-sysd/tests/remote_processes.rs)
 - **NTLM through Windows' proxy with a chosen adapter** - sysd ends the
   connection after each plain `http` request, so that none goes unseen; a
   login of several steps, as NTLM's, needs the connection kept, and works
