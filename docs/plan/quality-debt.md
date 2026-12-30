@@ -2663,6 +2663,12 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   and one it takes itself once. Android asks the app first. Proper: the
   decision before the request, for example with the request itself held
   back. (crates/andruna-webview/src/ui.rs, `navigation_starting`)
+- **Windows' own proxy is not asked what it may reach** - an app for which
+  only a network adapter was chosen goes through the proxy of Windows
+  (`Upstream::Direct { windows_proxy }`) without a look at the target. If
+  that proxy runs on this PC, the app may reach services of this PC through
+  it. From reading the code, not tried. Proper: the check that an app's own
+  proxy has (`Target::allowed`). (crates/andruna-sysd/src/app_proxy.rs)
 - **A new window's page right after a refused one** - without multiple
   windows a `window.open` loads in the same view at once, and WebView2
   drops it when a navigation refused for `shouldOverrideUrlLoading` has not
