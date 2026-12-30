@@ -32,10 +32,10 @@ public sealed class AppNetworkTests
                 case SysdWire.Kind.SetAppProxy:
                     Changes.Add(req);
                     var p = req.Proxy!;
-                    var same = (p.Host, p.Port, p.User) == (Info.Host, Info.Port, Info.User);
+                    var same = (p.Kind, p.Host, p.Port, p.User) == (Info.Kind, Info.Host, Info.Port, Info.User);
                     Info = Info with
                     {
-                        Mode = p.Mode, Host = p.Host, Port = p.Port, User = p.User,
+                        Mode = p.Mode, Host = p.Host, Port = p.Port, User = p.User, Kind = p.Kind, All = p.All,
                         HasPassword = p.Password is { Length: > 0 } || (p.Password is null && same && Info.HasPassword),
                     };
                     break;
@@ -101,8 +101,19 @@ public sealed class AppNetworkTests
         await vm.SaveProxyAsync();
         Assert.Equal("AppProxyPasswordAgain", vm.Notice?.Message);
 
+        // Another kind of proxy and the switch are the user's too, once saved.
+        Assert.Equal((0, false), (vm.ProxyKindIndex, vm.ProxyAll));
+        vm.ProxyPassword = "s3cret";
+        await vm.SaveProxyAsync();
+        (vm.ProxyKindIndex, vm.ProxyAll) = (1, true);
+        Assert.False(w.Info.All);
+        await vm.SaveProxyAsync();
+        Assert.Equal((ProxyKind.Socks5, true, false), (w.Info.Kind, w.Info.All, w.Info.HasPassword));
+        Assert.Equal("AppProxyPasswordAgain", vm.Notice?.Message);
+        Assert.Equal((1, true), (vm.ProxyKindIndex, vm.ProxyAll));
+
         await vm.SetProxyIndexAsync(1);
-        Assert.Equal(ProxyMode.None, w.Info.Mode);
+        Assert.Equal((ProxyMode.None, false, false), (w.Info.Mode, w.Info.All, vm.ProxyAll));
         Assert.False(vm.ShowsProxyFields);
         await vm.SetProxyIndexAsync(0);
         Assert.Equal((0, ProxyMode.Windows), (vm.ProxyIndex, w.Info.Mode));

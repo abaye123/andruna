@@ -2543,9 +2543,10 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   about the default network, also one tied to another adapter; the queries
   answer right. Proper: a broadcast per app. (java/services
   NetworkCallbacks.java, ConnectivityService.java)
-- **Own proxies are HTTP only** - no SOCKS, no script per app, and only the
-  Basic login. Proper: Digest and Negotiate in sysd; SOCKS behind the same
-  address. (crates/andruna-sysd/src/app_proxy.rs)
+- **Few kinds of own proxies** - HTTP with the Basic login and SOCKS5 with a
+  user and password; no proxy over TLS, no script per app. Proper: Digest and
+  Negotiate, and TLS to the proxy, in sysd.
+  (crates/andruna-sysd/src/app_proxy.rs, app_proxy/tunnel.rs)
 - **Windows' proxy change is told to every app** - an app with a proxy of its
   own gets Windows' in the `PROXY_CHANGE_ACTION` broadcast and its own right
   after. Proper: a broadcast per app. (java/services SystemServer.java)
@@ -2554,6 +2555,29 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   (`app_proxy::bridge`), which takes the first entry of a script's answer;
   when that proxy is down the download waits instead of trying the next.
   Proper: go through the list. (crates/andruna-sysd/src/app_proxy.rs `serve`)
+- **All through the proxy, but no UDP** (ADR 0289) - calls and games that need
+  it fail also with a SOCKS5 proxy that could carry it. Proper: UDP ASSOCIATE
+  in sysd, a relay socket per app socket. (crates/andruna-lx/src/inet/through.rs)
+- **The old browser with `window_owner=sysd`** - turning "all connections" on
+  ends the app's browser through its job, which that fallback setting does not
+  give; there the browser ends by itself, a moment later.
+  (crates/andruna-sysd/src/supervisor.rs `set_app_proxy`)
+- **A web page's connection that breaks can look complete** - the forwarder in
+  the app's process ends the browser's side cleanly also after a reset, so an
+  answer without a length may be cut. Proper: a reset, as sysd's side does.
+  (crates/andruna-app/src/web_way.rs `pass`)
+- **Programs an app starts have no way through the proxy** - with all
+  connections through it theirs fail. Proper: a channel to sysd for child
+  processes. (crates/andruna-lx/src/child)
+- **`getsockname` of a connection through the proxy** gives the loopback
+  address of sysd's end, as for every connection sysd makes. Proper: the
+  address of the adapter that leads to the proxy.
+  (crates/andruna-lx/src/inet/mod.rs)
+- **sysd's own reads for an app** (`assetlinks.json` for links and passkeys)
+  take Windows' proxy, and a download that runs when the user turns "all
+  connections" on goes on the old way. Proper: `app_proxy::bridge` for the
+  first, a new start of the download for the second.
+  (crates/andruna-sysd/src/passkey/fetch.rs, downloads)
 - **A process that does not read** - a test for a process that stops reading
   sysd's channel (it must not hold up other apps) needs a process of its own.
   (crates/andruna-sysd/src/apps/mod.rs `post`)

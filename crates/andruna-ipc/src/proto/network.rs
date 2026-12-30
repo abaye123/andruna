@@ -4,12 +4,16 @@
 //! ```text
 //! GetAppNetwork  str package                         -> AppNetwork
 //! SetAppProxy    str package, u8 mode, str host, u16 port, str user,
-//!                u8 flag, str password (flag 1)      -> AppNetwork
+//!                u8 flag, str password (flag 1), u8 kind, u8 all
+//!                                                    -> AppNetwork
 //! SetAppAdapter  str package, str id (or empty), u8 fall back -> AppNetwork
 //! AppNetwork     u8 mode, str host, u16 port, str user, u8 has password,
 //!                str id, str name, u8 fall back, u8 connected,
-//!                u32 count, count * (str id, str name)
+//!                u32 count, count * (str id, str name), u8 kind, u8 all
 //! ```
+//!
+//! `kind` and `all` (all connections go through the proxy) came later
+//! (ADR 0289); without them it is an HTTP proxy, and not all do.
 //!
 //! Without the flag, `SetAppProxy` keeps the password there is, as long as
 //! the proxy and the user stay the same. The password is never sent back.
@@ -56,6 +60,42 @@ impl ProxyMode {
     }
 }
 
+/// What an app's own proxy speaks (ADR 0289).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProxyKind {
+    #[default]
+    Http,
+    Socks5,
+    /// A value this version does not know.
+    Other(u8),
+}
+
+impl ProxyKind {
+    pub fn to_u8(self) -> u8 {
+        match self {
+            Self::Http => 0,
+            Self::Socks5 => 1,
+            Self::Other(v) => v,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            0 => Self::Http,
+            1 => Self::Socks5,
+            v => Self::Other(v),
+        }
+    }
+
+    /// The kind and whether all connections go through the proxy.
+    pub(super) fn read_last(r: &mut Reader<'_>) -> Result<(Self, bool), DecodeError> {
+        Ok(match r.end() {
+            Ok(()) => (Self::Http, false),
+            Err(_) => (Self::from_u8(r.u8()?), r.bool()?),
+        })
+    }
+}
+
 /// A network adapter of the PC that is connected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdapterInfo {
@@ -68,6 +108,9 @@ pub struct AdapterInfo {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppNetworkState {
     pub mode: ProxyMode,
+    pub kind: ProxyKind,
+    /// All connections of the app go through its own proxy.
+    pub all: bool,
     pub host: String,
     pub port: u16,
     pub user: String,
@@ -99,10 +142,14 @@ pub(super) fn write(w: &mut Writer, s: &AppNetworkState) {
         w.str(&a.id);
         w.str(&a.name);
     }
+    w.u8(s.kind.to_u8());
+    w.u8(u8::from(s.all));
 }
 
 pub(super) fn read(r: &mut Reader<'_>) -> Result<AppNetworkState, DecodeError> {
-    Ok(AppNetworkState {
+    let mut s = AppNetworkState {
+        kind: ProxyKind::Http,
+        all: false,
         mode: ProxyMode::from_u8(r.u8()?),
         host: r.str()?,
         port: r.u16()?,
@@ -123,5 +170,7 @@ pub(super) fn read(r: &mut Reader<'_>) -> Result<AppNetworkState, DecodeError> {
                 })
                 .collect::<Result<_, DecodeError>>()?
         },
-    })
+    };
+    (s.kind, s.all) = ProxyKind::read_last(r)?;
+    Ok(s)
 }

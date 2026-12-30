@@ -163,6 +163,7 @@ pub(super) fn start(
         target_sdk: super::target_sdk(),
         handles_enabled: crate::handles::enabled(),
         sockets: crate::socket::scope().unwrap_or_default().into(),
+        through: crate::inet::through::required(),
         mounts: crate::util::read(&crate::fs::mount::MOUNTS).all(),
         properties: crate::properties::defined()
             .into_iter()

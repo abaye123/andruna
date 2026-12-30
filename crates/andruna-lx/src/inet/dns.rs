@@ -29,6 +29,10 @@
 //! `h_errno`) value; bionic reports `EAI_NODATA` / `HOST_NOT_FOUND`
 //! whatever the value.
 //!
+//! With all connections through the user's proxy (ADR 0289) no name goes to
+//! Windows' resolver: a host has one address, made up for its name
+//! ([`through`]), and other questions are refused.
+//!
 //! A process without network access (an app without `INTERNET`, whose
 //! AppContainer has no `internetClient` capability) cannot connect to the
 //! proxy: the connection fails with `EACCES`, as netd's socket refuses an
@@ -42,6 +46,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::dnsmsg::{self, Query, Record, Section};
+use super::through::{self, Asked};
 use super::{from_win, linux_sockaddr};
 use crate::errno::SysResult;
 use crate::fd::OpenFile;
@@ -198,9 +203,9 @@ fn getaddrinfo(w: &[&str]) -> Option<Vec<u8>> {
         return Some(failed(EAI_FAMILY));
     };
     let hints = (flags, wfam, socktype.max(0), protocol.max(0));
-    let list = match os::getaddrinfo(host, service, hints) {
+    let list = match addresses(host, service, hints) {
         Ok(l) => l,
-        Err(e) => return Some(failed(eai_of(e))),
+        Err(e) => return Some(failed(e)),
     };
     let mut out = QUERY_RESULT.to_vec();
     let mut canon_sent = false;
@@ -229,6 +234,41 @@ fn getaddrinfo(w: &[&str]) -> Option<Vec<u8>> {
     }
     be(&mut out, 0);
     Some(out)
+}
+
+/// The addresses of `host`, or the `EAI_*` value. With all connections
+/// through the proxy Windows only reads and writes numbers.
+fn addresses(
+    host: Option<&str>,
+    service: Option<&str>,
+    mut hints: (i32, i32, i32, i32),
+) -> Result<Vec<os::AddrInfo>, i32> {
+    const AI_NUMERICHOST: i32 = 0x4;
+    let ask = |h, hints| os::getaddrinfo(h, service, hints).map_err(eai_of);
+    let Some(name) = host.filter(|_| through::required()) else {
+        return ask(host, hints);
+    };
+    let there = match through::asked(name) {
+        // Windows answers it by itself.
+        Asked::Here if name.trim_end_matches('.').eq_ignore_ascii_case("localhost") => {
+            return ask(host, hints);
+        }
+        Asked::There(n) if hints.0 & AI_NUMERICHOST == 0 => n,
+        Asked::Nowhere => return Err(EAI_NONAME),
+        Asked::Here | Asked::There(_) => {
+            hints.0 |= AI_NUMERICHOST;
+            return ask(host, hints);
+        }
+    };
+    let a = through::address_of(&there).ok_or(EAI_AGAIN)?;
+    hints.0 |= AI_NUMERICHOST;
+    let mut list = ask(Some(&a.to_string()), hints)?;
+    for ai in &mut list {
+        if let Some(c) = &mut ai.canonname {
+            c.clone_from(&there);
+        }
+    }
+    Ok(list)
 }
 
 /// A serialized `hostent`.
@@ -261,7 +301,7 @@ fn gethostbyname(w: &[&str]) -> Option<Vec<u8>> {
     }
     // AI_CANONNAME; one socket type so that each address comes once.
     let hints = (0x2, win_family(family)?, 1, 0);
-    let list = os::getaddrinfo(Some(name), None, hints).ok()?;
+    let list = addresses(Some(name), None, hints).ok()?;
     let canon = list.iter().find_map(|a| a.canonname.clone());
     let mut addrs: Vec<IpAddr> = Vec::new();
     for ai in &list {
@@ -286,6 +326,9 @@ fn gethostbyaddr(w: &[&str]) -> Option<Vec<u8>> {
     );
     if !ok {
         return None;
+    }
+    if through::required() && !ip.to_canonical().is_loopback() {
+        return Some(hostent(&through::name_of(ip)?, family, &[ip]));
     }
     let sa = super::win_sockaddr(&SocketAddr::new(ip, 0));
     let name = os::host_name_of(&sa).ok()?;
@@ -406,9 +449,57 @@ fn own_name(q: &Query, records: &mut [Record]) {
     }
 }
 
+/// The response code and the records for a query that no resolver gets
+/// (ADR 0289); `None` for this PC itself, which Windows answers.
+fn made_up(q: &Query) -> Option<(u8, Vec<Record>)> {
+    const NXDOMAIN: u8 = 3;
+    const REFUSED: u8 = 5;
+    let address = matches!(q.qtype, dnsmsg::TYPE_A | dnsmsg::TYPE_AAAA);
+    let name = match through::asked(&q.name) {
+        Asked::Here
+            if address
+                && q.name
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case("localhost") =>
+        {
+            return None;
+        }
+        _ if !address => {
+            through::refuse(through::Refused::Lookup);
+            return Some((REFUSED, Vec::new()));
+        }
+        Asked::There(n) => n,
+        Asked::Here | Asked::Nowhere => return Some((NXDOMAIN, Vec::new())),
+    };
+    // Every host has an IPv4 address and no other.
+    if q.qtype == dnsmsg::TYPE_AAAA {
+        return Some((0, Vec::new()));
+    }
+    let Some(a) = through::address_of(&name) else {
+        return Some((REFUSED, Vec::new()));
+    };
+    Some((
+        0,
+        vec![Record {
+            section: Section::Answer,
+            name: q.name.clone().into_bytes(),
+            rtype: dnsmsg::TYPE_A,
+            ttl: 60,
+            data: vec![dnsmsg::Part::Bytes(a.octets().to_vec())],
+        }],
+    ))
+}
+
 /// The response code and the answer message for a query message.
 fn resolve(message: &[u8], flags: u32, ask: Ask) -> Result<(u8, Vec<u8>), i32> {
     let q = Query::parse(message).map_err(|_| EINVAL)?;
+    if through::required()
+        && q.qclass == dnsmsg::CLASS_IN
+        && let Some((rcode, records)) = made_up(&q)
+    {
+        let m = dnsmsg::answer(&q, rcode, &records, dnsmsg::MESSAGE_MAX);
+        return Ok((rcode, m));
+    }
     let (rcode, records) = if q.qclass != dnsmsg::CLASS_IN || windns::unsupported(q.qtype) {
         (dnsmsg::RCODE_NOTIMP, Vec::new())
     } else {

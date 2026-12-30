@@ -215,6 +215,20 @@ fn own_among(ip: IpAddr, adapters: Option<&[Adapter]>) -> bool {
     adapters.is_none_or(|l| l.iter().any(|a| a.addresses.iter().any(|(o, _)| *o == ip)))
 }
 
+/// Whether `target` is neither this PC nor on its local network, for
+/// [`super::through`]: what cannot be known is, unlike in [`is_local`], and
+/// so is a name server at its ports.
+pub(super) fn beyond(target: &SocketAddr) -> bool {
+    with_adapters(|a| beyond_with(target, a.unwrap_or_default()))
+}
+
+fn beyond_with(target: &SocketAddr, adapters: &[Adapter]) -> bool {
+    if own_among(target.ip(), Some(adapters)) {
+        return false;
+    }
+    matches!(target.port(), PORT_DNS | PORT_DNS_TLS) || !is_local_with(target, Some(adapters))
+}
+
 /// Whether `ip` is an address of this PC; an error counts as yes.
 pub fn is_own(ip: IpAddr) -> bool {
     let ip = ip.to_canonical();
@@ -323,6 +337,24 @@ mod tests {
         // No network at all.
         assert!(local("192.168.1.1:80", Some(&[])));
         assert!(!local("[2001:db8:2::1]:443", Some(&[])));
+    }
+
+    #[test]
+    fn beyond_the_pc_and_its_local_network() {
+        let home = [adapter(
+            71,
+            &[("192.168.1.20", 24), ("2001:db8:1::20", 64)],
+            &["192.168.1.1"],
+        )];
+        let beyond = |t: &str, a: &[Adapter]| beyond_with(&t.parse().unwrap(), a);
+        for t in ["192.168.1.20:53", "192.168.1.7:80", "[2001:db8:1::7]:80"] {
+            assert!(!beyond(t, &home), "{t}");
+        }
+        for t in ["192.168.1.1:53", "192.168.1.1:853", "[2001:db8:2::7]:80"] {
+            assert!(beyond(t, &home), "{t}");
+        }
+        // Without the adapters an address in their network is beyond.
+        assert!(beyond("[2001:db8:1::7]:80", &[]) && beyond("[2001:db8:1::20]:80", &[]));
     }
 
     #[test]

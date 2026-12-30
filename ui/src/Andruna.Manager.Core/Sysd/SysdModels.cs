@@ -89,8 +89,19 @@ public enum ProxyMode : byte
     Unreadable = 3,
 }
 
-/// <summary>The proxy the user chose; a null password keeps the one there is. Never printed with it.</summary>
-public sealed record AppProxy(ProxyMode Mode, string Host, ushort Port, string User, string? Password)
+/// <summary>What an app's own proxy speaks (ADR 0289).</summary>
+public enum ProxyKind : byte
+{
+    Http = 0,
+    Socks5 = 1,
+}
+
+/// <summary>
+/// The proxy the user chose; a null password keeps the one there is. Never printed with it. With
+/// <paramref name="All"/> also the connections the app opens itself go through it, or nowhere.
+/// </summary>
+public sealed record AppProxy(
+    ProxyMode Mode, string Host, ushort Port, string User, string? Password, ProxyKind Kind = ProxyKind.Http, bool All = false)
 {
     public override string ToString() => $"AppProxy {Mode}";
 }
@@ -101,10 +112,12 @@ public sealed record AdapterInfo(string Id, string Name);
 /// <summary>Body of the AppNetwork response (0x80F0). An empty adapter is the one Windows chooses.</summary>
 public sealed record AppNetworkInfo(
     ProxyMode Mode, string Host, ushort Port, string User, bool HasPassword,
-    string Adapter, string AdapterName, bool FallBack, bool Connected, IReadOnlyList<AdapterInfo> Adapters)
+    string Adapter, string AdapterName, bool FallBack, bool Connected, IReadOnlyList<AdapterInfo> Adapters,
+    ProxyKind Kind = ProxyKind.Http, bool All = false)
 {
     public bool Equals(AppNetworkInfo? o) =>
         o is not null && (Mode, Host, Port, User, HasPassword) == (o.Mode, o.Host, o.Port, o.User, o.HasPassword)
+        && (Kind, All) == (o.Kind, o.All)
         && (Adapter, AdapterName, FallBack, Connected) == (o.Adapter, o.AdapterName, o.FallBack, o.Connected)
         && Adapters.SequenceEqual(o.Adapters);
 

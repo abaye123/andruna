@@ -334,6 +334,11 @@
                         </ComboBox>
                         <StackPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Spacing="8" MaxWidth="420" HorizontalAlignment="Left"
                                     Visibility="{x:Bind Vm.ShowsProxyFields, Mode=OneWay}">
+                            <ComboBox Header="{l:Str Key=AppProxyKind}" MinWidth="200"
+                                      SelectedIndex="{x:Bind Vm.ProxyKindIndex, Mode=TwoWay}">
+                                <ComboBoxItem Content="HTTP" />
+                                <ComboBoxItem Content="SOCKS5" />
+                            </ComboBox>
                             <TextBox Header="{l:Str Key=AppProxyHost}" MinWidth="320" MaxLength="253" FlowDirection="LeftToRight"
                                      Text="{x:Bind Vm.ProxyHost, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
                             <TextBox Header="{l:Str Key=AppProxyPort}" MaxLength="5" InputScope="Number" FlowDirection="LeftToRight"
@@ -343,6 +348,9 @@
                             <PasswordBox Header="{l:Str Key=AppProxyPassword}" MaxLength="200"
                                          PlaceholderText="{x:Bind Vm.ProxyPasswordHint, Mode=OneWay}"
                                          Password="{x:Bind Vm.ProxyPassword, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                            <ToggleSwitch Header="{l:Str Key=AppProxyAll}" IsOn="{x:Bind Vm.ProxyAll, Mode=TwoWay}" />
+                            <TextBlock Text="{l:Str Key=AppProxyAllDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
                             <Button Content="{l:Str Key=AppProxySave}" IsEnabled="{x:Bind Vm.CanChangeNetwork, Mode=OneWay}"
                                     Click="OnSaveProxyClick" />
                         </StackPanel>

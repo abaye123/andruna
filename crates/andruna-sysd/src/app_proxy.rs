@@ -6,7 +6,9 @@
 //! end of it. What is behind it is the user's choice at that moment:
 //!
 //! - [`Upstream::Proxy`]: sysd connects to the user's proxy. With a login it
-//!   puts `Proxy-Authorization` into the request; the app never has it.
+//!   puts `Proxy-Authorization` into the request; the app never has it. When
+//!   that is a SOCKS5 proxy, sysd is the HTTP proxy the app talks to and has
+//!   the other one connect ([`tunnel`]), by the host's name (ADR 0289).
 //! - [`Upstream::Direct`]: sysd is the proxy (`CONNECT`, and `http` requests
 //!   with an absolute address) and connects through the chosen adapter, and
 //!   through Windows' proxy unless the user wants none. It reaches nothing on
@@ -22,9 +24,11 @@ use std::time::{Duration, Instant};
 
 use andruna_lx::inet::local;
 
-use crate::app_network::{Own, Route};
+use crate::app_network::{Kind, Own, Route};
 use crate::proxy::win;
 use crate::{info, warn};
+
+pub mod tunnel;
 
 /// Where an app finds its own way out.
 pub const OWN: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(127, 83, 0, 1), 3128);
@@ -41,11 +45,15 @@ pub fn is_way(target: &str) -> bool {
 const MAX_HEAD: usize = 64 * 1024;
 /// How long a request's head may take.
 const HEAD_TIME: Duration = Duration::from_secs(30);
+/// How long the addresses of a host are tried one after another; the last
+/// one takes as long as Windows gives it.
+const CONNECT_TIME: Duration = Duration::from_secs(20);
 /// The most connections of one app at a time.
 const MAX_OPEN: usize = 256;
 
 const ECONNREFUSED: i32 = 111;
 const ENETUNREACH: i32 = 101;
+const ETIMEDOUT: i32 = 110;
 const EHOSTUNREACH: i32 = 113;
 const EMFILE: i32 = 24;
 const EIO: i32 = 5;
@@ -71,6 +79,13 @@ pub struct Way {
     pub this_pc: bool,
     /// The app's open connections.
     pub open: Arc<AtomicUsize>,
+}
+
+impl Way {
+    /// Whether the names of hosts go to the user's proxy and nowhere else.
+    pub fn names_there(&self) -> bool {
+        matches!(&self.upstream, Upstream::Proxy(p) if p.all || p.kind == Kind::Socks5)
+    }
 }
 
 struct Counted(Arc<AtomicUsize>);
@@ -105,6 +120,43 @@ pub fn open(pid: u32, family: i32, way: Way) -> Result<Vec<u8>, i32> {
         .spawn(move || {
             let _count = count;
             if let Err(e) = serve(app, upstream, &way, false) {
+                info!("app_proxy_ended", pid = pid, reason = e);
+            }
+        })
+        .map_err(|_| EIO)?;
+    Ok(info)
+}
+
+/// Opens a connection of process `pid` to `host` through the user's proxy
+/// (ADR 0289): the app's end, once the proxy has the other one. The app
+/// hears of a proxy that refuses, or is not there, as of the host itself.
+pub fn open_through(
+    pid: u32,
+    family: i32,
+    way: Way,
+    host: &str,
+    port: u16,
+) -> Result<Vec<u8>, i32> {
+    let count = Counted::take(&way.open).ok_or(EMFILE)?;
+    // Only for an app whose user chose it; never a direct connection.
+    let Upstream::Proxy(own) = &way.upstream else {
+        return Err(ECONNREFUSED);
+    };
+    let target = tunnel::Target::new(host, port).ok_or(EHOSTUNREACH)?;
+    if !target.allowed(way.local_network) {
+        return Err(ECONNREFUSED);
+    }
+    let up = connect(&own.host, own.port, way.route, |_| true)?;
+    tunnel::open(&up, own, &target).map_err(|e| {
+        info!("app_proxy_refused", pid = pid, reason = e.word());
+        e.errno()
+    })?;
+    let (info, app) = pair(pid, family)?;
+    std::thread::Builder::new()
+        .name("app-proxy".into())
+        .spawn(move || {
+            let _count = count;
+            if let Err(e) = relay(app, up) {
                 info!("app_proxy_ended", pid = pid, reason = e);
             }
         })
@@ -252,7 +304,11 @@ fn connect(
     };
     let found = addresses(host, port).map_err(|_| EHOSTUNREACH)?;
     let mut last = EHOSTUNREACH;
+    let end = Instant::now() + CONNECT_TIME;
     for a in found {
+        if Instant::now() > end {
+            break;
+        }
         if !may(&a) {
             last = ECONNREFUSED;
             continue;
@@ -287,7 +343,12 @@ fn serve(
     way: &Way,
     bridged: bool,
 ) -> io::Result<()> {
+    let mut socks = None;
     let auth = match (&way.upstream, upstream) {
+        (Upstream::Proxy(p), Some(up)) if p.kind == Kind::Socks5 => {
+            socks = Some((p, up));
+            None
+        }
         (Upstream::Proxy(p), Some(up)) => match &p.login {
             // Nothing to add: what the app says goes on as it is.
             None => return relay(app, up),
@@ -318,6 +379,17 @@ fn serve(
     let Some((host, port, path)) = head.target() else {
         return refuse(&mut app, "400 Bad Request");
     };
+    if let Some((own, up)) = socks {
+        return through(
+            app,
+            up,
+            own,
+            way,
+            (head, rest),
+            (&host, port, path),
+            bridged,
+        );
+    }
     // Windows' proxy, for an app that only chose its adapter.
     let shown = if host.contains(':') {
         format!("[{host}]")
@@ -355,6 +427,44 @@ fn serve(
         (Some(_), _) => up.write_all(&head.bytes())?,
         (None, None) => app.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?,
         (None, Some(path)) => {
+            head.close_after();
+            head.target = path;
+            up.write_all(&head.bytes())?;
+        }
+    }
+    up.write_all(&rest)?;
+    relay(app, up)
+}
+
+/// Answers the request `head` through the SOCKS5 proxy `own` at `up`.
+fn through(
+    mut app: TcpStream,
+    mut up: TcpStream,
+    own: &Own,
+    way: &Way,
+    (mut head, rest): (Head, Vec<u8>),
+    (host, port, path): (&str, u16, Option<String>),
+    bridged: bool,
+) -> io::Result<()> {
+    let Some(target) = tunnel::Target::new(host, port) else {
+        return refuse(&mut app, "400 Bad Request");
+    };
+    let opened = if target.allowed(way.local_network) {
+        tunnel::open(&up, own, &target)
+    } else {
+        Err(tunnel::Refusal::Refused(ECONNREFUSED))
+    };
+    if let Err(e) = opened {
+        info!("app_proxy_refused", reason = e.word());
+        if bridged {
+            return Ok(());
+        }
+        // Not 407: the login is not the app's to give.
+        return refuse(&mut app, "502 Bad Gateway");
+    }
+    match path {
+        None => app.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")?,
+        Some(path) => {
             head.close_after();
             head.target = path;
             up.write_all(&head.bytes())?;
@@ -514,29 +624,73 @@ impl Head {
 fn relay(app: TcpStream, up: TcpStream) -> io::Result<()> {
     app.set_read_timeout(None)?;
     let (app2, up2) = (app.try_clone()?, up.try_clone()?);
+    let state = Arc::new(Passing::default());
+    let s2 = state.clone();
+    // Nothing is sent: its end closes the channel.
+    let (alive, ended) = std::sync::mpsc::channel::<()>();
     let back = std::thread::Builder::new()
         .name("app-proxy-back".into())
-        .spawn(move || pass(&up2, &app2))?;
-    pass(&app, &up);
+        .spawn(move || {
+            let _alive = alive;
+            pass(&up2, &app2, &s2)
+        })?;
+    pass(&app, &up, &state);
+    // The app ended its half, or closed its socket, which looks the same: a
+    // server that then neither sends nor closes is not waited for.
+    let mut seen = state.moved.load(Ordering::Relaxed);
+    while ended.recv_timeout(HALF_CLOSED) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+        let now = state.moved.load(Ordering::Relaxed);
+        if now == seen {
+            state.break_off(&app, &up);
+        }
+        seen = now;
+    }
     let _ = back.join();
     Ok(())
 }
 
-fn pass(mut from: &TcpStream, mut to: &TcpStream) {
+/// How long a connection whose app side ended may be silent.
+#[cfg(not(test))]
+const HALF_CLOSED: Duration = Duration::from_secs(300);
+#[cfg(test)]
+const HALF_CLOSED: Duration = Duration::from_millis(400);
+
+/// What the two directions of a connection know of each other.
+#[derive(Default)]
+struct Passing {
+    broken: std::sync::atomic::AtomicBool,
+    /// Counts what was passed on.
+    moved: AtomicUsize,
+}
+
+impl Passing {
+    /// Broken on one side: both ends go, and neither for one that came to
+    /// its end. The flag first, then no further read, then the end of one
+    /// that waits.
+    fn break_off(&self, a: &TcpStream, b: &TcpStream) {
+        self.broken.store(true, Ordering::SeqCst);
+        for s in [a, b] {
+            win::reset_on_close(s);
+            let _ = s.shutdown(Shutdown::Read);
+            win::cancel_waits(s);
+        }
+    }
+}
+
+fn pass(mut from: &TcpStream, mut to: &TcpStream, state: &Passing) {
     let mut buf = vec![0u8; 64 * 1024];
     loop {
         match from.read(&mut buf) {
             Ok(0) => {
-                let _ = to.shutdown(Shutdown::Write);
+                if !state.broken.load(Ordering::SeqCst) {
+                    let _ = to.shutdown(Shutdown::Write);
+                }
                 return;
             }
-            Ok(n) if to.write_all(&buf[..n]).is_ok() => {}
-            // Broken on one side: both ends go.
-            _ => {
-                let _ = from.shutdown(Shutdown::Both);
-                let _ = to.shutdown(Shutdown::Both);
-                return;
+            Ok(n) if to.write_all(&buf[..n]).is_ok() => {
+                state.moved.fetch_add(1, Ordering::Relaxed);
             }
+            _ => return state.break_off(from, to),
         }
     }
 }
@@ -604,6 +758,8 @@ mod tests {
             }
         });
         let own = Own {
+            kind: Kind::Http,
+            all: false,
             host: "127.0.0.1".into(),
             port,
             login: None,
@@ -677,6 +833,217 @@ mod tests {
         assert!(heads.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
+    /// A SOCKS5 proxy with a login: tells where it was asked to connect, and
+    /// is itself the server there, which says `tag`, then an echo.
+    fn socks(tag: &'static str) -> (Own, mpsc::Receiver<(String, u16)>) {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let mut s = s.unwrap();
+                let tx = tx.clone();
+                std::thread::spawn(move || -> io::Result<()> {
+                    let next = |n: usize, s: &mut TcpStream| {
+                        let mut b = vec![0u8; n];
+                        s.read_exact(&mut b).map(|()| b)
+                    };
+                    let n = next(2, &mut s)?[1];
+                    assert!(next(n.into(), &mut s)?.contains(&2));
+                    s.write_all(&[5, 2])?;
+                    let n = next(2, &mut s)?[1];
+                    let user = next(n.into(), &mut s)?;
+                    let n = next(1, &mut s)?[0];
+                    let known = (user, next(n.into(), &mut s)?) == (b"me".into(), b"s3cret".into());
+                    s.write_all(&[1, u8::from(!known)])?;
+                    if !known {
+                        return Ok(());
+                    }
+                    let head = next(5, &mut s)?;
+                    assert_eq!(head[..4], [5, 1, 0, 3], "by name");
+                    let name = String::from_utf8(next(head[4].into(), &mut s)?).unwrap();
+                    let port = next(2, &mut s)?;
+                    tx.send((name, u16::from_be_bytes([port[0], port[1]])))
+                        .unwrap();
+                    s.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])?;
+                    s.write_all(tag.as_bytes())?;
+                    io::copy(&mut s.try_clone()?, &mut s)?;
+                    s.shutdown(Shutdown::Write)
+                });
+            }
+        });
+        let own = Own {
+            kind: Kind::Socks5,
+            all: false,
+            host: "127.0.0.1".into(),
+            port,
+            login: Some(("me".into(), "s3cret".into())),
+        };
+        (own, rx)
+    }
+
+    #[test]
+    fn a_socks5_proxy_is_an_http_proxy_to_the_app_and_gets_the_names() {
+        let (own, asked) = socks("");
+        let (other, asked_other) = socks("other ");
+        let pid = std::process::id();
+        let connected = "HTTP/1.1 200 Connection established\r\n\r\n";
+        for family in [AF_INET, AF_INET6] {
+            let info = open(pid, family, way(Upstream::Proxy(own.clone()))).unwrap();
+            let request = "CONNECT Site.invalid:443 HTTP/1.1\r\nHost: x\r\n\r\ntunnel";
+            assert_eq!(talk(stream(&info), request), format!("{connected}tunnel"));
+            assert_eq!(asked.recv().unwrap(), ("site.invalid".into(), 443));
+        }
+        // Many at once, of two apps with a proxy each: none has the other's.
+        let ts: Vec<_> = (0..32)
+            .map(|i| {
+                let (mine, tag) = match i % 2 {
+                    0 => (own.clone(), ""),
+                    _ => (other.clone(), "other "),
+                };
+                std::thread::spawn(move || {
+                    let s = stream(&open(pid, AF_INET, way(Upstream::Proxy(mine))).unwrap());
+                    let body = "x".repeat(i * 10_000);
+                    let request = format!(
+                        "POST http://site{i}.invalid/p?q HTTP/1.1\r\nHost: x\r\n\r\n{body}"
+                    );
+                    let want = format!(
+                        "{tag}POST /p?q HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    assert!(talk(s, &request) == want, "{i}");
+                })
+            })
+            .collect();
+        for t in ts {
+            t.join().unwrap();
+        }
+        assert_eq!(asked.try_iter().filter(|a| a.1 == 80).count(), 16);
+        assert_eq!(asked_other.try_iter().count(), 16);
+
+        // Where no app may go, and a login that is not the proxy's.
+        let get = |own: &Own, request: &str| {
+            let s = stream(&open(pid, AF_INET, way(Upstream::Proxy(own.clone()))).unwrap());
+            talk(s, request)
+        };
+        for host in ["127.0.0.1", "localhost", "[::1]", "10.255.255.1", "127.1"] {
+            let a = get(&own, &format!("CONNECT {host}:80 HTTP/1.1\r\n\r\n"));
+            assert!(
+                a.starts_with("HTTP/1.1 502 ") || a.starts_with("HTTP/1.1 400 "),
+                "{a}"
+            );
+        }
+        let mut wrong = own.clone();
+        wrong.login = Some(("me".into(), "wrong".into()));
+        let a = get(&wrong, "CONNECT site.invalid:443 HTTP/1.1\r\n\r\n");
+        assert_eq!(
+            a,
+            "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        assert!(asked.try_iter().next().is_none());
+    }
+
+    /// Connections apps open themselves (ADR 0289): two apps with a proxy
+    /// each, many at once, and every way that leads nowhere.
+    #[test]
+    fn connections_go_through_the_proxy_of_their_app_or_nowhere() {
+        let pid = std::process::id();
+        let apps = [socks("one "), socks("two ")];
+        let ways: Vec<Way> = apps
+            .iter()
+            .map(|(o, _)| way(Upstream::Proxy(o.clone())))
+            .collect();
+        let ts: Vec<_> = (0..40)
+            .map(|i| {
+                let w = ways[i % 2].clone();
+                std::thread::spawn(move || {
+                    let family = if i % 4 < 2 { AF_INET } else { AF_INET6 };
+                    let info = open_through(pid, family, w, "site.invalid", 5000).unwrap();
+                    let tag = ["one ", "two "][i % 2];
+                    assert_eq!(talk(stream(&info), "hi"), format!("{tag}hi"));
+                })
+            })
+            .collect();
+        for t in ts {
+            t.join().unwrap();
+        }
+        for (_, asked) in &apps {
+            assert_eq!(asked.try_iter().count(), 20);
+        }
+        let open_to = |w: &Way, host: &str| open_through(pid, AF_INET, w.clone(), host, 80).err();
+        let w = &ways[0];
+        for host in ["127.0.0.1", "localhost", "::1", "10.255.255.1", "tv.local"] {
+            assert_eq!(open_to(w, host), Some(ECONNREFUSED), "{host}");
+        }
+        assert_eq!(open_to(w, "a b"), Some(EHOSTUNREACH));
+        // The choice changed meanwhile: never a direct connection.
+        assert_eq!(open_to(&way(DIRECT), "192.0.2.1"), Some(ECONNREFUSED));
+        let mut gone = w.clone();
+        gone.route = Route::Gone;
+        assert_eq!(open_to(&gone, "site.invalid"), Some(ENETUNREACH));
+        gone.open.store(MAX_OPEN, Ordering::SeqCst);
+        assert_eq!(open_to(&gone, "site.invalid"), Some(EMFILE));
+        assert!(apps[0].1.try_iter().next().is_none());
+        // One that never answers.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut silent = apps[1].0.clone();
+        silent.port = l.local_addr().unwrap().port();
+        let t = Instant::now();
+        let w = way(Upstream::Proxy(silent));
+        assert_eq!(open_to(&w, "site.invalid"), Some(ETIMEDOUT));
+        assert!(t.elapsed() < Duration::from_secs(10));
+        assert_eq!(w.open.load(Ordering::SeqCst), 0);
+    }
+
+    /// A server that says nothing after the app closed its socket keeps
+    /// nothing; one that is slow to answer a half-closed one is waited for.
+    #[test]
+    fn a_connection_the_app_left_ends() {
+        for (sends, clean) in [(0, false), (5, true)] {
+            let l = TcpListener::bind("127.0.0.1:0").unwrap();
+            let up = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let (mut server, _) = l.accept().unwrap();
+            let mut app = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let (sysd, _) = l.accept().unwrap();
+            let t = std::thread::spawn(move || relay(sysd, up).unwrap());
+            app.write_all(b"ask").unwrap();
+            app.shutdown(Shutdown::Write).unwrap();
+            let mut got = Vec::new();
+            server.read_to_end(&mut got).unwrap();
+            assert_eq!(got, b"ask");
+            for _ in 0..sends {
+                std::thread::sleep(HALF_CLOSED / 2);
+                server.write_all(b"x").unwrap();
+            }
+            if clean {
+                drop(server);
+                got.clear();
+                app.read_to_end(&mut got).unwrap();
+                assert_eq!(got, b"xxxxx");
+            } else {
+                assert!(app.read(&mut [0; 8]).is_err(), "no clean end");
+            }
+            // Its threads and sockets are gone too, long before Windows' own
+            // limit for such a connection (2 minutes).
+            let since = Instant::now();
+            t.join().unwrap();
+            assert!(since.elapsed() < Duration::from_secs(5));
+        }
+    }
+
+    /// Windows' resolver is not asked for a host the proxy looks up.
+    #[test]
+    fn a_name_for_a_socks5_proxy_is_not_looked_up_here() {
+        let (own, asked) = socks("");
+        test_names::set("only-there.invalid", &[&["127.0.0.1"]]);
+        let info = open(std::process::id(), AF_INET, way(Upstream::Proxy(own))).unwrap();
+        talk(
+            stream(&info),
+            "CONNECT only-there.invalid:1 HTTP/1.1\r\n\r\n",
+        );
+        assert_eq!(asked.recv().unwrap(), ("only-there.invalid".into(), 1));
+        assert_eq!(test_names::left("only-there.invalid"), 1);
+    }
+
     #[test]
     fn a_bridge_is_this_process_s_and_ends() {
         let (own, heads) = proxy("");
@@ -717,6 +1084,8 @@ mod tests {
             .unwrap()
             .port();
         let own = Own {
+            kind: Kind::Http,
+            all: false,
             host: "127.0.0.1".into(),
             port,
             login: None,

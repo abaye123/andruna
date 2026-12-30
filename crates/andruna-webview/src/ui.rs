@@ -82,14 +82,30 @@ pub(crate) const BROWSER_ARGUMENTS: &str = "--host-resolver-rules=\"MAP localhos
 /// enforces it.
 fn browser_arguments(local_network: bool, proxy: Proxy) -> String {
     let hosts = host_rules(local_network);
+    let only = |port| {
+        // The first rule that fits holds. The browser looks up nothing but
+        // this PC, whose pages the app may serve itself.
+        let hosts = hosts.replacen("\" ", ONLY_THIS_PC, 1);
+        format!("{hosts} --proxy-server=http://127.0.0.1:{port} {ONLY_PROXIED}")
+    };
     match proxy {
         Proxy::Windows => hosts,
         Proxy::None => format!("{hosts} --no-proxy-server"),
         Proxy::Loopback(p) => format!("{hosts} --proxy-server=http://127.0.0.1:{p}"),
         // The discard port: a proxy that never answers, not none.
         Proxy::Unavailable => format!("{hosts} --proxy-server=http://127.0.0.1:9"),
+        Proxy::Only(p) => only(p.unwrap_or(9)),
     }
 }
+
+/// The end of the host rules with [`Proxy::Only`].
+const ONLY_THIS_PC: &str = ", MAP localhost localhost, MAP *.localhost localhost, \
+     MAP 127.0.0.1 127.0.0.1, MAP ::1 [::1], MAP * ~NOTFOUND\" ";
+
+/// WebRTC over the proxy or not at all (it has two names, of older and newer
+/// browsers), and no QUIC.
+const ONLY_PROXIED: &str = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp \
+     --webrtc-ip-handling-policy=disable_non_proxied_udp --disable-quic";
 
 fn host_rules(local_network: bool) -> String {
     if local_network {
@@ -3042,6 +3058,12 @@ mod tests {
         assert!(of(Proxy::None).ends_with(" --no-proxy-server"));
         assert!(of(Proxy::Loopback(4000)).ends_with(" --proxy-server=http://127.0.0.1:4000"));
         assert!(of(Proxy::Unavailable).contains(" --proxy-server="));
+        for (p, port) in [(Some(4000), 4000), (None, 9)] {
+            let a = of(Proxy::Only(p));
+            let proxy = format!(" --proxy-server=http://127.0.0.1:{port} ");
+            assert!(a.contains(&proxy) && a.contains("disable_non_proxied_udp"));
+            assert_eq!(a.matches('"').count(), 2, "{a}");
+        }
         let a = browser_arguments(false, Proxy::Windows);
         for h in [
             "10.*.*.*",
@@ -3087,15 +3109,43 @@ mod tests {
         } else {
             format!("{host}:{port}")
         };
-        !rules.split(',').any(|r| {
+        let first = rules.split(',').find_map(|r| {
             let parts: Vec<&str> = r.trim().split(' ').collect();
-            let ["MAP", pattern, "~NOTFOUND"] = parts[..] else {
+            let ["MAP", pattern, to] = parts[..] else {
                 panic!("{r}")
             };
             [host, &with_port]
                 .iter()
                 .any(|h| matches(h.as_bytes(), pattern.as_bytes()))
-        })
+                .then_some(to)
+        });
+        first != Some("~NOTFOUND")
+    }
+
+    #[test]
+    fn with_all_through_the_proxy_the_browser_looks_up_only_this_pc() {
+        for local in [false, true] {
+            let a = browser_arguments(local, Proxy::Only(Some(4000)));
+            for (h, port) in [
+                ("localhost", 8080),
+                ("a.localhost", 8080),
+                ("127.0.0.1", 4000),
+                ("::1", 8080),
+            ] {
+                assert!(looked_up(&a, h, port), "{h}");
+            }
+            for h in [
+                "site.example",
+                "192.0.2.1",
+                "192.168.1.1",
+                "2001:db8::1",
+                "tv.local",
+            ] {
+                assert!(!looked_up(&a, h, 443), "{h}");
+            }
+            // The app's own origins as ever.
+            assert!(!looked_up(&a, "localhost", 80));
+        }
     }
 
     #[test]
