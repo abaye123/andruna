@@ -1458,7 +1458,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 overAnother |= a.life.alive();
             }
         }
-        return new ActivityOrder<>(r.opaque, overAnother, below, above);
+        return new ActivityOrder<>(overAnother, below, above);
     }
 
     private void focus(ProcessRun run) {
@@ -2147,6 +2147,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             };
         }
         WindowSession.INPUT_FOCUS.top(run, top != null ? top.token : null, ready);
+        WindowSession.placeInputs(run);
     }
 
     /** {@link #reconcile} for every window with activities of {@code packageName}. */

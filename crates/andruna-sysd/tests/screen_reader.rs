@@ -701,6 +701,28 @@ fn a_second_screen_is_no_dialog() {
     assert_eq!(dialogs.count(), 0);
 }
 
+/// A small screen that lets touches through does not hide the one below.
+#[test]
+fn a_small_screen_leaves_the_one_below_to_the_reader() {
+    const TASKS: &str = "org.andruna.tasks";
+    let apk = Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\tasks-app\tasks.apk");
+    let Some(env) = Env::new("screen-reader-small", "app", &[apk], "tasks: ") else {
+        return;
+    };
+    let s = &env.supervisor;
+    s.start_activity(TASKS, "org.andruna.tasks.HomeActivity")
+        .expect("start");
+    let window = s.windows().window_of(TASKS).expect("a task window");
+    env.wait_for(0, "home#1 focus true", Duration::from_secs(180));
+    env.focus(window);
+    env.key(window, andruna_compositor::android::keycode::NUM_5);
+    env.wait_for(0, "float#2 resume", STEP);
+    let client = Client::new();
+    let element = client.window(s.windows().native_window(window).expect("the handle"));
+    client.find(&element, "float#2");
+    client.find(&element, "home#1");
+}
+
 /// A web page is read by its engine's own provider, below the window: the
 /// WebView needs no bridge.
 #[test]

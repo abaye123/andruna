@@ -184,7 +184,7 @@ public final class TaskWindows {
         mNextZ.remove(w.run);
     }
 
-    private static boolean sameFrame(Window a, Window b) {
+    static boolean sameFrame(Window a, Window b) {
         return a.left == b.left && a.top == b.top && a.width == b.width
                 && a.height == b.height && a.density == b.density;
     }

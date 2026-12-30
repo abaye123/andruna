@@ -51,6 +51,10 @@ public final class TouchKeyboard<W> {
             this.bottom = bottom;
         }
 
+        boolean same(Cover o) {
+            return visible == o.visible && bottom == o.bottom;
+        }
+
         /** The top of the covered part of a window from {@code top} to {@code end}. */
         public int top(int top, int end) {
             return Math.max(top, end - bottom);

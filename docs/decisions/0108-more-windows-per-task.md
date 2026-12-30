@@ -85,8 +85,11 @@ it when it was free. An activity that opened over one whose window had gone
 (a start screen) stayed on a surface of its own, so a translucent activity
 opened above it got the free main surface: it had the focus and the touches,
 below the picture the user saw. Now:
-- An activity's window takes the main surface only when no activity below
-  it is shown on another surface and, if it is translucent, none is below it.
+- An activity's window takes the main surface only when no activity that
+  goes on is below it, and none that finishes is still shown on another
+  surface: one below could show a dialog later, over it. The price is one
+  more surface of the window's size for an activity that comes back from the
+  taskbar after its start screen is gone, as it had before.
 - An activity's window that is shown while one above it is on a surface of
   its own goes below that one. New windows are 1024 apart in z order for it.
 - Dialogs and popups count with their activity (their window token): one of
@@ -98,6 +101,10 @@ below the picture the user saw. Now:
 - Only the app's own `relayout` creates a surface. A layout the server starts
   (a resize) skips a window that has none: creating one waits for sysd's
   answer and asks for the order of the activities, and the resize comes on
-  the thread that brings that answer.
+  the thread that brings that answer. A window that got its surface looks
+  whether the frame or the keyboard changed meanwhile, and is laid out again.
+- A dialog or popup takes touches and keys only while its activity is the
+  topmost one of the task window. It can stay open, and its surface shown,
+  under another activity.
 
 A window does not change its surface while it is shown (quality-debt.md).

@@ -14,15 +14,12 @@ final class ActivityOrder<T> {
     /** What z orders of new windows are apart, so that others fit between them. */
     static final int STEP = 1024;
 
-    /** Nothing below it shows through. */
-    final boolean opaque;
     /** An activity below it does not finish. */
     final boolean overAnother;
     final Set<T> below;
     final Set<T> above;
 
-    ActivityOrder(boolean opaque, boolean overAnother, Set<T> below, Set<T> above) {
-        this.opaque = opaque;
+    ActivityOrder(boolean overAnother, Set<T> below, Set<T> above) {
         this.overAnother = overAnother;
         this.below = below;
         this.above = above;
@@ -31,11 +28,11 @@ final class ActivityOrder<T> {
     /**
      * Whether its window may draw into the task window's main surface, which
      * is below all others: not while one of an activity below it is shown on
-     * another surface ({@code shownBelow}) or may come back to one, since it
-     * would have the focus and not be seen.
+     * another surface ({@code shownBelow}) or may still get one, also for a
+     * dialog it shows while it is covered: that would be above this one.
      */
     boolean mayTakeMain(boolean shownBelow) {
-        return !shownBelow && (opaque || !overAnother);
+        return !shownBelow && !overAnother;
     }
 
     /**

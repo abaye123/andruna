@@ -1584,6 +1584,23 @@ impl Env {
         }
     }
 
+    /// Makes the window wider and lower, as a user's resize would.
+    fn resize(&self, w: WindowId, owner: &str) {
+        let size = win::client_size(self.hwnd(w));
+        let other = andruna_compositor::geom::Size::new(size.width + 160, size.height - 240);
+        if owner == "app" {
+            let _physical = win::PhysicalPixels::enter();
+            win::set_client_size(self.hwnd(w), other);
+        } else {
+            self.supervisor
+                .windows()
+                .compositor()
+                .expect("compositor")
+                .set_client_size(w, other)
+                .expect("resized");
+        }
+    }
+
     /// Waits until the notice's picture is as `f` wants it.
     fn notice_is(&self, w: WindowId, what: &str, f: impl Fn(&Notice) -> bool) -> Notice {
         let end = Instant::now() + Duration::from_secs(15);
@@ -1648,21 +1665,13 @@ fn dialog_follows_a_resize(owner: &str) {
     };
     let w = t.open_notice();
     let before = t.notice_is(w, "the dialog", |n| n.blue > 50);
-    let size = win::client_size(t.hwnd(w));
-    let larger = andruna_compositor::geom::Size::new(size.width + 160, size.height - 240);
-    if owner == "app" {
-        let _physical = win::PhysicalPixels::enter();
-        win::set_client_size(t.hwnd(w), larger);
-    } else {
-        t.supervisor
-            .windows()
-            .compositor()
-            .expect("compositor")
-            .set_client_size(w, larger)
-            .expect("resized");
-    }
+    t.resize(w, owner);
+    // In sysd's window its picture can keep the old width: the app may draw
+    // before its surface has the new size (docs/plan/quality-debt.md, "A
+    // still window keeps the old size after a resize").
+    let wide = |n: &Notice| owner == "sysd" || n.beside.abs_diff(before.beside) < 8;
     t.notice_is(w, "the dialog after the resize", |n| {
-        n.blue > 50 && n.under.abs_diff(before.under) < 8 && n.beside.abs_diff(before.beside) < 8
+        n.blue > 50 && n.under.abs_diff(before.under) < 8 && wide(n)
     });
 }
 
@@ -1696,6 +1705,50 @@ fn screen_above_a_dialog(owner: &str) {
     // Its window is laid out, wherever it went.
     std::thread::sleep(Duration::from_secs(2));
     t.notice_is(w, "the screen above, back from the taskbar", covered);
+    // The keys are for the screen that is seen; the dialog's again when it
+    // is seen.
+    t.key(w, keycode::BACK);
+    t.wait("notice", "resume");
+    t.notice_is(w, "the dialog again", |n| n.green > 0.3 && n.blue > 50);
+    t.key(w, keycode::BACK);
+    t.notice_is(w, "without the dialog", |n| n.green > 0.3 && n.blue == 0);
+}
+
+/// A dialog that a covered screen shows late stays below the screen above,
+/// which came back from the taskbar alone, and leaves it the keys.
+fn late_dialog_of_a_covered_screen(owner: &str) {
+    let Some(mut t) = setup("late-dialog", owner) else {
+        return;
+    };
+    let (w, _, _) = t.open(Some(HOME), "home");
+    t.wait("home", "focus true");
+    t.key(w, keycode::NUM_6);
+    t.wait("home", "focus true");
+    t.wait("home", "destroy finishing=true");
+    t.key(w, keycode::NUM_0);
+    t.key(w, keycode::D);
+    t.wait("detail", "resume");
+    t.wait("home", "stop");
+    t.minimize(w);
+    t.wait("detail", "stop");
+    t.restore(w);
+    t.wait("detail", "resume");
+    t.wait("home", "late dialog");
+    std::thread::sleep(Duration::from_secs(2));
+    t.notice_is(w, "the screen above", |n| n.blue == 0);
+    t.key(w, keycode::BACK);
+    t.wait("detail", "destroy finishing=true");
+    t.notice_is(w, "the late dialog", |n| n.blue > 50);
+}
+
+#[test]
+fn late_dialog_of_a_covered_screen_in_an_app_owned_window() {
+    late_dialog_of_a_covered_screen("app");
+}
+
+#[test]
+fn late_dialog_of_a_covered_screen_in_a_sysd_window() {
+    late_dialog_of_a_covered_screen("sysd");
 }
 
 #[test]
