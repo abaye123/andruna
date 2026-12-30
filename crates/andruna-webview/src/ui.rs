@@ -1129,19 +1129,22 @@ fn placed(id: u32) {
 
 /// The part of a view's window to show, in its own coordinates: its
 /// visible part (`clip`) without the task's surfaces drawn above its
-/// window (occluders in client pixels, ADR 0116) and without the parts
+/// window (occluders in client pixels, the lowest first, ADR 0116: those
+/// after its window's own surface, or all when that is the main one, which
+/// is not among them) and without the parts
 /// views of its own window draw over (`holes`). `None`: all of it.
 pub(crate) fn window_region(
     b: &Bounds,
-    occluders: &[[i32; 4]],
+    occluders: &[(u64, [i32; 4])],
 ) -> Option<([i32; 4], Vec<[i32; 4]>)> {
     let base = b.clip.unwrap_or([0, 0, b.width, b.height]);
     let overlaps =
         |o: &[i32; 4]| o[0] < base[2] && o[2] > base[0] && o[1] < base[3] && o[3] > base[1];
     let mut holes: Vec<[i32; 4]> = if b.main {
-        occluders
+        let own = occluders.iter().position(|(id, _)| *id == b.surface);
+        occluders[own.map_or(0, |i| i + 1)..]
             .iter()
-            .map(|o| [o[0] - b.x, o[1] - b.y, o[2] - b.x, o[3] - b.y])
+            .map(|(_, o)| [o[0] - b.x, o[1] - b.y, o[2] - b.x, o[3] - b.y])
             .filter(overlaps)
             .collect()
     } else {
@@ -1187,6 +1190,7 @@ pub(crate) fn to_client(b: &Bounds, area: Option<ContentArea>, in_task_window: b
         main: b.main,
         holes: b.holes.iter().copied().map(r).collect(),
         window: b.window,
+        surface: b.surface,
     }
 }
 
@@ -1450,6 +1454,7 @@ fn view_command(id: u32, c: Command, data: Vec<u8>) {
                         if bounds.window == 0 {
                             // Not in a window now: it stays where it is.
                             bounds.window = was;
+                            bounds.surface = v.bounds.surface;
                         }
                         v.bounds = bounds.clone();
                         was
@@ -3250,6 +3255,7 @@ mod tests {
             main: false,
             holes: vec![[402, 0, 450, 48]],
             window: 0,
+            surface: 0,
         };
         let area = |rect, scale| Some(ContentArea { rect, scale });
         let c = to_client(&b, area([0, 48, 618, 1300], 1.0), true);
@@ -3282,6 +3288,7 @@ mod tests {
             main: true,
             holes: Vec::new(),
             window: 0,
+            surface: 0,
         };
         let c = to_client(&b, area, true);
         assert_eq!((c.x, c.y, c.width, c.height), (0, 48, 618, 1252));
@@ -3331,13 +3338,26 @@ mod tests {
             main: true,
             holes: Vec::new(),
             window: 0,
+            surface: 0,
         };
         assert_eq!(window_region(&b, &[]), None);
         // A dialog over the middle; another away from the view.
-        let occ = [[150, 100, 250, 200], [0, 0, 50, 40]];
+        let occ = [(2, [150, 100, 250, 200]), (3, [0, 0, 50, 40])];
         let (base, holes) = window_region(&b, &occ).unwrap();
         assert_eq!(base, [0, 0, 300, 200]);
         assert_eq!(holes, vec![[50, 50, 150, 150]]);
+        // A view of an activity with a surface of its own (4) is cut by what
+        // is above that one, not by itself or what is below it.
+        let all = [0, 0, 600, 400];
+        let own = |surface| Bounds {
+            surface,
+            ..b.clone()
+        };
+        let occ4 = [(7, all), (4, all), (5, [150, 100, 250, 200])];
+        let (_, holes) = window_region(&own(4), &occ4).unwrap();
+        assert_eq!(holes, vec![[50, 50, 150, 150]]);
+        assert_eq!(window_region(&own(4), &occ4[..2]), None);
+        assert_eq!(window_region(&own(1), &occ4).unwrap().1.len(), 3);
         // A view in a dialog is not cut by the task's surfaces.
         let d = Bounds {
             main: false,

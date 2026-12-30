@@ -1119,7 +1119,7 @@ struct Win {
     adopted: bool,
     /// The starting window this hidden window replaces, until it shows.
     starting: Option<Hwnd>,
-    occluders_sent: Option<(Vec<[i32; 4]>, [i32; 4], f32)>,
+    occluders_sent: Option<(Vec<Occluder>, [i32; 4], f32)>,
     /// The dim layer below the topmost surface that dims, made when one
     /// first does.
     dim: Option<crate::sys::gfx::DimVisual>,
@@ -1921,31 +1921,50 @@ fn main_surface(w: &Win) -> Option<(SurfaceId, i32)> {
         .map(|v| (v.id, v.z))
 }
 
-/// The rectangles, in client pixels, of the window's surfaces drawn above
-/// its main surface (its lowest one): surfaces of further windows
-/// (dialogs, popups) and child surfaces on top of their parent (ADR 0120).
-/// An app's WebView windows are child windows above all composed content,
-/// so the app clips them by these (ADR 0116).
-fn occluders(w: &Win) -> Vec<[i32; 4]> {
+/// A surface above a window's main one: its id and rectangle.
+type Occluder = (u64, [i32; 4]);
+
+/// The window's surfaces drawn above its main surface (its lowest one), the
+/// lowest first, with their rectangles in client pixels: surfaces of further
+/// windows (another activity, dialogs, popups) and child surfaces on top of
+/// their parent (ADR 0120), right after it. An app's WebView windows are
+/// child windows above all composed content, so the app clips them by those
+/// above the surface of the window they are in (ADR 0116). With more than a
+/// message carries the topmost ones are kept: a surface that is not among
+/// them is below them all.
+fn occluders(w: &Win) -> Vec<Occluder> {
     let Some(main) = main_surface(w) else {
         return Vec::new();
     };
     let (ox, oy) = w.layout.map_or((0, 0), |l| (l.content.left, l.content.top));
     let scale = w.layout.map_or(1.0, |l| l.scale);
-    w.surfaces
+    let mut tops: Vec<&Surf> = w.surfaces.iter().filter(|v| v.child.is_none()).collect();
+    tops.sort_by_key(|v| v.z);
+    let mut above: Vec<&Surf> = Vec::new();
+    for t in tops {
+        if t.id != main.0 {
+            above.push(t);
+        }
+        let mut kids: Vec<(i32, &Surf)> = w
+            .surfaces
+            .iter()
+            .filter_map(|v| v.child.map(|c| (c, v)))
+            .filter(|(c, _)| c.parent == t.id && c.visible && c.sub_z >= 0)
+            .map(|(c, v)| (c.sub_z, v))
+            .collect();
+        kids.sort_by_key(|k| k.0);
+        above.extend(kids.into_iter().map(|k| k.1));
+    }
+    let skip = above.len().saturating_sub(crate::wire::MAX_OCCLUDERS);
+    above[skip..]
         .iter()
-        .filter(|v| match v.child {
-            None => v.id != main.0 && v.z > main.1,
-            Some(c) => c.visible && c.sub_z >= 0,
-        })
         .map(|v| {
             let (x, y) = v.visual.position();
             let (cw, ch) = (v.size.0 as f32 * scale, v.size.1 as f32 * scale);
             let l = ox + (x as f32 * scale) as i32;
             let t = oy + (y as f32 * scale) as i32;
-            [l, t, l + cw as i32, t + ch as i32]
+            (v.id.0, [l, t, l + cw as i32, t + ch as i32])
         })
-        .take(crate::wire::MAX_OCCLUDERS)
         .collect()
 }
 
@@ -1974,11 +1993,16 @@ fn send_occluders(w: &mut Win, force: bool) {
     if !force && w.occluders_sent.as_ref() == Some(&now) {
         return;
     }
+    let mut surfaces = [0u64; crate::wire::MAX_OCCLUDERS];
     let mut wire = [[0i32; 4]; crate::wire::MAX_OCCLUDERS];
-    wire[..now.0.len()].copy_from_slice(&now.0);
+    for (i, (id, rect)) in now.0.iter().enumerate() {
+        surfaces[i] = *id;
+        wire[i] = *rect;
+    }
     if let Some(p) = w.publisher.as_ref()
         && p.send_surface(SurfaceMessage::Occluders {
             count: now.0.len() as u8,
+            surfaces,
             rects: wire,
             area,
             scale,

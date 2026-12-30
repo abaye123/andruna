@@ -1251,6 +1251,57 @@ fn root_of(h: win::Hwnd) -> win::Hwnd {
     win::Hwnd(unsafe { GetAncestor(HWND(h.0 as *mut _), GA_ROOT) }.0 as isize)
 }
 
+/// Whether the point is in the part of window `h` that is shown and takes
+/// the mouse (its window region, or all of it without one).
+fn in_region(h: win::Hwnd, x: i32, y: i32) -> bool {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Graphics::Gdi::{
+        CreateRectRgn, DeleteObject, GetWindowRgn, PtInRegion, RGN_ERROR,
+    };
+    // SAFETY: the region is this function's own; the window is only read.
+    unsafe {
+        let r = CreateRectRgn(0, 0, 0, 0);
+        let none = GetWindowRgn(HWND(h.0 as *mut _), r) == RGN_ERROR;
+        let inside = none || PtInRegion(r, x, y).as_bool();
+        let _ = DeleteObject(r.into());
+        inside
+    }
+}
+
+/// Waits until `ClickActivity`'s page is seen, and checks that the view's
+/// window `host` is there for a real press: a posted one reaches a window
+/// that is cut away, too. The picture.
+fn shows_its_page(
+    supervisor: &Supervisor,
+    window: andruna_compositor::compositor::WindowId,
+    host: win::Hwnd,
+) -> Image {
+    let end = Instant::now() + Duration::from_secs(10);
+    let img = loop {
+        let img = supervisor.windows().screenshot(window).expect("screenshot");
+        let green = img
+            .bgra
+            .chunks_exact(4)
+            .filter(|p| near((p[2], p[1], p[0]), (51, 204, 51), 8))
+            .count() as f64
+            / (img.width * img.height) as f64;
+        if green > 0.7 {
+            break img;
+        }
+        assert!(
+            Instant::now() < end,
+            "the page is {green:.3} of the picture"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let size = win::client_size(host);
+    assert!(
+        in_region(host, size.width / 2, size.height / 2),
+        "the middle of the view's window is cut away"
+    );
+    img
+}
+
 /// How the press on the page is made.
 #[derive(Clone, Copy, PartialEq)]
 enum Press {
@@ -1266,7 +1317,8 @@ enum Press {
 /// app process owns (`window_owner = "app"`, ADR 0172): the WebView's
 /// windows belong to the app's own top-level window, never to a window
 /// of sysd's process (this test's), and a press on the page reaches it.
-fn click_in_a_webview_activity(name: &str, press: Press) {
+/// `first` is the activity to start: that one, or one that opens it.
+fn click_in_a_webview_activity(name: &str, first: &str, press: Press) {
     use andruna_sysd::wm::WindowOwner;
     if WindowOwner::from_env().is_some_and(|o| o != WindowOwner::App) {
         eprintln!("skipped: ANDRUNA_WINDOW_OWNER chooses sysd's task windows");
@@ -1290,7 +1342,7 @@ fn click_in_a_webview_activity(name: &str, press: Press) {
     let report = store.install(&[apk]).expect("install");
     assert_eq!(report.record.package, PACKAGE);
     let (pid, _) = supervisor
-        .start_activity(PACKAGE, "org.andruna.webview.ClickActivity")
+        .start_activity(PACKAGE, &format!("org.andruna.webview.{first}"))
         .expect("start");
     let window = supervisor
         .windows()
@@ -1333,7 +1385,20 @@ fn click_in_a_webview_activity(name: &str, press: Press) {
         "the page's top-level window belongs to sysd's process"
     );
     std::thread::sleep(Duration::from_millis(500));
-    let img = supervisor.windows().screenshot(window).expect("screenshot");
+    if first != "ClickActivity" {
+        // Its window gets another surface when it comes back.
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE, ShowWindowAsync,
+        };
+        shows_its_page(&supervisor, window, host);
+        for show in [SW_SHOWMINNOACTIVE, SW_SHOWNOACTIVATE] {
+            // SAFETY: shows a window by handle; a stale one only fails.
+            let _ = unsafe { ShowWindowAsync(HWND(h.0 as *mut _), show) };
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    }
+    let img = shows_its_page(&supervisor, window, host);
     write_png(&root.join("click.png"), &img);
     eprintln!("screenshot: {}", root.join("click.png").display());
 
@@ -1399,7 +1464,57 @@ fn click_in_a_webview_activity(name: &str, press: Press) {
 /// Posted to the page's window, so it touches nothing on the desktop.
 #[test]
 fn a_click_reaches_the_page_of_a_webview_activity_in_the_apps_own_window() {
-    click_in_a_webview_activity("webview-click", Press::Posted);
+    click_in_a_webview_activity("webview-click", "ClickActivity", Press::Posted);
+}
+
+/// The same for a page's screen opened from another one: its window has a
+/// surface of its own above the first one's, which does not cut the page.
+#[test]
+fn a_webview_activity_above_another_one_shows_its_page() {
+    click_in_a_webview_activity("webview-above", "OpenerActivity", Press::Posted);
+}
+
+/// The same in a task window of sysd's, whose compositor names the surfaces.
+#[test]
+fn a_webview_activity_above_another_one_shows_its_page_in_sysds_window() {
+    let Some(env) = setup_with("webview-above-sysd", Some("sysd")) else {
+        return;
+    };
+    let supervisor = env.supervisor.clone();
+    let apk =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(r"..\..\tests\webview-activity\webview.apk");
+    env.store.install(&[apk]).expect("install");
+    supervisor
+        .start_activity(PACKAGE, "org.andruna.webview.OpenerActivity")
+        .expect("start");
+    let window = supervisor
+        .windows()
+        .window_of(PACKAGE)
+        .expect("a task window");
+    let mut r = Reports {
+        log: env.log.clone(),
+        seen: 0,
+        base: env.base,
+        package: PACKAGE,
+    };
+    r.wait("click-finished ", Duration::from_secs(180));
+    let h = win::Hwnd(supervisor.windows().native_window(window).expect("hwnd"));
+    let end = Instant::now() + Duration::from_secs(20);
+    let host = loop {
+        if let Some(w) = find_descendant(h, "Andruna.WebView") {
+            break w;
+        }
+        assert!(Instant::now() < end, "the view's window did not appear");
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let img = shows_its_page(&supervisor, window, host);
+    write_png(&env.root.join("page.png"), &img);
+}
+
+/// And after a start screen that is gone.
+#[test]
+fn a_webview_activity_after_a_start_screen_shows_its_page() {
+    click_in_a_webview_activity("webview-start", "StartScreenActivity", Press::Posted);
 }
 
 /// The same with a real mouse click, which is what the adopted WebView
@@ -1411,7 +1526,7 @@ fn a_click_reaches_the_page_of_a_webview_activity_in_the_apps_own_window() {
 #[test]
 #[ignore = "needs real mouse input on a desktop"]
 fn a_real_mouse_click_reaches_the_page_of_a_webview_activity_in_the_apps_own_window() {
-    click_in_a_webview_activity("webview-real-click", Press::Real);
+    click_in_a_webview_activity("webview-real-click", "ClickActivity", Press::Real);
 }
 
 /// An app's WebView, for checking an app that is not in the repository:

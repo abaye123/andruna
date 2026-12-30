@@ -214,7 +214,9 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         put(b, "height", h);
         put(b, "visible", visible);
         put(b, "main", inMainWindow());
-        put(b, "window", taskWindow());
+        int surface = surfaceId();
+        put(b, "window", taskWindow(surface));
+        put(b, "surface", surface & ((1 << SURFACE_BITS) - 1));
         if (clip != null) {
             JSONArray a = new JSONArray();
             a.put(clip.left).put(clip.top).put(clip.right).put(clip.bottom);
@@ -231,7 +233,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
     }
 
     /** Whether the view is in its activity's main window (not a dialog or
-     *  popup window): the task's other surfaces are drawn above it. */
+     *  popup window): the task's surfaces above that window's cut it. */
     private boolean inMainWindow() {
         ViewGroup.LayoutParams lp = mWebView.getRootView().getLayoutParams();
         return !(lp instanceof android.view.WindowManager.LayoutParams)
@@ -246,13 +248,17 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
      * The number of the app's task window that shows the view, which the id
      * of its window's surface carries; 0 while it has no surface.
      */
-    private int taskWindow() {
+    private static int taskWindow(int surface) {
+        return surface > 0 ? (surface >> SURFACE_BITS) + 1 : 0;
+    }
+
+    /** The id of the surface of the view's window; 0 while it has none. */
+    private int surfaceId() {
         android.view.ViewRootImpl root = mWebView.getViewRootImpl();
         if (root == null) return 0;
         android.view.SurfaceControl surface = root.getSurfaceControl();
         if (surface == null || !surface.isValid()) return 0;
-        int id = surface.getLayerId();
-        return id > 0 ? (id >> SURFACE_BITS) + 1 : 0;
+        return Math.max(0, surface.getLayerId());
     }
 
     /**
@@ -435,7 +441,7 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
             holes = coveringViews(w, h);
         }
         String key = mLocation[0] + "," + mLocation[1] + "," + w + "," + h + "," + visible + ","
-                + clip + "," + holes + "," + (visible ? taskWindow() : 0);
+                + clip + "," + holes + "," + (visible ? surfaceId() : 0);
         if (key.equals(mLastBounds)) return;
         mLastBounds = key;
         JSONObject c = command("bounds");

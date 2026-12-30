@@ -1174,7 +1174,8 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   task window above all composed content, outside the z order of the
   window's surfaces and their child surfaces (ADR 0120). Mitigated: the
   compositor sends the rectangles of the task's surfaces above its main
-  surface and the host cuts them out of main-window WebViews, so a dialog,
+  surface and the host cuts those above the activity's own surface out of
+  main-window WebViews, so a dialog,
   popup or SurfaceView over a WebView shows. Left: the cut is a surface's
   whole rectangle (a dialog's transparent shadow margin shows the window
   background, not the page), at most 8 rectangles. A WebView in a dialog
