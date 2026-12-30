@@ -21,7 +21,9 @@ import java.util.Map;
  * together, as Android asks by uid.
  * While Windows is short of memory, one cached process ends per
  * {@link #LOW_MEMORY_STEP_MS}, then those that only run a background
- * service. A process with a window, with a foreground service, or that the
+ * service. A process of an app whose last window the user closed is not kept
+ * at all when the user chose so ({@link Facts#closed}, ADR 0291).
+ * A process with a window, with a foreground service, or that the
  * user hears is never ended.
  *
  * <p>Plain Java, so the host tests run it.
@@ -121,12 +123,14 @@ final class ProcessRanking {
         boolean service;
         /** It ran an isolated service, which is gone: nothing can use it again. */
         boolean over;
+        /** The user closed its app and does not want it kept (ADR 0291). */
+        boolean closed;
         final List<Client> clients = new ArrayList<>();
     }
 
     /** One process to end and why. */
     static final class End {
-        enum Why { TOO_MANY, TOO_LARGE, TOO_OLD, LOW_MEMORY, OVER }
+        enum Why { TOO_MANY, TOO_LARGE, TOO_OLD, LOW_MEMORY, OVER, CLOSED }
 
         final int pid;
         final Why why;
@@ -154,6 +158,8 @@ final class ProcessRanking {
         boolean ending;
         /** {@link Facts#over}. */
         boolean over;
+        /** {@link Facts#closed}. */
+        boolean closed;
         /** Its app and whether it is the main process of it. */
         App app;
         boolean main;
@@ -322,6 +328,7 @@ final class ProcessRanking {
             e.app.foreground |= !background(state);
             e.main = f.main;
             e.over = f.over;
+            e.closed = f.closed;
             e.ranked = true;
             // Needed again before it ended: whoever ends it looks again.
             e.ending &= state >= e.state;
@@ -346,6 +353,8 @@ final class ProcessRanking {
         for (Entry e : mEntries.values()) {
             if (e.over && !e.ending) {
                 end(e, End.Why.OVER, ends);
+            } else if (e.closed && cached(e.state) && !e.ending) {
+                end(e, End.Why.CLOSED, ends);
             } else if (cached(e.state) && !e.ending) {
                 cached.add(e);
             }

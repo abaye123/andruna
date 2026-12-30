@@ -393,6 +393,12 @@
   <data name="SwipeBackRight" xml:space="preserve">
     <value>החלקה ימינה</value>
   </data>
+  <data name="SettingsCloseEndsAppTitle" xml:space="preserve">
+    <value>סגירת חלון ב-&#x2066;X&#x2069; מסיימת את האפליקציה</value>
+  </data>
+  <data name="SettingsCloseEndsAppDescription" xml:space="preserve">
+    <value>כשסוגרים את החלון האחרון של האפליקציה. כשהאפשרות כבויה: האפליקציה נשמרת עד עשר דקות, כדי שתיפתח מהר יותר. אפליקציה שעדיין משמיעה, מנווטת, מורידה קבצים או עושה עבודה אחרת ממשיכה, ו-&#x2066;Andruna&#x2069; מציגה אותה עם כפתור עצירה. שעון מעורר והודעות עדיין יכולים להפעיל את האפליקציה</value>
+  </data>
   <data name="SettingsAlarmsHeader" xml:space="preserve">
     <value>שעון מעורר</value>
   </data>

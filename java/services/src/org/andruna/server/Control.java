@@ -29,7 +29,7 @@ import java.util.Map;
  * task-config &lt;run&gt; &lt;changes&gt; &lt;configuration...&gt; | none
  * window-state &lt;run&gt; &lt;task&gt; focused|visible|minimized
  * window-input &lt;run&gt;   the background driver gives the window input
- * close-request &lt;run&gt; &lt;task&gt;
+ * close-request &lt;run&gt; keep|end
  * start-activity &lt;package&gt; &lt;activity|-&gt; user &lt;asked&gt;
  * notification-click &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt;
  * notification-action &lt;package&gt; &lt;id&gt; &lt;tag in hex|-&gt; &lt;index&gt; &lt;key&gt; locked|unlocked &lt;text in hex|-&gt;
@@ -88,7 +88,8 @@ import java.util.Map;
  *
  * <p>{@code window-state}: how Windows shows the package's task window, sent
  * when it opens and on every change; {@code close-request}: the user closed
- * it. The task is 1, the one window a package has. Both go to
+ * it; {@code end}: an app whose last window this is ends, instead of being
+ * kept for a while (ADR 0291). The task is 1, the one window a package has. Both go to
  * {@link Lifecycle}; the second is answered with {@code task-empty} when the
  * activities are destroyed.
  *
@@ -420,7 +421,7 @@ public final class Control {
         default void onWindowInput(ProcessRun run) {}
 
         /** The user closed the task window of {@code run}. */
-        default void onCloseRequest(ProcessRun run) {}
+        default void onCloseRequest(ProcessRun run, boolean ends) {}
 
         /**
          * The user started a running package, after the stop {@code asked}
@@ -1318,7 +1319,7 @@ public final class Control {
             return true;
         }
         if (w.length > 0 && w[0].equals("close-request")) {
-            if (w.length != 4) {
+            if (w.length != 5 || !(w[4].equals("keep") || w[4].equals("end"))) {
                 return false;
             }
             ProcessRun run;
@@ -1328,7 +1329,7 @@ public final class Control {
                 return false;
             }
             for (TaskListener l : listeners()) {
-                l.onCloseRequest(run);
+                l.onCloseRequest(run, w[4].equals("end"));
             }
             return true;
         }

@@ -958,8 +958,8 @@ impl Supervisor {
             // Marked at once: a start asked for after this line waits for
             // the process to end instead of finding it running.
             let ending = match &r {
-                framework::ProcessRequest::Kill { run } => {
-                    let Some(h) = me.upgrade().and_then(|s| s.host_to_end(run)) else {
+                framework::ProcessRequest::Kill { run, unused } => {
+                    let Some(h) = me.upgrade().and_then(|s| s.host_to_end(run, *unused)) else {
                         return;
                     };
                     Some(h)
@@ -1340,6 +1340,8 @@ impl Supervisor {
             run: h.run(),
             number: w.number,
         };
+        // Read at each close: a change applies from the next one on.
+        let ends = self.close_ends_app();
         let at = Instant::now();
         let server = self
             .is_framework_app(package)
@@ -1347,20 +1349,20 @@ impl Supervisor {
             .flatten();
         let window = self.windows.window_of_run(&w);
         if self.windows.begin_close(&w) {
-            self.close_one_window(server.as_deref(), &w, window);
+            self.close_one_window(server.as_deref(), &w, window, ends);
             return;
         }
         // Before the window hides: a start that follows waits until it is
         // closed, instead of bringing it forward and being lost with it.
         self.processes().set_closing(h.pid, true);
         if server.is_some() && self.windows.others_closing(&w) {
-            self.close_one_window(server.as_deref(), &w, window);
+            self.close_one_window(server.as_deref(), &w, window, ends);
             return;
         }
         if let Some(server) = server
             && window.is_some_and(|window| self.windows.hide_for_close(window))
         {
-            if server.close_request(&w).is_ok() && self.wait_closed(h.pid, CLOSE_LIMIT) {
+            if server.close_request(&w, ends).is_ok() && self.wait_closed(h.pid, CLOSE_LIMIT) {
                 info!(
                     "task_window_app_closed",
                     package = package,
@@ -1393,6 +1395,7 @@ impl Supervisor {
         server: Option<&SystemServer>,
         w: &WindowRun,
         window: Option<WindowId>,
+        ends: bool,
     ) {
         let Some(server) = server else {
             if let Some(id) = window {
@@ -1402,14 +1405,14 @@ impl Supervisor {
         };
         let Some(id) = window else {
             // It is gone already: the user closed its splash.
-            let _ = server.close_request(w);
+            let _ = server.close_request(w, ends);
             self.window_ended(server, w, None);
             return;
         };
         // The system server hears of it in any case: a task that has not
         // shown anything yet ends too, and nothing waits for the window.
         let shown = self.windows.hide_for_close(id);
-        let asked = server.close_request(w).is_ok() && shown;
+        let asked = server.close_request(w, ends).is_ok() && shown;
         if asked && self.windows.wait_closed(id, CLOSE_LIMIT) {
             info!(
                 "task_window_app_closed",
@@ -1454,6 +1457,14 @@ impl Supervisor {
         } else if !left.others_closing {
             self.close_done(w.package(), w.pid);
         }
+    }
+
+    /// Whether an app ends when the user closes its last window (ADR 0291),
+    /// instead of being kept for a while.
+    fn close_ends_app(&self) -> bool {
+        self.windows
+            .window_settings()
+            .is_some_and(|s| s.choices().close_ends_app)
     }
 
     /// Whether `package`'s tasks get windows of their own (ADR 0270): the
@@ -4015,9 +4026,12 @@ impl Supervisor {
 
     /// The process of `run`, which the system server wants ended, marked as
     /// ending; `None` when that run is over (it ended, or a newer one took
-    /// its place).
-    fn host_to_end(&self, run: &Run) -> Option<Arc<HostProcess>> {
-        let h = self.processes().host_of_run(run);
+    /// its place), or when nobody needed it (`unused`) and a start took it
+    /// for its window meanwhile ([`Self::take_for_window`]).
+    fn host_to_end(&self, run: &Run, unused: bool) -> Option<Arc<HostProcess>> {
+        // Held while it is marked: a start takes it before or not at all.
+        let p = self.processes();
+        let h = p.host_to_end(run, unused);
         match &h {
             Some(h) => h.stopping(StopCause::Requested),
             None => info!(
@@ -4028,6 +4042,20 @@ impl Supervisor {
             ),
         }
         h
+    }
+
+    /// Takes the process `h`, which has no window, for a start that gives it
+    /// one; false when it has one or ends. From here on the system server
+    /// cannot have it ended because nobody needs it: it does not know of the
+    /// start yet.
+    fn take_for_window(&self, h: &HostProcess) -> bool {
+        let mut p = self.processes();
+        let free =
+            p.is_background(h.pid) && !p.is_closing(h.pid) && !h.was_stopped() && !h.is_ending();
+        if free {
+            p.set_background(h.pid, false);
+        }
+        free
     }
 
     /// The last activity of `package`'s process `pid` is gone and its window
@@ -4232,31 +4260,32 @@ impl Supervisor {
                 format!("{key} is the name of an isolated process and of another one"),
             ));
         }
-        if let Some(h) = host() {
+        let taken = loop {
+            let Some(h) = host() else { break None };
             // The user just closed its window: it gets a new one after that.
             self.wait_closed(h.pid, CLOSE_LIMIT);
-        }
-        if let Some(h) = host()
-            && (h.was_stopped() || self.processes().is_closing(h.pid) || h.is_ending())
-            && self.wait_exit(package, h.pid, STOP_GRACE * 2).is_none()
-        {
+            if !background && self.take_for_window(&h) {
+                break Some(h);
+            }
+            if !(h.was_stopped() || self.processes().is_closing(h.pid) || h.is_ending()) {
+                break None;
+            }
             // It did not close its window in time, the system server ends it,
             // or it ends by itself (the system server saw that first and asks for
             // a new one): the new process comes after it.
-            return Err(Failure::new(
-                ErrorCode::HostStartFailed,
-                format!("the last process {key} did not end"),
-            ));
-        }
+            if self.wait_exit(package, h.pid, STOP_GRACE * 2).is_none() {
+                return Err(Failure::new(
+                    ErrorCode::HostStartFailed,
+                    format!("the last process {key} did not end"),
+                ));
+            }
+        };
         if background && let Some(h) = host() {
             // The process runs (with or without a window): the system
             // server reaches it there.
             return Ok((h.pid, true));
         }
-        if !background
-            && let Some(h) = host()
-            && self.processes().is_background(h.pid)
-        {
+        if let Some(h) = taken {
             if let Some(pid) = self.window_for_running(&h, activity) {
                 // As a start to the caller: the activity was launched, not
                 // a window brought forward.
@@ -4312,7 +4341,7 @@ impl Supervisor {
     /// window of its own and has `activity` launched there (ADR 0187, stage
     /// 6): its services, its memory and its connections stay. The process's
     /// id; `None` when it gets none and has to be replaced. Called with
-    /// `starting` held.
+    /// `starting` held, after [`Self::take_for_window`].
     fn window_for_running(
         self: &Arc<Self>,
         h: &Arc<HostProcess>,
@@ -4355,7 +4384,6 @@ impl Supervisor {
                 return None;
             }
         };
-        self.processes().set_background(h.pid, false);
         self.window_attached(&WindowRun::first(h.run()), window);
         let told = server
             .task_windows(package, self.several_windows(package))

@@ -176,6 +176,10 @@ public final class ExitRecordsTest {
                 0, "remove task", "the window closed first");
         // Without sysd's report the given reason stands.
         e.attached(4, PKG, PKG, 24, UID);
+        // Opened again before it was ended: another reason counts then.
+        e.killing(24, ExitRecords.REASON_USER_REQUESTED, ExitRecords.SUBREASON_REMOVE_TASK,
+                "remove task");
+        e.spared(24);
         e.killing(24, ExitRecords.REASON_OTHER, ExitRecords.SUBREASON_TRIM_EMPTY, "empty");
         e.died(4, 24);
         is(await(e, 4).get(0), ExitRecords.REASON_OTHER, ExitRecords.SUBREASON_TRIM_EMPTY, 0,

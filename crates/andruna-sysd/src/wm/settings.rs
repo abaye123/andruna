@@ -12,6 +12,9 @@
 //!   remember=yes|no               open where the user left the window (yes)
 //!   titlebar=app|windows          the title bar in the app's color (app) or
 //!                                 in the Windows style (ADR 0166)
+//!   close_ends_app=yes|no         closing an app's last window ends the app
+//!                                 (yes, ADR 0291) or keeps it for a while
+//!                                 (no)
 //!   app.<package>=tablet_landscape   one app's preset
 //!   window_owner=app|sysd         who creates task windows: the app
 //!                                 process, with sysd as its broker (app,
@@ -31,6 +34,7 @@
 //!   key or value gives the defaults: phone portrait, remembered, the
 //!   app's color, windows owned by the apps. sysd reads `titlebar` again when
 //!   the file changes, so it applies to open windows (ADR 0166);
+//!   `close_ends_app` applies to the next window closed;
 //!   `window_owner` applies to the next window opened. The environment
 //!   variable `ANDRUNA_WINDOW_OWNER` (`sysd` or `app`) overrides the file.
 //! - `window-sizes\<package>.txt`, written by sysd when the user moves or
@@ -108,6 +112,8 @@ pub struct WindowSizeChoices {
     pub app_title_bar: bool,
     /// The two-finger touchpad swipe that goes back (ADR 0290).
     pub swipe_back: SwipeBack,
+    /// Closing an app's last window ends the app (ADR 0291).
+    pub close_ends_app: bool,
     /// Per-package presets.
     pub apps: HashMap<String, SizePreset>,
     /// Who owns task windows (ADR 0172).
@@ -129,6 +135,7 @@ impl Default for WindowSizeChoices {
             remember: true,
             app_title_bar: true,
             swipe_back: SwipeBack::Off,
+            close_ends_app: false,
             apps: HashMap::new(),
             window_owner: WindowOwner::App,
             joysticks: HashMap::new(),
@@ -168,6 +175,11 @@ impl WindowSizeChoices {
                     "off" => c.swipe_back = SwipeBack::Off,
                     "left" => c.swipe_back = SwipeBack::Left,
                     "right" => c.swipe_back = SwipeBack::Right,
+                    _ => {}
+                },
+                "close_ends_app" => match v {
+                    "yes" => c.close_ends_app = true,
+                    "no" => c.close_ends_app = false,
                     _ => {}
                 },
                 "window_owner" => {
@@ -605,6 +617,16 @@ mod tests {
         assert_eq!(c.apps.len(), 2);
         assert!(!c.app_title_bar);
         assert_eq!(c.swipe_back, SwipeBack::Left);
+        assert!(c.close_ends_app);
+    }
+
+    #[test]
+    fn closing_a_window_keeps_the_app_by_default() {
+        let read = |t: &str| WindowSizeChoices::parse(t).close_ends_app;
+        assert!(!read(""));
+        assert!(read("close_ends_app=yes\n"));
+        assert!(!read("close_ends_app=yes\nclose_ends_app=no\n"));
+        assert!(!read("close_ends_app=1\n"));
     }
 
     #[test]

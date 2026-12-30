@@ -180,6 +180,14 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
             }
         });
         atm.setStateListener(mStates::changed);
+        // The processes that run now; one started later, for an alarm or a
+        // message, is kept as any other.
+        atm.setClosedApps((pkg, closed) -> {
+            for (ProcessRecord p : processes(pkg)) {
+                p.closed = closed;
+            }
+            mStates.changed();
+        });
         // A removed task's package's services hear it (ActiveServices.cleanUpServices).
         atm.setRemovedTasks((pkg, base) -> {
             AppServices services = mAppServices;
@@ -574,6 +582,7 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 // Until it is bound, whoever asked for it waits.
                 f.working = p.receivers > 0 || !p.bound;
                 f.window = p.window;
+                f.closed = p.closed;
                 facts.put(p.pid, f);
             }
         }
@@ -711,6 +720,10 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
                 killProcess(p, "idle", ApplicationExitInfo.REASON_OTHER,
                         ApplicationExitInfo.SUBREASON_ISOLATED_NOT_NEEDED,
                         "isolated not needed");
+                break;
+            case CLOSED:
+                killProcess(p, "closed", ApplicationExitInfo.REASON_USER_REQUESTED,
+                        ExitRecords.SUBREASON_REMOVE_TASK, "remove task");
                 break;
             default:
                 killProcess(p, "idle", ApplicationExitInfo.REASON_OTHER,
@@ -1126,6 +1139,8 @@ public final class ActivityManagerService extends UnsupportedIActivityManager {
         ComponentName cn = mPackages.resolve(pkg, activity);
         ActivityInfo info = cn != null ? mPackages.activityInfo(cn, 0) : null;
         p.window = true;
+        // sysd ends no process it gave a window, whatever was asked before.
+        mExits.spared(p.pid);
         mAtm.windowOpened(p.run());
         if (info == null) {
             Control.reply("failed " + pkg + " " + p.processName + " " + p.seq + " " + (activity == null

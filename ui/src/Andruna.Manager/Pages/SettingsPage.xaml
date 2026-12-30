@@ -156,6 +156,24 @@
                         </ComboBox>
                     </Grid>
                 </Border>
+                <Border Style="{StaticResource CardStyle}">
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE8BB;" FontSize="20" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                            <TextBlock Text="{l:Str Key=SettingsCloseEndsAppTitle}" TextWrapping="Wrap" />
+                            <TextBlock Text="{l:Str Key=SettingsCloseEndsAppDescription}" Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="2" VerticalAlignment="Center" MinWidth="0" OnContent="" OffContent=""
+                                      IsOn="{x:Bind Vm.CloseEndsApp, Mode=TwoWay}"
+                                      AutomationProperties.Name="{l:Str Key=SettingsCloseEndsAppTitle}" />
+                    </Grid>
+                </Border>
             </StackPanel>
 
             <TextBlock Text="{l:Str Key=SettingsCameraHeader}" Style="{StaticResource SectionHeaderStyle}" />
