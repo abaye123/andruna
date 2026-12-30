@@ -94,6 +94,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         final ContentTrigger<Uri> trigger;
         /** Hears of the changes of those URIs while the job is scheduled. */
         IContentObserver observer;
+        /** The job that was scheduled in place of this one. */
+        Job replacedBy;
 
         Job(String packageName, int uid, String namespace, JobInfo info, long now) {
             this.packageName = packageName;
@@ -135,8 +137,15 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
         public void onChangeEtc(boolean selfUpdate, Uri[] uris, int flags, int userId) {
             long now = SystemClock.elapsedRealtime();
             synchronized (JobSchedulerService.this) {
-                for (Uri uri : uris) {
-                    mJob.trigger.changed(now, uri, uri.getAuthority());
+                // A change on its way while the job was replaced is the new one's.
+                Job j = mJob;
+                while (j.replacedBy != null) {
+                    j = j.replacedBy;
+                }
+                if (j.trigger != null) {
+                    for (Uri uri : uris) {
+                        j.trigger.changed(now, uri, uri.getAuthority());
+                    }
                 }
             }
             // A burst of changes is looked at once.
@@ -487,6 +496,7 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                     if (j.trigger != null && existing.trigger != null) {
                         j.trigger.replaces(existing.trigger, now);
                     }
+                    existing.replacedBy = j;
                     removeLocked(existing);
                     Running r = existing.running;
                     if (r != null) {
@@ -728,6 +738,8 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
 
     /** Starts the jobs that can run and plans the next look. */
     private void evaluate() {
+        // First: what is asked for from here on may not be in what this look sees.
+        mHandler.removeCallbacks(mEvaluate);
         long asked = mControl.stops().now();
         long now = SystemClock.elapsedRealtime();
         long next = Long.MAX_VALUE;
@@ -793,7 +805,6 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
             t.setDaemon(true);
             t.start();
         }
-        mHandler.removeCallbacks(mEvaluate);
         if (next != Long.MAX_VALUE) {
             // As a delay: the jobs' times are elapsed realtime, the
             // Handler's uptime, and the two differ once the PC has slept.
@@ -855,10 +866,17 @@ public final class JobSchedulerService extends UnsupportedIJobScheduler {
                 }
             };
             synchronized (this) {
-                j.running = r;
-                if (j.trigger != null) {
-                    j.trigger.started();
+                if (mJobs.contains(j)) {
+                    j.running = r;
+                    if (j.trigger != null) {
+                        j.trigger.started();
+                    }
                 }
+            }
+            if (j.running != r) {
+                // Canceled or replaced since it was found due.
+                mServices.unbind(b);
+                return;
             }
             mHandler.postDelayed(r.timeout, MAX_RUN_MS);
         } catch (RemoteException e) {
