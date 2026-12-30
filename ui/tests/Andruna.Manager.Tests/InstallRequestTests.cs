@@ -69,7 +69,7 @@ public sealed class InstallRequestTests
         var p = InstallRequestPrompt.For(Dialog(Install() with { NewerDataVersionCode = 30, NewerDataVersionName = "3.0" }), Strings);
         Assert.Equal("InstallNewerDataMessage:\u20663.0\u2069|\u20662.1\u2069", p.Note);
         Assert.Equal(
-            [new PromptButton("InstallActionDeleteData", DialogChoice.InstallDeletingData), new PromptButton("InstallRequestCancel", DialogChoice.Dismissed)],
+            [new PromptButton("InstallRequestCancel", DialogChoice.Dismissed), new PromptButton("InstallActionDeleteData", DialogChoice.InstallDeletingData)],
             p.Buttons);
 
         // Versions of one name are told apart by their codes.

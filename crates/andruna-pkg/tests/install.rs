@@ -1663,7 +1663,10 @@ fn a_version_older_than_the_kept_data_needs_it_deleted() {
     // Refused, also after a restart and when another version's data was
     // agreed on, and nothing is lost.
     let again = Store::open(StoreConfig::new(env.dir.join("root"))).unwrap();
-    assert_eq!(again.newer_data(p, 4).map(|k| k.version_code), Some(5));
+    assert_eq!(
+        again.newer_data(p, 4).unwrap().map(|k| k.version_code),
+        Some(5)
+    );
     drop(again);
     assert_eq!((newer(4), newer(5), newer(6)), (Some(5), None, None));
     assert_eq!(install(4, None, &NoObserver), Err(Code::KeptDataNewer));
@@ -1699,11 +1702,18 @@ fn a_version_older_than_the_kept_data_needs_it_deleted() {
     env.store.uninstall(p, true).unwrap();
     assert_eq!(newer(6), Some(7));
 
+    // A note that cannot be read is not one that is not there.
+    let note = data.with_file_name(format!(".kept-{p}"));
+    let text = std::fs::read(&note).unwrap();
+    std::fs::remove_file(&note).unwrap();
+    std::fs::create_dir(&note).unwrap();
+    assert_eq!(install(4, None, &NoObserver), Err(Code::Io));
+    std::fs::remove_dir(&note).unwrap();
+    std::fs::write(&note, text).unwrap();
+
     // A file another program holds: an error, and never the new app's.
-    let held = hold_without_delete_sharing(&file);
-    assert_eq!(install(4, Some(7), &NoObserver), Err(Code::Io));
-    assert!(env.store.get(p).is_none());
-    drop(held);
+    // What belongs to the data went, and what is written to it meanwhile
+    // stays, and is still known to be of the newer version.
     #[derive(Default)]
     struct Told(std::sync::Mutex<Vec<String>>);
     impl InstallObserver for Told {
@@ -1711,15 +1721,17 @@ fn a_version_older_than_the_kept_data_needs_it_deleted() {
             self.0.lock().unwrap().push(package.into());
         }
     }
-    write("7");
-    env.store.finish_removals();
-    write("7");
-    install(7, None, &NoObserver).unwrap();
-    env.store.uninstall(p, true).unwrap();
     let told = Told::default();
-    assert_eq!(install(4, Some(7), &told), Ok(4));
+    let held = hold_without_delete_sharing(&file);
+    assert_eq!(install(4, Some(7), &told), Err(Code::Io));
     assert_eq!(*told.0.lock().unwrap(), [p]);
-    assert!(!file.exists());
+    assert!(env.store.get(p).is_none());
+    drop(held);
+    write("written since");
+    assert_eq!(install(4, None, &NoObserver), Err(Code::KeptDataNewer));
+    assert_eq!(std::fs::read(&file).unwrap(), b"written since");
+    assert_eq!(install(4, Some(7), &NoObserver), Ok(4));
+    assert!(!file.exists() && !note.exists());
 
     // Nothing is said of data that is gone, and an older Andruna said
     // nothing of what it kept.

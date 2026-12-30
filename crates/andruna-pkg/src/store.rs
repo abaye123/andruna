@@ -879,11 +879,14 @@ impl Store {
             };
             // One that says nothing says nothing of these files.
             let marked: tree::Listing = serde_json::from_slice(&text).unwrap_or_default();
-            if marked.covers(&left) && !self.remove_marked_data(package, until) {
-                return false;
+            // Data that stays keeps its note of the version it is of.
+            if marked.covers(&left) {
+                if !self.remove_marked_data(package, until) {
+                    return false;
+                }
+                let _ = std::fs::remove_file(self.kept_data_file(package));
             }
         }
-        let _ = std::fs::remove_file(self.kept_data_file(package));
         let _ = std::fs::remove_file(&marker);
         true
     }
@@ -896,14 +899,23 @@ impl Store {
     /// The version of the data the user kept of `package`, which is not
     /// installed, when it is newer than `version_code`. Android refuses to
     /// install a version over data of a newer one.
-    pub fn newer_data(&self, package: &str, version_code: u64) -> Option<KeptData> {
+    pub fn newer_data(&self, package: &str, version_code: u64) -> Result<Option<KeptData>> {
         if self.get(package).is_some() {
-            return None;
+            return Ok(None);
         }
-        let text = std::fs::read(self.kept_data_file(package)).ok()?;
-        let kept: KeptData = serde_json::from_slice(&text).ok()?;
-        (kept.version_code > version_code && !tree::Listing::of(&self.data_dir(package)).is_empty())
-            .then_some(kept)
+        let file = self.kept_data_file(package);
+        let text = match std::fs::read(&file) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            // Not known is not none.
+            Err(e) => return Err(io_err(&file)(e)),
+        };
+        // It is written whole; one that is damaged all the same says
+        // nothing, or no version could be installed ever again.
+        let kept = serde_json::from_slice::<KeptData>(&text).ok();
+        Ok(kept.filter(|k| {
+            k.version_code > version_code && !tree::Listing::of(&self.data_dir(package)).is_empty()
+        }))
     }
 
     /// Whether the kept data of `package` has to be deleted for its version
@@ -917,7 +929,10 @@ impl Store {
         system: bool,
         agreed: Option<u64>,
     ) -> Result<bool> {
-        let Some(kept) = self.newer_data(package, version_code).filter(|_| !system) else {
+        if system {
+            return Ok(false);
+        }
+        let Some(kept) = self.newer_data(package, version_code)? else {
             return Ok(false);
         };
         if agreed == Some(kept.version_code) {
@@ -935,17 +950,22 @@ impl Store {
     /// Deletes the data the user kept of `package`, which is not installed.
     /// What another program holds is an error; the rest of the data is gone
     /// then, and that goes with the next install or start.
-    fn delete_kept_data(&self, package: &str) -> Result<()> {
+    fn delete_kept_data(&self, package: &str, observer: &dyn InstallObserver) -> Result<()> {
         self.mark_data(package).map_err(|e| {
             Error::new(
                 Code::Io,
                 format!("cannot delete the kept data of {package}: {e}"),
             )
         })?;
-        if self.finish_data_removal(package, Instant::now() + HELD_WAIT) {
+        // Before the files: when some stay for now, a later install or start
+        // deletes them and tells nobody.
+        observer.data_deleted(package);
+        let dir = self.data_dir(package);
+        if self.finish_data_removal(package, Instant::now() + HELD_WAIT)
+            && tree::Listing::of(&dir).is_empty()
+        {
             return Ok(());
         }
-        let dir = self.data_dir(package);
         Err(held_error(
             &format!("cannot install {package}: some of its kept data remains"),
             &dir,
@@ -1438,7 +1458,7 @@ impl Store {
             let label =
                 apk::label_for(&pres.labels, locale).unwrap_or_else(|| set.package().to_string());
             let installed_version_code = self.get(set.package()).map(|r| r.version_code);
-            let newer_data = self.newer_data(set.package(), set.base.manifest.version_code);
+            let newer_data = self.newer_data(set.package(), set.base.manifest.version_code)?;
             Ok(Inspection {
                 set,
                 label,
@@ -2014,8 +2034,7 @@ impl Store {
             }
         }
         for package in delete {
-            self.delete_kept_data(package)?;
-            observer.data_deleted(package);
+            self.delete_kept_data(package, observer)?;
         }
         let app_root = self.app_root();
         let entries = ready

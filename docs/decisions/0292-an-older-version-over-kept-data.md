@@ -20,8 +20,8 @@ over an installed one: of kept data it did not know the version.
   newer version gets the data as before.
 - **The user may delete the data**, in the same window that asks about the
   install, which says which version the data is of, what goes, that it does
-  not come back, and how to keep it. The button says that data is deleted,
-  and Enter does not press it.
+  not come back, and how to keep it. The button says that data is deleted;
+  "Cancel" is the one that Enter presses.
 - **The answer names the data**: the request carries the version the user was
   shown. Data of another version stays and the install is refused. An app's
   request has an answer of its own for it, so a manager that did not show the
@@ -36,8 +36,11 @@ over an installed one: of kept data it did not know the version.
 ## Consequences
 - Data kept by an Andruna before this decision has no note, so an older
   version is still installed over it.
+- An Andruna from before this decision that is used in between neither
+  changes nor removes the note, which may then name another version than the
+  data is of.
 - An install that fails after the data is deleted (the disk is full while the
-  files are moved into place) leaves neither. The user agreed to delete it.
+  files are moved into place, or another program holds one of its files) leaves neither. The user agreed to delete it.
 - Of several apps installed together by an app, none is installed when one is
   older than its kept data (quality-debt.md).
 - The signer of kept data is not noted (quality-debt.md).

@@ -77,9 +77,10 @@ pub trait InstallObserver: Sync {
         false
     }
 
-    /// The data the user had kept of `package` was deleted for this install
+    /// The data the user had kept of `package` is deleted for this install
     /// ([`crate::store::InstallPart::delete_data_of`]), and the package is
-    /// not in place yet: what belongs to that data elsewhere goes now.
+    /// not in place yet: what belongs to that data elsewhere goes now. The
+    /// install can still fail, for one when another program holds a file.
     fn data_deleted(&self, _package: &str) {}
 }
 

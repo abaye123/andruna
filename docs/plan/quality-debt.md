@@ -2696,6 +2696,11 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   and one it takes itself once. Android asks the app first. Proper: the
   decision before the request, for example with the request itself held
   back. (crates/andruna-webview/src/ui.rs, `navigation_starting`)
+- **NTLM through Windows' proxy with a chosen adapter** - sysd ends the
+  connection after each plain `http` request, so that none goes unseen; a
+  login of several steps, as NTLM's, needs the connection kept, and works
+  for `https` alone. Proper: read each request of a kept connection.
+  (crates/andruna-sysd/src/app_proxy.rs, `pass_on`)
 - **A proxy of Windows on this PC is not asked what it may reach** - an app
   without network choices of its own talks to such a proxy itself, over a
   connection that sysd makes and does not read (ADR 0148). A proxy that
