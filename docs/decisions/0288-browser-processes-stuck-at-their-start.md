@@ -1,6 +1,6 @@
 # 0288 - Browser processes stuck at their start
 
-**Status:** proposed, 2026-12-25.
+**Status:** accepted, 2026-12-30 (proposed 2026-12-25).
 
 ## Context
 Now and then a page in an app stays empty: WebView2 reports its renderer as

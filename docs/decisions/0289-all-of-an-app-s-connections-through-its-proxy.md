@@ -1,6 +1,6 @@
 # 0289 - All of an app's connections through its proxy
 
-**Status:** proposed 2026-12-30; the capability ("a full proxy", HTTP or
+**Status:** accepted, 2026-12-30; the capability ("a full proxy", HTTP or
 SOCKS5) was approved by the maintainer on 2026-12-30. Extends
 [ADR 0250](0250-an-app-s-own-proxy-and-adapter.md)
 

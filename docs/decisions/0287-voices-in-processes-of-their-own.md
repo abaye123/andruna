@@ -1,6 +1,6 @@
 # 0287 - Windows' voices speak in processes of their own
 
-**Status:** proposed, 2026-12-25; amends ADR 0239 (where the synthesis runs)
+**Status:** accepted, 2026-12-30 (proposed 2026-12-25); amends ADR 0239 (where the synthesis runs)
 
 ## Context
 A voice installed in Windows is code that Windows loads into the program that

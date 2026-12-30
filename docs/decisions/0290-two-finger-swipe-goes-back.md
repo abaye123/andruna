@@ -1,6 +1,6 @@
 # 0290 - A two-finger touchpad swipe goes back, when turned on
 
-**Status:** proposed, 2026-12-30. Builds on
+**Status:** accepted, 2026-12-30. Builds on
 [ADR 0217](0217-touchpad-gestures-through-directmanipulation.md).
 
 ## Context
