@@ -111,16 +111,23 @@ Format: **Area** - what was done; the proper fix; where (branch, commit, ADR).
   `logcat` on the app's own log.
   (aosp/guest/system_bin, ADR 0276)
 
-- **The shell forks only to run a program** - mksh starts an external
-  command with `vfork` and `execve` (patches/external/mksh), but
-  subshells, pipelines, command substitution and background jobs need
-  `fork`, which Andruna does not have: they fail with "can't fork". A
-  command the shell would `exec` in place (the last command of `sh -c`,
-  `exec`) runs as a child the shell waits for, so its pid is not the
-  shell's. Proper: a pipeline or command substitution of external
-  commands started with `vfork` (the words expanded in the parent), and
-  a subshell or built-in in a pipeline run as a new shell process given
-  the commands as text. (patches/external/mksh, ADR 0226)
+- **A subshell is a new process, not a copy** - mksh gives a new shell its
+  state through a pipe (patches/external/mksh), where it would fork. What
+  differs: each subshell costs a process start; the coprocess's output
+  (`read -p`) cannot be read in a subshell, only its input written; the job
+  list (`jobs`, `kill %1`) and the history are not passed; `$!` of a
+  pipeline in the background is the shell that runs it, not its last
+  command, and `$!` of a command whose words run or calculate something is a
+  subshell's (which the program then replaces, so `kill $!` still ends it); a
+  trap that the subshell sets is not run by a signal from outside (signals
+  to a child take their default action, see above), and `kill $$` in a
+  subshell finds no such process (a child can signal its own children
+  only). Two children joined by a pipe lose what is still to be written
+  when the process between them is ended. Proper: pipes that are Windows
+  pipes from the start when a child may inherit them (no pump), and
+  signals between the processes of one family; both are also in the
+  entries on child processes above. (patches/external/mksh,
+  crates/andruna-lx/src/child, ADR 0226)
 
 - **`/system/lib64` lists one directory** - the search mount of ADR 0219
   resolves each name through every linker search directory, but
