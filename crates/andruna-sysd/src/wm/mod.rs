@@ -1109,6 +1109,8 @@ impl WindowManager {
             location_tip: text("chrome_location_tip"),
             report: text("chrome_report"),
             report_tip: text("chrome_report_tip"),
+            fit: text("chrome_fit"),
+            fit_tip: text("chrome_fit_tip"),
             rtl: lang.is_rtl(),
         }
     }

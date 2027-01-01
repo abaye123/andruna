@@ -133,6 +133,8 @@ fn chrome_text(rtl: bool, app: &str) -> ChromeText {
         location_tip: get("chrome_location_tip"),
         report: get("chrome_report"),
         report_tip: get("chrome_report_tip"),
+        fit: get("chrome_fit"),
+        fit_tip: get("chrome_fit_tip"),
         rtl,
     }
 }

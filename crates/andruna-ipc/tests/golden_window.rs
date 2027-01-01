@@ -1,5 +1,5 @@
 //! Golden payloads of the window channel (`andruna_ipc::window`, ADR 0172),
-//! in `tests/golden/window-v4.txt`: one message per line, a name and the
+//! in `tests/golden/window-v5.txt`: one message per line, a name and the
 //! payload (header and body, without the length prefix) in hex. The test
 //! checks that the encoder produces exactly those bytes, that the decoder
 //! reads them back, and that every app message in the file passes
@@ -11,8 +11,9 @@ use andruna_ipc::account::Secret;
 use andruna_ipc::window::{
     ActivitySpec, AndroidConfig, CHILD_INPUT_FOCUSABLE, CHILD_INPUT_TOUCH_MODAL,
     CHILD_INPUT_WATCH_OUTSIDE, Capture, ChromeText, Contact, Display, DragMotion, FromApp,
-    ImeEvent, Joystick, Layout, LocationUse, Orientation, Placement, Point, Rect, Settings,
-    SizePreset, Space, Spec, Splash, SplashColors, StartingWindow, Step, SwipeBack, ToApp,
+    HeldSize, Hold, ImeEvent, Joystick, Layout, LocationUse, Orientation, Placement, Point, Rect,
+    Settings, SizePreset, Space, Spec, Splash, SplashColors, StartingWindow, Step, SwipeBack,
+    ToApp,
 };
 
 pub fn spec() -> Spec {
@@ -26,6 +27,7 @@ pub fn spec() -> Spec {
             min_aspect_ratio: None,
             max_aspect_ratio: Some(2.5),
             target_sdk: 35,
+            hold: None,
         },
         caption_color: Some(0x12_3456),
         splash: Some(Splash {
@@ -61,6 +63,8 @@ pub fn spec() -> Spec {
             location_tip: "This app is using your location.".into(),
             report: "Report a problem".into(),
             report_tip: "Report a problem with this app".into(),
+            fit: "Fit to window".into(),
+            fit_tip: "Fit".into(),
             rtl: true,
         },
         settings: Settings {
@@ -113,6 +117,7 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
                     min_aspect_ratio: None,
                     max_aspect_ratio: None,
                     target_sdk: 0,
+                    hold: None,
                 },
                 caption_color: None,
                 splash: None,
@@ -290,6 +295,14 @@ pub fn to_app() -> Vec<(&'static str, ToApp)> {
                 min_aspect_ratio: Some(1.5),
                 max_aspect_ratio: None,
                 target_sdk: 34,
+                hold: Some(Hold {
+                    id: 7,
+                    size: Some(HeldSize {
+                        width: 540,
+                        height: 864,
+                        density_dpi: 240,
+                    }),
+                }),
             }),
         ),
         ("to_app.input_channel", ToApp::InputChannel { id: 12 }),
@@ -579,7 +592,7 @@ fn render() -> String {
 
 #[test]
 fn golden_window_payloads() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/window-v4.txt");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/window-v5.txt");
     let expected = render();
     if std::env::var_os("ANDRUNA_BLESS").is_some() {
         std::fs::write(&path, &expected).unwrap();

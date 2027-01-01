@@ -106,8 +106,9 @@ pub fn split_surface_id(id: u64) -> (u32, u64) {
 
 /// Version of the window channel protocol. 2: the report button's names in
 /// [`ChromeText`] (ADR 0261). 3: [`ToApp::SetIcon`] (ADR 0270). 4:
-/// [`Settings::swipe_back`] (ADR 0290).
-pub const WINDOW_PROTOCOL_VERSION: u16 = 4;
+/// [`Settings::swipe_back`] (ADR 0290). 5: [`ActivitySpec::hold`] and the
+/// fit button's names (ADR 0293).
+pub const WINDOW_PROTOCOL_VERSION: u16 = 5;
 
 /// Largest icon (`.ico` file bytes) in [`Spec::icon`] and [`ToApp::SetIcon`].
 pub const MAX_ICON_BYTES: usize = 512 * 1024;
@@ -246,6 +247,22 @@ pub enum Orientation {
     Landscape,
 }
 
+/// The size, in its own pixels, and density an activity keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct HeldSize {
+    pub width: i32,
+    pub height: i32,
+    pub density_dpi: u32,
+}
+
+/// An activity that keeps its size while it is open (ADR 0293): one id per
+/// opening, and the size it had before, if it had one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Hold {
+    pub id: u64,
+    pub size: Option<HeldSize>,
+}
+
 /// What the activity declares about its window (from the manifest).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ActivitySpec {
@@ -257,6 +274,7 @@ pub struct ActivitySpec {
     pub min_aspect_ratio: Option<f32>,
     pub max_aspect_ratio: Option<f32>,
     pub target_sdk: u32,
+    pub hold: Option<Hold>,
 }
 
 /// Where the user left an app's window (ADR 0109): the outer window's top
@@ -294,6 +312,9 @@ pub struct ChromeText {
     /// "Report a problem", in the title bar and the window menu (ADR 0261).
     pub report: String,
     pub report_tip: String,
+    /// "Fit to window", in the title bar (ADR 0293).
+    pub fit: String,
+    pub fit_tip: String,
     /// The UI language is written right to left.
     pub rtl: bool,
 }
@@ -1132,6 +1153,14 @@ fn write_activity(w: &mut W, a: &ActivitySpec) {
     w.opt(a.min_aspect_ratio, W::f32);
     w.opt(a.max_aspect_ratio, W::f32);
     w.u32(a.target_sdk);
+    w.opt(a.hold, |w, h| {
+        w.u64(h.id);
+        w.opt(h.size, |w, s| {
+            w.i32(s.width);
+            w.i32(s.height);
+            w.u32(s.density_dpi);
+        });
+    });
 }
 
 fn read_activity(r: &mut R<'_>) -> Result<ActivitySpec, DecodeError> {
@@ -1143,6 +1172,18 @@ fn read_activity(r: &mut R<'_>) -> Result<ActivitySpec, DecodeError> {
         min_aspect_ratio: r.opt(R::f32)?,
         max_aspect_ratio: r.opt(R::f32)?,
         target_sdk: r.u32()?,
+        hold: r.opt(|r| {
+            Ok(Hold {
+                id: r.u64()?,
+                size: r.opt(|r| {
+                    Ok(HeldSize {
+                        width: r.i32()?,
+                        height: r.i32()?,
+                        density_dpi: r.u32()?,
+                    })
+                })?,
+            })
+        })?,
     })
 }
 
@@ -1190,6 +1231,8 @@ impl ToApp {
                 w.str(&t.location_tip);
                 w.str(&t.report);
                 w.str(&t.report_tip);
+                w.str(&t.fit);
+                w.str(&t.fit_tip);
                 w.bool(t.rtl);
                 s.settings.write(&mut w);
                 w.0
@@ -1431,6 +1474,8 @@ impl ToApp {
                     location_tip: r.str()?,
                     report: r.str()?,
                     report_tip: r.str()?,
+                    fit: r.str()?,
+                    fit_tip: r.str()?,
                     rtl: r.bool()?,
                 };
                 let settings = Settings::read(&mut r)?;

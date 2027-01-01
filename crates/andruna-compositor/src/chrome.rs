@@ -33,6 +33,9 @@ pub const INDICATOR_WIDTH_DIP: i32 = 40;
 /// The width of the report button, in Windows effective pixels.
 pub const REPORT_WIDTH_DIP: i32 = 40;
 
+/// The width of the fit button, in Windows effective pixels.
+pub const FIT_WIDTH_DIP: i32 = 40;
+
 /// How long the indicator stays after the last sign of location use: a
 /// request for a position, or a registered listener's status check (the
 /// system server checks every 5 s while one is registered).
@@ -59,6 +62,9 @@ pub enum Button {
     Location,
     /// The title bar's "Report a problem" (ADR 0261).
     Report,
+    /// The title bar's "Fit to window", while an activity keeps another
+    /// size than the window's (ADR 0293).
+    Fit,
 }
 
 impl Button {
@@ -69,6 +75,7 @@ impl Button {
             Button::BarBack => "AndrunaBottomBarBack",
             Button::Location => "AndrunaLocationIndicator",
             Button::Report => "AndrunaReportProblem",
+            Button::Fit => "AndrunaFitWindow",
         }
     }
 
@@ -79,6 +86,7 @@ impl Button {
             Button::BarBack => 2,
             Button::Location => 3,
             Button::Report => 4,
+            Button::Fit => 5,
         }
     }
 
@@ -104,6 +112,10 @@ pub struct ChromeText {
     pub report: String,
     /// The report button's tooltip.
     pub report_tip: String,
+    /// The fit button's accessible name.
+    pub fit: String,
+    /// The fit button's tooltip.
+    pub fit_tip: String,
     /// The UI language is written right to left: the title bar and the
     /// bottom bar are mirrored.
     pub rtl: bool,
@@ -119,6 +131,10 @@ impl Default for ChromeText {
                 .into(),
             report: "Report a problem".into(),
             report_tip: "Report a problem with this app".into(),
+            fit: "Fit to window".into(),
+            fit_tip:
+                "Fit to window. This screen opens again, and what you typed in it may be lost."
+                    .into(),
             rtl: false,
         }
     }
@@ -130,6 +146,7 @@ impl ChromeText {
             Button::CaptionBack | Button::BarBack => &self.back,
             Button::Location => &self.location,
             Button::Report => &self.report,
+            Button::Fit => &self.fit,
         }
     }
 
@@ -138,6 +155,7 @@ impl ChromeText {
             Button::CaptionBack | Button::BarBack => &self.back_tip,
             Button::Location => &self.location_tip,
             Button::Report => &self.report_tip,
+            Button::Fit => &self.fit_tip,
         }
     }
 }
@@ -191,8 +209,8 @@ pub fn bar_height(bottom_bar: bool, dpi: u32) -> i32 {
 /// Lays out the chrome of a client area of `client` at `dpi`. `caption_px`
 /// is the title bar's height, `buttons` where Windows' caption buttons
 /// start and end (at the left with `rtl`), `location` whether the location
-/// indicator shows. The report button is always laid out where it fits; a
-/// window without one takes it out ([`ChromeLayout::without`]).
+/// indicator shows. The report and fit buttons are always laid out where
+/// they fit; a window without one takes it out ([`ChromeLayout::without`]).
 pub fn layout(
     client: Size,
     dpi: u32,
@@ -270,6 +288,21 @@ pub fn layout(
         buttons.push((
             Button::Report,
             Rect::new(left, 0, left + report_w, caption.bottom),
+        ));
+    }
+    // Then the fit button, beside the report button.
+    let fit_w = dip_to_px(FIT_WIDTH_DIP, dpi);
+    let (left, fits) = if rtl {
+        let left = left + report_w;
+        (left, fits && left + fit_w <= back_left)
+    } else {
+        let left = left - fit_w;
+        (left, fits && left >= back_w)
+    };
+    if fits {
+        buttons.push((
+            Button::Fit,
+            Rect::new(left, 0, left + fit_w, caption.bottom),
         ));
     }
     ChromeLayout {
@@ -394,6 +427,19 @@ mod tests {
     }
 
     #[test]
+    fn the_fit_button_is_beside_the_report_button() {
+        let l = layout(Size::new(600, 900), 96, 32, (462, 600), true, false, false);
+        assert_eq!(l.rect(Button::Report), Some(Rect::new(422, 0, 462, 32)));
+        assert_eq!(l.rect(Button::Fit), Some(Rect::new(382, 0, 422, 32)));
+        let r = layout(Size::new(600, 900), 96, 32, (0, 138), true, true, false);
+        assert_eq!(r.rect(Button::Report), Some(Rect::new(138, 0, 178, 32)));
+        assert_eq!(r.rect(Button::Fit), Some(Rect::new(178, 0, 218, 32)));
+        // Left out before it reaches the back button.
+        let n = layout(Size::new(250, 900), 96, 32, (112, 250), true, false, false);
+        assert!(n.rect(Button::Report).is_some() && n.rect(Button::Fit).is_none());
+    }
+
+    #[test]
     fn sized_by_dpi_and_without_a_bar() {
         let l = layout(
             Size::new(900, 1350),
@@ -439,7 +485,7 @@ mod tests {
         let r = Rect::new(422, 0, 462, 32);
         assert_eq!(l.rect(Button::Report), Some(r));
         assert_eq!(l.hit(430, 10), Some(Button::Report));
-        assert_eq!(l.hit(421, 10), None);
+        assert_eq!(l.hit(421, 10), Some(Button::Fit));
         assert_eq!(l.without(Button::Report).hit(430, 10), None);
         // Mirrored, and at another DPI.
         let l = layout(size, 96, 32, (0, 138), true, true, false);

@@ -12,6 +12,8 @@ joystick_menu = קביעת מיקום הג׳ויסטיק
 # "Report a problem" (ADR 0261): the title bar's button and the window menu.
 chrome_report = דיווח על בעיה
 chrome_report_tip = דיווח על בעיה ב-{app}
+chrome_fit = התאמה לחלון
+chrome_fit_tip = התאמה לחלון. המסך ייפתח מחדש, ומה שהקלדת בו עלול להימחק.
 # An app opened a settings page every Android device has, for access that
 # Andruna does not give (ADR 0202).
 settings_unknown_sources = האפליקציה מבקשת להתקין אפליקציות אחרות. ב-Andruna אפליקציה לא יכולה להתקין: שמרו את קובץ ה-APK ופתחו אותו ב-Windows.

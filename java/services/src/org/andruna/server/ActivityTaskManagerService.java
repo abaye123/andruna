@@ -31,6 +31,7 @@ import android.content.pm.ParceledListSlice;
 import android.content.pm.ResolveInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.graphics.Rect;
 import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -196,6 +197,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         final List<UriGrants.Needed> grants = new ArrayList<>();
         /** The orientation the activity asked for (setRequestedOrientation), else its manifest's. */
         int requestedOrientation;
+        /** The opening whose size its window keeps (ADR 0293); 0: none yet. */
+        long hold;
+        /** The {@link #hold} that {@link #override} has the size of. */
+        long sizedHold;
         /** The task description the activity set (title, icon, colors), or null. */
         ActivityManager.TaskDescription taskDescription;
 
@@ -254,6 +259,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             global = null;
             override = null;
             buckets = null;
+            hold = 0;
+            sizedHold = 0;
             results.addAll(0, launchResults);
             newIntents.addAll(0, launchIntents);
             grants.addAll(0, launchGrants);
@@ -316,6 +323,8 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private final Map<Integer, Long> mSeen = new HashMap<>();
     /** The window attributes sysd got last for each window. */
     private final Map<ProcessRun, String> mWindowAttributes = new HashMap<>();
+    /** The last {@link ActivityRecord#hold} given. */
+    private long mHolds;
     /** The windows of the processes; with {@code this} held. */
     private final AppWindows mWindows = new AppWindows();
     /** The packages whose tasks have windows of their own (ADR 0270). */
@@ -2278,11 +2287,35 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     && (r.opaque || !orientation(r.requestedOrientation).equals(UNSPECIFIED));
         }
 
-        /** What the window of {@code r} should have now. */
-        private String wantedAttributes(ActivityRecord r) {
+        /** The activity whose attributes the window of {@code r} has. */
+        private ActivityRecord shaping(ActivityRecord r) {
             ActivityRecord a = mLifecycle.shaping(
                     mTasks.stack(r.component.getPackageName(), r.pid, r.window));
-            return windowAttributes(a != null ? a : r);
+            return a != null ? a : r;
+        }
+
+        /** What the window of {@code r} should have now. */
+        private String wantedAttributes(ActivityRecord r) {
+            ActivityRecord a = shaping(r);
+            return windowAttributes(a) + " " + hold(a, mWindowAttributes.get(r.run()));
+        }
+
+        /** Whether and how {@code a} keeps its size, for a window last told {@code told}. */
+        private String hold(ActivityRecord a, String told) {
+            if (!holdsSize(a)) {
+                return SizeHold.NONE;
+            }
+            if (a.hold == 0) {
+                a.hold = ++mHolds;
+            }
+            String last = told != null ? told.substring(told.lastIndexOf(' ') + 1) : null;
+            Configuration c = a.sizedHold == a.hold ? a.override : null;
+            Rect b = c != null ? c.windowConfiguration.getBounds() : new Rect();
+            boolean turned = ActivityInfo.isFixedOrientationLandscape(a.requestedOrientation)
+                    != b.width() > b.height();
+            return turned ? SizeHold.word(a.hold, last, 0, 0, 0)
+                    : SizeHold.word(a.hold, last, b.width(), b.height(), c != null
+                            ? c.densityDpi : 0);
         }
 
         private void askWindow(ActivityRecord r, String attributes) {
@@ -2301,6 +2334,11 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             boolean created = r.life.state() != ActivityLife.State.INITIALIZING;
             if (r.prepareUntil == 0) {
+                if (!created && r.sizedHold != 0) {
+                    // A new instance opens at the size its window has now.
+                    r.hold = 0;
+                    r.sizedHold = 0;
+                }
                 String wanted = wantedAttributes(r);
                 if (created && wanted.equals(mWindowAttributes.get(r.run()))) {
                     return 0;
@@ -2349,6 +2387,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     packageName);
             r.global = global;
             r.override = override;
+            r.sizedHold = shaping(r) == r ? r.hold : 0;
             PROCESS_CONFIG.put(r.pid, given);
             r.launching();
             giveGrants(r);
@@ -2427,6 +2466,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             if (r.configuration == latest) {
                 return false;
             }
+            boolean shapes = shaping(r) == r;
+            if (!shapes && holdsSize(r)) {
+                // The window has the size of the one above it: this one
+                // keeps its own until the window has it again.
+                return false;
+            }
             r.configuration = latest;
             TaskConfig task = mControl.taskConfig(r.run());
             // The process first, as WindowProcessController does, and from
@@ -2445,6 +2490,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             now.updateFrom(override);
             int decision = ConfigChanges.decide(last, now, r.info, r.buckets);
             int changes = ConfigChanges.changes(last, now, r.buckets);
+            r.sizedHold = shapes ? r.hold : 0;
             if (decision == ConfigChanges.NONE) {
                 return false;
             }
@@ -3037,6 +3083,10 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         synchronized (this) {
             if (r.requestedOrientation == requested) {
                 return;
+            }
+            if (!orientation(r.requestedOrientation).equals(orientation(requested))) {
+                // Another shape: it takes a new size.
+                r.hold = 0;
             }
             r.requestedOrientation = requested;
         }
@@ -3698,6 +3748,13 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 + dp(l != null ? l.minHeight : -1) + " " + orientation(r.requestedOrientation) + " " + sdk
                 + " "
                 + ratio(info.getMinAspectRatio()) + " " + ratio(info.getMaxAspectRatio());
+    }
+
+    /** Whether {@code r} keeps the size it opened with (ADR 0293). */
+    private static boolean holdsSize(ActivityRecord r) {
+        return SizeHold.wanted(ActivityInfo.isResizeableMode(r.info.resizeMode),
+                !orientation(r.requestedOrientation).equals(UNSPECIFIED),
+                r.info.supportsSizeChanges, r.info.getRealConfigChanged());
     }
 
     private static ActivityWindowInfo windowInfo(TaskConfig task) {

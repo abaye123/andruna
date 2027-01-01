@@ -11,8 +11,8 @@ import android.view.View;
 
 /**
  * window_orientation.apk: an activity that asks for an orientation on a
- * key (L landscape, P portrait, U none), opens {@link WideActivity} (W) and
- * finishes (F). Its background fills its window, and it reports the
+ * key (L landscape, P portrait, U none), opens {@link WideActivity} (W) or
+ * {@link KeepActivity} (K) and finishes (F). Its background fills its window, and it reports the
  * configuration it was created with and every later one, for
  * crates/andruna-sysd/tests/window_activity.rs.
  */
@@ -59,6 +59,9 @@ public class OrientationActivity extends Activity {
                 return true;
             case KeyEvent.KEYCODE_W:
                 startActivity(new Intent(this, WideActivity.class));
+                return true;
+            case KeyEvent.KEYCODE_K:
+                startActivity(new Intent(this, KeepActivity.class));
                 return true;
             case KeyEvent.KEYCODE_F:
                 finish();

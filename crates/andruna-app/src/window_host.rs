@@ -39,8 +39,8 @@ use andruna_compositor::compositor::{
     WindowId, WindowSpec,
 };
 use andruna_compositor::config::{
-    ActivitySpec, Configuration, Placement, RequestedOrientation, SizePreset, WindowConfiguration,
-    WindowLayout,
+    ActivitySpec, Configuration, HeldSize, Hold, Placement, RequestedOrientation, SizePreset,
+    WindowConfiguration, WindowLayout,
 };
 use andruna_compositor::drive::{Contact, Point, Space, Step};
 use andruna_compositor::geom::{Rect, Size};
@@ -107,6 +107,13 @@ fn activity(a: &w::ActivitySpec) -> ActivitySpec {
         min_aspect_ratio: a.min_aspect_ratio,
         max_aspect_ratio: a.max_aspect_ratio,
         target_sdk: a.target_sdk,
+        hold: a.hold.map(|h| Hold {
+            id: h.id,
+            size: h.size.map(|s| HeldSize {
+                size: Size::new(s.width, s.height),
+                density_dpi: s.density_dpi,
+            }),
+        }),
     }
 }
 
@@ -155,6 +162,8 @@ pub fn window_spec(s: &w::Spec) -> WindowSpec {
             location_tip: s.chrome_text.location_tip.clone(),
             report: s.chrome_text.report.clone(),
             report_tip: s.chrome_text.report_tip.clone(),
+            fit: s.chrome_text.fit.clone(),
+            fit_tip: s.chrome_text.fit_tip.clone(),
             rtl: s.chrome_text.rtl,
         },
         // Comes with `ToApp::Joystick` after the spec (ADR 0228).
@@ -798,6 +807,7 @@ mod tests {
                 min_aspect_ratio: None,
                 max_aspect_ratio: Some(2.0),
                 target_sdk: 34,
+                hold: None,
             },
             caption_color: Some(0x33_66CC),
             splash: Some(w::Splash {

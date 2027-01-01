@@ -126,6 +126,7 @@ fn spec(package: &str) -> w::Spec {
             min_aspect_ratio: None,
             max_aspect_ratio: None,
             target_sdk: 35,
+            hold: None,
         },
         caption_color: Some(CAPTION),
         splash: Some(w::Splash {
@@ -153,6 +154,8 @@ fn spec(package: &str) -> w::Spec {
             location_tip: "Location".into(),
             report: "Report".into(),
             report_tip: "Report".into(),
+            fit: "Fit to window".into(),
+            fit_tip: "Fit".into(),
             rtl: false,
         },
         settings: w::Settings {

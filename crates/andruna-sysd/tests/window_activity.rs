@@ -1317,6 +1317,82 @@ fn a_requested_orientation_is_letterboxed(
     assert_eq!(back, 1, "no relaunch: {got:?}");
     assert_eq!(layout_of(supervisor, window), whole);
     assert_eq!(client(), size);
+    seen += got.len();
+
+    // KeepActivity is locked to portrait and throws when it is created a
+    // second time (ADR 0293, report 234): it keeps its size in any window.
+    let same = |from: usize, last: &str, what: &str| {
+        let l = layout_of(supervisor, window);
+        assert_eq!(l.config, whole.config, "{what}");
+        assert_eq!(said(from, last), [last], "{what}: nothing new");
+        l
+    };
+    press(keycode::K);
+    let kept = format!("KeepActivity resume {portrait}");
+    seen += said(seen, &kept).len();
+    let from = seen - 1;
+    win::maximize(hwnd);
+    std::thread::sleep(Duration::from_secs(2));
+    let max = same(from, &kept, "maximized");
+    assert!(max.letterboxed && max.scale != 1.0, "{max:?}");
+    let s = supervisor.windows().screenshot(window).expect("screenshot");
+    write_png(&root.join("orientation_kept.png"), &s);
+    assert!(teal(&s), "the scaled picture");
+    let y = (max.content.top + max.content.bottom) as u32 / 2;
+    assert!(near(
+        rgb(&s, max.content.left as u32 + 4, y),
+        BACKGROUND,
+        12
+    ));
+    assert!(near(
+        rgb(&s, max.content.right as u32 - 5, y),
+        BACKGROUND,
+        12
+    ));
+    assert!(!near(
+        rgb(&s, max.content.left as u32 / 2, y),
+        BACKGROUND,
+        40
+    ));
+
+    // Another activity opens at the window's size; it comes back as it was.
+    press(keycode::W);
+    std::thread::sleep(Duration::from_secs(2));
+    let wide = format!("landscape {}", dp(&layout_of(supervisor, window)));
+    seen += said(seen, &format!("WideActivity resume {wide}")).len();
+    press(keycode::F);
+    let got = said(seen, &kept);
+    let back: Vec<_> = got.iter().filter(|l| l.starts_with("Keep")).collect();
+    assert_eq!(back, [&kept], "no relaunch");
+    seen += got.len();
+    assert_eq!(layout_of(supervisor, window), max);
+
+    // "Fit to window": created again, once, at the window's size.
+    press(keycode::R);
+    assert!(
+        andruna_compositor::sys::uia::invoke(hwnd, "AndrunaFitWindow"),
+        "no fit button"
+    );
+    std::thread::sleep(Duration::from_secs(2));
+    let fitted = layout_of(supervisor, window);
+    assert_ne!(fitted.config, whole.config);
+    let at = format!("portrait {}", dp(&fitted));
+    let got = said(seen, &format!("KeepActivity resume {at}"));
+    assert_eq!(
+        got,
+        [
+            format!("KeepActivity create {at}"),
+            format!("KeepActivity resume {at}"),
+        ],
+        "one relaunch"
+    );
+    seen += got.len();
+    win::restore(hwnd);
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(layout_of(supervisor, window).config, fitted.config);
+    press(keycode::F);
+    said(seen, &format!("OrientationActivity resume {portrait}"));
+    assert_eq!(layout_of(supervisor, window), whole);
 }
 
 /// The caption's background (the middle of its top rows) and whether its

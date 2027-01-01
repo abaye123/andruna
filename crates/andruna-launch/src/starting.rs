@@ -122,6 +122,8 @@ pub fn show(root: &Path, package: &str, languages: &[String], lang: Lang) -> Opt
                 // Nothing to report yet: the app's window brings the button.
                 report: String::new(),
                 report_tip: String::new(),
+                fit: String::new(),
+                fit_tip: String::new(),
                 rtl: lang.is_rtl(),
             },
             splash: Some(Splash::load(

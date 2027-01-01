@@ -41,8 +41,8 @@ use crate::input::pointer::{
 };
 use crate::input::{ImeEvent, InputEvent};
 use crate::sys::gfx::{
-    Bar, Caption, GLYPH_BACK, GLYPH_BACK_RTL, GLYPH_LOCATION, GLYPH_REPORT, Gfx, Glyph, Image,
-    Layer, Rgb, SurfaceVisual, WindowTree,
+    Bar, Caption, GLYPH_BACK, GLYPH_BACK_RTL, GLYPH_FIT, GLYPH_LOCATION, GLYPH_REPORT, Gfx, Glyph,
+    Image, Layer, Rgb, SurfaceVisual, WindowTree,
 };
 use crate::sys::shm::EventWatch;
 use crate::sys::toast::Tooltip;
@@ -993,11 +993,20 @@ enum Sizing {
     Kept,
 }
 
+/// The size of an activity that keeps the one it opened with (ADR 0293).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Held {
+    /// The next layout's size is kept.
+    Next,
+    Size(config::HeldSize),
+}
+
 struct Win {
     id: WindowId,
     hwnd: Hwnd,
     spec: WindowSpec,
     fixed_dp: Option<Size>,
+    held: Option<Held>,
     sizing: Sizing,
     /// The last placement seen (reported when the user changes it).
     placement: Option<config::Placement>,
@@ -1424,6 +1433,9 @@ fn command(c: Cmd) {
         }
         Cmd::SetActivity(w, activity) => {
             let before = with_window(w, |_, win| win.layout).flatten();
+            // The same opening keeps what it has; another one takes its
+            // size once the window has its own.
+            let mut held = None;
             let changed = with_window(w, |_, win| {
                 if win.spec.activity == activity {
                     return None;
@@ -1435,6 +1447,13 @@ fn command(c: Cmd) {
                 win.fixed_dp = (!activity.resizeable).then(|| {
                     config::fixed_content_dp(&activity, work, win.dpi, win.spec.size_preset)
                 });
+                let id = |h: config::Hold| h.id;
+                held = if activity.hold.map(id) == win.spec.activity.hold.map(id) {
+                    win.held
+                } else {
+                    win.held = None;
+                    activity.hold.map(held_from)
+                };
                 win.spec.activity = activity;
                 Some((
                     win.hwnd,
@@ -1469,6 +1488,7 @@ fn command(c: Cmd) {
                             );
                         }
                     }
+                    with_window(w, |_, win| win.held = held);
                     relayout(h);
                 });
             }
@@ -2553,6 +2573,7 @@ fn create_window_inner(spec: WindowSpec) -> io::Result<WindowId> {
                 hwnd,
                 spec: spec.clone(),
                 fixed_dp,
+                held: spec.activity.hold.map(held_from),
                 sizing,
                 placement: None,
                 tree,
@@ -2778,6 +2799,7 @@ fn glyphs(w: &Win, accent: Option<u32>, fg: Rgb, in_bar: bool) -> Vec<Glyph> {
             glyph: match b {
                 Button::Location => GLYPH_LOCATION,
                 Button::Report => GLYPH_REPORT,
+                Button::Fit => GLYPH_FIT,
                 _ if w.spec.chrome_text.rtl => GLYPH_BACK_RTL,
                 _ => GLYPH_BACK,
             },
@@ -2788,6 +2810,10 @@ fn glyphs(w: &Win, accent: Option<u32>, fg: Rgb, in_bar: bool) -> Vec<Glyph> {
                 .flatten(),
         })
         .collect()
+}
+
+fn held_from(h: config::Hold) -> Held {
+    h.size.map_or(Held::Next, Held::Size)
 }
 
 /// Measures the window and updates its layout, tree and caption; reports
@@ -2812,7 +2838,20 @@ fn relayout(h: Hwnd) {
             caption_px,
             bottom_bar_px: bar_px,
         };
-        let layout = config::compute(&m, &w.spec.activity, w.fixed_dp, &s.traits);
+        let fresh = config::compute(&m, &w.spec.activity, w.fixed_dp, &s.traits);
+        if w.held == Some(Held::Next) {
+            w.held = Some(Held::Size(config::HeldSize {
+                size: fresh.config.window.bounds.size(),
+                density_dpi: fresh.config.density_dpi,
+            }));
+        }
+        let (layout, fit) = match w.held {
+            Some(Held::Size(held)) => (
+                config::compute_held(&m, held, &s.traits),
+                config::offers_fit(held, &fresh.config),
+            ),
+            _ => (fresh, false),
+        };
         let changes = w
             .layout
             .map(|old| config::diff(&old.config, &layout.config));
@@ -2864,6 +2903,9 @@ fn relayout(h: Hwnd) {
         );
         if w.spec.chrome_text.report.is_empty() {
             w.chrome = std::mem::take(&mut w.chrome).without(Button::Report);
+        }
+        if !fit {
+            w.chrome = std::mem::take(&mut w.chrome).without(Button::Fit);
         }
         uia::set(h, &w.chrome.buttons, &w.spec.chrome_text);
         uia_app::set_content(h.0, layout.content, layout.scale);
@@ -4873,6 +4915,20 @@ fn press(h: Hwnd, b: Button) {
         }
         return;
     }
+    if b == Button::Fit {
+        // The activity takes the window's size now (ADR 0293): it hears of
+        // it as of any change of its configuration.
+        let shown = with_state(|s| {
+            let w = s.wins.get_mut(&h.0)?;
+            w.chrome.rect(b)?;
+            w.held = w.held.map(|_| Held::Next);
+            Some(())
+        });
+        if shown.flatten().is_some() {
+            relayout(h);
+        }
+        return;
+    }
     with_state(|s| {
         let Some(w) = s.wins.remove(&h.0) else {
             return;
@@ -4880,7 +4936,7 @@ fn press(h: Hwnd, b: Button) {
         if w.chrome.rect(b).is_some() {
             match b {
                 // Handled above.
-                Button::CaptionBack | Button::BarBack => {}
+                Button::CaptionBack | Button::BarBack | Button::Fit => {}
                 Button::Location => emit(s, Event::LocationIndicator { window: w.id }),
                 Button::Report => emit(s, Event::ReportProblem { window: w.id }),
             }

@@ -137,7 +137,7 @@
 //! @andruna input-channel <token> <run>                the process's window wants its InputChannel
 //! @andruna input-focus <run> <token|->                which of them has the focus and gets the keys (-: they wait)
 //! @andruna touch-mode <0|1>                           whether windows are in touch mode now, for the open ones
-//! @andruna activity <run> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|->
+//! @andruna activity <run> <resizeable> <minW|-> <minH|-> <orientation> <sdk> <minAspect|-> <maxAspect|-> <hold>
 //!                                                     the launched activity's window attributes
 //! @andruna configured <run> <component> <relaunch|configuration-changed> <changes hex>
 //!                                                     a window configuration reached an activity
@@ -272,7 +272,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use andruna_compositor::config::{ActivitySpec, RequestedOrientation, WindowLayout};
+use andruna_compositor::config::{
+    ActivitySpec, HeldSize, Hold, RequestedOrientation, WindowLayout,
+};
+use andruna_compositor::geom::Size;
 
 use crate::apps::in_use::Uses;
 use crate::exits::StopCause;
@@ -688,6 +691,7 @@ fn parse_activity<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<ActivityS
     let target_sdk = w.next()?.parse().ok()?;
     let min_aspect_ratio = opt(w.next()?)?;
     let max_aspect_ratio = opt(w.next()?)?;
+    let hold = parse_hold(w.next()?)?;
     Some(ActivitySpec {
         resizeable,
         min_width_dp,
@@ -696,7 +700,31 @@ fn parse_activity<'a>(w: &mut impl Iterator<Item = &'a str>) -> Option<ActivityS
         min_aspect_ratio,
         max_aspect_ratio,
         target_sdk,
+        hold,
     })
+}
+
+/// Whether the activity keeps its size while it is open (ADR 0293): `-`,
+/// `<id>`, or `<id>:<width>x<height>@<density>` for one that had a size.
+fn parse_hold(w: &str) -> Option<Option<Hold>> {
+    if w == "-" {
+        return Some(None);
+    }
+    let Some((id, size)) = w.split_once(':') else {
+        let id = w.parse().ok()?;
+        return Some(Some(Hold { id, size: None }));
+    };
+    let (size, density) = size.split_once('@')?;
+    let (width, height) = size.split_once('x')?;
+    let size = Size::new(width.parse().ok()?, height.parse().ok()?);
+    let density_dpi = density.parse().ok()?;
+    if size.width <= 0 || size.height <= 0 || density_dpi == 0 {
+        return None;
+    }
+    Some(Some(Hold {
+        id: id.parse().ok()?,
+        size: Some(HeldSize { size, density_dpi }),
+    }))
 }
 
 /// The replies that hold nothing the user wrote, sees or plays: they are
@@ -4043,7 +4071,6 @@ mod tests {
     #[test]
     fn window_info_from_a_layout() {
         use andruna_compositor::config::{ActivitySpec, DeviceTraits, WindowMetrics, compute};
-        use andruna_compositor::geom::Size;
         let m = WindowMetrics {
             client: Size::new(1600, 1000),
             dpi: 144,
@@ -4155,7 +4182,7 @@ mod tests {
     fn activity_replies_and_task_lines() {
         assert_eq!(
             parse_reply(
-                "@andruna activity com.example.app com.example.app 42 0 320 - portrait 34 - 2.5"
+                "@andruna activity com.example.app com.example.app 42 0 320 - portrait 34 - 2.5 -"
             ),
             Some(Reply::Activity {
                 run: win("com.example.app", 42),
@@ -4167,9 +4194,38 @@ mod tests {
                     min_aspect_ratio: None,
                     max_aspect_ratio: Some(2.5),
                     target_sdk: 34,
+                    hold: None,
                 },
             })
         );
+        let hold = |word: &str| {
+            let line = format!("@andruna activity a.b a.b 42 1 - - portrait 34 - - {word}");
+            match parse_reply(&line) {
+                Some(Reply::Activity { spec, .. }) => Some(spec.hold),
+                _ => None,
+            }
+        };
+        assert_eq!(hold("7"), Some(Some(Hold { id: 7, size: None })));
+        assert_eq!(
+            hold("7:540x864@240"),
+            Some(Some(Hold {
+                id: 7,
+                size: Some(HeldSize {
+                    size: Size::new(540, 864),
+                    density_dpi: 240
+                })
+            }))
+        );
+        for bad in [
+            "x",
+            "7:",
+            "7:540x864",
+            "7:0x864@240",
+            "7:540x864@0",
+            "7:540@240",
+        ] {
+            assert_eq!(hold(bad), None, "{bad}");
+        }
         assert_eq!(
             parse_reply("@andruna configured a.b a.b 42 a.b/.Main relaunch 480"),
             Some(Reply::Configured {
@@ -4184,11 +4240,11 @@ mod tests {
             None
         );
         for bad in [
-            "@andruna activity a 2 - - portrait 34 - -",
-            "@andruna activity a 1 - - sideways 34 - -",
-            "@andruna activity a 1 - - portrait x - -",
-            "@andruna activity a 1 - - portrait 34 -",
-            "@andruna activity a 1 - - portrait 34 - - extra",
+            "@andruna activity a.b a.b 42 2 - - portrait 34 - - -",
+            "@andruna activity a.b a.b 42 1 - - sideways 34 - - -",
+            "@andruna activity a.b a.b 42 1 - - portrait x - - -",
+            "@andruna activity a.b a.b 42 1 - - portrait 34 - -",
+            "@andruna activity a.b a.b 42 1 - - portrait 34 - - - extra",
         ] {
             assert_eq!(parse_reply(bad), None, "{bad}");
         }
@@ -4203,7 +4259,6 @@ mod tests {
             "task-display com.example.app com.example.app 42 2880 1800 144 120.00\n"
         );
         use andruna_compositor::config::{self, DeviceTraits, WindowMetrics};
-        use andruna_compositor::geom::Size;
         let m = WindowMetrics {
             client: Size::new(1200, 900),
             dpi: 144,

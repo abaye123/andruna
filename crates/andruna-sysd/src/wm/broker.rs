@@ -756,6 +756,14 @@ pub mod to_proto {
             min_aspect_ratio: a.min_aspect_ratio,
             max_aspect_ratio: a.max_aspect_ratio,
             target_sdk: a.target_sdk,
+            hold: a.hold.map(|h| proto::Hold {
+                id: h.id,
+                size: h.size.map(|s| proto::HeldSize {
+                    width: s.size.width,
+                    height: s.size.height,
+                    density_dpi: s.density_dpi,
+                }),
+            }),
         }
     }
 
@@ -800,6 +808,8 @@ pub mod to_proto {
             location_tip: t.location_tip.clone(),
             report: t.report.clone(),
             report_tip: t.report_tip.clone(),
+            fit: t.fit.clone(),
+            fit_tip: t.fit_tip.clone(),
             rtl: t.rtl,
         }
     }

@@ -90,6 +90,7 @@ pub fn button_of_index(i: usize) -> Option<Button> {
         Button::BarBack,
         Button::Location,
         Button::Report,
+        Button::Fit,
     ]
     .into_iter()
     .find(|b| b.index() as usize == i)

@@ -26,7 +26,8 @@ import android.window.SizeConfigurationBuckets;
  * <p>{@code android:resizeableActivity="false"} is honored by the
  * compositor: such an activity's window keeps its size in dp (size
  * compatibility mode, ADR 0031), so resizing it changes no configuration
- * field and never relaunches it.
+ * field and never relaunches it. So is one that locks its orientation,
+ * while it is open (ADR 0293, {@link SizeHold}).
  */
 public final class ConfigChanges {
     /** Nothing to send. */

@@ -36,6 +36,9 @@
 //! makes every window freely resizable: an app that is not resizable or
 //! that locks its orientation is letterboxed inside the window the user
 //! chose, never given a locked frame.
+//! [ADR 0293](../../../docs/decisions/0293-an-open-screen-keeps-its-size.md)
+//! keeps the size of an activity that locks its orientation while it is
+//! open ([`compute_held`]).
 
 use crate::android::config::*;
 use crate::geom::{Rect, Size};
@@ -269,6 +272,25 @@ pub enum RequestedOrientation {
     Landscape,
 }
 
+/// The size and density an activity has while it is open, whatever the
+/// user does to its window (ADR 0293).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldSize {
+    /// The app's window in its own pixels.
+    pub size: Size,
+    pub density_dpi: u32,
+}
+
+/// An activity that keeps the size it opened with (ADR 0293).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hold {
+    /// Names one opening of one activity. A new id takes the size the
+    /// window gives now; the same id keeps what it has.
+    pub id: u64,
+    /// The size it had before another activity took the window.
+    pub size: Option<HeldSize>,
+}
+
 /// What the activity declares about its window (from the manifest).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ActivitySpec {
@@ -285,6 +307,8 @@ pub struct ActivitySpec {
     pub max_aspect_ratio: Option<f32>,
     /// The app's `targetSdkVersion`.
     pub target_sdk: u32,
+    /// It keeps its size while it is open; `None`: it follows the window.
+    pub hold: Option<Hold>,
 }
 
 impl Default for ActivitySpec {
@@ -297,6 +321,7 @@ impl Default for ActivitySpec {
             min_aspect_ratio: None,
             max_aspect_ratio: None,
             target_sdk: EDGE_TO_EDGE_SDK,
+            hold: None,
         }
     }
 }
@@ -387,7 +412,8 @@ pub struct WindowLayout {
     /// below the caption and above the bottom bar, unless letterboxed.
     pub content: Rect,
     /// Content pixels per app pixel: 1.0 unless the fixed content does not
-    /// fit (size compatibility scaling).
+    /// fit (size compatibility scaling) or an activity keeps its size in a
+    /// window of another one ([`compute_held`]).
     pub scale: f32,
     pub letterboxed: bool,
 }
@@ -730,6 +756,64 @@ pub fn compute(
             }
         }
     };
+    assemble(size, size_dp, density, content, scale, letterboxed, traits)
+}
+
+/// The layout of an activity that keeps the size `held` while it is open
+/// (ADR 0293): its configuration is that size at that density, and its
+/// picture is scaled uniformly, up or down, to the largest that fits the
+/// app's area, centered there.
+pub fn compute_held(m: &WindowMetrics, held: HeldSize, traits: &DeviceTraits) -> WindowLayout {
+    let caption = m.caption_px.clamp(0, m.client.height.max(0));
+    let bar = m.bottom_bar_px.clamp(0, (m.client.height - caption).max(0));
+    let area = Rect::new(0, caption, m.client.width, m.client.height - bar);
+    let want = Size::new(held.size.width.max(1), held.size.height.max(1));
+    let scale = (area.width() as f32 / want.width as f32)
+        .min(area.height() as f32 / want.height as f32)
+        .max(0.0);
+    let shown = Size::new(
+        (want.width as f32 * scale).round() as i32,
+        (want.height as f32 * scale).round() as i32,
+    );
+    let content = area.center(shown);
+    let size_dp = Size::new(
+        px_to_dp(want.width, held.density_dpi),
+        px_to_dp(want.height, held.density_dpi),
+    );
+    assemble(
+        want,
+        size_dp,
+        held.density_dpi,
+        content,
+        scale,
+        content != area,
+        traits,
+    )
+}
+
+/// Whether the window would give the activity another size than `held` by
+/// more than a few dp: then it offers to open the activity again at its own
+/// (ADR 0293).
+pub fn offers_fit(held: HeldSize, fresh: &Configuration) -> bool {
+    /// Differences nobody sees, such as a pixel of rounding.
+    const SAME_DP: i32 = 8;
+    let differs = |px: i32, dp: i32| (px_to_dp(px, held.density_dpi) - dp).abs() > SAME_DP;
+    held.density_dpi != fresh.density_dpi
+        || differs(held.size.width, fresh.screen_width_dp)
+        || differs(held.size.height, fresh.screen_height_dp)
+}
+
+/// The layout of an app's window of `size` app pixels (`size_dp` at
+/// `density`), shown at `content` with `scale`.
+fn assemble(
+    size: Size,
+    size_dp: Size,
+    density: u32,
+    content: Rect,
+    scale: f32,
+    letterboxed: bool,
+    traits: &DeviceTraits,
+) -> WindowLayout {
     // No decor insets: the app's bounds are its window's bounds.
     let bounds = Rect::from_size(0, 0, size);
 
@@ -1503,6 +1587,71 @@ mod tests {
         assert_eq!(l.config.orientation, ORIENTATION_PORTRAIT);
         assert_eq!(l.content.height(), 600);
         assert_eq!(l.content.width(), (600.0f32 / (16.0 / 9.0)).round() as i32);
+    }
+
+    #[test]
+    fn a_held_size_is_scaled_and_never_changes_the_configuration() {
+        let traits = DeviceTraits::default();
+        let spec = ActivitySpec {
+            orientation: RequestedOrientation::Portrait,
+            ..Default::default()
+        };
+        // Report 234: 360x576 dp at 150%, then a maximized 1080p window.
+        let m = |w, h, dpi| WindowMetrics {
+            client: Size::new(w, h),
+            dpi,
+            caption_px: dip_to_px(32, dpi),
+            bottom_bar_px: dip_to_px(32, dpi),
+        };
+        let first = m(540, 960, 144);
+        let open = compute(&first, &spec, None, &traits);
+        assert_eq!(
+            (open.config.screen_width_dp, open.config.screen_height_dp),
+            (360, 576)
+        );
+        let held = HeldSize {
+            size: open.config.window.bounds.size(),
+            density_dpi: open.config.density_dpi,
+        };
+        // Where it opened: nothing is scaled.
+        assert_eq!(compute_held(&first, held, &traits), open);
+        assert!(!offers_fit(held, &open.config));
+        // Maximized, a snapped half, small, taller, another monitor.
+        for (w, h, dpi) in [
+            (1920, 1008, 144),
+            (960, 1008, 144),
+            (400, 500, 144),
+            (540, 1400, 144),
+            (1280, 1300, 96),
+            (3000, 2000, 192),
+        ] {
+            let m = m(w, h, dpi);
+            let l = compute_held(&m, held, &traits);
+            assert_eq!(diff(&open.config, &l.config), 0, "{w}x{h} at {dpi}");
+            assert_eq!(l.config, open.config);
+            let area = Rect::new(0, m.caption_px, w, h - m.bottom_bar_px);
+            assert!(
+                l.content.left >= area.left
+                    && l.content.right <= area.right
+                    && l.content.top >= area.top
+                    && l.content.bottom <= area.bottom,
+                "{l:?} in {area:?}"
+            );
+            assert!(
+                l.content.width() == area.width() || l.content.height() == area.height(),
+                "as large as fits: {l:?}"
+            );
+            assert!(offers_fit(held, &compute(&m, &spec, None, &traits).config));
+        }
+        let wide = compute_held(&m(1920, 1008, 144), held, &traits);
+        assert!(wide.letterboxed && wide.scale > 1.0);
+        // What the window would give it, and what ended the app before.
+        let fresh = compute(&m(1920, 1008, 144), &spec, None, &traits);
+        assert_eq!(
+            (fresh.config.screen_width_dp, fresh.config.screen_height_dp),
+            (342, 608)
+        );
+        assert_ne!(diff(&open.config, &fresh.config), 0);
     }
 
     #[test]

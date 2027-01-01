@@ -32,6 +32,7 @@ fn spec() -> w::Spec {
             min_aspect_ratio: None,
             max_aspect_ratio: None,
             target_sdk: 35,
+            hold: None,
         },
         caption_color: None,
         splash: None,

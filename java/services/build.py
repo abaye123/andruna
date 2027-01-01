@@ -266,6 +266,7 @@ HOST_TESTS = [("org.andruna.server.BrokerCodecTest", ["org/andruna/server/Broker
                [*STATE, "org/andruna/server/ComponentStates.java"], "component-states"),
               ("org.andruna.server.AppLocalesTest",
                [*STATE, "org/andruna/server/AppLocales.java"], "app-locales"),
+              ("org.andruna.server.SizeHoldTest", ["org/andruna/server/SizeHold.java"], None),
               ("org.andruna.server.WebViewVersionTest", ["org/andruna/server/WebViewVersion.java"],
                None),
               ("org.andruna.server.CaptionColorsTest", ["org/andruna/server/CaptionColors.java"],

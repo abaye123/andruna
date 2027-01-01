@@ -712,6 +712,8 @@ pub const GLYPH_BACK_RTL: char = '\u{E72A}';
 pub const GLYPH_LOCATION: char = '\u{E81D}';
 /// The bug: "Report a problem", as in the manager.
 pub const GLYPH_REPORT: char = '\u{EBE8}';
+/// The page between two arrows: "Fit to window".
+pub const GLYPH_FIT: char = '\u{E9A6}';
 
 /// A chrome button drawn as an icon.
 #[derive(Clone, Debug, PartialEq)]

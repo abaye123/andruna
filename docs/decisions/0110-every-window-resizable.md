@@ -1,7 +1,8 @@
 # 0110 - Every app window is freely resizable
 
 **Status:** proposed, 2026-12-02 (maintainer decision of 2026-12-02;
-amends ADR 0031)
+amends ADR 0031; apps that lock an orientation keep their size while open
+since [ADR 0293](0293-an-open-screen-keeps-its-size.md))
 
 ## Context
 ADR 0031 removed the resize border of windows of non-resizable apps
