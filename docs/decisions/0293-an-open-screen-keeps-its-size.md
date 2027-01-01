@@ -27,7 +27,8 @@ that are not resizeable; we have it for those (ADR 0031).
 - **"Fit to window"** shows in the title bar while the window would give the
   activity a size that differs by more than 8 dp, or another density. It
   takes the window's size; the activity gets a real configuration change,
-  which creates it again unless it takes the change itself. The tooltip
+  which creates it again unless it takes the change itself or the change
+  stays within its size buckets. The tooltip
   says so.
 - **Not for** an activity that says it takes sizes: it handles
   `screenLayout`, `screenSize` and `smallestScreenSize`, or has

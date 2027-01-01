@@ -1215,7 +1215,7 @@ fn a_requested_orientation_is_letterboxed(
                 .skip(from)
                 .map(str::to_string)
                 .collect();
-            if now == before && now.iter().any(|l| l == last) {
+            if now == before && now.iter().any(|l| l.ends_with(last)) {
                 return now;
             }
             assert!(Instant::now() < end, "no {last:?}: {now:?}");
@@ -1367,7 +1367,9 @@ fn a_requested_orientation_is_letterboxed(
     seen += got.len();
     assert_eq!(layout_of(supervisor, window), max);
 
-    // "Fit to window": created again, once, at the window's size.
+    // "Fit to window": the window's size, once. The screen is created again
+    // only if that size is in another of the app's size buckets (on a small
+    // display it is not).
     press(keycode::R);
     assert!(
         andruna_compositor::sys::uia::invoke(hwnd, "AndrunaFitWindow"),
@@ -1377,14 +1379,14 @@ fn a_requested_orientation_is_letterboxed(
     let fitted = layout_of(supervisor, window);
     assert_ne!(fitted.config, whole.config);
     let at = format!("portrait {}", dp(&fitted));
-    let got = said(seen, &format!("KeepActivity resume {at}"));
-    assert_eq!(
-        got,
-        [
-            format!("KeepActivity create {at}"),
-            format!("KeepActivity resume {at}"),
-        ],
-        "one relaunch"
+    let got = said(seen, &at);
+    let again = [
+        format!("KeepActivity create {at}"),
+        format!("KeepActivity resume {at}"),
+    ];
+    assert!(
+        got == again || got == [format!("KeepActivity changed {at}")],
+        "fitted once: {got:?}"
     );
     seen += got.len();
     win::restore(hwnd);

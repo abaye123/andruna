@@ -4335,7 +4335,9 @@ mod tests {
             io::BufRead::read_line(&mut reader, &mut line).unwrap();
         }
         // No handler, or no task window: "none", so the launch goes on.
-        s.on_line("@andruna activity com.example.app com.example.app 42 1 - - unspecified 36 - -");
+        s.on_line(
+            "@andruna activity com.example.app com.example.app 42 1 - - unspecified 36 - - -",
+        );
         line.clear();
         io::BufRead::read_line(&mut reader, &mut line).unwrap();
         assert_eq!(
@@ -4354,8 +4356,8 @@ mod tests {
             ActivityApplied::NoWindow
         }));
         // The app that owns the window answers with its next configuration.
-        s.on_line("@andruna activity com.example.app com.example.app 42 1 - - landscape 36 - -");
-        s.on_line("@andruna activity com.example.b com.example.b 42 0 - - landscape 30 - -");
+        s.on_line("@andruna activity com.example.app com.example.app 42 1 - - landscape 36 - - -");
+        s.on_line("@andruna activity com.example.b com.example.b 42 0 - - landscape 30 - - -");
         line.clear();
         io::BufRead::read_line(&mut reader, &mut line).unwrap();
         assert_eq!(line, "task-config com.example.b com.example.b 42 none\n");

@@ -133,7 +133,7 @@ impl Default for ChromeText {
             report_tip: "Report a problem with this app".into(),
             fit: "Fit to window".into(),
             fit_tip:
-                "Fit to window. This screen opens again, and what you typed in it may be lost."
+                "Fit to window. This screen may open again, and what you typed in it may be lost."
                     .into(),
             rtl: false,
         }
