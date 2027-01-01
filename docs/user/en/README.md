@@ -6,7 +6,7 @@ Andruna is meant to run Android apps on Windows 11 as ordinary Windows
 programs: each app in its own window and its own process, with no emulator
 and no virtual machine.
 
-> **This is an alpha (version 0.1.0-alpha.7).** You can install Andruna,
+> **This is an alpha (version 0.1.0-alpha.8).** You can install Andruna,
 > install Android apps into it and open them, each in its own window.
 > Many apps work, with sound, web pages inside the app and native code;
 > apps can use your PC's location, Bluetooth and camera after you allow
