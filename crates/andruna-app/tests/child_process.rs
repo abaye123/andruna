@@ -182,6 +182,44 @@ fn native_program_spawns_getprop_and_fails_honestly() {
     assert_eq!(line(&stdout, "none "), "none ECHILD");
 }
 
+/// The comparisons in `tests/shell/subshells.sh`.
+const CASES: usize = 80;
+
+/// Pipelines, subshells, command substitution and background jobs, and the
+/// state they get (ADR 0226, amendment): `tests/shell/subshells.sh`.
+#[test]
+fn the_shell_runs_pipelines_subshells_and_jobs() {
+    let root = art_root();
+    let Some(()) = need(&[root.join("system-bin/sh"), root.join("system-bin/toybox")]) else {
+        return;
+    };
+    let data = fresh("child-shell-data");
+    let dir = data.join("data/local/tmp/shell");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A checkout can have CRLF line ends, which are not the shell's.
+    let script =
+        std::fs::read_to_string(repo().join("crates/andruna-app/tests/shell/subshells.sh"))
+            .unwrap()
+            .replace("\r\n", "\n");
+    std::fs::write(dir.join("subshells.sh"), &script).unwrap();
+    let sh = root.join("system-bin/sh").display().to_string();
+    let (code, stdout) = app(
+        &root,
+        &data,
+        &[
+            "--exec",
+            &sh,
+            "-c",
+            "cd /data/local/tmp/shell && sh ./subshells.sh one; echo \"end $?\"",
+        ],
+    );
+    assert_eq!(code, Some(0));
+    assert!(!stdout.contains("FAIL"), "{stdout}");
+    assert_eq!(line(&stdout, "end "), "end 0");
+    let right: usize = line(&stdout, "ok=")[3..].trim().parse().unwrap();
+    assert_eq!(right, CASES, "{stdout}");
+}
+
 #[test]
 fn runtime_exec_and_process_builder_run_getprop() {
     let root = art_root();
@@ -279,6 +317,7 @@ fn runtime_exec_and_process_builder_run_getprop() {
         "untar [a|b] 0",
         "md5sum [900150983cd24fb0d6963f7d28e17f72  -] 0",
         "kept [there|uid=] 3",
+        "root-shell [Started|uid=|F*D^W@#FGF 0 0|nested words|F*D^W@#FGF 1 0|F*D^W@#FGF 2 4] 3",
         "installed true []",
     ] {
         let name = want.split(' ').next().unwrap();

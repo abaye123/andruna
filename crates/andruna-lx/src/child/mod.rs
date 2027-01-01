@@ -77,6 +77,13 @@ use table::{Child, Found, State, Table};
 /// The children of this process.
 static TABLE: Mutex<Table> = Mutex::new(Table::new());
 
+/// Before this process ends: what it wrote to pipes its children read
+/// reaches them, as it would on Linux. Waits 2 s at most, for a child that
+/// does not read.
+pub fn flush_pipes() {
+    pump::drain(std::time::Duration::from_secs(2));
+}
+
 /// The app's target SDK (0 until the framework sets it).
 static TARGET_SDK: AtomicI32 = AtomicI32::new(0);
 

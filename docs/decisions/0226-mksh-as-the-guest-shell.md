@@ -44,15 +44,54 @@ cost far more and behave less like Android.
   directories (`/system/bin`, `/system/xbin`, `/vendor/bin`, an APEX
   module's `bin` and the like), which are `0755` on Android.
 
+## Amendment, 2027-01-01 (proposed): subshells without fork
+`( ... )`, pipelines, `$(...)` and `&` failed with "can't fork" and ended
+the shell. Apps use them: a root shell library starts with
+`(echo -17 > /proc/$$/oom_adj) &> /dev/null` and then waits without a limit
+for the answer of a shell that is gone (report 226).
+- **A subshell is a new shell that is given the old one's state.** Where
+  mksh forks to run anything but a program, it starts `/system/bin/sh` with
+  `vfork` and `execve` and writes its state and the tree to run into a pipe:
+  variables with their attributes, arrays and the locals of the functions
+  that run, positional parameters, functions, aliases, options, ignored
+  signals, `$$`, `$PPID`, `$!`, `$?`. Traps are reset, as POSIX says;
+  descriptors, the working directory and the umask are inherited. The new
+  shell then does what the forked child would. The state is in the shell's
+  binary form, not text: both are the same file, the first bytes check it,
+  and mksh's printer of commands is for people and loses quoting.
+- **The pipe stays private.** Its number is an argument of the new shell,
+  which closes it before it runs anything; the shell writes after `execve`
+  has succeeded, so a subshell that cannot start is mksh's "can't fork".
+- **A program is started without a subshell in between** when its words and
+  redirections only read (text, patterns, `$name`), so that the shell can
+  expand them itself with the same result. `$!` is then the program's pid.
+- **What the shell would exec in place is executed in place** (ADR 0225,
+  amendment): the program has another pid, but to end the shell ends it.
+  This replaces the last sentence of "External commands" above.
+- **A pipeline in the background has a shell of its own.** What goes through
+  a pipe between two children goes through the process that made it, and
+  that one must not be the shell, which may end first. `$!` is that shell's
+  pid; ending it ends the pipeline's input and output.
+- **Files share their offset with a child** (andruna-lx): on Linux both have
+  one description, so `{ echo 1; (echo 2); echo 3; } > f` writes three
+  lines. lx kept the offset per process, and each wrote over the other; once
+  a child has the file, the offset is the Windows file object's.
+- **A process that ends first hands over what its pipes hold** to its
+  children, for 2 s at most.
+
+A subshell costs a process. With an unoptimized andruna-app on the
+development PC (mean of 10): `/system/bin/true` 139 ms, `sh -c :` 154 ms,
+`$(echo a)` 157 ms, `echo a | cat` 194 ms, `sh -c 'echo a | cat'` 353 ms.
+
 ## Consequences
 - `sh -c` with built-ins and external commands in sequence, `if`, `&&`
   and the like works, as does running a `#!/system/bin/sh` script; the
   external commands are those in `/system/bin` (`getprop`, and since
   [ADR 0276](0276-toybox-the-commands-of-system-bin.md) toybox's) and the
   app's own allowed programs.
-- Subshells (`( ... )`), pipelines, command substitution (`$(...)`) and
-  background jobs (`&`) need `fork` and fail with mksh's "can't fork"
-  message. Recorded in `docs/plan/quality-debt.md`.
+- Subshells, pipelines, command substitution and background jobs work
+  since the amendment of 2027-01-01; what differs from a forked subshell is
+  in `docs/plan/quality-debt.md`.
 - An `exec` in the shell leaves the shell process running as the
   program's parent: the program has another pid than the shell had.
 - toybox (`ls`, `cat`, `ps` and the rest of Android's commands) is not

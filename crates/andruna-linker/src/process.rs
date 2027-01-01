@@ -107,6 +107,7 @@ pub fn set_exit_hook(f: fn(i32)) {
 /// can wait for a lock one of them held.
 pub fn exit_process(code: i32) -> ! {
     use std::io::Write as _;
+    andruna_lx::child::flush_pipes();
     // Shared file mappings that are copies go back to their files.
     andruna_lx::mem::sync_all();
     if crate::debug::tracing() {
