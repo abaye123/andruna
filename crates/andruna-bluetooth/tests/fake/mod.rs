@@ -348,7 +348,7 @@ impl Classic for Radio {
                 });
                 Ok(here)
             }
-            Some(None) => Err(Fail::Unreachable),
+            Some(None) => Err(Fail::Unreachable(0)),
             // Out of range: it does not answer.
             None => {
                 while wanted() {

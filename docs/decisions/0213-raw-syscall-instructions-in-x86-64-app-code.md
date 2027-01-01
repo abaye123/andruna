@@ -190,10 +190,27 @@ goroutines.
   loaded ([ADR 0143](0143-commit-on-first-touch.md), amendment of the same
   day), since a first touch is an exception too.
 
+### Amendment, 2026-12-29: entropy window for small unpacker stubs
+In `com.anker.charging`, `libijm-emulator.so` ends its executable segment
+with a 775-byte unpacker stub (`DT_INIT` at `0x1f9a0` to `0x1fca7`, entropy
+6.33) on the same 4 KiB page as the end of the compressed payload. Because
+the load-time scan measured the page-aligned 4 KiB page (`0x1f000..0x1fca7`,
+entropy 7.52), all five `syscall` instructions of the unpacker were left in
+encrypted-looking code, and the app crashed on its first `mmap` (`0xc0000005`
+returned from NT).
+
+- **Measure 1 KiB around the site, not its 4 KiB page.** A site is left as
+  high-entropy only when up to 1 KiB centered on it, up to 1 KiB starting at
+  it (when at least 512 bytes follow), and up to 1 KiB ending after it (when
+  at least 512 bytes precede) all exceed 7.2 bits per byte. A pair buried in
+  compressed or encrypted bytes stays above 7.2 on every window; a short
+  unpacker stub beside compressed data stays below it.
+
 ## Verification
 `andruna-linker`'s `rawsys` tests: the scan on hand-made code (pairs inside
 an instruction, past a jump, in a function that does not decode, among
-random bytes), and code with raw `syscall` instructions in lx memory,
+random bytes, in a short unpacker stub sharing a 4 KiB page with random
+bytes, and right before random bytes), and code with raw `syscall` instructions in lx memory,
 trapped by the loader's path: `getpid`, the anonymous `mmap` of the report
 (an address, written to), `munmap`, a pipe written and read, `openat` of a
 missing file (`-ENOENT`), a futex wait on a changed value (`-EAGAIN`) and a

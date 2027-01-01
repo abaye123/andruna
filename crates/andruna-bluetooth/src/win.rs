@@ -62,7 +62,7 @@ fn fail(e: WSA_ERROR) -> Fail {
         WSAEACCES => Fail::Security,
         WSAEADDRINUSE | WSAEMFILE | WSAENOBUFS => Fail::Busy,
         WSAETIMEDOUT | WSAENETUNREACH | WSAEHOSTDOWN | WSAEHOSTUNREACH | WSAECONNREFUSED
-        | WSAECONNRESET | WSASERVICE_NOT_FOUND | WSAEADDRNOTAVAIL => Fail::Unreachable,
+        | WSAECONNRESET | WSASERVICE_NOT_FOUND | WSAEADDRNOTAVAIL => Fail::Unreachable(e.0),
         e => Fail::Other(e.0),
     }
 }
@@ -608,16 +608,17 @@ impl Classic for Windows {
                 match s.wait(true) {
                     Some(true) => break,
                     Some(false) => {
-                        return Err(match fail(s.error()) {
+                        let e = s.error();
+                        return Err(match fail(e) {
                             // Windows says so of other failures too.
                             Fail::Off if matches!(self.adapter(), Ok(Some(a)) if a.on) => {
-                                Fail::Unreachable
+                                Fail::Unreachable(e.0)
                             }
                             f => f,
                         });
                     }
                     None if !wanted() => return Err(Fail::Cancelled),
-                    None if Instant::now() >= end => return Err(Fail::Unreachable),
+                    None if Instant::now() >= end => return Err(Fail::Unreachable(0)),
                     None => {}
                 }
             }

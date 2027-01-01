@@ -1,0 +1,1209 @@
+Run what a shell forks for with vfork and execve on Andruna.
+
+Andruna has vfork and execve but no fork (ADR 0225), so exchild() cannot
+copy the shell. Under ANDRUNA it starts its children in one of two ways
+(ADR 0226).
+
+- A program (a TEXEC node, its words expanded and its path found) is
+  started with vfork and execve. A simple command in a pipeline, in the
+  background or in a command substitution is made one in the shell itself
+  when nobody can see a difference (andruna_direct), so $! is the program's
+  and there is one process less.
+- Everything else gets a new shell, which is given this one's state and the
+  tree to run through a pipe: variables with their attributes and arrays,
+  the locals and positional parameters of the functions that run, functions,
+  aliases, options, ignored signals, $$, $! and $?. Both are the same
+  program, so the state is in the shell's own binary form.
+
+The vfork child shares the shell's memory until execve and changes nothing
+there. A pipeline in the background is a job of its own shell, because what
+goes through a pipe between two children goes through the process that made
+it. A command the shell would exec in place is executed in place.
+diff --git a/src/exec.c b/src/exec.c
+index 447d441..3e510f5 100644
+--- a/src/exec.c
++++ b/src/exec.c
+@@ -278,6 +278,19 @@ execute(struct op * volatile t,
+ 		 * forks again for async... parent should optimise
+ 		 * this to "foo &"...
+ 		 */
++#if defined(ANDRUNA)
++		/*
++		 * What goes through a pipe between two children goes through
++		 * the process that made it (ADR 0225). That one is the job
++		 * itself, so that the pipeline outlives this shell.
++		 */
++		if (t->left->type == TPIPE) {
++			rv = exchild(t->left,
++			    ((flags & ~XEXEC) | XBGND) & ~(XPCLOSE | XTIME),
++			    xerrok, -1);
++			break;
++		}
++#endif
+ 		rv = execute(t->left, (flags&~XEXEC)|XBGND|XFORK, xerrok);
+ 		break;
+ 
+@@ -865,6 +878,160 @@ comexec(struct op *t, struct tbl * volatile tp, const char **ap,
+ 	return (rv);
+ }
+ 
++#if defined(ANDRUNA)
++/*
++ * Can the word be expanded in this shell in place of a subshell: does it do
++ * nothing but read? Text, patterns and $name or ${name} do; a substitution
++ * that runs, calculates or assigns something does not, nor does a reference
++ * (its target can be an array element with an expression for its index).
++ */
++static bool
++andruna_plain(const char *wp)
++{
++	struct tbl *vp;
++	const char *cp;
++	char *name;
++
++	while (/* CONSTCOND */ 1)
++		switch (*wp++) {
++		case EOS:
++			return (true);
++		case CHAR:
++		case QCHAR:
++		case OPAT:
++			++wp;
++			break;
++		case OQUOTE:
++		case CQUOTE:
++		case SPAT:
++		case CPAT:
++			break;
++		case OSUBST:
++			cp = ++wp;
++			wp = strnul(cp) + 1;
++			if (*wp++ != CSUBST)
++				return (false);
++			++wp;
++			if (ctype(*cp, C_ALPHX)) {
++				if (*skip_varname(cp, false))
++					return (false);
++				strdupx(name, cp, ATEMP);
++				varsearch(e->loc, &vp, name, hash(name));
++				afree(name, ATEMP);
++				if (vp && (vp->flag & (ARRAY | ASSOC)) == ASSOC)
++					return (false);
++			} else if (ctype(*cp, C_DIGIT)) {
++				while (ctype(*cp, C_DIGIT))
++					++cp;
++				if (*cp)
++					return (false);
++			} else if (cp[1] || !vstrchr("$?#@*-", *cp))
++				return (false);
++			break;
++		default:
++			return (false);
++		}
++}
++
++/*
++ * A simple command that exchild() is to run in a child: when it is a
++ * program, and its words and redirections can be expanded here without
++ * anybody seeing a difference, start the program itself and no subshell in
++ * between. That is one process less, and $! is the program's. Returns false
++ * if it takes a subshell; nothing has happened then.
++ */
++bool
++andruna_direct(struct op *t, int flags, volatile int *xerrok, int close_fd,
++    int *rvp)
++{
++	static struct op texec;
++	struct ioword **iowp;
++	const char **ap, *cp;
++	struct tbl *tp;
++	struct stat sb;
++	int old_lineno = current_lineno;
++
++	if (!t->args || !t->args[0] || (t->vars && t->vars[0]) ||
++	    (flags & XCOPROC) || Flag(FXTRACE) || Flag(FRESTRICTED) ||
++	    Flag(FNOUNSET))
++		return (false);
++	for (ap = t->args; *ap; ++ap)
++		if (!andruna_plain(*ap))
++			return (false);
++	if (t->ioact)
++		for (iowp = t->ioact; *iowp; ++iowp) {
++			cp = (*iowp)->ioname;
++			switch ((*iowp)->ioflag & IOTYPE) {
++			case IOHERE:
++				return (false);
++			case IODUP:
++				/* a digit or a minus; not the coprocess */
++				if (cp[0] != CHAR || cp[2] != EOS ||
++				    !(ctype(cp[1], C_DIGIT) || cp[1] == '-'))
++					return (false);
++				break;
++			default:
++				if (!andruna_plain(cp))
++					return (false);
++			}
++			/*
++			 * exchild() closes the pipe's end here before it
++			 * waits, which it can't if it is saved for later
++			 */
++			if ((flags & XPIPEI) && (*iowp)->unit == 0)
++				return (false);
++		}
++
++	newenv(E_EXEC);
++	current_lineno = t->lineno;
++	ap = (const char **)eval(t->args,
++	    t->u.evalflags | DOBLANK | DOGLOB | DOTILDE);
++	if (!ap[0] || findcom(ap[0], FC_BI | FC_FUNC) ||
++	    !(tp = findcom(ap[0], FC_BI | FC_FUNC | FC_PATH)) ||
++	    (tp->type != CEXEC && tp->type != CTALIAS) || !(tp->flag & ISSET))
++		goto subshell;
++	if (t->ioact)
++		for (iowp = t->ioact; *iowp; ++iowp)
++			/* to open a FIFO waits for its other side */
++			if (((*iowp)->ioflag & IOTYPE) != IODUP &&
++			    stat(evalonestr((*iowp)->ioname, DOTILDE |
++			    (Flag(FTALKING_I) ? DOGLOB : 0)), &sb) == 0 &&
++			    !S_ISREG(sb.st_mode) && !S_ISCHR(sb.st_mode) &&
++			    !S_ISDIR(sb.st_mode))
++				goto subshell;
++
++	texec.type = TEXEC;
++	/* for vistree/dumptree */
++	texec.left = t;
++	texec.str = tp->val.s;
++	texec.args = ap;
++	if (t->ioact) {
++		e->savefd = alloc2(NUFILE, sizeof(short), ATEMP);
++		memset(e->savefd, 0, NUFILE * sizeof(short));
++		for (iowp = t->ioact; *iowp; ++iowp)
++			if (iosetup(*iowp, tp) < 0) {
++				/* said so; the child only ends with 1 */
++				texec.str = NULL;
++				break;
++			}
++	}
++	newblock();
++	if (texec.str)
++		/* setstr() can't fail here */
++		setstr(typeset("_", LOCAL | EXPORT, 0, INTEGER, 0),
++		    texec.str, KSH_RETURN_ERROR);
++	*rvp = exchild(&texec, flags, xerrok, close_fd);
++	current_lineno = old_lineno;
++	quitenv(NULL);
++	return (true);
++
++ subshell:
++	current_lineno = old_lineno;
++	quitenv(NULL);
++	return (false);
++}
++#endif
++
+ static void
+ scriptexec(struct op *tp, const char **ap)
+ {
+diff --git a/src/jobs.c b/src/jobs.c
+index 8663264..f955ddd 100644
+--- a/src/jobs.c
++++ b/src/jobs.c
+@@ -430,6 +430,852 @@ ksh_nice(int ness)
+ }
+ #endif
+ 
++#if defined(ANDRUNA)
++/*
++ * Andruna has vfork and execve but no fork. What the shell runs in a child
++ * is started in one of two ways:
++ *
++ * - a program (TEXEC: its words expanded, its path found) with vfork and
++ *   execve (andruna_spawn);
++ * - anything else, which takes a copy of this shell, as a new shell that is
++ *   given this one's state and the tree to run through a pipe
++ *   (andruna_subshell). It is the same program, so the state is written in
++ *   the shell's own binary form, trees and words included.
++ *
++ * A vfork child shares the shell's memory until execve. It changes nothing
++ * there; the descriptors, signal actions and process group it changes are
++ * its own.
++ */
++
++/* in the vfork child: what a forked child does to itself */
++static void
++andruna_child(struct op *t, int flags, pid_t pgrp, const sigset_t *omask)
++{
++	struct ioword **iowp;
++	struct sigaction sa;
++	bool hasinput = false;
++	int i;
++
++	memset(&sa, 0, sizeof(sa));
++	sigemptyset(&sa.sa_mask);
++	if (t->type == TEXEC) {
++		/* restoresigs() */
++		for (i = 1; i < ksh_NSIG; i++) {
++			if (sigtraps[i].flags & TF_EXEC_IGN)
++				sa.sa_handler = SIG_IGN;
++			else if ((sigtraps[i].flags & TF_EXEC_DFL) &&
++			    sigtraps[i].cursig == SIG_IGN)
++				sa.sa_handler = SIG_DFL;
++			else
++				continue;
++			sigaction(i, &sa, NULL);
++		}
++		/* in place already; a background job's, too */
++		if (t->left->ioact != NULL)
++			for (iowp = t->left->ioact; *iowp != NULL; iowp++)
++				if ((*iowp)->unit == 0)
++					hasinput = true;
++	}
++#ifndef MKSH_UNEMPLOYED
++	if (Flag(FMONITOR) && !(flags & XXCOM)) {
++		sa.sa_handler = SIG_DFL;
++		for (i = NELEM(tt_sigs); --i >= 0; )
++			sigaction(tt_sigs[i], &sa, NULL);
++		setpgid(0, pgrp);
++	} else
++#endif
++	  if (flags & XBGND) {
++		sa.sa_handler = SIG_IGN;
++		sigaction(SIGINT, &sa, NULL);
++		sigaction(SIGQUIT, &sa, NULL);
++		if (!(flags & (XPIPEI | XCOPROC)) && !hasinput &&
++		    (i = open("/dev/null", O_RDONLY)) > 0) {
++			dup2(i, 0);
++			close(i);
++		}
++	}
++	if (omask != NULL)
++		sigprocmask(SIG_SETMASK, omask, NULL);
++}
++
++/*
++ * The environment of a program. makenv() is for the process that becomes
++ * the program: it takes the export flag off variables and makes strings of
++ * integers, which would stay that way here.
++ */
++static char **
++andruna_environ(void)
++{
++	struct block *l, *l2;
++	struct tbl *vp, *vp2;
++	struct tstate ts;
++	XPtrV denv;
++	char *cp;
++	size_t n, len;
++
++	XPinit(denv, 64);
++	for (l = e->loc; l != NULL; l = l->next) {
++		for (ktwalk(&ts, &l->vars); (vp = ktnext(&ts)) != NULL; ) {
++			if ((vp->flag & (ISSET|EXPORT)) != (ISSET|EXPORT))
++				continue;
++			/* one of an inner block hides it */
++			for (l2 = e->loc; l2 != l; l2 = l2->next)
++				if ((vp2 = ktsearch(&l2->vars, vp->name,
++				    vp->ua.hval)) != NULL &&
++				    (vp2->flag & (ISSET|EXPORT)) ==
++				    (ISSET|EXPORT))
++					break;
++			if (l2 != l)
++				continue;
++			if (vp->flag & INTEGER) {
++				cp = str_val(vp);
++				len = strlen(vp->name);
++				n = strlen(cp) + 1;
++				cp = memcpy(alloc(len + 1 + n, ATEMP) +
++				    len + 1, cp, n);
++				cp -= len + 1;
++				memcpy(cp, vp->name, len);
++				cp[len] = '=';
++			} else
++				cp = vp->val.s;
++			XPput(denv, cp);
++		}
++		if (l->flags & BF_STOPENV)
++			break;
++	}
++	XPput(denv, NULL);
++	return ((char **)XPclose(denv));
++}
++
++/*
++ * Starts a program. A file in no executable format is run with the shell,
++ * as scriptexec() does. Returns the child's pid, or -1 with errno set.
++ */
++static pid_t
++andruna_spawn(struct op *t, int flags, pid_t pgrp, const sigset_t *omask)
++{
++	char **envp;
++	struct ioword **iowp;
++	union mksh_ccphack cargs;
++	pid_t pid;
++	size_t n;
++	int eno, len;
++	char msg[512];
++
++	envp = andruna_environ();
++	if ((pid = vfork()) != 0)
++		return (pid);
++	if (t->str == NULL)
++		/* its redirections failed: andruna_direct() */
++		_exit(1);
++	andruna_child(t, flags, pgrp, omask);
++	if (!Flag(FPOSIX) && !Flag(FSH) && t->left->ioact != NULL)
++		for (iowp = t->left->ioact; *iowp != NULL; iowp++)
++			if ((*iowp)->ioflag & IODUPSELF)
++				fcntl((*iowp)->unit, F_SETFD, 0);
++	cargs.ro = t->args;
++	execve(t->str, cargs.rw, envp);
++	eno = errno;
++	if (eno == ENOEXEC) {
++		for (n = 0; t->args[n] != NULL; n++)
++			;
++		{
++			const char *a[n + 2];
++
++			a[0] = MKSH_DEFAULT_EXECSHELL;
++			a[1] = t->str;
++			/* the arguments after the first, and the NULL */
++			memcpy(a + 2, t->args + 1, n * sizeof(a[0]));
++			cargs.ro = a;
++			execve(MKSH_DEFAULT_EXECSHELL, cargs.rw, envp);
++			eno = errno;
++		}
++	}
++	len = snprintf(msg, sizeof(msg), "%s: %s: %s\n", kshname, t->str,
++	    cstrerror(eno));
++	if (len > 0)
++		write(2, msg, (size_t)len < sizeof(msg) ? (size_t)len :
++		    sizeof(msg) - 1);
++	_exit(126);
++}
++
++/*
++ * The state of a shell as bytes. Both sides are the same program; the first
++ * bytes say so.
++ */
++struct andruna_state {
++	char *buf;
++	size_t len;		/* written, or read so far */
++	size_t size;
++};
++
++static const uint32_t andruna_magic[] = {
++	0x4B534831, MKSH_BUILD_R, FNFLAGS, ksh_NSIG, sizeof(struct tbl),
++	sizeof(struct op), sizeof(Getopt)
++};
++
++/* the numbers of a shell's state */
++struct andruna_numbers {
++	pid_t pid, ppid, pgrp, async;
++	int exstat, subst_exstat, trap_exstat;
++	int lineno, sourceline, sourceerr;
++	int xtracefd, coprocfd;
++	mksh_ari_t cols, lins;
++	unsigned int tmout;
++	unsigned int userfds;	/* BIT(n): n is close-on-exec */
++	int flags;		/* for execute() */
++	uint8_t envflags;
++	bool hassource;
++};
++
++static void
++as_put(struct andruna_state *as, const void *p, size_t n)
++{
++	if (as->size - as->len < n) {
++		as->size = (as->size + n) * 2;
++		as->buf = aresize(as->buf, as->size, ATEMP);
++	}
++	memcpy(as->buf + as->len, p, n);
++	as->len += n;
++}
++
++static void
++as_putint(struct andruna_state *as, int i)
++{
++	as_put(as, &i, sizeof(i));
++}
++
++/* n bytes, or a NULL */
++static void
++as_putmem(struct andruna_state *as, const char *s, size_t n)
++{
++	as_putint(as, s ? (int)n : -1);
++	if (s)
++		as_put(as, s, n);
++}
++
++static void
++as_putstr(struct andruna_state *as, const char *s)
++{
++	as_putmem(as, s, s ? strlen(s) + 1 : 0);
++}
++
++static void
++as_putword(struct andruna_state *as, const char *wp)
++{
++	as_putmem(as, wp, wp ? (size_t)(wdscan(wp, EOS) - wp) : 0);
++}
++
++static void
++as_putwords(struct andruna_state *as, const char **w)
++{
++	int n = 0;
++
++	if (w)
++		while (w[n])
++			n++;
++	as_putint(as, w ? n : -1);
++	while (n-- > 0)
++		as_putword(as, *w++);
++}
++
++static void
++as_puttree(struct andruna_state *as, struct op *t)
++{
++	struct ioword **iowp, *iop;
++	union mksh_ccphack vars;
++	int n;
++
++	for (; t != NULL; t = t->right) {
++		as_putint(as, t->type);
++		as_putint(as, t->u.evalflags);
++		as_putint(as, t->lineno);
++		switch (t->type) {
++		case TCASE:
++			as_putword(as, t->str);
++			break;
++		case TCOM:
++			/* set by timex() for the time it runs only */
++			as_putstr(as, NULL);
++			break;
++		default:
++			as_putstr(as, t->str);
++		}
++		vars.rw = t->vars;
++		as_putwords(as, vars.ro);
++		as_putwords(as, t->args);
++		n = 0;
++		if ((iowp = t->ioact))
++			while (iowp[n])
++				n++;
++		as_putint(as, iowp ? n : -1);
++		while (n-- > 0) {
++			iop = *iowp++;
++			as_putint(as, iop->ioflag);
++			as_putint(as, iop->unit);
++			as_putword(as, iop->ioname);
++			as_putword(as, iop->delim);
++			as_putstr(as, iop->heredoc);
++		}
++		as_puttree(as, t->left);
++	}
++	as_putint(as, -1);
++}
++
++static void
++as_putvalue(struct andruna_state *as, struct tbl *vp)
++{
++	as_putint(as, (int)vp->flag);
++	as_putint(as, vp->type);
++	as_putint(as, vp->u2.field);
++	if (vp->flag & INTEGER)
++		as_put(as, &vp->val.i, sizeof(vp->val.i));
++	else
++		/* name=value if exported */
++		as_putstr(as, (vp->flag & (ALLOC|ISSET)) ? vp->val.s : NULL);
++}
++
++/* variables, or aliases and the like */
++static void
++as_puttable(struct andruna_state *as, struct table *tp)
++{
++	struct tstate ts;
++	struct tbl *vp, *ap;
++
++	for (ktwalk(&ts, tp); (vp = ktnext(&ts)) != NULL; ) {
++		as_putstr(as, vp->name);
++		as_putvalue(as, vp);
++		if (vp->flag & ARRAY)
++			for (ap = vp->u.array; ap; ap = ap->u.array) {
++				as_putint(as, 1);
++				as_put(as, &ap->ua.index,
++				    sizeof(ap->ua.index));
++				as_putvalue(as, ap);
++			}
++		as_putint(as, 0);
++	}
++	as_putstr(as, NULL);
++}
++
++static void
++as_putfuncs(struct andruna_state *as, struct table *tp)
++{
++	struct tstate ts;
++	struct tbl *fp;
++
++	for (ktwalk(&ts, tp); (fp = ktnext(&ts)) != NULL; ) {
++		as_putstr(as, fp->name);
++		as_putint(as, (int)(fp->flag & ~FINUSE));
++		as_puttree(as, (fp->flag & ISSET) ? fp->val.t : NULL);
++	}
++	as_putstr(as, NULL);
++}
++
++/* the blocks of the functions and commands that run, the outermost first */
++static void
++as_putblocks(struct andruna_state *as, struct block *l)
++{
++	int i;
++
++	if (l->next)
++		as_putblocks(as, l->next);
++	as_putint(as, l->flags);
++	as_put(as, &l->getopts_state, sizeof(l->getopts_state));
++	if (l->next && l->argv == l->next->argv && l->argc == l->next->argc)
++		as_putint(as, -1);
++	else {
++		as_putint(as, l->argc);
++		for (i = 0; i <= l->argc; i++)
++			as_putstr(as, l->argv[i]);
++	}
++	as_puttable(as, &l->vars);
++	as_putfuncs(as, &l->funs);
++	as_putint(as, l != e->loc);
++}
++
++static void
++as_putstate(struct andruna_state *as, struct op *t, int flags,
++    unsigned int userfds, int xtracefd, int coprocfd)
++{
++	struct andruna_numbers an;
++	struct andruna_varstate vs;
++	int i;
++
++	as_put(as, andruna_magic, sizeof(andruna_magic));
++	memset(&an, 0, sizeof(an));
++	an.pid = kshpid;
++	an.ppid = kshppid;
++	an.pgrp = kshpgrp;
++	an.async = async_pid;
++	an.exstat = exstat;
++	an.subst_exstat = subst_exstat;
++	an.trap_exstat = trap_exstat;
++	an.lineno = current_lineno;
++	an.xtracefd = xtracefd;
++	an.coprocfd = coprocfd;
++	an.cols = x_cols;
++	an.lins = x_lins;
++	an.tmout = ksh_tmout;
++	an.userfds = userfds;
++	an.flags = flags & XERROK;
++	an.envflags = e->flags & EF_IN_EVAL;
++	if (source) {
++		an.hassource = true;
++		an.sourceline = source->line;
++		an.sourceerr = source->errline;
++	}
++	as_put(as, &an, sizeof(an));
++	as_putstr(as, source ? source->file : NULL);
++	as_putstr(as, kshname);
++	as_putstr(as, current_wd);
++	as_putstr(as, path);
++	as_putstr(as, tmpdir);
++	as_put(as, &user_opt, sizeof(user_opt));
++	as_put(as, shell_flags, FNFLAGS);
++	as_put(as, baseline_flags, FNFLAGS);
++	memset(&vs, 0, sizeof(vs));
++	andruna_getvarstate(&vs);
++	as_put(as, &vs, sizeof(vs));
++	/* traps are reset in a subshell, ignored signals stay ignored */
++	for (i = 0; i <= ksh_NSIG; i++)
++		as_putint(as, (sigtraps[i].trap && !sigtraps[i].trap[0]) ?
++		    sigtraps[i].flags : 0);
++	as_puttable(as, &aliases);
++	as_puttable(as, &taliases);
++#ifndef MKSH_NOPWNAM
++	as_puttable(as, &homedirs);
++#endif
++	as_putblocks(as, e->loc);
++	as_puttree(as, t);
++}
++
++/* a pipe in the shell's descriptors; like openpipe(), but returns */
++static bool
++andruna_pipe(int *pv)
++{
++	int lpv[2], i, eno;
++
++	if (pipe(lpv) < 0)
++		return (false);
++	for (i = 0; i < 2; i++)
++		pv[i] = fcntl(lpv[i], F_DUPFD_CLOEXEC, FDBASE);
++	eno = errno;
++	close(lpv[0]);
++	close(lpv[1]);
++	if (pv[0] >= 0 && pv[1] >= 0)
++		return (true);
++	if (pv[0] >= 0)
++		close(pv[0]);
++	if (pv[1] >= 0)
++		close(pv[1]);
++	errno = eno;
++	return (false);
++}
++
++/*
++ * Starts a shell that runs t as a forked child would. Returns its pid, or
++ * -1 with errno set if it can't be started.
++ */
++static pid_t
++andruna_subshell(struct op *t, int flags, pid_t pgrp, const sigset_t *omask)
++{
++	struct andruna_state as;
++	struct sigaction ign, old;
++	const char *argv[4];
++	union mksh_ccphack cargs;
++	char **envp, num[16];
++	unsigned int userfds = 0;
++	int i, pv[2], xtracefd, coprocfd;
++	volatile int eno = 0;
++	size_t off;
++	ssize_t n;
++	pid_t pid;
++
++	xtracefd = shl_xtrace->fd == 2 ? -1 : shl_xtrace->fd;
++	/*
++	 * The coprocess's output is read by one process only: what one gets
++	 * from a pipe, the system may read ahead for it (ADR 0226).
++	 */
++	coprocfd = (flags & XCOPROC) ? -1 : coproc.write;
++	for (i = 0; i < FDBASE; i++)
++		if ((n = fcntl(i, F_GETFD, 0)) != -1 && (n & FD_CLOEXEC))
++			userfds |= BIT(i);
++
++	as.len = 0;
++	as.size = 8192;
++	as.buf = alloc(as.size, ATEMP);
++	as_putstate(&as, t, flags, userfds, xtracefd, coprocfd);
++	envp = andruna_environ();
++	if (!andruna_pipe(pv))
++		return (-1);
++	shf_snprintf(num, sizeof(num), Tf_d, pv[0]);
++	argv[0] = andruna_argv0;
++	argv[1] = ANDRUNA_SUBSHELL;
++	argv[2] = num;
++	argv[3] = NULL;
++	cargs.ro = argv;
++
++	if ((pid = vfork()) == 0) {
++		andruna_child(t, flags, pgrp, omask);
++		for (i = 0; i < FDBASE; i++)
++			if (userfds & BIT(i))
++				fcntl(i, F_SETFD, 0);
++		if (xtracefd >= 0)
++			fcntl(xtracefd, F_SETFD, 0);
++		if (coprocfd >= 0)
++			fcntl(coprocfd, F_SETFD, 0);
++		fcntl(pv[0], F_SETFD, 0);
++		execve(MKSH_DEFAULT_EXECSHELL, cargs.rw, envp);
++		eno = errno;
++		_exit(127);
++	}
++	close(pv[0]);
++	if (pid > 0 && eno) {
++		/* no subshell, but a child to be forgotten */
++		waitpid(pid, NULL, 0);
++		errno = eno;
++		pid = -1;
++	}
++	if (pid > 0) {
++		/* if it ended, its status says so */
++		memset(&ign, 0, sizeof(ign));
++		sigemptyset(&ign.sa_mask);
++		ign.sa_handler = SIG_IGN;
++		sigaction(SIGPIPE, &ign, &old);
++		for (off = 0; off < as.len; off += n)
++			if ((n = write(pv[1], as.buf + off,
++			    as.len - off)) < 0) {
++				if (errno != EINTR)
++					break;
++				n = 0;
++			}
++		sigaction(SIGPIPE, &old, NULL);
++	}
++	eno = errno;
++	close(pv[1]);
++	afree(as.buf, ATEMP);
++	errno = eno;
++	return (pid);
++}
++
++/* --- the other side: a new shell that becomes the subshell --- */
++
++static struct andruna_state ours;
++
++static void
++as_bad(void)
++{
++	static const char msg[] = "sh: bad state of a subshell\n";
++
++	write(2, msg, sizeof(msg) - 1);
++	_exit(125);
++}
++
++static const void *
++as_get(size_t n)
++{
++	const char *p = ours.buf + ours.len;
++
++	if (ours.size - ours.len < n)
++		as_bad();
++	ours.len += n;
++	return (p);
++}
++
++static void
++as_getmem(void *p, size_t n)
++{
++	memcpy(p, as_get(n), n);
++}
++
++static int
++as_getint(void)
++{
++	int i;
++
++	as_getmem(&i, sizeof(i));
++	return (i);
++}
++
++/* a string or a word */
++static char *
++as_getstr(Area *ap)
++{
++	int n = as_getint();
++	char *s;
++
++	if (n < 0)
++		return (NULL);
++	s = alloc(n ? n : 1, ap);
++	as_getmem(s, n);
++	return (s);
++}
++
++static char **
++as_getwords(Area *ap)
++{
++	int i, n = as_getint();
++	char **w;
++
++	if (n < 0)
++		return (NULL);
++	/* like eval(), leave room for what scriptexec() puts in front */
++	w = alloc2((size_t)n + 1, sizeof(char *), ap);
++	for (i = 0; i < n; i++)
++		w[i] = as_getstr(ap);
++	w[n] = NULL;
++	return (w);
++}
++
++static struct op *
++as_gettree(Area *ap)
++{
++	struct op *first = NULL, **tp = &first, *t;
++	struct ioword *iop;
++	union mksh_ccphack args;
++	int i, n, type;
++
++	while ((type = as_getint()) >= 0) {
++		t = alloc(sizeof(struct op), ap);
++		memset(t, 0, sizeof(struct op));
++		*tp = t;
++		tp = &t->right;
++		t->type = type;
++		t->u.evalflags = as_getint();
++		t->lineno = as_getint();
++		t->str = as_getstr(ap);
++		t->vars = as_getwords(ap);
++		args.rw = as_getwords(ap);
++		t->args = args.ro;
++		if ((n = as_getint()) >= 0) {
++			t->ioact = alloc2((size_t)n + 1,
++			    sizeof(struct ioword *), ap);
++			for (i = 0; i < n; i++) {
++				iop = alloc(sizeof(struct ioword), ap);
++				iop->ioflag = as_getint();
++				iop->unit = as_getint();
++				iop->ioname = as_getstr(ap);
++				iop->delim = as_getstr(ap);
++				iop->heredoc = as_getstr(ap);
++				t->ioact[i] = iop;
++			}
++			t->ioact[n] = NULL;
++		}
++		t->left = as_gettree(ap);
++	}
++	return (first);
++}
++
++static void
++as_getvalue(struct tbl *vp)
++{
++	vp->flag = (uint32_t)as_getint();
++	vp->type = as_getint();
++	vp->u2.field = as_getint();
++	if (vp->flag & INTEGER)
++		as_getmem(&vp->val.i, sizeof(vp->val.i));
++	else if ((vp->val.s = as_getstr(vp->areap)))
++		vp->flag |= ALLOC;
++	else
++		vp->flag &= ~(ALLOC|ISSET);
++}
++
++static void
++as_gettable(struct table *tp)
++{
++	struct tbl *vp, *last, *ap;
++	char *name;
++	size_t len;
++
++	while ((name = as_getstr(ATEMP))) {
++		last = vp = ktenter(tp, name, hash(name));
++		as_getvalue(vp);
++		len = strlen(name) + 1;
++		while (as_getint()) {
++			ap = alloc(offsetof(struct tbl, name[0]) + len,
++			    tp->areap);
++			memset(ap, 0, offsetof(struct tbl, name[0]));
++			memcpy(ap->name, name, len);
++			ap->areap = tp->areap;
++			as_getmem(&ap->ua.index, sizeof(ap->ua.index));
++			as_getvalue(ap);
++			last->u.array = ap;
++			last = ap;
++		}
++		afree(name, ATEMP);
++	}
++}
++
++static void
++as_getfuncs(struct table *tp)
++{
++	struct tbl *fp;
++	char *name;
++
++	while ((name = as_getstr(ATEMP))) {
++		fp = ktenter(tp, name, hash(name));
++		fp->flag = (uint32_t)as_getint();
++		fp->type = CFUNC;
++		fp->val.t = as_gettree(tp->areap);
++		afree(name, ATEMP);
++	}
++}
++
++/* called first: takes the state from the pipe, so that the parent goes on */
++void
++andruna_subshell_read(const char *num)
++{
++	ssize_t n;
++	int fd = atoi(num);
++
++	ours.size = 65536;
++	if (!(ours.buf = malloc(ours.size)))
++		as_bad();
++	while ((n = read(fd, ours.buf + ours.len,
++	    ours.size - ours.len)) != 0) {
++		if (n < 0) {
++			if (errno == EINTR)
++				continue;
++			as_bad();
++		}
++		ours.len += n;
++		if (ours.len == ours.size &&
++		    !(ours.buf = realloc(ours.buf, ours.size *= 2)))
++			as_bad();
++	}
++	close(fd);
++	ours.size = ours.len;
++	ours.len = 0;
++	if (memcmp(as_get(sizeof(andruna_magic)), andruna_magic,
++	    sizeof(andruna_magic)))
++		as_bad();
++}
++
++/* then, in an initialised shell: becomes the subshell, and runs its tree */
++void
++andruna_subshell_run(void)
++{
++	struct andruna_numbers an;
++	struct andruna_varstate vs;
++	struct block *l;
++	struct tbl *vp;
++	struct op *t;
++	char *cp;
++	int i, n;
++	bool more;
++
++	as_getmem(&an, sizeof(an));
++	kshpid = an.pid;
++	kshppid = an.ppid;
++	kshpgrp = an.pgrp;
++	async_pid = an.async;
++	exstat = an.exstat;
++	subst_exstat = an.subst_exstat;
++	trap_exstat = an.trap_exstat;
++	current_lineno = an.lineno;
++	x_cols = an.cols;
++	x_lins = an.lins;
++	got_winch = 0;
++	ksh_tmout = an.tmout;
++	cp = as_getstr(APERM);
++	if (an.hassource) {
++		/* where errors are said to be */
++		source = pushs(SSTRING, APERM);
++		source->file = cp;
++		source->line = an.sourceline;
++		source->errline = an.sourceerr;
++	}
++	kshname = as_getstr(APERM);
++	afree(current_wd, APERM);
++	current_wd = as_getstr(APERM);
++	afree(path, APERM);
++	path = as_getstr(APERM);
++	afree(tmpdir, APERM);
++	tmpdir = as_getstr(APERM);
++	as_getmem(&user_opt, sizeof(user_opt));
++	user_opt.optarg = NULL;
++	as_getmem(shell_flags, FNFLAGS);
++	as_getmem(baseline_flags, FNFLAGS);
++#ifndef MKSH_UNEMPLOYED
++	Flag(FMONITOR) = 0;
++#endif
++	Flag(FTALKING) = 0;
++	as_getmem(&vs, sizeof(vs));
++	andruna_setvarstate(&vs);
++	for (i = 0; i <= ksh_NSIG; i++)
++		if ((n = as_getint())) {
++			/*
++			 * ignored since the shell runs, not since before:
++			 * the subshell may change it
++			 */
++			if (n & TF_ORIG_DFL) {
++				sigtraps[i].flags &= ~TF_ORIG_IGN;
++				sigtraps[i].flags |= TF_ORIG_DFL;
++				if (!(sigtraps[i].flags & TF_SHELL_USES))
++					sigtraps[i].cursig = SIG_IGN;
++			}
++			settrap(&sigtraps[i], null);
++		}
++	ktinit(APERM, &aliases, 0);
++	as_gettable(&aliases);
++	ktinit(APERM, &taliases, 0);
++	as_gettable(&taliases);
++#ifndef MKSH_NOPWNAM
++	ktinit(APERM, &homedirs, 0);
++	as_gettable(&homedirs);
++#endif
++
++	/* the global block is there already, with what it was initialised to */
++	l = e->loc;
++	ktinit(&l->area, &l->vars, 0);
++	ktinit(&l->area, &l->funs, 0);
++	newenv(E_EXEC);
++	e->flags |= an.envflags;
++	do {
++		l->flags = as_getint();
++		as_getmem(&l->getopts_state, sizeof(l->getopts_state));
++		l->getopts_state.optarg = NULL;
++		if ((n = as_getint()) >= 0) {
++			l->argc = n;
++			l->argv = alloc2((size_t)n + 2, sizeof(char *),
++			    &l->area);
++			for (i = 0; i <= n; i++)
++				l->argv[i] = as_getstr(&l->area);
++			l->argv[n + 1] = NULL;
++		}
++		as_gettable(&l->vars);
++		as_getfuncs(&l->funs);
++		if ((more = tobool(as_getint()))) {
++			newblock();
++			l = e->loc;
++		}
++	} while (more);
++	t = as_gettree(ATEMP);
++	if (ours.len != ours.size)
++		as_bad();
++	free(ours.buf);
++
++	vp_pipest = global("PIPESTATUS");
++	vp = isglobal("IFS", false);
++	set_ifs(vp && (vp->flag & ISSET) ? str_val(vp) : TC_IFSWS);
++
++	for (i = 0; i < FDBASE; i++)
++		if (an.userfds & BIT(i))
++			fcntl(i, F_SETFD, FD_CLOEXEC);
++	if ((coproc.write = an.coprocfd) >= 0)
++		fcntl(coproc.write, F_SETFD, FD_CLOEXEC);
++	if (an.xtracefd >= 0) {
++		fcntl(an.xtracefd, F_SETFD, FD_CLOEXEC);
++		shl_xtrace->fd = an.xtracefd;
++	}
++
++	/* as in exchild() */
++	execute(t, an.flags | XEXEC, NULL);
++	unwind(LLEAVE);
++	/* NOTREACHED */
++}
++#endif
++
+ /* execute tree in child subprocess */
+ int
+ exchild(struct op *t, int flags,
+@@ -448,6 +1294,11 @@ exchild(struct op *t, int flags,
+ 	Job *j;
+ 	pid_t cldpid;
+ 
++#if defined(ANDRUNA)
++	if (t->type == TCOM && !(flags & XEXEC) &&
++	    andruna_direct(t, flags, xerrok, close_fd, &rv))
++		return (rv);
++#endif
+ 	if (flags & XPIPEST) {
+ 		flags &= ~XPIPEST;
+ 		jwflags |= JW_PIPEST;
+@@ -507,7 +1358,20 @@ exchild(struct op *t, int flags,
+ 
+ 	/* create child process */
+ 	forksleep = 1;
+-	while ((cldpid = fork()) < 0 && errno == EAGAIN && forksleep < 32) {
++	while ((cldpid =
++#if defined(ANDRUNA)
++	    (t->type == TEXEC ? andruna_spawn : andruna_subshell)(t, flags,
++	    j->pgrp,
++#ifndef MKSH_NOPROSPECTOFWORK
++	    &omask
++#else
++	    NULL
++#endif
++	    )
++#else
++	    fork()
++#endif
++	    ) < 0 && errno == EAGAIN && forksleep < 32) {
+ 		if (intrsig)
+ 			/* allow user to ^C out... */
+ 			break;
+@@ -534,6 +1398,10 @@ exchild(struct op *t, int flags,
+ 
+ 		if (j->pgrp == 0) {
+ 			/* First process */
++#if defined(ANDRUNA)
++			/* it chose its group when it had another pid */
++			if ((j->pgrp = getpgid(p->pid)) < 0)
++#endif
+ 			j->pgrp = p->pid;
+ 			dotty = true;
+ 		}
+diff --git a/src/main.c b/src/main.c
+index e17ac75..d528102 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -740,8 +740,27 @@ main(int argc, const char *argv[])
+ 	int rv;
+ 	Source *s;
+ 	struct block *l;
++#if defined(ANDRUNA)
++	/*
++	 * A subshell of another shell (jobs.c): initialised like any other,
++	 * then its state is replaced by that of the shell that started it.
++	 */
++	static const char *subshell_argv[] = { Tsh, "-c", "", NULL };
++	bool subshell = argc == 3 && !strcmp(argv[1], ANDRUNA_SUBSHELL);
++
++	andruna_argv0 = argc > 0 ? argv[0] : Tsh;
++	if (subshell) {
++		andruna_subshell_read(argv[2]);
++		argv = subshell_argv;
++	}
++#endif
+ 
+ 	if ((rv = main_init(argc, argv, &s, &l)) == 0) {
++#if defined(ANDRUNA)
++		if (subshell)
++			andruna_subshell_run();
++			/* NOTREACHED */
++#endif
+ 		if (as_builtin) {
+ 			rv = c_builtin(l->argv);
+ 		} else {
+diff --git a/src/sh.h b/src/sh.h
+index 575f9bf..3f9f59e 100644
+--- a/src/sh.h
++++ b/src/sh.h
+@@ -2549,6 +2549,23 @@ void j_exit(void);
+ void j_change(void);
+ #endif
+ int exchild(struct op *, int, volatile int *, int);
++#if defined(ANDRUNA)
++/* the first argument of a shell that is started to be a subshell (jobs.c) */
++#define ANDRUNA_SUBSHELL "--andruna-subshell"
++EXTERN const char *andruna_argv0;	/* argv[0] of this process */
++void andruna_subshell_read(const char *);
++void andruna_subshell_run(void) MKSH_A_NORETURN;
++/* exec.c */
++bool andruna_direct(struct op *, int, volatile int *, int, int *);
++/* var.c: what the variables' special meanings keep outside of them */
++struct andruna_varstate {
++	int64_t seconds;
++	uint32_t lineno;
++	uint32_t specials;	/* BIT(n): the nth name is still special */
++};
++void andruna_getvarstate(struct andruna_varstate *);
++void andruna_setvarstate(const struct andruna_varstate *);
++#endif
+ void startlast(void);
+ int waitlast(void);
+ int waitfor(const char *, int *);
+diff --git a/src/var.c b/src/var.c
+index e3c92eb..f0d29fc 100644
+--- a/src/var.c
++++ b/src/var.c
+@@ -1242,6 +1242,36 @@ unspecial(const char *name)
+ static time_t seconds;		/* time SECONDS last set */
+ static mksh_uari_t user_lineno;	/* what user set $LINENO to */
+ 
++#if defined(ANDRUNA)
++/* a subshell is a new process (jobs.c), which gets these from its parent */
++cta(andruna_specials_fit, V_MAX <= 32);
++
++void
++andruna_getvarstate(struct andruna_varstate *vs)
++{
++	int i;
++
++	vs->seconds = seconds;
++	vs->lineno = user_lineno;
++	vs->specials = 0;
++	for (i = 0; i < V_MAX - 1; i++)
++		if (special(initvar_names[i]) != V_NONE)
++			vs->specials |= BIT(i);
++}
++
++void
++andruna_setvarstate(const struct andruna_varstate *vs)
++{
++	int i;
++
++	seconds = vs->seconds;
++	user_lineno = vs->lineno;
++	for (i = 0; i < V_MAX - 1; i++)
++		if (!(vs->specials & BIT(i)))
++			unspecial(initvar_names[i]);
++}
++#endif
++
+ /* minimum values from the OS we consider sane, lowered for R53 */
+ #define MIN_COLS	4
+ #define MIN_LINS	2

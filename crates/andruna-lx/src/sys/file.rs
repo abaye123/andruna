@@ -6,15 +6,16 @@ use windows::Wdk::Storage::FileSystem::{NtReadFile, NtWriteFile};
 use windows::Win32::Foundation::{self as wf, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateDirectoryW, CreateFileW, DELETE,
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO,
-    FILE_CREATION_DISPOSITION, FILE_END_OF_FILE_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_BEGIN,
+    FILE_CREATION_DISPOSITION, FILE_CURRENT, FILE_END_OF_FILE_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES, FILE_ID_BOTH_DIR_INFO, FILE_ID_INFO,
     FILE_INFO_BY_HANDLE_CLASS, FILE_RENAME_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, FILE_STANDARD_INFO, FileAttributeTagInfo, FileBasicInfo,
     FileDispositionInfoEx, FileEndOfFileInfo, FileIdBothDirectoryInfo,
     FileIdBothDirectoryRestartInfo, FileIdInfo, FileRenameInfoEx, FileStandardInfo,
     FlushFileBuffers, GetFileAttributesW, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    INVALID_FILE_ATTRIBUTES, SYNCHRONIZE, SetFileInformationByHandle,
+    INVALID_FILE_ATTRIBUTES, SET_FILE_POINTER_MOVE_METHOD, SYNCHRONIZE, SetFileInformationByHandle,
+    SetFilePointerEx,
 };
 use windows::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows::core::PCWSTR;
@@ -72,6 +73,9 @@ pub enum WriteAt {
     Offset(u64),
     /// Atomically at the current end of the file.
     End,
+    /// Atomically at the file object's position, which every handle to it
+    /// has in common.
+    Position,
 }
 
 /// Largest single transfer (Linux `MAX_RW_COUNT`, which fits in the `u32`
@@ -82,8 +86,19 @@ fn io_len(buf: &UserBuf) -> u32 {
 
 /// Reads into `buf` at `offset`. Returns 0 at end of file.
 pub fn read_at(h: HANDLE, buf: UserBuf, offset: u64) -> SysResult<usize> {
+    read_from(h, buf, Some(offset as i64))
+}
+
+/// Reads into `buf` at the file object's position and moves it, as one
+/// step for all handles to it ([`WriteAt::Position`]).
+pub fn read_position(h: HANDLE, buf: UserBuf) -> SysResult<usize> {
+    read_from(h, buf, None)
+}
+
+fn read_from(h: HANDLE, buf: UserBuf, off: Option<i64>) -> SysResult<usize> {
     let mut iosb = IO_STATUS_BLOCK::default();
-    let off = offset as i64;
+    // FILE_USE_FILE_POINTER_POSITION, for a synchronous handle.
+    let off = off.unwrap_or(-2);
     // SAFETY: `buf` is a caller buffer that no Rust reference aliases (see
     // `UserBuf::new`); Windows probes it and fails with an access violation
     // status if it is not writable. `iosb` and `off` are locals that outlive
@@ -112,10 +127,12 @@ pub fn read_at(h: HANDLE, buf: UserBuf, offset: u64) -> SysResult<usize> {
 /// Writes from `buf`.
 pub fn write_at(h: HANDLE, buf: UserBuf, at: WriteAt) -> SysResult<usize> {
     let mut iosb = IO_STATUS_BLOCK::default();
-    // FILE_WRITE_TO_END_OF_FILE is a byte offset of -1.
+    // FILE_WRITE_TO_END_OF_FILE is a byte offset of -1,
+    // FILE_USE_FILE_POINTER_POSITION one of -2.
     let off = match at {
         WriteAt::Offset(o) => o as i64,
         WriteAt::End => -1,
+        WriteAt::Position => -2,
     };
     // SAFETY: as in `read_at`.
     let status = unsafe {
@@ -136,6 +153,25 @@ pub fn write_at(h: HANDLE, buf: UserBuf, at: WriteAt) -> SysResult<usize> {
     } else {
         Err(Errno::from_ntstatus(status))
     }
+}
+
+/// The position of the file object `h` refers to.
+pub fn position(h: HANDLE) -> SysResult<u64> {
+    seek(h, 0, FILE_CURRENT)
+}
+
+/// Moves the position of the file object `h` refers to.
+pub fn set_position(h: HANDLE, pos: u64) -> SysResult<()> {
+    let pos = i64::try_from(pos).map_err(|_| Errno::EINVAL)?;
+    seek(h, pos, FILE_BEGIN).map(drop)
+}
+
+fn seek(h: HANDLE, distance: i64, method: SET_FILE_POINTER_MOVE_METHOD) -> SysResult<u64> {
+    let mut new = 0i64;
+    // SAFETY: `new` is a local that outlives the call; a bad handle fails.
+    unsafe { SetFilePointerEx(h, distance, Some(&mut new), method) }
+        .map_err(|e| Errno::from_win32((e.code().0 as u32) & 0xffff))?;
+    Ok(new as u64)
 }
 
 /// A new handle to the file `h` refers to, with `access` (Linux-like

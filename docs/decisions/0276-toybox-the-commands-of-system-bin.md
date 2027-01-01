@@ -45,7 +45,8 @@ systems without `fork`.
 
 ## Consequences
 - `ls`, `cat`, `grep`, `find -exec`, `tar -z`, `xargs` and the rest work from
-  `Runtime.exec` and in the shell, in sequence, not in a pipeline (ADR 0226).
+  `Runtime.exec` and in the shell, in pipelines too since the amendment of
+  ADR 0226.
 - `env`, `nice` and `nohup` replace themselves by a program, for which
   ADR 0225 is amended.
 - Android's own programs (`am`, `pm`, `logcat`, `settings`) are not part of

@@ -16,7 +16,7 @@ use windows::Foundation::TypedEventHandler;
 
 use crate::classic::{Classic, Discovery, Fail, Offer, Target};
 use crate::gatt::{self, Client};
-use crate::sockets::{Keep, Sockets};
+use crate::sockets::{Failed, Keep, Sockets};
 use crate::wire::{
     self, BondedDevice, Event, Request, Response, WireCharacteristic, WireDescriptor, WireService,
 };
@@ -72,6 +72,8 @@ fn replace_if_waiting<C>(
 pub struct Parts {
     pub classic: Arc<dyn Classic>,
     pub keep: Keep,
+    /// Hears of connections that were not made, for the log.
+    pub failed: Failed,
 }
 
 /// Gives the system server a socket's pipe end; the handle there.
@@ -103,7 +105,7 @@ impl Service {
     pub fn new(parts: Parts, sink: impl Fn(Vec<u8>) + Send + Sync + 'static) -> Arc<Service> {
         Arc::new(Service {
             sink: Arc::new(sink),
-            sockets: Sockets::new(parts.classic.clone(), parts.keep),
+            sockets: Sockets::new(parts.classic.clone(), parts.keep, parts.failed),
             classic: parts.classic,
             discovery: Arc::default(),
             pairing: Arc::default(),
@@ -623,6 +625,7 @@ mod tests {
         let parts = Parts {
             classic: Arc::new(radio.clone()),
             keep: Arc::new(|_, _| Ok((1, Box::new(())))),
+            failed: Arc::new(|_| {}),
         };
         let s = Service::new(parts, move |b| {
             let _ = tx.lock().unwrap().send(Event::decode(&b).unwrap());

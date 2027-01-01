@@ -50,8 +50,9 @@ pub enum Fail {
     Off,
     /// The device refused, or it is not paired and the socket asks for that.
     Security,
-    /// The device has no such service, does not answer or is out of range.
-    Unreachable,
+    /// The device has no such service, does not answer or is out of range;
+    /// Windows' error, or 0 after our own wait.
+    Unreachable(i32),
     /// Nobody wants it any more.
     Cancelled,
     /// The channel is in use, or there are too many.

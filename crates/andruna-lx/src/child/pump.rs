@@ -7,26 +7,65 @@
 //! counts of readers and writers are Linux's: the parent reads the end of
 //! the child's output once the child (and every other writer) is done.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::errno::Errno;
 use crate::fd::OpenFile;
 use crate::linux::poll::{POLLERR, POLLHUP, POLLIN, POLLOUT};
 use crate::sys::OwnedHandle;
 use crate::sys::child as os;
-use crate::util::UserBuf;
+use crate::util::{UserBuf, lock};
 use crate::waitq;
 
 const CHUNK: usize = 64 << 10;
+
+/// A [`to_child`] pump that runs.
+struct Running {
+    /// Between two pipes: it took something that is not in the child's yet.
+    busy: AtomicBool,
+    file: Arc<OpenFile>,
+}
+
+static RUNNING: Mutex<Vec<Arc<Running>>> = Mutex::new(Vec::new());
+
+impl Running {
+    fn pending(&self) -> bool {
+        // In this order: `busy` is set before the pipe is emptied.
+        self.file.ops().poll() & POLLIN != 0 || self.busy.load(Ordering::SeqCst)
+    }
+}
+
+/// Waits until the children have what was written to their pipes, for at
+/// most `limit`. On Linux that stays in a pipe when the writer ends; here
+/// it would end with this process. What is written after that, by another
+/// child, is lost.
+pub(crate) fn drain(limit: Duration) {
+    let end = Instant::now() + limit;
+    while lock(&RUNNING).iter().any(|r| r.pending()) && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
 
 /// Copies what is written to the lx pipe whose read end is `file` into
 /// the child's Windows pipe `w` (the child's input). Ends at the pipe's
 /// end, when the child stops reading, or when the child ends (`gone`).
 pub(crate) fn to_child(pid: i32, file: Arc<OpenFile>, w: OwnedHandle, gone: Arc<AtomicBool>) {
+    let me = Arc::new(Running {
+        busy: AtomicBool::new(false),
+        file: file.clone(),
+    });
+    lock(&RUNNING).push(me.clone());
+    let end = {
+        let me = me.clone();
+        move || lock(&RUNNING).retain(|r| !Arc::ptr_eq(r, &me))
+    };
+    let ended = end.clone();
     let run = move || {
         let mut buf = vec![0u8; CHUNK];
         loop {
+            me.busy.store(false, Ordering::SeqCst);
             let ready = waitq::wait_until(None, || {
                 if gone.load(Ordering::SeqCst) {
                     return Err(Errno::EPIPE);
@@ -38,6 +77,7 @@ pub(crate) fn to_child(pid: i32, file: Arc<OpenFile>, w: OwnedHandle, gone: Arc<
                 Err(Errno::EINTR) => continue,
                 Err(_) => break,
             }
+            me.busy.store(true, Ordering::SeqCst);
             let n = match file.read(UserBuf::from_mut(&mut buf)) {
                 Ok(0) => break,
                 Ok(n) => n,
@@ -48,13 +88,15 @@ pub(crate) fn to_child(pid: i32, file: Arc<OpenFile>, w: OwnedHandle, gone: Arc<
                 break;
             }
         }
-        // Dropping `w` ends the child's input; dropping `file` gives up
-        // the read end.
+        // Dropping `w` ends the child's input; dropping `file` (here and in
+        // `RUNNING`) gives up the read end.
+        ended();
     };
     if let Err(e) = std::thread::Builder::new()
         .name(format!("lx-child-{pid}-in"))
         .spawn(run)
     {
+        end();
         eprintln!("child {pid}: no input pump: {e}");
     }
 }

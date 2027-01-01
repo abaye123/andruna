@@ -19,7 +19,6 @@ use super::vfork::Build;
 use super::{End, pump};
 use crate::errno::{Errno, SysResult};
 use crate::fd::OpenFile;
-use crate::linux::fcntl::SEEK_CUR;
 use crate::linux::signal::{SIG_IGN, sigbit};
 use crate::sys::child::{self as os, Job, Process};
 
@@ -32,13 +31,13 @@ fn describe(
 ) -> SysResult<Option<FdHow>> {
     let flags = file.get_fl();
     if let Some(f) = file.downcast::<crate::fs::file::RegularFile>() {
+        // One description on Linux, so one offset for both processes.
+        f.share()?;
         let handle = process.duplicate_in(f.raw_handle())?;
-        let pos = file.seek(0, SEEK_CUR).unwrap_or(0);
         return Ok(Some(FdHow::File {
             handle,
             flags,
             path: file.ops().path().unwrap_or_default(),
-            pos,
         }));
     }
     if let Some(s) = file.downcast::<crate::fs::stream::HostStream>() {

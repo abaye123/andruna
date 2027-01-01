@@ -44,6 +44,44 @@
     <h1>Changelog</h1>
     <p class="lead prose">What changed in each version of Andruna, newest first. The current version is on the <a href="../download/">download page</a>.</p>
 <!-- changelog:start -->
+<article class="release" id="v0-1-0-alpha-8" aria-labelledby="v0-1-0-alpha-8-title">
+  <div class="release-meta">
+    <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.8">v0.1.0-alpha.8</a></p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><time datetime="2027-01-01">2027-01-01</time></p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="v0-1-0-alpha-8-title"><a href="#v0-1-0-alpha-8">Andruna <span class="ltr">0.1.0-alpha.8</span></a></h2>
+    <span class="label label-attention">Pre-release</span>
+  </div>
+  <div class="box-body release-body">
+<p>Released on 2027-01-01. Contents are from main at <code>3b1b8474</code>; the installer was built and signed from the same sources.</p>
+<p><strong>Coming from 0.1.0-alpha.4 or later:</strong> Andruna offers this version itself and installs it after you agree. <strong>From 0.1.0-alpha.3 or earlier:</strong> download this installer and run it once. Your apps and their data stay either way.</p>
+<p>This version fixes problems from your reports. Thank you to everyone who sent one.</p>
+<h3>Fixed</h3>
+<ul>
+  <li><strong>Google sign-in that stayed on its last page</strong> after "I agree" (#196, #222, #224, #225). The same fix lets other apps notice that a sign-in page inside them has finished.</li>
+  <li><strong>Apps that stayed on their first screen while they look for root access</strong> (#226). Android's shell in Andruna now runs subshells, pipelines, <code>$(...)</code> and background commands (ADR <a href="https://github.com/abaye123/andruna/blob/v0.1.0-alpha.8/docs/decisions/0226-mksh-as-the-guest-shell.md">0226</a>).</li>
+  <li><strong>Apps made for older Android versions get the behavior of their version.</strong> Until now Android's runtime treated every app as one made for the newest version, and some apps closed at their start (#125) (ADR <a href="https://github.com/abaye123/andruna/blob/v0.1.0-alpha.8/docs/decisions/0127-compatibility-changes-by-target-sdk.md">0127</a>).</li>
+  <li><strong>A crash when an app finds a Bluetooth device nearby</strong> (#227).</li>
+  <li><strong>Packed apps whose own code calls the system directly</strong> start more often (#106). Thanks to gwngdwl for this change (#229).</li>
+  <li><strong>"Open by default" in an app's settings</strong> now tells you where to choose it in Andruna (#225).</li>
+</ul>
+<h3>Reports that say more</h3>
+<ul>
+  <li>When a Bluetooth device does not connect (#233), or a page inside an app does not load (#194, #201, #223), the report now carries the reason. It names the site, never the full address of the page, and not the Bluetooth device's address. If it still happens, please send a new report from this version.</li>
+</ul>
+<h3>Good to know</h3>
+<ul>
+  <li>The fixes were checked with test apps, not with the apps in the reports. Google sign-in was not tried with a real account. If your problem is still there, say so in the report.</li>
+  <li><strong>Chrome, Cromite and other Chromium browsers still do not show pages.</strong></li>
+  <li><strong>Pango still does not work</strong> (#149): its protection closes it at the start. We do not work around the protection of apps. Anker (#106) starts further than before and then closes itself for a similar reason.</li>
+  <li>Not solved yet: a crash in Discount's check deposit when the window is maximized (#234), messages from the banker in Pagi (#235), and the crashes of Clalit (#208) and Dreame (#142).</li>
+</ul>
+  </div>
+  </div>
+</article>
+
 <article class="release" id="v0-1-0-alpha-7" aria-labelledby="v0-1-0-alpha-7-title">
   <div class="release-meta">
     <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.7">v0.1.0-alpha.7</a></p>

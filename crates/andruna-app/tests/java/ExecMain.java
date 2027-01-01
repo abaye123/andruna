@@ -45,6 +45,77 @@ public class ExecMain {
         return new java.io.ByteArrayInputStream(s.getBytes("UTF-8"));
     }
 
+    static final String TOKEN = "F*D^W@#FGF";
+
+    /** One line, or null at the end or after 30 s. */
+    static String within(java.util.concurrent.BlockingQueue<String> lines) throws Exception {
+        String l = lines.poll(30, java.util.concurrent.TimeUnit.SECONDS);
+        return l == null || l.equals("\0end") ? null : l;
+    }
+
+    /**
+     * What an app's root shell library says to a shell it keeps open (report
+     * 226): subshells first, whose output is discarded, then commands, each
+     * followed by a token it waits for without a limit.
+     */
+    static void rootShell() throws Exception {
+        ProcessBuilder pb = new ProcessBuilder("sh");
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        java.util.concurrent.BlockingQueue<String> lines =
+                new java.util.concurrent.LinkedBlockingQueue<>();
+        Thread reader = new Thread(() -> {
+            try (java.io.BufferedReader r = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(p.getInputStream()))) {
+                String l;
+                while ((l = r.readLine()) != null) {
+                    lines.add(l);
+                }
+            } catch (IOException e) {
+                lines.add("error " + e.getMessage());
+            }
+            lines.add("\0end");
+        });
+        reader.setDaemon(true);
+        reader.start();
+        OutputStream o = p.getOutputStream();
+        StringBuilder said = new StringBuilder();
+        try {
+            o.write("echo Started\n".getBytes());
+            o.flush();
+            said.append(within(lines));
+            o.write(("(echo -17 > /proc/" + android.system.Os.getpid()
+                    + "/oom_adj) &> /dev/null\n").getBytes());
+            o.write("(echo -17 > /proc/$$/oom_adj) &> /dev/null\n".getBytes());
+            o.flush();
+            String[] commands = {"id | cat", "echo $(echo nested $(echo words))", "(exit 4)"};
+            for (int n = 0; n < commands.length; n++) {
+                o.write((commands[n] + "\necho " + TOKEN + " " + n + " $?\n").getBytes());
+                o.flush();
+                String l;
+                while ((l = within(lines)) != null) {
+                    said.append('|').append(l.replaceAll("^(uid=).*", "$1"));
+                    if (l.startsWith(TOKEN)) {
+                        break;
+                    }
+                }
+                if (l == null) {
+                    said.append("|no answer");
+                    break;
+                }
+            }
+            o.write("exit 3\n".getBytes());
+            o.flush();
+        } catch (IOException e) {
+            said.append("|").append(e.getMessage());
+        }
+        boolean ended = p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS);
+        if (!ended) {
+            p.destroyForcibly();
+        }
+        System.out.println("root-shell [" + said + "] " + (ended ? p.exitValue() : "running"));
+    }
+
     static void tools() throws Exception {
         DIR.mkdirs();
         System.out.println("files " + run(null, "sh", "-c",
@@ -78,6 +149,7 @@ public class ExecMain {
         ask.flush();
         System.out.println("kept [" + there + "|" + id.replaceAll("[0-9(].*", "") + "] "
                 + kept.waitFor());
+        rootShell();
         // Every command that is installed is one toybox has.
         java.util.List<String> known = java.util.Arrays.asList(
                 run(null, "toybox").replaceAll("[|]", " ").replaceAll("^\\[|\\] 0$", "").split(" +"));

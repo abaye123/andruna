@@ -10,7 +10,7 @@ use std::sync::Arc;
 use super::start::{ChildStart, FdHow};
 use crate::errno::Errno;
 use crate::fd::{FDS, OpenFile};
-use crate::linux::fcntl::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_EXCL, O_TRUNC, SEEK_SET};
+use crate::linux::fcntl::{AT_FDCWD, O_CLOEXEC, O_CREAT, O_EXCL, O_TRUNC};
 use crate::linux::signal::{KernelSigaction, SIG_IGN, SIGKILL, SIGSTOP, sigbit};
 use crate::sys::child as os;
 
@@ -164,15 +164,13 @@ fn open(how: &FdHow) -> Result<Arc<OpenFile>, Errno> {
             handle,
             flags,
             path,
-            pos,
         } => {
             // SAFETY: the parent duplicated the handle into this process
             // for this descriptor alone.
             let h = unsafe { os::adopt_handle(*handle) };
             let ops = crate::fs::file::RegularFile::with_path(h, path.clone());
-            let f = Arc::new(OpenFile::new(Box::new(ops), *flags));
-            f.seek(*pos as i64, SEEK_SET)?;
-            Ok(f)
+            ops.join();
+            Ok(Arc::new(OpenFile::new(Box::new(ops), *flags)))
         }
         FdHow::Stream { handle, flags } => {
             // SAFETY: as above.

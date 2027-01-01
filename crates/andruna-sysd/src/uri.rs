@@ -200,6 +200,8 @@ fn settings_notice(name: &str) -> Option<&'static str> {
         | "NOTIFICATION_LISTENER_DETAIL_SETTINGS"
         | "NOTIFICATION_POLICY_ACCESS_SETTINGS" => "settings_notification_access",
         "REQUEST_SCHEDULE_EXACT_ALARM" => "settings_exact_alarm",
+        // The switch of ADR 0249 is on the app's page.
+        "APP_OPEN_BY_DEFAULT_SETTINGS" => "settings_open_by_default",
         _ => return None,
     })
 }
@@ -828,6 +830,7 @@ mod tests {
             "USAGE_ACCESS_SETTINGS",
             "ACTION_NOTIFICATION_LISTENER_SETTINGS",
             "REQUEST_SCHEDULE_EXACT_ALARM",
+            "APP_OPEN_BY_DEFAULT_SETTINGS",
         ] {
             let key = settings_notice(name).unwrap();
             assert_ne!(text(Lang::En, key, &[]), key);

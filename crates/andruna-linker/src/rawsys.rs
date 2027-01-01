@@ -49,8 +49,13 @@ const SYSCALL: [u8; 2] = [0x0f, 0x05];
 /// Bits per byte above which a region is taken as encrypted or compressed
 /// rather than code (compiled x86_64 code is below about 6.5).
 pub const ENTROPY_LIMIT: f64 = 7.2;
-/// The bytes around a site whose entropy is measured.
-const ENTROPY_WINDOW: u64 = 4096;
+/// The bytes around a site whose entropy is measured (1 KiB: large enough
+/// that random or compressed bytes stay well above [`ENTROPY_LIMIT`], small
+/// enough that a short unpacker stub beside compressed data stays below it).
+const ENTROPY_WINDOW: u64 = 1024;
+/// Fewest bytes a one-sided window needs before it is trusted as a sample
+/// of the surrounding code (smaller samples under-estimate random entropy).
+const ENTROPY_SIDE_MIN: u64 = 512;
 /// The most instructions recursive descent decodes for one object.
 const DESCENT_BUDGET: usize = 4_000_000;
 /// The System V red zone below the stack pointer, which the trap keeps.
@@ -85,17 +90,47 @@ impl<'a> Text<'a> {
         })
     }
 
-    fn window(&self, addr: u64) -> &'a [u8] {
-        self.ranges
+    /// Whether `addr` lies inside encrypted or compressed bytes rather than
+    /// code. Looks at up to [`ENTROPY_WINDOW`] bytes centered on `addr`, and
+    /// at the same span starting or ending at `addr` when at least
+    /// [`ENTROPY_SIDE_MIN`] bytes are available on that side, so an unpacker
+    /// stub sitting right beside compressed data is judged by its own code
+    /// while a pair inside compressed data stays high on every window.
+    fn is_high_entropy(&self, addr: u64) -> bool {
+        let Some(r) = self
+            .ranges
             .iter()
             .find(|r| addr >= r.addr && addr - r.addr < r.bytes.len() as u64)
-            .map(|r| {
-                let lo = page_down(addr).max(r.addr) - r.addr;
-                let hi =
-                    (page_down(addr) + ENTROPY_WINDOW).min(r.addr + r.bytes.len() as u64) - r.addr;
-                &r.bytes[lo as usize..hi as usize]
-            })
-            .unwrap_or(&[])
+        else {
+            return false;
+        };
+        let end = r.addr.saturating_add(r.bytes.len() as u64);
+        let half = ENTROPY_WINDOW / 2;
+        let slice = |lo: u64, hi: u64| &r.bytes[(lo - r.addr) as usize..(hi - r.addr) as usize];
+        let center = slice(
+            addr.saturating_sub(half).max(r.addr),
+            addr.saturating_add(half).min(end),
+        );
+        if entropy(center) <= ENTROPY_LIMIT {
+            return false;
+        }
+        // Right-sided window [addr .. addr + ENTROPY_WINDOW], when enough bytes follow.
+        if end - addr >= ENTROPY_SIDE_MIN
+            && entropy(slice(addr, addr.saturating_add(ENTROPY_WINDOW).min(end))) <= ENTROPY_LIMIT
+        {
+            return false;
+        }
+        // Left-sided window [addr + 2 - ENTROPY_WINDOW .. addr + 2], when enough bytes precede.
+        let after = addr.saturating_add(2).min(end);
+        if after - r.addr >= ENTROPY_SIDE_MIN
+            && entropy(slice(
+                after.saturating_sub(ENTROPY_WINDOW).max(r.addr),
+                after,
+            )) <= ENTROPY_LIMIT
+        {
+            return false;
+        }
+        true
     }
 
     /// The bytes before the pair at `addr` and those after it, up to
@@ -309,7 +344,7 @@ pub fn scan(ranges: &[Range<'_>], roots: &[u64], functions: &[(u64, u64)]) -> Sc
     }
     let mut out = Scan::default();
     for s in sites {
-        if entropy(code.window(s)) > ENTROPY_LIMIT {
+        if code.is_high_entropy(s) {
             out.high_entropy.push(s);
         } else {
             out.sites.push(s);
@@ -1098,6 +1133,90 @@ mod tests {
         let s = scan_one(&b, &[0x1000], &[]);
         assert!(s.sites.is_empty());
         assert_eq!(s.high_entropy, vec![0x1005]);
+    }
+
+    fn random_bytes(len: usize, mut x: u64) -> Vec<u8> {
+        let mut b = Vec::with_capacity(len);
+        for _ in 0..len {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            b.push(x as u8);
+        }
+        b
+    }
+
+    /// Valid x86_64 instructions with moderate code-like entropy (about 4.5
+    /// bits per byte) for tests of code sitting next to encrypted bytes.
+    fn filler_code(len: usize) -> Vec<u8> {
+        // mov ecx, 0x12345678; add edx, 0x23456789; sub esi, 0x3456789a;
+        // xor edi, 0x456789ab; push rbx (24 bytes, all valid).
+        const PATTERN: [u8; 24] = [
+            0xb9, 0x78, 0x56, 0x34, 0x12, // mov ecx, 0x12345678
+            0x81, 0xc2, 0x89, 0x67, 0x45, 0x23, // add edx, 0x23456789
+            0x81, 0xee, 0x9a, 0x78, 0x56, 0x34, // sub esi, 0x3456789a
+            0x81, 0xf7, 0xab, 0x89, 0x67, 0x45, // xor edi, 0x456789ab
+            0x53, // push rbx
+        ];
+        let mut out = Vec::with_capacity(len);
+        while out.len() + PATTERN.len() <= len {
+            out.extend_from_slice(&PATTERN);
+        }
+        out.resize(len, 0x90);
+        out
+    }
+
+    #[test]
+    fn a_short_unpacker_stub_sharing_a_page_with_encrypted_bytes_is_trapped() {
+        // 3300 bytes of encrypted-looking data followed by a 796-byte unpacker
+        // stub on the same 4 KiB page (as in packed libraries like
+        // libijm-emulator.so).
+        let stub_off = 3300usize;
+        let mut b = random_bytes(stub_off, 0x9e37_79b9_7f4a_7c15);
+        b.extend_from_slice(&filler_code(24));
+        let first_call_off = b.len();
+        // mov eax, 39; syscall (no ret, so descent continues to the second call).
+        b.extend_from_slice(&GETPID[..7]);
+        let pad = 4096 - b.len() - GETPID.len();
+        b.extend_from_slice(&filler_code(pad));
+        let second_call_off = b.len();
+        b.extend_from_slice(&GETPID);
+        assert_eq!(b.len(), 4096);
+        // The whole 4 KiB page exceeds ENTROPY_LIMIT, as before the fix.
+        assert!(entropy(&b) > ENTROPY_LIMIT);
+        let s = scan_one(&b, &[0x1000 + stub_off as u64], &[]);
+        assert!(s.high_entropy.is_empty(), "{s:?}");
+        assert_eq!(
+            s.sites,
+            vec![
+                0x1000 + first_call_off as u64 + 5,
+                0x1000 + second_call_off as u64 + 5,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_syscall_right_before_encrypted_bytes_is_trapped() {
+        // 600 bytes of code ending with GETPID, followed by 4 KiB of
+        // high-entropy bytes: the left-sided window stays in code.
+        let mut b = filler_code(600 - GETPID.len());
+        let call_off = b.len();
+        b.extend_from_slice(&GETPID);
+        b.extend_from_slice(&random_bytes(4096, 0xd1b5_4a32_d192_ed03));
+        let s = scan_one(&b, &[0x1000], &[]);
+        assert!(s.high_entropy.is_empty(), "{s:?}");
+        assert_eq!(s.sites, vec![0x1000 + call_off as u64 + 5]);
+    }
+
+    #[test]
+    fn a_syscall_buried_in_encrypted_bytes_is_left() {
+        let mut b = random_bytes(2048, 0x9e37_79b9_7f4a_7c15);
+        let call_off = b.len();
+        b.extend_from_slice(&GETPID);
+        b.extend_from_slice(&random_bytes(2048, 0x2545_f491_4f6c_dd1d));
+        let s = scan_one(&b, &[0x1000 + call_off as u64], &[]);
+        assert!(s.sites.is_empty(), "{s:?}");
+        assert_eq!(s.high_entropy, vec![0x1000 + call_off as u64 + 5]);
     }
 
     #[test]

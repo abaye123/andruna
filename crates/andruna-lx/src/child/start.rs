@@ -19,14 +19,12 @@ const MAX_ITEMS: u32 = 1 << 24;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FdHow {
     /// A disk file: a handle duplicated into the child, with the `open`
-    /// flags, the Linux path it was opened by and the file position (the
-    /// child's description starts where the parent's is; they do not share
-    /// it afterwards).
+    /// flags and the Linux path it was opened by. The file position is in
+    /// the Windows file object from then on, for both processes.
     File {
         handle: u64,
         flags: u32,
         path: Vec<u8>,
-        pos: u64,
     },
     /// A pipe or character stream: a handle duplicated into the child.
     Stream { handle: u64, flags: u32 },
@@ -210,13 +208,11 @@ impl ChildStart {
                     handle,
                     flags,
                     path,
-                    pos,
                 } => {
                     w.u32(1);
                     w.u64(*handle);
                     w.u32(*flags);
                     w.bytes(path);
-                    w.u64(*pos);
                 }
                 FdHow::Stream { handle, flags } => {
                     w.u32(2);
@@ -265,7 +261,6 @@ impl ChildStart {
                         handle: r.u64()?,
                         flags: r.u32()?,
                         path: r.bytes()?,
-                        pos: r.u64()?,
                     },
                     2 => FdHow::Stream {
                         handle: r.u64()?,
@@ -342,7 +337,6 @@ mod tests {
                         handle: 0x2b0,
                         flags: 0o2,
                         path: b"/data/user/0/p/f".to_vec(),
-                        pos: 4096,
                     },
                 },
             ],
