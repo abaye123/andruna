@@ -379,6 +379,12 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
      * newer number is never on older sizes; the window service passes it on.
      */
     private static final Map<Integer, Given> PROCESS_CONFIG = new ConcurrentHashMap<>();
+    /**
+     * The override configuration of each activity that keeps its size (ADR
+     * 0293), by its token: its windows have that one while another activity
+     * has the task window in another size.
+     */
+    private static final Map<IBinder, Configuration> HELD_CONFIG = new ConcurrentHashMap<>();
     /** {@link ActivityRecord#launch} of the last launch. */
     private long mLaunches;
     private final ActivityClientController mClient;
@@ -2387,6 +2393,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                     packageName);
             r.global = global;
             r.override = override;
+            heldConfiguration(r);
             r.sizedHold = shaping(r) == r ? r.hold : 0;
             PROCESS_CONFIG.put(r.pid, given);
             r.launching();
@@ -2518,6 +2525,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
             }
             r.global = global;
             r.override = override;
+            heldConfiguration(r);
             Slog.i(TAG, r.component.flattenToShortString() + ": "
                     + ConfigChanges.name(decision) + " for "
                     + Configuration.configurationDiffToString(changes)
@@ -3346,6 +3354,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
                 r.life.finish();
                 r.life.destroyed();
                 mActivities.remove(r.token);
+                HELD_CONFIG.remove(r.token);
                 mUriGrants.end(r.token);
             }
             if (!gone.isEmpty()) {
@@ -3530,6 +3539,7 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
     private void forget(ActivityRecord r) {
         r.life.destroyed();
         mActivities.remove(r.token);
+        HELD_CONFIG.remove(r.token);
         mTasks.remove(r);
         formsGone();
         // Only now: a stopped activity, and one whose instance was released,
@@ -3755,6 +3765,20 @@ public final class ActivityTaskManagerService extends UnsupportedIActivityTaskMa
         return SizeHold.wanted(ActivityInfo.isResizeableMode(r.info.resizeMode),
                 !orientation(r.requestedOrientation).equals(UNSPECIFIED),
                 r.info.supportsSizeChanges, r.info.getRealConfigChanged());
+    }
+
+    /** {@code r} was given its {@link ActivityRecord#override}. */
+    private static void heldConfiguration(ActivityRecord r) {
+        if (holdsSize(r)) {
+            HELD_CONFIG.put(r.token, r.override);
+        } else {
+            HELD_CONFIG.remove(r.token);
+        }
+    }
+
+    /** The override configuration {@code activity} keeps, or null. */
+    static Configuration heldConfiguration(IBinder activity) {
+        return activity != null ? HELD_CONFIG.get(activity) : null;
     }
 
     private static ActivityWindowInfo windowInfo(TaskConfig task) {

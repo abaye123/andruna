@@ -701,8 +701,8 @@ public final class WindowSession extends UnsupportedIWindowSession
         return new Rect(0, 0, mDisplay.width, mDisplay.height);
     }
 
-    /** Frames, insets and configuration of a window (headless: the display's). */
-    private void fill(WindowRelayoutResult r, TaskWindows.Window w) {
+    /** Frames, insets and configuration of the window {@code s} (headless: the display's). */
+    private void fill(WindowRelayoutResult r, TaskWindows.Window w, State s) {
         if (r == null) {
             return;
         }
@@ -745,17 +745,22 @@ public final class WindowSession extends UnsupportedIWindowSession
             // launches them, with the app's own locales; headless: the
             // display's. Of the window the process follows, the override
             // its configuration is made from: the newest report of the
-            // window may not have gone to the process yet.
+            // window may not have gone to the process yet. A window of an
+            // activity that keeps its size has what the activity was given
+            // (ADR 0293), also while another one has the task window.
             String pkg = w != null ? w.packageName : null;
             Control.DisplaySpec d = w != null ? mControl.displayFor(w.run) : mDisplay;
             ActivityTaskManagerService.Given given = w != null
                     ? ActivityTaskManagerService.givenConfiguration(w.run.pid) : null;
+            Configuration held = w != null && s != null
+                    ? ActivityTaskManagerService.heldConfiguration(s.owner) : null;
             boolean followed = given != null && w.run.equals(given.window);
             r.mergedConfiguration.setConfiguration(
                     given != null ? given.process
                             : LocaleManagerService.globalConfiguration(d, pkg),
-                    followed ? given.override : LocaleManagerService.overrideConfiguration(
-                            w != null ? mControl.taskConfig(w.run) : null, pkg));
+                    held != null ? held : followed ? given.override
+                            : LocaleManagerService.overrideConfiguration(
+                                    w != null ? mControl.taskConfig(w.run) : null, pkg));
         }
     }
 
@@ -798,7 +803,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         if (outInputChannel != null) {
             inputChannel(s, w, attrs, outInputChannel);
         }
-        fill(result, w);
+        fill(result, w, s);
         Slog.i(TAG, "window added: " + s.title + " (" + s.run + ", "
                 + (w != null ? "task window " + w : "headless") + ")");
         // The app's activity is shown (its task window is open), as the
@@ -976,7 +981,7 @@ public final class WindowSession extends UnsupportedIWindowSession
             KEYBOARD.hidden(s.run, window.asBinder());
         }
         TouchKeyboard.Cover cover = w != null ? KEYBOARD.cover(w.run) : null;
-        fill(outRelayoutResult, w);
+        fill(outRelayoutResult, w, s);
         if (s != null && s.activity != null) {
             // The app attached its views before it asks for this layout: it
             // can take the focus.
@@ -1312,7 +1317,7 @@ public final class WindowSession extends UnsupportedIWindowSession
         WindowRelayoutResult r = new WindowRelayoutResult(
                 new android.window.ClientWindowFrames(),
                 new android.util.MergedConfiguration(), new InsetsState(), null);
-        fill(r, w);
+        fill(r, w, s);
         SurfaceControl unused = new SurfaceControl();
         try {
             relayoutChild(s, w, attrs, width, height, View.VISIBLE, r, unused, false);
@@ -1351,7 +1356,11 @@ public final class WindowSession extends UnsupportedIWindowSession
     private void resizedMain(IBinder window, TaskWindows.Window w) {
         WindowRelayoutResult r = new WindowRelayoutResult(new android.window.ClientWindowFrames(),
                 new android.util.MergedConfiguration(), new InsetsState(), null);
-        fill(r, w);
+        State s;
+        synchronized (mStates) {
+            s = mStates.get(window);
+        }
+        fill(r, w, s);
         try {
             // Oneway: ViewRootImpl schedules a traversal, relayouts with the
             // new frame and reports the drawn frame (reportDraw).

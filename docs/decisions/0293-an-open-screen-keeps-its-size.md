@@ -37,7 +37,8 @@ that are not resizeable; we have it for those (ADR 0031).
 - **Who does what.** The system server names each opening with a number and
   says it with the activity's window attributes (`<hold>`); the window takes
   the size in the same step as the attributes, so no resize comes between.
-  An activity covered by one that shapes the window hears of no size.
+  An activity covered by one that shapes the window hears of no size, also
+  not through the window service, which gives its windows its own.
 
 ## Consequences
 - An open screen may have margins and a slightly softer picture after a
