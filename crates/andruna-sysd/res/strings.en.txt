@@ -19,6 +19,7 @@ settings_battery = Andruna does not limit apps to save battery, so there is noth
 settings_usage_access = This app asks to see which apps you use. Andruna does not support that.
 settings_notification_access = This app asks for access to the notifications of other apps. Andruna does not support that.
 settings_exact_alarm = This app asks to set exact alarms. Andruna cannot allow that yet.
+settings_open_by_default = Whether links to this app's sites open in it is set on the app's page in Andruna.
 settings_account_exists = A Google account is signed in already. To use another one, sign out in Andruna first.
 settings_account_failed = The Google sign-in did not succeed. Andruna shows the reason on its Google page.
 # Saved passwords (ADR 0208): what Windows Hello's dialog says, and the

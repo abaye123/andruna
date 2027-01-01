@@ -1563,6 +1563,13 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
         mGeolocation.documentChanged();
     }
 
+    /** What the log may say of a URL: its scheme and host, never its path. */
+    private static String site(String url) {
+        if (url == null) return "no URL";
+        Uri u = Uri.parse(url);
+        return u.getHost() == null ? u.getScheme() + ":" : u.getScheme() + "://" + u.getHost();
+    }
+
     void onEvent(JSONObject e) {
         if (mDestroyed) return;
         String url = e.optString("url", null);
@@ -1605,12 +1612,15 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
                 mHistory.list(e);
                 break;
             case "error":
+                Log.w(TAG, "page of " + site(url) + " not loaded: "
+                        + e.optString("description"));
                 mClient.onReceivedError(mWebView, new Request(url, false, false),
                         new Error(e.optInt("code", WebViewClient.ERROR_UNKNOWN),
                                 e.optString("description")));
                 break;
             case "httpError": {
                 int status = e.optInt("status");
+                Log.w(TAG, "page of " + site(url) + " answered " + status);
                 mClient.onReceivedHttpError(mWebView, new Request(url, false, false),
                         new WebResourceResponse(null, null, status, "Error", null, null));
                 break;
