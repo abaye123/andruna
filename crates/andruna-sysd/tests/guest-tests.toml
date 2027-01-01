@@ -108,6 +108,7 @@ e = [
     "nsd_app",
     "playback",
     "process_states",
+    "target_sdk",
     "uri_grants",
     "while_in_use",
 ]
