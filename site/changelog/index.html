@@ -44,6 +44,44 @@
     <h1>מה חדש</h1>
     <p class="lead prose">מה השתנה בכל גרסה של Andruna, מהחדשה לישנה. את הגרסה הנוכחית אפשר להוריד בעמוד <a href="../download/">ההורדה</a>.</p>
 <!-- changelog:start -->
+<article class="release" id="v0-1-0-alpha-8" aria-labelledby="v0-1-0-alpha-8-title">
+  <div class="release-meta">
+    <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.8">v0.1.0-alpha.8</a></p>
+    <p><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="8" cy="8" r="6.5"/><path d="M8 4.5V8l2.5 1.5"/></svg><time datetime="2027-01-01">1 בינואר 2027</time></p>
+  </div>
+  <div class="box">
+  <div class="box-header release-title">
+    <h2 id="v0-1-0-alpha-8-title"><a href="#v0-1-0-alpha-8">Andruna <span class="ltr">0.1.0-alpha.8</span></a></h2>
+    <span class="label label-attention">טרום הפצה</span>
+  </div>
+  <div class="box-body release-body">
+<p>פורסמה ב-1 בינואר 2027. התוכן לקוח מ-main ב-<code>3b1b8474</code>, ותוכנית ההתקנה נבנתה ונחתמה מאותם קבצים.</p>
+<p><strong>מי שמגיע מ-0.1.0-alpha.4 או מגרסה חדשה יותר:</strong> Andruna מציעה את הגרסה הזו בעצמה ומתקינה אותה אחרי שתאשרו. <strong>מי שמגיע מ-0.1.0-alpha.3 או מגרסה מוקדמת יותר:</strong> הורידו את תוכנית ההתקנה והפעילו אותה פעם אחת. בשני המקרים האפליקציות והנתונים שלהן נשמרים.</p>
+<p>הגרסה הזו מתקנת בעיות מהדיווחים שלכם. תודה לכל מי ששלח.</p>
+<h3>תוקן</h3>
+<ul>
+  <li><strong>התחברות ל-Google שנתקעה בדף האחרון</strong> אחרי "אני מסכים" (#196, #222, #224, #225). בזכות אותו תיקון גם אפליקציות אחרות מזהות שדף התחברות שנפתח בתוכן הסתיים.</li>
+  <li><strong>אפליקציות שנתקעו במסך הפתיחה בזמן שהן בודקות הרשאות root</strong> (#226). המעטפת של Android ב-Andruna מריצה עכשיו גם תת-מעטפות, צינורות, <code>$(...)</code> ופקודות ברקע.</li>
+  <li><strong>אפליקציות שנבנו לגרסאות Android ישנות מקבלות את ההתנהגות של הגרסה שלהן.</strong> עד עכשיו סביבת ההרצה התייחסה לכל אפליקציה כאילו נבנתה לגרסה החדשה ביותר, וחלקן נסגרו בפתיחה (#125).</li>
+  <li><strong>קריסה כשאפליקציה מוצאת מכשיר Bluetooth בסביבה</strong> (#227).</li>
+  <li><strong>אפליקציות ארוזות שהקוד שלהן פונה ישירות למערכת</strong> מצליחות להיפתח ביותר מקרים (#106). תודה ל-gwngdwl על השינוי (#229).</li>
+  <li><strong>"פתיחה כברירת מחדל" בהגדרות של אפליקציה</strong> מסבירה עכשיו איפה בוחרים את זה ב-Andruna (#225).</li>
+</ul>
+<h3>דיווחים שאומרים יותר</h3>
+<ul>
+  <li>כשמכשיר Bluetooth לא מתחבר (#233), או כשדף בתוך אפליקציה לא נטען (#194, #201, #223), הדיווח כולל עכשיו את הסיבה. מופיע בו שם האתר, אבל לא הכתובת המלאה של הדף ולא הכתובת של מכשיר ה-Bluetooth. אם זה עדיין קורה, שלחו בבקשה דיווח חדש מהגרסה הזו.</li>
+</ul>
+<h3>כדאי לדעת</h3>
+<ul>
+  <li>התיקונים נבדקו עם אפליקציות בדיקה, לא עם האפליקציות שבדיווחים. התחברות ל-Google לא נוסתה עם חשבון אמיתי. אם הבעיה שלכם לא נפתרה, כתבו זאת בדיווח.</li>
+  <li><strong>Chrome, Cromite ודפדפני Chromium אחרים עדיין לא מציגים דפים.</strong></li>
+  <li><strong>פנגו עדיין לא עובדת</strong> (#149): רכיב ההגנה שלה סוגר אותה בהפעלה. אנחנו לא עוקפים הגנות של אפליקציות. Anker (#106) מתקדמת יותר מבעבר, ואז נסגרת בעצמה מסיבה דומה.</li>
+  <li>עוד לא נפתר: קריסה בהפקדת צ'ק באפליקציה של דיסקונט כשהחלון מוגדל (#234), הודעות מהבנקאי בפאגי (#235), והקריסות של כללית (#208) ושל Dreame (#142).</li>
+</ul>
+  </div>
+  </div>
+</article>
+
 <article class="release" id="v0-1-0-alpha-7" aria-labelledby="v0-1-0-alpha-7-title">
   <div class="release-meta">
     <p class="tag"><svg class="icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M1.5 2.5v5l7 7 6-6-7-7h-5z"/><circle cx="5" cy="5.5" r="1"/></svg><a class="ltr" href="https://github.com/abaye123/andruna/releases/tag/v0.1.0-alpha.7">v0.1.0-alpha.7</a></p>
