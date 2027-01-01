@@ -38,5 +38,6 @@ pub(super) unsafe fn execve(path: &[u8], argv: usize, envp: usize) -> SysResult<
     let code = process.wait();
     // What the program started and left running goes on without it.
     job.release();
+    super::flush_pipes();
     crate::sys::thread::terminate_process(code)
 }
