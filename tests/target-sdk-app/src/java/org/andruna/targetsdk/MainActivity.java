@@ -6,9 +6,11 @@ import android.os.Bundle;
 import android.os.Parcelable;
 import android.util.Log;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
@@ -16,7 +18,7 @@ import java.nio.charset.StandardCharsets;
 /**
  * What the runtime, libc and the kernel do by the app's target SDK, one line
  * in the log for each ("target: ..."): the same code is built for API 28
- * and for the current one.
+ * and for the current one. Also a shell that the app keeps open.
  */
 public class MainActivity extends Activity {
     private interface Step {
@@ -62,6 +64,38 @@ public class MainActivity extends Activity {
                 return "ended " + new ProcessBuilder(program.getPath()).start().waitFor();
             } catch (IOException e) {
                 return "refused";
+            }
+        });
+        // What a root shell library writes to a shell it keeps, for its answer.
+        step("kept shell", () -> {
+            Process sh = new ProcessBuilder("sh").redirectErrorStream(true).start();
+            Thread limit = new Thread(() -> {
+                try {
+                    Thread.sleep(20000);
+                } catch (InterruptedException e) {
+                    return;
+                }
+                sh.destroy();
+            });
+            limit.start();
+            try (OutputStream in = sh.getOutputStream();
+                    BufferedReader out = new BufferedReader(
+                            new InputStreamReader(sh.getInputStream()))) {
+                in.write(("echo Started\n"
+                        + "(echo -17 > /proc/$$/oom_adj) &> /dev/null\n"
+                        + "echo $(echo a b | while read x y; do echo $y; done)\n"
+                        + "echo token $?\n").getBytes(StandardCharsets.UTF_8));
+                in.flush();
+                StringBuilder all = new StringBuilder();
+                String l;
+                while ((l = out.readLine()) != null) {
+                    all.append(l).append('|');
+                    if (l.startsWith("token")) break;
+                }
+                return all.toString();
+            } finally {
+                limit.interrupt();
+                sh.destroy();
             }
         });
         Log.w("TargetSdk", "target: ready");
