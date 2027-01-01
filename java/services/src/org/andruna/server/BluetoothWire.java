@@ -119,6 +119,19 @@ public final class BluetoothWire {
         }
     }
 
+    /** A legacy advertisement and its scan response, 31 bytes each. */
+    private static final int LEGACY_RECORD = 62;
+
+    /**
+     * The scan record apps get of {@code record}: Android's stack gives
+     * legacy results 62 bytes, zeros after the data, and apps read at fixed
+     * places in them (BluetoothLeScanner's default, and startLeScan).
+     */
+    public static byte[] scanRecord(byte[] record) {
+        return record.length >= LEGACY_RECORD ? record
+                : java.util.Arrays.copyOf(record, LEGACY_RECORD);
+    }
+
     /** A message being read. */
     public static final class Reader {
         private final byte[] mB;

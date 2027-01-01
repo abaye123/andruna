@@ -186,7 +186,8 @@ public final class BluetoothScanService extends UnsupportedIBluetoothScan {
                 ScanResult.PHY_UNUSED, ScanResult.SID_NOT_PRESENT,
                 e.txPower == Short.MIN_VALUE ? ScanResult.TX_POWER_NOT_PRESENT : e.txPower,
                 e.rssi, ScanResult.PERIODIC_INTERVAL_NOT_PRESENT,
-                ScanRecord.parseFromBytes(e.record), SystemClock.elapsedRealtimeNanos());
+                ScanRecord.parseFromBytes(BluetoothWire.scanRecord(e.record)),
+                SystemClock.elapsedRealtimeNanos());
         List<Scanner> now = new ArrayList<>();
         List<Scanner> batched = new ArrayList<>();
         synchronized (mLock) {

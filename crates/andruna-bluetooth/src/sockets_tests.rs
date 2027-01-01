@@ -28,6 +28,10 @@ impl Drop for Forget {
 }
 
 fn sockets(radio: &Radio) -> (Sockets, Kept) {
+    sockets_telling(radio, Arc::new(|_| {}))
+}
+
+fn sockets_telling(radio: &Radio, failed: Failed) -> (Sockets, Kept) {
     let kept = Kept::default();
     let (k, all) = (kept.clone(), kept.clone());
     let keep: Keep = Arc::new(move |h, uid| {
@@ -36,7 +40,7 @@ fn sockets(radio: &Radio) -> (Sockets, Kept) {
         let forget = Forget(all.clone(), k.len() - 1);
         Ok((k.len() as u128, Box::new(forget)))
     });
-    (Sockets::new(Arc::new(radio.clone()), keep), kept)
+    (Sockets::new(Arc::new(radio.clone()), keep, failed), kept)
 }
 
 fn radio() -> Radio {
@@ -118,7 +122,12 @@ fn a_failure_says_why() {
     let r = radio();
     r.device(FAR, "Unpaired", 0, false, 0);
     r.service(FAR, uuid32(0x1101), 1, echo);
-    let (s, _) = sockets(&r);
+    let told = Arc::new(Mutex::new(Vec::new()));
+    let t = told.clone();
+    let (s, _) = sockets_telling(
+        &r,
+        Arc::new(move |f: Failure| t.lock().unwrap().push((f.uid, f.target, f.secure, f.why))),
+    );
     let code = |p: SeqPacket| {
         let b = read(&p, 5);
         assert_eq!(b[..4], [0; 4]);
@@ -141,6 +150,14 @@ fn a_failure_says_why() {
     r.switch(false);
     assert_eq!(code(s.connect(APP, HEADSET, spp, true).unwrap()), OFF);
     drop(p);
+    assert_eq!(
+        *told.lock().unwrap(),
+        [
+            (APP, none, true, Fail::Unreachable(0)),
+            (APP, spp, true, Fail::Security),
+            (APP, spp, true, Fail::Off),
+        ]
+    );
     until("all are gone", || s.count() == 0);
 }
 

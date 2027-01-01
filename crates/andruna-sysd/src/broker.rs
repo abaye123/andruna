@@ -293,7 +293,24 @@ impl Broker {
             let number = b.keep(handle, uid, andruna_binder::host::STREAM)?;
             Ok((number, Box::new(Kept(b.clone(), number))))
         });
-        self.bluetooth_parts = Some(andruna_bluetooth::service::Parts { classic, keep });
+        let failed: andruna_bluetooth::sockets::Failed = Arc::new(|f| {
+            crate::warn!(
+                "bluetooth_connect_failed",
+                uid = f.uid,
+                target = match f.target {
+                    andruna_bluetooth::classic::Target::Service(u) => format!("service {u:032x}"),
+                    andruna_bluetooth::classic::Target::Channel(c) => format!("channel {c}"),
+                },
+                secure = f.secure,
+                why = format!("{:?}", f.why),
+                after_ms = f.after.as_millis()
+            );
+        });
+        self.bluetooth_parts = Some(andruna_bluetooth::service::Parts {
+            classic,
+            keep,
+            failed,
+        });
         self
     }
 

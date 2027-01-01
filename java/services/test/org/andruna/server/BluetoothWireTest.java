@@ -135,6 +135,15 @@ public final class BluetoothWireTest {
         check(BluetoothWire.parseAddress("cc:c0:f2:5d:dc:73") == 0xccc0f25ddc73L, "parse");
         check(BluetoothWire.parseAddress("cc:c0:f2:5d:dc") == -1, "parse short");
 
+        // What apps get is 62 bytes, zeros after the data; a longer one as it is.
+        byte[] name = {3, 9, 'M', 'x'};
+        check(Arrays.equals(Arrays.copyOf(name, 62), BluetoothWire.scanRecord(name)),
+                "a short scan record is padded");
+        check(BluetoothWire.scanRecord(new byte[0]).length == 62, "an empty scan record");
+        byte[] extended = new byte[100];
+        extended[99] = 7;
+        check(Arrays.equals(extended, BluetoothWire.scanRecord(extended)),
+                "an extended scan record");
         System.out.println("bluetooth wire: " + g.size() + " golden messages, " + sFailures
                 + " failures");
         if (sFailures > 0) {

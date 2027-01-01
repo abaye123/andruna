@@ -51,6 +51,20 @@ const FETCH: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 /// nobody has by then.
 pub type Keep = Arc<dyn Fn(OwnedHandle, u32) -> io::Result<(u128, Box<dyn Send>)> + Send + Sync>;
 
+/// A connection an app asked for that was not made. The device's address is
+/// the user's and not in it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    pub uid: u32,
+    pub target: Target,
+    pub secure: bool,
+    pub why: Fail,
+    pub after: Duration,
+}
+
+/// Hears of each [`Failure`]: the app itself only learns that it failed.
+pub type Failed = Arc<dyn Fn(Failure) + Send + Sync>;
+
 type Uids = Arc<Mutex<Vec<u32>>>;
 
 /// One socket of an app, for as long as something of it is there.
@@ -80,6 +94,7 @@ impl Drop for Turn {
 pub struct Sockets {
     radio: Arc<dyn Classic>,
     keep: Keep,
+    failed: Failed,
     uids: Uids,
 }
 
@@ -153,10 +168,11 @@ fn pump(link: Arc<dyn Link>, pipe: SeqPacket, turn: Turn) {
 }
 
 impl Sockets {
-    pub fn new(radio: Arc<dyn Classic>, keep: Keep) -> Self {
+    pub fn new(radio: Arc<dyn Classic>, keep: Keep, failed: Failed) -> Self {
         Self {
             radio,
             keep,
+            failed,
             uids: Uids::default(),
         }
     }
@@ -179,7 +195,9 @@ impl Sockets {
         let turn = Turn::take(&self.uids, uid).ok_or(Fail::Busy)?;
         let (here, there) = SeqPacket::pair().map_err(|_| Fail::Other(0))?;
         let radio = self.radio.clone();
+        let failed = self.failed.clone();
         spawn("bt-socket", move || {
+            let start = Instant::now();
             // The app closes its end when it no longer wants it.
             let wanted = || here.has_message().is_ok();
             match radio.connect(address, target, secure, &wanted) {
@@ -192,6 +210,15 @@ impl Sockets {
                     }
                 }
                 Err(f) => {
+                    if f != Fail::Cancelled {
+                        failed(Failure {
+                            uid,
+                            target,
+                            secure,
+                            why: f,
+                            after: start.elapsed(),
+                        });
+                    }
                     let code = match f {
                         Fail::Off => OFF,
                         Fail::Security => SECURITY_FAILURE,
