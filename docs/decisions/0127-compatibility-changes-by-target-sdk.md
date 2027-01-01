@@ -77,3 +77,16 @@ Windows' root stores, Microsoft's root program (missing public roots
 fetched as Windows does) and the disallowed stores, kept current while
 sysd runs, and the roots a user or an administrator added also form
 Android's user-added store.
+
+### Amendment, 2027-01-01: the target SDK of the process
+On Android the zygote's `RuntimeInit.applicationInit` also gives the runtime
+the app's target SDK and its disabled changes. Andruna starts an app's
+process without a zygote, and nothing did: ART, libcore and bionic ran every
+app as one that targets a version after this one. What they keep for older
+apps was off: writing `static final` fields with reflection (up to API 36),
+running programs the app wrote itself (up to API 28, ADR 0225), and more.
+
+- `ActivityThread.handleBindApplication` sets both before any of the app's
+  code runs (`patches/frameworks/base/0017-target-sdk-at-bind.patch`).
+- Test: `crates/andruna-sysd/tests/target_sdk.rs`, the same app for API 28
+  and for API 37.

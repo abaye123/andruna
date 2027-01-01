@@ -1,0 +1,23 @@
+ActivityThread: the app's target SDK for the runtime and libc.
+
+On Android the zygote's RuntimeInit.applicationInit gives ART, libcore and
+bionic the app's target SDK and its disabled compatibility changes before
+ActivityThread starts. Andruna starts an app's process without a zygote and
+before it knows the app, so bindApplication does it, before any of the
+app's code runs. Without it every app ran as one that targets a version
+after this one: what ART, libcore and bionic keep for older apps was off.
+--- a/core/java/android/app/ActivityThread.java
++++ b/core/java/android/app/ActivityThread.java
+@@ -7988,6 +7988,12 @@ public final class ActivityThread extends ClientTransactionHandler
+         Process.setStartTimes(SystemClock.elapsedRealtime(), SystemClock.uptimeMillis(),
+                 data.startRequestedElapsedTime, data.startRequestedUptime);
+ 
++        // Andruna: what the zygote's RuntimeInit.applicationInit tells the
++        // runtime and libc about the app, before any of its code runs. No
++        // zygote starts this process.
++        VMRuntime.getRuntime().setTargetSdkVersion(data.appInfo.targetSdkVersion);
++        VMRuntime.getRuntime().setDisabledCompatChanges(data.disabledCompatChanges);
++
+         AppCompatCallbacks.install(
+                 data.disabledCompatChanges,
+                 data.enabledCompatChanges,
