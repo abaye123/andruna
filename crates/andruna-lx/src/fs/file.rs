@@ -1,7 +1,8 @@
 //! File objects backed by Windows file handles: regular files and
 //! directories.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
 
 use crate::errno::{Errno, SysResult};
 use crate::fd::{FileOps, OpenFile};
@@ -20,10 +21,19 @@ const ATTR_READONLY: u32 = 0x1;
 
 /// A regular file. The offset is kept by lx, so positional I/O never moves
 /// it (Windows moves a synchronous handle's position on every transfer).
+///
+/// Once a child process has a handle to it ([`RegularFile::share`]), the
+/// offset is in the Windows file object, which is the one thing both
+/// processes have: on Linux they share the description, so what one reads
+/// or writes moves the other. Windows serializes their reads and writes;
+/// only a positional transfer or `O_APPEND` at the same moment as one of the
+/// other process can misplace the offset.
 #[derive(Debug)]
 pub struct RegularFile {
     handle: OwnedHandle,
     pos: Mutex<u64>,
+    /// The offset is the file object's.
+    shared: AtomicBool,
     /// The Linux path it was opened by (empty if unknown).
     path: Vec<u8>,
     /// Handles with execute access for executable mappings, opened again
@@ -31,7 +41,7 @@ pub struct RegularFile {
     exec: Mutex<Vec<(bool, OwnedHandle)>>,
     /// Opening the file for read and execute failed once (its ACL does not
     /// allow it): later read-only executable sections fail at once.
-    exec_denied: std::sync::atomic::AtomicBool,
+    exec_denied: AtomicBool,
 }
 
 impl RegularFile {
@@ -48,10 +58,59 @@ impl RegularFile {
         Self {
             handle,
             pos: Mutex::new(0),
+            shared: AtomicBool::new(false),
             path,
             exec: Mutex::new(Vec::new()),
-            exec_denied: std::sync::atomic::AtomicBool::new(false),
+            exec_denied: AtomicBool::new(false),
         }
+    }
+
+    /// The offset is shared with another process from now on: the one that
+    /// gets a duplicate of the handle, or that it comes from.
+    pub(crate) fn share(&self) -> SysResult<()> {
+        let pos = lock(&self.pos);
+        if !self.shared.load(Ordering::Relaxed) {
+            os::set_position(self.handle.raw(), *pos)?;
+            self.shared.store(true, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// As [`RegularFile::share`], for the process that got the handle: the
+    /// file object has the offset already.
+    pub(crate) fn join(&self) {
+        let _pos = lock(&self.pos);
+        self.shared.store(true, Ordering::Relaxed);
+    }
+
+    /// The offset, held until the transfer that moves it is done.
+    fn offset(&self) -> SysResult<MutexGuard<'_, u64>> {
+        let mut pos = lock(&self.pos);
+        if self.shared.load(Ordering::Relaxed) {
+            *pos = os::position(self.handle.raw())?;
+        }
+        Ok(pos)
+    }
+
+    /// Sets the offset, for the other process as well.
+    fn set_offset(&self, pos: &mut u64, new: u64) -> SysResult<()> {
+        if self.shared.load(Ordering::Relaxed) {
+            os::set_position(self.handle.raw(), new)?;
+        }
+        *pos = new;
+        Ok(())
+    }
+
+    /// Runs a transfer at an offset of its own, which leaves the offset of
+    /// the description where it is.
+    fn aside<T>(&self, f: impl FnOnce() -> SysResult<T>) -> SysResult<T> {
+        if !self.shared.load(Ordering::Relaxed) {
+            return f();
+        }
+        let pos = self.offset()?;
+        let r = f();
+        os::set_position(self.handle.raw(), *pos)?;
+        r
     }
 
     /// Takes ownership of the Windows file handle `h` (for example one
@@ -111,7 +170,7 @@ impl RegularFile {
     /// Writes `buf` at `offset`, ignoring `O_APPEND` (a mapping's pages
     /// written back to the file).
     pub fn write_back(&self, buf: UserBuf, offset: u64) -> SysResult<usize> {
-        os::write_at(self.handle.raw(), buf, WriteAt::Offset(offset))
+        self.aside(|| os::write_at(self.handle.raw(), buf, WriteAt::Offset(offset)))
     }
 
     /// The file's identity: (volume, file id).
@@ -130,6 +189,9 @@ impl FileOps for RegularFile {
         // Holding the offset lock across the transfer serializes reads and
         // writes on one description, as Linux does with `f_pos_lock`.
         let mut pos = lock(&self.pos);
+        if self.shared.load(Ordering::Relaxed) {
+            return os::read_position(self.handle.raw(), buf);
+        }
         let n = os::read_at(self.handle.raw(), buf, *pos)?;
         *pos += n as u64;
         Ok(n)
@@ -139,8 +201,11 @@ impl FileOps for RegularFile {
         let mut pos = lock(&self.pos);
         if file.status_flags() & O_APPEND != 0 {
             let n = os::write_at(self.handle.raw(), buf, WriteAt::End)?;
-            *pos = self.size()?;
+            let end = self.size()?;
+            self.set_offset(&mut pos, end)?;
             Ok(n)
+        } else if self.shared.load(Ordering::Relaxed) {
+            os::write_at(self.handle.raw(), buf, WriteAt::Position)
         } else {
             let n = os::write_at(self.handle.raw(), buf, WriteAt::Offset(*pos))?;
             *pos += n as u64;
@@ -149,7 +214,7 @@ impl FileOps for RegularFile {
     }
 
     fn pread(&self, buf: UserBuf, offset: u64) -> SysResult<usize> {
-        os::read_at(self.handle.raw(), buf, offset)
+        self.aside(|| os::read_at(self.handle.raw(), buf, offset))
     }
 
     fn pwrite(&self, file: &OpenFile, buf: UserBuf, offset: u64) -> SysResult<usize> {
@@ -159,11 +224,11 @@ impl FileOps for RegularFile {
         } else {
             WriteAt::Offset(offset)
         };
-        os::write_at(self.handle.raw(), buf, at)
+        self.aside(|| os::write_at(self.handle.raw(), buf, at))
     }
 
     fn seek(&self, offset: i64, whence: i32) -> SysResult<u64> {
-        let mut pos = lock(&self.pos);
+        let mut pos = self.offset()?;
         let new = match whence {
             SEEK_SET => offset,
             SEEK_CUR => (*pos as i64).checked_add(offset).ok_or(Errno::EOVERFLOW)?,
@@ -187,7 +252,7 @@ impl FileOps for RegularFile {
             _ => return Err(Errno::EINVAL),
         };
         let new = u64::try_from(new).map_err(|_| Errno::EINVAL)?;
-        *pos = new;
+        self.set_offset(&mut pos, new)?;
         Ok(new)
     }
 
@@ -200,7 +265,7 @@ impl FileOps for RegularFile {
     fn ioctl(&self, _file: &OpenFile, cmd: u32, arg: usize) -> SysResult<i64> {
         match cmd {
             crate::linux::ioctl::FIONREAD => {
-                let pos = *lock(&self.pos);
+                let pos = *self.offset()?;
                 let n = (self.size()? as i64).saturating_sub(pos as i64);
                 crate::fd::put_int(arg, n.clamp(i32::MIN as i64, i32::MAX as i64) as i32)
             }
@@ -560,5 +625,75 @@ mod tests {
         assert_eq!(stat_from_info(&i).mode, S_IFLNK | 0o777);
         i.allocation = 513;
         assert_eq!(stat_from_info(&i).blocks, 2);
+    }
+}
+
+#[cfg(test)]
+mod offset_tests {
+    use super::*;
+    use crate::linux::fcntl::{O_APPEND, O_RDWR};
+    use crate::sys::file::create;
+    use windows::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE};
+    use windows::Win32::Storage::FileSystem::{
+        CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAGS_AND_ATTRIBUTES,
+    };
+
+    /// A file and a second description on a duplicate of its handle, as a
+    /// child process has it.
+    fn pair(name: &str, second_flags: u32) -> (OpenFile, OpenFile) {
+        let path = std::env::temp_dir().join(format!("andruna-lx-{name}-{}", std::process::id()));
+        let w: Vec<u16> = path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(Some(0))
+            .collect();
+        let h = create(
+            &w,
+            GENERIC_READ.0 | GENERIC_WRITE.0 | windows::Win32::Storage::FileSystem::DELETE.0,
+            CREATE_ALWAYS,
+            FILE_FLAGS_AND_ATTRIBUTES(FILE_FLAG_DELETE_ON_CLOSE.0),
+        )
+        .unwrap();
+        let other = RegularFile::new(crate::sys::shm::duplicate(h.raw(), false).unwrap());
+        other.join();
+        let first = OpenFile::new(Box::new(RegularFile::new(h)), O_RDWR);
+        (first, OpenFile::new(Box::new(other), second_flags))
+    }
+
+    fn read(f: &OpenFile, n: usize) -> Vec<u8> {
+        let mut b = vec![0u8; n];
+        let k = f.read(UserBuf::from_mut(&mut b)).unwrap();
+        b.truncate(k);
+        b
+    }
+
+    #[test]
+    fn a_shared_file_has_one_offset() {
+        let (a, b) = pair("shared-offset", O_RDWR);
+        a.write(UserBuf::from_ref(b"one ")).unwrap();
+        a.downcast::<RegularFile>().unwrap().share().unwrap();
+        b.write(UserBuf::from_ref(b"two ")).unwrap();
+        a.write(UserBuf::from_ref(b"three ")).unwrap();
+        assert_eq!(b.seek(0, SEEK_CUR), Ok(14));
+        a.seek(0, SEEK_SET).unwrap();
+        assert_eq!(read(&b, 4), b"one ");
+        // A positional transfer leaves the offset alone.
+        let mut p = [0u8; 5];
+        b.pread(UserBuf::from_mut(&mut p), 8).unwrap();
+        assert_eq!(&p, b"three");
+        assert_eq!(read(&a, 100), b"two three ");
+        assert_eq!(read(&b, 1), b"");
+        assert_eq!(b.seek(-2, SEEK_END), Ok(12));
+        assert_eq!(read(&a, 9), b"e ");
+    }
+
+    #[test]
+    fn appending_moves_the_shared_offset_to_the_end() {
+        let (a, b) = pair("shared-append", O_RDWR | O_APPEND);
+        a.write(UserBuf::from_ref(b"abc")).unwrap();
+        a.downcast::<RegularFile>().unwrap().share().unwrap();
+        a.seek(0, SEEK_SET).unwrap();
+        b.write(UserBuf::from_ref(b"def")).unwrap();
+        assert_eq!(a.seek(0, SEEK_CUR), Ok(6));
     }
 }
