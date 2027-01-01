@@ -1582,8 +1582,11 @@ final class WebViewImpl implements WebViewProvider, WebViewProvider.ViewDelegate
                 // The page shown (the one it was on when the navigation
                 // became a download).
                 if (url != null) mUrl = url;
-                mProgress = 100;
-                if (mChrome != null) mChrome.onProgressChanged(mWebView, 100);
+                // A change of the fragment loads nothing.
+                if (!e.optBoolean("inPage")) {
+                    mProgress = 100;
+                    if (mChrome != null) mChrome.onProgressChanged(mWebView, 100);
+                }
                 mClient.onPageFinished(mWebView, url);
                 break;
             case "title":

@@ -199,6 +199,9 @@ struct View {
     /// The browser URL of the main frame's navigation in progress, from
     /// its start to its completion.
     nav: Option<String>,
+    /// The browser URL the view is at, for a change of it within the
+    /// document ([`source_changed`]).
+    source: String,
     /// WebView2's id of the main frame's latest navigation: a completion of
     /// an earlier one (it can come after the next one started, as when
     /// WebView2 loads a page again with the app's credentials) is stale.
@@ -896,6 +899,7 @@ fn create(id: u32, bounds: Bounds, settings: Settings, language: Option<String>,
                 queued: Vec::new(),
                 intercept: false,
                 main_nav: None,
+                source: String::new(),
                 nav: None,
                 nav_id: 0,
                 note: auth::NavNote::None,
@@ -1853,6 +1857,15 @@ fn add_handlers(id: u32, wv: &ICoreWebView2) -> windows::core::Result<()> {
             })),
             &mut token,
         )?;
+        wv.add_SourceChanged(
+            &SourceChangedEventHandler::create(Box::new(move |s, a| {
+                if let (Some(s), Some(a)) = (s, a) {
+                    source_changed(id, &s, &a);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
         wv.add_HistoryChanged(
             &HistoryChangedEventHandler::create(Box::new(move |s, _| {
                 if let Some(s) = s {
@@ -2099,6 +2112,28 @@ fn navigation_starting(id: u32, a: &ICoreWebView2NavigationStartingEventArgs) {
     .unwrap_or(false);
     if !resumed {
         emit("pageStarted", json!({"id": id, "url": app_url}));
+    }
+}
+
+/// The view's URL changed. Within the document WebView2 raises no
+/// `NavigationStarting` or `NavigationCompleted`, but Android's WebView calls
+/// `onPageFinished` (and no `onPageStarted`) when the URLs differ in their
+/// fragment only; not for another URL of `history.pushState`.
+fn source_changed(id: u32, s: &ICoreWebView2, a: &ICoreWebView2SourceChangedEventArgs) {
+    let mut new_document = BOOL::default();
+    // SAFETY: a getter on the event's arguments.
+    let known = unsafe { a.IsNewDocument(&mut new_document) }.is_ok();
+    let url = get_str!(s, Source);
+    let before = with_ui(|ui| {
+        let v = ui.views.get_mut(&id)?;
+        Some(std::mem::replace(&mut v.source, url.clone()))
+    })
+    .flatten();
+    if known && !new_document.as_bool() && before.is_some_and(|b| same_document(&b, &url)) {
+        emit(
+            "pageFinished",
+            json!({"id": id, "url": url::to_app(&url), "inPage": true}),
+        );
     }
 }
 
